@@ -147,7 +147,7 @@ const USER_ROW = {
   cwd: WORKSPACE,
   sessionId: READ_SESSION_ID,
   // The verified version: a row of another would draw the version notice the empty-stderr assertions refuse.
-  version: harnessNamed("claude-code").verifiedVersion,
+  version: harnessNamed("claude-code").lines.current,
   gitBranch: "main",
 };
 
@@ -203,7 +203,7 @@ function codexHeader(ordinal: number, timestamp: string, extra: Record<string, u
     cwd: WORKSPACE,
     runtime_workspace_roots: [WORKSPACE],
     originator: "codex_exec",
-    cli_version: harnessNamed("codex").verifiedVersion,
+    cli_version: harnessNamed("codex").lines.current,
     source: "exec",
     thread_source: "user",
     model_provider: "verbatim",
@@ -464,7 +464,7 @@ interface Written {
 
 // `to <name>@<verified>` of `atif` under `home`, from the planted cache.
 function to(name: string, atif: string, home: string): Written {
-  const ref = `${name}@${harnessNamed(name).verifiedVersion}`;
+  const ref = `${name}@${harnessNamed(name).lines.current}`;
   const run = node(
     [join(dist, "cli.js"), "to", ref, "--atif", atif, "--home", home, "--workspace", WORKSPACE],
     { XDG_CACHE_HOME: cache },
@@ -492,7 +492,7 @@ test.each(STORES)(
     expectWrittenPastTheLimit(written);
 
     const back = join(scratch.path, `to-${name}-back.atif.jsonl`);
-    const ref = `${name}@${harnessNamed(name).verifiedVersion}`;
+    const ref = `${name}@${harnessNamed(name).lines.current}`;
     const read = node(
       [
         join(dist, "cli.js"),

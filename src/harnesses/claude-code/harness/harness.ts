@@ -30,13 +30,12 @@ import { readById } from "../session/read.ts";
 import { admit, writeSession } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
-import { HARNESS_NAME, homeUnder, STORE_VERSION } from "./records.ts";
+import { HARNESS_NAME, homeUnder } from "./records.ts";
 import { unstableSpan } from "./unstable.ts";
 
 /** The plug-in; the registry's one entry for this harness. */
 export const harness: Harness = {
   name: HARNESS_NAME,
-  verifiedVersion: STORE_VERSION,
   lines: line,
   dialect: () => "anthropic",
   launch: {

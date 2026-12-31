@@ -236,12 +236,12 @@ interface Laid {
 
 // The row of a plug-in's page, at the version the registry has, so the scratch page says what the imported plug-in does.
 function rowOf(plugin: Harness): string {
-  return `- \`verified-version\` \`${plugin.verifiedVersion}\`, the version the record is verified at`;
+  return `- \`verified-version\` \`${plugin.lines.current}\`, the version the record is verified at`;
 }
 
 // The data file as the template has it, at the version the registry has.
 function dataOf(plugin: Harness): string {
-  return `{ "version": "${plugin.verifiedVersion}" }\n`;
+  return `{ "version": "${plugin.lines.current}" }\n`;
 }
 
 // The README row of a plug-in, its version cell at the version the registry has, beside a cell that spells the
@@ -250,7 +250,7 @@ function dataOf(plugin: Harness): string {
 function readmeRowOf(plugin: Harness): string {
   const name = plugin.name === "example" ? plugin.name : `\`${plugin.name}\``;
 
-  return `| ${name} | \`${plugin.verifiedVersion}\` | at ${plugin.verifiedVersion} |`;
+  return `| ${name} | \`${plugin.lines.current}\` | at ${plugin.lines.current} |`;
 }
 
 // A README of one harness table under its heading: a row per plug-in, then a second table naming the versions
@@ -267,7 +267,7 @@ function readmeOf(plugins: readonly Harness[]): string {
     "",
     "| Binary | Version |",
     "| ------ | ------- |",
-    ...plugins.map((plugin) => `| \`${plugin.name}\` | \`${plugin.verifiedVersion}\` |`),
+    ...plugins.map((plugin) => `| \`${plugin.name}\` | \`${plugin.lines.current}\` |`),
     "",
   ].join("\n");
 }
@@ -298,7 +298,7 @@ function dataPath(root: string, plugin: Harness): string {
 // An authored fixture profile at the version the registry has, formatted as the fixtures are, with a field after
 // the version that the move must keep byte for byte.
 function profileOf(plugin: Harness): string {
-  return `{\n  "harness": {\n    "name": "${plugin.name}",\n    "version": "${plugin.verifiedVersion}"\n  },\n  "model": "probe-model"\n}\n`;
+  return `{\n  "harness": {\n    "name": "${plugin.name}",\n    "version": "${plugin.lines.current}"\n  },\n  "model": "probe-model"\n}\n`;
 }
 
 // A plug-in's fixture folder: two authored profiles, and a request file naming a version that is no profile's.
@@ -306,7 +306,7 @@ function fixtureFiles(plugin: Harness): Readonly<Record<string, string>> {
   return {
     "profile.json": profileOf(plugin),
     "profile-lite.json": profileOf(plugin),
-    "request.json": `{ "harness": { "name": "${plugin.name}", "version": "${plugin.verifiedVersion}" } }\n`,
+    "request.json": `{ "harness": { "name": "${plugin.name}", "version": "${plugin.lines.current}" } }\n`,
   };
 }
 
@@ -411,7 +411,7 @@ function cells(...texts: string[]): RegExp {
 function expectNamed(root: string, versions: Readonly<Record<string, string>>): void {
   const readme = readFileSync(join(root, README_PATH), "utf8");
   for (const plugin of LAID) {
-    const version = versions[plugin.name] ?? plugin.verifiedVersion;
+    const version = versions[plugin.name] ?? plugin.lines.current;
 
     expect(named(root, plugin), plugin.name).toEqual({
       data: { version },
@@ -419,14 +419,14 @@ function expectNamed(root: string, versions: Readonly<Record<string, string>>): 
       gaps: version,
       profiles: { "profile.json": version, "profile-lite.json": version },
     });
-    expect(readme).toMatch(cells(`at ${plugin.verifiedVersion}`));
-    expect(readme).toMatch(cells(`\`${plugin.name}\``, `\`${plugin.verifiedVersion}\``));
+    expect(readme).toMatch(cells(`at ${plugin.lines.current}`));
+    expect(readme).toMatch(cells(`\`${plugin.name}\``, `\`${plugin.lines.current}\``));
     expect(readme).toMatch(
       cells(readmeRowOf(plugin).split(" | ")[0]?.slice(2) ?? "", `\`${version}\``),
     );
     const texts = fixtureTexts(root, plugin);
     expect(texts["request.json"]).toBe(fixtureFiles(plugin)["request.json"]);
-    expect(texts["profile.json"]).toBe(profileOf(plugin).replace(plugin.verifiedVersion, version));
+    expect(texts["profile.json"]).toBe(profileOf(plugin).replace(plugin.lines.current, version));
   }
 }
 
@@ -521,7 +521,7 @@ const BROKEN: readonly [
     identity,
     identity,
     identity,
-    `src/harnesses/opencode/harness/verified-version.json names "0.0.1", not the "${OPENCODE.verifiedVersion}" the registry has`,
+    `src/harnesses/opencode/harness/verified-version.json names "0.0.1", not the "${OPENCODE.lines.current}" the registry has`,
   ],
   [
     "a data file off its shape",
@@ -534,10 +534,10 @@ const BROKEN: readonly [
   [
     "a fixture profile naming another version than the registry has",
     identity,
-    (text) => text.replace(`"version": "${OPENCODE.verifiedVersion}"`, '"version": "0.0.1"'),
+    (text) => text.replace(`"version": "${OPENCODE.lines.current}"`, '"version": "0.0.1"'),
     identity,
     identity,
-    `tests/fixtures/sessions/opencode/profile-lite.json names "0.0.1", not the "${OPENCODE.verifiedVersion}" the registry has`,
+    `tests/fixtures/sessions/opencode/profile-lite.json names "0.0.1", not the "${OPENCODE.lines.current}" the registry has`,
   ],
   [
     "a fixture profile that is no JSON",
@@ -554,10 +554,10 @@ const BROKEN: readonly [
     (text) =>
       text.replace(
         readmeRowOf(OPENCODE),
-        readmeRowOf(OPENCODE).replace(`\`${OPENCODE.verifiedVersion}\``, "`0.0.1`"),
+        readmeRowOf(OPENCODE).replace(`\`${OPENCODE.lines.current}\``, "`0.0.1`"),
       ),
     identity,
-    `README.md: opencode's \`version\` cell names 0.0.1, not the ${OPENCODE.verifiedVersion} the registry has`,
+    `README.md: opencode's \`version\` cell names 0.0.1, not the ${OPENCODE.lines.current} the registry has`,
   ],
   [
     "a table without the row",
@@ -593,8 +593,8 @@ const BROKEN: readonly [
     identity,
     identity,
     (text) =>
-      text.replace(rowOf(OPENCODE), rowOf(OPENCODE).replace(OPENCODE.verifiedVersion, "0.0.1")),
-    `${gapsPagePath(OPENCODE.name)}: opencode's \`verified-version\` row names 0.0.1, not the ${OPENCODE.verifiedVersion} the registry has`,
+      text.replace(rowOf(OPENCODE), rowOf(OPENCODE).replace(OPENCODE.lines.current, "0.0.1")),
+    `${gapsPagePath(OPENCODE.name)}: opencode's \`verified-version\` row names 0.0.1, not the ${OPENCODE.lines.current} the registry has`,
   ],
   [
     "a section without the row",
@@ -636,8 +636,8 @@ test.each(BROKEN)(
   (_name, data, profile, readme, gaps, message) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bump-pins-"));
     const [directory, root] = laid(scratch.path, {
-      "pin-opencode-0": { opencode: movedFrom(OPENCODE.verifiedVersion) },
-      "pin-opencode-1": { opencode: movedFrom(OPENCODE.verifiedVersion) },
+      "pin-opencode-0": { opencode: movedFrom(OPENCODE.lines.current) },
+      "pin-opencode-1": { opencode: movedFrom(OPENCODE.lines.current) },
       "pin-example-2": { example: "1.0.0" },
     });
     const page = join(root, gapsPagePath(OPENCODE.name));

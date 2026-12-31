@@ -12,12 +12,11 @@ import { readSession } from "../session/read.ts";
 import { admit, mint, write } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
-import { HARNESS_NAME, OPENCODE_VERSION, wireOf } from "./records.ts";
+import { HARNESS_NAME, wireOf } from "./records.ts";
 
 /** OpenCode: the dialect its model's family speaks, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
   name: HARNESS_NAME,
-  verifiedVersion: OPENCODE_VERSION,
   lines: line,
   launch,
   session: {

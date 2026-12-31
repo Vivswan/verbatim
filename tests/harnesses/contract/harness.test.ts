@@ -169,7 +169,7 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
 // floor is named in the store's own order (never sorted), as is one that is no version, and nothing is printed
 // when every version is inside or the store stamps none.
 test("versionNotice names each version outside the line in the store's order, and is silent when every one is inside", () => {
-  const plugin = { ...example, verifiedVersion: "1.3.0", lines: lineOf("1.2.0", "1.3.0") };
+  const plugin = { ...example, lines: lineOf("1.2.0", "1.3.0") };
 
   expect(versionNotice(plugin, ["1.4.0", "1.2.5", "1.1.0", "1.3.0", "0"])).toBe(
     "example session written by 1.4.0, 1.1.0, 0; this plug-in is verified at 1.3.0",

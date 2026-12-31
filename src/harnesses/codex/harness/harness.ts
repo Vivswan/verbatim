@@ -12,12 +12,11 @@ import { readSession } from "../session/read.ts";
 import { admit, mint, write } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
-import { CODEX_VERSION, HARNESS_NAME, OPENAI_PROVIDER } from "./records.ts";
+import { HARNESS_NAME, OPENAI_PROVIDER } from "./records.ts";
 
 /** codex-cli, speaking the Responses dialect. */
 export const harness: Harness = {
   name: HARNESS_NAME,
-  verifiedVersion: CODEX_VERSION,
   lines: line,
   dialect: () => "openai-responses",
   launch,

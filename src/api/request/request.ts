@@ -297,14 +297,14 @@ export class InexactProfileError extends Error {
   /** The history whose rows are open: the one the derive ran under, which a session the harness wrote settles whatever was asked. */
   readonly history: History;
 
-  constructor(harness: HarnessId, verifiedVersion: string, history: History, open: readonly Gap[]) {
+  constructor(harness: HarnessId, verified: string, history: History, open: readonly Gap[]) {
     const kinds = gapKinds(open);
     const causes = kinds.map(
       (kind) => `${kind}: ${open.find((gap) => gap.kind === kind)?.note ?? ""}`,
     );
-    const verified = verifiedClauseFor({ name: harness.name, verifiedVersion }, harness.version);
+    const clause = verifiedClauseFor({ name: harness.name, version: verified }, harness.version);
     super(
-      `the derived request under the ${history} history is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${verified === undefined ? "" : `; ${verified}`}`,
+      `the derived request under the ${history} history is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${clause === undefined ? "" : `; ${clause}`}`,
     );
     this.name = "InexactProfileError";
     this.history = history;
@@ -730,7 +730,7 @@ function refuseInexact(run: Prepared, history: History): void {
 
   throw new InexactProfileError(
     harnessId(run.harness.resolved),
-    run.harness.plugin.verifiedVersion,
+    run.harness.plugin.lines.current,
     history,
     open,
   );

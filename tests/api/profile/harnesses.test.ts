@@ -54,7 +54,7 @@ test("harnesses lists the registry in order with each plug-in's verified version
   expect(await harnesses()).toEqual(
     HARNESSES.map((plugin) => ({
       name: plugin.name,
-      verified: plugin.verifiedVersion,
+      verified: plugin.lines.current,
       binary:
         plugin.name === "example" ? { state: "installed", version: "1.0.0" } : { state: "absent" },
     })),
@@ -70,7 +70,7 @@ test("resolveHarness with no version and no binary refuses naming the reference 
   await expect(
     onPath("", () => resolveHarness({ harness: { name: plugin.name } })),
   ).rejects.toThrow(
-    `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.verifiedVersion}`,
+    `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.lines.current}`,
   );
 });
 

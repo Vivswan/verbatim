@@ -724,7 +724,7 @@ test("request with no version and no binary refuses naming the reference form an
 
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toBe(
-    `verbatim request: no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.verifiedVersion}\n`,
+    `verbatim request: no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.lines.current}\n`,
   );
 });
 

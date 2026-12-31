@@ -37,7 +37,7 @@ test("one line per plug-in, each starting with its name, and nothing on stderr",
   expect(outcome.stderr).toBe("");
   expect(lines.map((line) => line.split(/\s+/)[0])).toEqual(HARNESSES.map((plugin) => plugin.name));
   for (const [index, line] of lines.entries()) {
-    const verified = HARNESSES[index]?.verifiedVersion;
+    const verified = HARNESSES[index]?.lines.current;
 
     expect(line).toMatch(
       new RegExp(

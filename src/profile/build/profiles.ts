@@ -123,7 +123,10 @@ async function wantedVersion(
 ): Promise<string> {
   if (ref.version === LATEST) {
     const latest = await plugin.launch.latest();
-    const verified = verifiedClauseFor(plugin, latest);
+    const verified = verifiedClauseFor(
+      { name: plugin.name, version: plugin.lines.current },
+      latest,
+    );
     const against = verified === undefined ? ", the verified version" : `; ${verified}`;
     notice(`${printHarnessRef(ref)} is ${latest}${against}`);
 
@@ -183,7 +186,7 @@ async function outcomeOf(
   sourceOf: SourceOf,
 ): Promise<ProfileBuildOutcome> {
   const path = profilePath(options.root, key);
-  const verified = plugin.verifiedVersion;
+  const verified = plugin.lines.current;
   const standing = await standingProfile(plugin, key, options);
   if (standing !== undefined) return { key, path, built: false, profile: standing, verified };
 

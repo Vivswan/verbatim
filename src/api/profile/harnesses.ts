@@ -134,7 +134,7 @@ export async function resolveHarness(options: ResolveHarnessOptions): Promise<Re
 
   if (ref.version === "latest") {
     throw new Error(
-      `@latest is settled by profile build; run \`verbatim profile build ${ref.name}@latest\`, then name the version it prints; ${verifiedClause(plugin)}`,
+      `@latest is settled by profile build; run \`verbatim profile build ${ref.name}@latest\`, then name the version it prints; ${verifiedClause({ name: plugin.name, version: plugin.lines.current })}`,
     );
   }
 
@@ -287,7 +287,7 @@ export async function harnesses(): Promise<readonly HarnessStatus[]> {
   for (const plugin of HARNESSES) {
     statuses.push({
       name: plugin.name,
-      verified: plugin.verifiedVersion,
+      verified: plugin.lines.current,
       binary: await probed(plugin),
     });
   }

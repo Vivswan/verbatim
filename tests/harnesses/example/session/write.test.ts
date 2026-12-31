@@ -54,10 +54,10 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
   expect(await read(written.paths[0] ?? "")).toEqual({
     trajectory: asWritten(document.trajectory),
     blobs,
-    writtenBy: [example.verifiedVersion],
+    writtenBy: [example.lines.current],
   });
   const stored = JSON.parse(readFileSync(written.paths[0] ?? "", "utf8"));
-  expect(stored.version).toBe(example.verifiedVersion);
+  expect(stored.version).toBe(example.lines.current);
   expect(stored.home).toBe(target.home);
   expect(stored.atif).toBe(atifText(document.trajectory));
 });
@@ -268,7 +268,7 @@ test("the file has no place for a compaction's count: a member carrying one is r
   );
   expect(existsSync(target.home)).toBe(false);
   expect(
-    renderSessionFile({ home: target.home, document: whole }, example.verifiedVersion),
+    renderSessionFile({ home: target.home, document: whole }, example.lines.current),
   ).not.toContain("tokens_before");
 
   const { written, dropped } = await writeLessRefused(
@@ -285,7 +285,7 @@ test("the file has no place for a compaction's count: a member carrying one is r
   // The control: the plain ATIF writer keeps the count, so the loss above is the file's shape and not the member's;
   // a file spelled that way reads back in the file's shape all the same, the count gone.
   const kept = JSON.stringify({
-    version: example.verifiedVersion,
+    version: example.lines.current,
     home: target.home,
     atif: atifText(whole.trajectory),
     blobs: {},

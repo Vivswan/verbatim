@@ -208,7 +208,7 @@ function verifiedIn(text: string, path: string): VerifiedFile {
 // is not this checkout's, and fails by name.
 function fileMoved(text: string, path: string, pin: Pin): string {
   const { version } = verifiedIn(text, path);
-  const verified = pin.plugin.verifiedVersion;
+  const verified = pin.plugin.lines.current;
   if (version !== verified) {
     fail(
       `${path} names ${JSON.stringify(version)}, not the ${JSON.stringify(verified)} the registry has`,
@@ -311,7 +311,7 @@ const README_CELL: VersionPlace = {
 // not at all.
 function pageMoved(page: string, path: string, pin: Pin, place: VersionPlace): string {
   const name = pin.plugin.name;
-  const verified = pin.plugin.verifiedVersion;
+  const verified = pin.plugin.lines.current;
   const before = place.read(page, name);
   if (before.failure !== undefined) fail(before.failure);
   if (before.version !== verified) {
@@ -349,7 +349,7 @@ function pageMoved(page: string, path: string, pin: Pin, place: VersionPlace): s
 // An authored fixture profile with its version moved, the one value edited in place and every other byte kept;
 // one naming another version than the registry imported is not this checkout's, and fails by name.
 function profileMoved(text: string, path: string, pin: Pin): string {
-  const verified = pin.plugin.verifiedVersion;
+  const verified = pin.plugin.lines.current;
   let named: unknown;
   try {
     named = (JSON.parse(text) as { harness?: { version?: unknown } }).harness?.version;

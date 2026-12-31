@@ -83,7 +83,7 @@ function derivedWords(outcome: ProfileBuildOutcome): string {
   const { name, version } = outcome.key.harness;
   const { profile } = outcome;
   const derived = profile.derived_exact ? "derived served" : offWords(profile);
-  const verified = verifiedClauseFor({ name, verifiedVersion: outcome.verified }, version);
+  const verified = verifiedClauseFor({ name, version: outcome.verified }, version);
 
   return verified === undefined ? derived : `${derived}; ${verified}`;
 }

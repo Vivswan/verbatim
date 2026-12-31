@@ -63,7 +63,7 @@ The profile cache, `verbatim-cache` under the runner's temp directory, is never 
 
 A push to main that changes the pins file runs the pinned catalog once, through `post-green.yml`: the release tier at the pins under every string the file lists. The file's hash keys a cache entry saved after a green build, so a push whose pins file matches a saved entry exactly runs nothing, and the nightly runs every string every night.
 
-The version a pin names is the one the plug-in's record is verified at (`verifiedVersion`, read from `verified-version.json` in its `harness/` folder), which its `version` cell in the README's harness table, its `verified-version` row in GAPS.md, and its authored fixture profiles (`tests/fixtures/sessions/<name>/profile*.json`, which tests plant in a cache under that version) name too. The registry census holds the five places equal.
+The version a pin names is the one the plug-in's record is verified at (its line's `current`, read from `verified-version.json` in its `harness/` folder), which its `version` cell in the README's harness table, its `verified-version` row in GAPS.md, and its authored fixture profiles (`tests/fixtures/sessions/<name>/profile*.json`, which tests plant in a cache under that version) name too. The registry census holds the five places equal.
 
 `bun run pins:bump <artifact directory> <repository root>`, the nightly's step after the run at the newest release, moves the five places together for each harness whose every job was green at one version.
 

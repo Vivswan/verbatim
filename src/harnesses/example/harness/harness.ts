@@ -11,12 +11,11 @@ import { readSession } from "../session/read.ts";
 import { admit, write } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
-import { EXAMPLE_NAME, EXAMPLE_VERSION } from "./records.ts";
+import { EXAMPLE_NAME } from "./records.ts";
 
 /** The example harness. */
 export const harness: Harness = {
   name: EXAMPLE_NAME,
-  verifiedVersion: EXAMPLE_VERSION,
   lines: line,
   dialect: () => "anthropic",
   launch,

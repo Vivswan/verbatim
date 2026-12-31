@@ -205,7 +205,8 @@ function versionLine(
 // What the pins file, README.md, and GAPS.md say of one plug-in's version against the version its record is
 // verified at: each reading's own failure, or each copy that differs with both values; nothing where the four agree.
 function versionDisagreement(pin: Pin, documents: Documents): string[] {
-  const { name, verifiedVersion: verified } = pin.plugin;
+  const { name } = pin.plugin;
+  const verified = pin.plugin.lines.current;
   const lines: string[] = [];
   if (pin.version !== verified) {
     lines.push(`${name}: ${PINS_FILE} pins ${pin.version}; the plug-in is verified at ${verified}`);
@@ -235,10 +236,10 @@ function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
     authoredProfilePaths(root, plugin.name).flatMap((file) => {
       const profile = JSON.parse(readFileSync(file, "utf8")) as { harness: { version: string } };
       const named = profile.harness.version;
-      if (named === plugin.verifiedVersion) return [];
+      if (named === plugin.lines.current) return [];
 
       return [
-        `${plugin.name}: ${relative(root, file)} names ${named}; the plug-in is verified at ${plugin.verifiedVersion}`,
+        `${plugin.name}: ${relative(root, file)} names ${named}; the plug-in is verified at ${plugin.lines.current}`,
       ];
     }),
   );
@@ -566,7 +567,7 @@ test("every pin's version, README's version cell, and GAPS.md's verified-version
 // cell and a row naming another version, a cell of two spans beside a row of two, and a table and a section without
 // the row.
 test("the controls: a pin, a cell, or a row at another version, a cell or a row of two spans, and an absent cell or row are each named against the plug-in", () => {
-  const verified = (name: string): string => harnessNamed(name).verifiedVersion;
+  const verified = (name: string): string => harnessNamed(name).lines.current;
   const other = (name: string): string => `${verified(name)}-other`;
   const documents: Documents = {
     readme: [
@@ -630,7 +631,7 @@ test("the controls: a stem at another version is named by its path, a file that 
       opencode: { version: "1.0.0", models: {} },
     }),
   );
-  const verified = harnessNamed("codex").verifiedVersion;
+  const verified = harnessNamed("codex").lines.current;
   const folder = join(root.path, "tests", "fixtures", "sessions", "codex");
   mkdirSync(folder, { recursive: true });
   writeFileSync(

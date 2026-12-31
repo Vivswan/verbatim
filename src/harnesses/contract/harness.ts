@@ -19,6 +19,7 @@ import { documentKeys, holds, type Removed, stripFields } from "./paths.ts";
 import {
   type Binary,
   type Endpoint,
+  type HarnessRef,
   type HomePath,
   type Owned,
   type Placement,
@@ -281,12 +282,11 @@ export interface SessionStore {
 }
 
 /**
- * One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`, `verifiedVersion` the
- * harness version its shapes were measured at, which a session it reads need not match.
+ * One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`, and `lines.current`
+ * the harness version its shapes were measured at, which a session it reads need not match.
  */
 export interface Harness {
   readonly name: string;
-  readonly verifiedVersion: string;
 
   /** The harness versions its readers accept, `current` the verified version, with every behavior keyed on them. */
   readonly lines: Line;
@@ -398,18 +398,19 @@ export interface Harness {
 
 /**
  * The verified version as every refusal and notice names it, a reference the caller can name next: `the verified
- * version is <name>@<version>`. A caller who read it never opens GAPS.md for the version.
+ * version is <name>@<version>`, `verified` the plug-in's name at its line's current version. A caller who read it
+ * never opens GAPS.md for the version.
  */
-export function verifiedClause(plugin: Pick<Harness, "name" | "verifiedVersion">): string {
-  return `the verified version is ${printHarnessRef({ name: plugin.name, version: plugin.verifiedVersion })}`;
+export function verifiedClause(verified: Required<HarnessRef>): string {
+  return `the verified version is ${printHarnessRef(verified)}`;
 }
 
 /** `verifiedClause` for a line about `version` when it is another than the verified one; nothing at the verified version, which the line names already. */
 export function verifiedClauseFor(
-  plugin: Pick<Harness, "name" | "verifiedVersion">,
+  verified: Required<HarnessRef>,
   version: string,
 ): string | undefined {
-  return version === plugin.verifiedVersion ? undefined : verifiedClause(plugin);
+  return version === verified.version ? undefined : verifiedClause(verified);
 }
 
 /**
@@ -418,12 +419,12 @@ export function verifiedClauseFor(
  * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead and the verified version
  */
 export function installedVersion(
-  plugin: Pick<Harness, "name" | "verifiedVersion">,
+  plugin: Pick<Harness, "name" | "lines">,
   installed: Binary | undefined,
 ): string {
   if (installed === undefined) {
     throw new Error(
-      `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; ${verifiedClause(plugin)}`,
+      `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; ${verifiedClause({ name: plugin.name, version: plugin.lines.current })}`,
     );
   }
 
@@ -454,7 +455,7 @@ export function versionNotice(
   const others = (writtenBy ?? []).filter((version) => !withinLine(plugin.lines, version));
   if (others.length === 0) return undefined;
 
-  return `${plugin.name} session ${verifiedAt(plugin.verifiedVersion, others.join(", "))}`;
+  return `${plugin.name} session ${verifiedAt(plugin.lines.current, others.join(", "))}`;
 }
 
 function wholeTokens(tokens: number): TokensBeforeCompact {
