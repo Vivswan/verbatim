@@ -37,9 +37,11 @@ import {
 import type { SessionWalk } from "../../contract/records.ts";
 import {
   allRefused,
-  checkHarnessMark,
   DERIVED_HEADER,
   EMPTY_EXTENSIONS,
+  heldRecord,
+  type KnownRecordRule,
+  knownRecord,
   OTHER_NAMESPACE,
   OWN_HEADER,
   RECORD_KEYS,
@@ -49,8 +51,6 @@ import {
   refuseField,
   refuseKeys,
   refuseLeaves,
-  refuseNamespaceKeys,
-  refuseNamespaces,
   type Skip,
   skipNamed,
   storeSession,
@@ -246,6 +246,7 @@ const HARNESS_SHAPE =
   "the reader writes the harness as a record of its name and version; this value is no such record";
 const HARNESS_RECORD = `the reader writes the harness as {name: ${JSON.stringify(HARNESS_NAME)}, version: <the session row's>}; another name, or a version that is no string, is no such record, and the reader gives the row's own back`;
 const NO_KEYS = [] as const;
+const NO_RECORD_OF_KIND = "the reader keeps no record on an owner of this kind";
 // The keys a reasoning row carries (2.7.0 AssistantReasoning).
 const REASONING_KEYS = ["type", "text", "native", "time"];
 function duplicateMarker(id: string): string {
@@ -259,22 +260,21 @@ function payloadKeyGoes(written: readonly string[]): string {
   return `the reader writes only ${written.join(" and ")} under verbatim's namespace here, and the writer gives nothing else back`;
 }
 
-// Verbatim's namespace on an owner holds what the reader wrote there and nothing else (the shared rule): where
-// the reader writes none, or the payload is no record, it goes whole by its path.
-function knownRecord(
-  out: Out,
-  record: object,
-  kept: readonly string[],
-  at: FieldKey[],
-  written: readonly string[] = NO_KEYS,
-): void {
-  refuseKeys(out, record, kept, at, NO_FIELD);
-  refuseNamespaces(out, record, at);
-  refuseNamespaceKeys(out, record, at, written, {
-    key: payloadKeyGoes(written),
-    unwritten: UNWRITTEN_NAMESPACE,
-    shapeless: NON_RECORD_PAYLOAD,
-  });
+// What the reader writes of a record it knows: the keys it keeps, and under verbatim's namespace the keys it
+// wrote there (the shared rule): where it writes none, or the payload is no record, the payload goes whole.
+function known(kept: readonly string[], written: readonly string[] = NO_KEYS): KnownRecordRule {
+  return {
+    kept,
+    noField: NO_FIELD,
+    namespace: {
+      written,
+      words: {
+        key: payloadKeyGoes(written),
+        unwritten: UNWRITTEN_NAMESPACE,
+        shapeless: NON_RECORD_PAYLOAD,
+      },
+    },
+  };
 }
 
 // An attachment is stored by its bytes, which a digest names, from the document's blob, under its mime alone: no
@@ -312,7 +312,7 @@ function knownAttachment(out: Out, part: MediaPart, at: FieldKey[], blobs: Blobs
     return false;
   }
 
-  knownRecord(out, part, KNOWN.attachment, at);
+  knownRecord(out, part, at, known(KNOWN.attachment));
   refuseKeys(out, part.source, KNOWN.attachmentSource, [...at, "source"], NO_FIELD);
   if (size !== undefined && bytes.byteLength !== size) {
     refuseField(
@@ -342,7 +342,7 @@ function knownData(out: Out, part: ContentPart & { type: "data" }, at: FieldKey[
     return;
   }
 
-  knownRecord(out, part, KNOWN.data, at, RECORD_ONLY);
+  knownRecord(out, part, at, known(KNOWN.data, RECORD_ONLY));
   refuseKeys(out, data, REASONING_KEYS, [...at, "data"], NO_FIELD);
   // The time as the schema has it, and no negative zero in it (the encoding check would name the leaf alone and
   // leave a time the schema refuses).
@@ -404,13 +404,13 @@ function knownPart(
       return false;
     }
 
-    knownRecord(out, part, KNOWN.text, at, kind === "agent" ? RECORD_ONLY : NO_KEYS);
+    knownRecord(out, part, at, known(KNOWN.text, kind === "agent" ? RECORD_ONLY : NO_KEYS));
     if (kind === "agent") refuseStaleTextNative(out, part, at);
     return true;
   }
   if (isAttachment(part) && kind === "user") return knownAttachment(out, part, at, blobs);
   if (part.type === "action" && kind === "agent") {
-    knownRecord(out, part, KNOWN.marker, at);
+    knownRecord(out, part, at, known(KNOWN.marker));
     return true;
   }
   if (part.type === "data" && kind === "agent") {
@@ -445,7 +445,7 @@ function knownError(out: Out, error: ErrorInfo, at: FieldKey[]): boolean {
     return true;
   }
 
-  knownRecord(out, error, KNOWN.error, at);
+  knownRecord(out, error, at, known(KNOWN.error));
 
   return false;
 }
@@ -475,7 +475,7 @@ function knownOutput(out: Out, action: Action, at: FieldKey[], failed: boolean):
         `${TEXT_RESULTS}, not a result part of type ${JSON.stringify(part.type)}`,
       );
     } else if (stale === undefined) {
-      knownRecord(out, part, KNOWN.outputText, [...at, "output", index]);
+      knownRecord(out, part, [...at, "output", index], known(KNOWN.outputText));
     } else {
       refuseField(out, [...at, "output", index], stale);
     }
@@ -516,7 +516,7 @@ function knownArguments(out: Out, action: Action, at: FieldKey[]): void {
 // stands only as true beside an error that stays. A call read while its input streamed holds that text under
 // the record, so an object beside it, with nothing to complete the call, is refused by its path.
 function knownAction(out: Out, action: Action, at: FieldKey[]): void {
-  knownRecord(out, action, KNOWN.action, at, RECORD_ONLY);
+  knownRecord(out, action, at, known(KNOWN.action, RECORD_ONLY));
   const errorGoes = action.error !== undefined && knownError(out, action.error, [...at, "error"]);
   if (action.errored === true && action.error === undefined) {
     refuseField(out, [...at, "errored"], FLAG_WITHOUT_ERROR);
@@ -577,7 +577,7 @@ function knownUserStep(out: Out, step: Step, at: FieldKey[], blobs: Blobs): void
     return;
   }
 
-  knownRecord(out, step, KNOWN.userStep, at, RECORD_ONLY);
+  knownRecord(out, step, at, known(KNOWN.userStep, RECORD_ONLY));
   const survivors: MediaPart[] = [];
   for (const [index, part] of content.entries()) {
     if (index < first || (index > first && part.type === "text")) {
@@ -695,7 +695,7 @@ function knownModel(out: Out, model: ModelMetadata | undefined, at: FieldKey[]):
     return;
   }
 
-  knownRecord(out, model, KNOWN.model, at);
+  knownRecord(out, model, at, known(KNOWN.model));
   if (model.provider === "") refuseField(out, [...at, "provider"], EMPTY_PROVIDER);
 }
 
@@ -733,7 +733,7 @@ function knownMetrics(out: Out, step: Step, at: FieldKey[]): void {
     return;
   }
 
-  knownRecord(out, metrics, KNOWN.metrics, [...at, "metrics"]);
+  knownRecord(out, metrics, [...at, "metrics"], known(KNOWN.metrics));
   for (const count of ZERO_AS_ABSENT) {
     if (metrics[count] === 0) refuseField(out, [...at, "metrics", count], ZERO_COUNT);
   }
@@ -766,7 +766,7 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
 // parts in it (the reader gives a message with no parts no content at all); its stop reason is judged once its
 // calls are (knownStopReason).
 function knownResponseFields(out: Out, step: Step, at: FieldKey[]): void {
-  knownRecord(out, step, KNOWN.agentStep, at, RECORD_ONLY);
+  knownRecord(out, step, at, known(KNOWN.agentStep, RECORD_ONLY));
   knownModel(out, step.model, [...at, "model"]);
   if (step.content !== undefined && step.content.length === 0) {
     refuseField(out, [...at, "content"], EMPTY_CONTENT);
@@ -833,7 +833,7 @@ function triggerGoes(step: Step): boolean {
 // The compaction record's own keys and its trigger among the store's reasons (its row's state word is the record
 // schema's).
 function knownCompaction(out: Out, step: Step, at: FieldKey[]): void {
-  knownRecord(out, step.compaction ?? {}, KNOWN.compaction, [...at, "compaction"]);
+  knownRecord(out, step.compaction ?? {}, [...at, "compaction"], known(KNOWN.compaction));
   if (triggerGoes(step)) refuseField(out, [...at, "compaction", "trigger"], STORE_REASONS);
 }
 
@@ -908,7 +908,7 @@ function knownCompactionStep(out: Out, given: Step, at: FieldKey[]): void {
   }
   if (staleSummary !== undefined) refuseField(out, [...at, "compaction", "summary"], staleSummary);
 
-  knownRecord(out, step, KNOWN.compactionStep, at, RECORD_ONLY);
+  knownRecord(out, step, at, known(KNOWN.compactionStep, RECORD_ONLY));
   knownCompaction(out, step, at);
   if (isRefused(outcome)) out.push({ path: outcome.path, why: outcome.detail });
   else if (step.error !== undefined) knownError(out, step.error, [...at, "error"]);
@@ -961,13 +961,15 @@ function knownStep(
 const HARNESS_WORDS = { value: HARNESS_RECORD, shape: HARNESS_SHAPE, key: HARNESS_KEY_GOES };
 
 function knownHeader(out: Out, header: Trajectory, at: FieldKey[]): void {
-  knownRecord(out, header, KNOWN.trajectory, at, HEADER_PAYLOAD);
-  checkHarnessMark(out, header, at, HARNESS_NAME, HARNESS_WORDS);
-  knownRecord(out, header.agent, KNOWN.agent, [...at, "agent"]);
+  knownRecord(out, header, at, {
+    ...known(KNOWN.trajectory, HEADER_PAYLOAD),
+    marks: [{ kind: "harness", name: HARNESS_NAME, words: HARNESS_WORDS }],
+  });
+  knownRecord(out, header.agent, [...at, "agent"], known(KNOWN.agent));
   knownModel(out, header.agent.model, [...at, "agent", "model"]);
   for (const [index, environment] of (header.environments ?? []).entries()) {
     if (index > 0) refuseField(out, [...at, "environments", index], ONE_DIRECTORY);
-    else knownRecord(out, environment, KNOWN.environment, [...at, "environments", index]);
+    else knownRecord(out, environment, [...at, "environments", index], known(KNOWN.environment));
   }
 }
 
@@ -1009,18 +1011,16 @@ function refuseRecord(
   owner: Step | Trajectory | Action | ContentPart,
   at: FieldKey[],
 ): void {
-  const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-  if (!isJsonObject(payload) || !Object.hasOwn(payload, "record")) return;
-
-  const fault =
-    kind === undefined
-      ? "the reader keeps no record on an owner of this kind"
-      : recordFault(kind, payload.record);
-  if (fault !== undefined) refuseField(out, [...at, ...RECORD_KEYS], fault);
+  heldRecord(out, owner, at, {
+    at: "record",
+    present: "own",
+    strip: "none",
+    fault: (record) => (kind === undefined ? NO_RECORD_OF_KIND : recordFault(kind, record)),
+  });
 }
 
 // A step's own record by its kind, and those of its parts and calls (the reader keeps part records on an agent
-// step alone; a payload elsewhere goes whole, refuseNamespaceKeys); a step with no row has nothing to hold.
+// step alone; a payload elsewhere goes whole, knownRecord); a step with no row has nothing to hold.
 function refuseStepRecords(out: Out, step: Step, at: FieldKey[]): void {
   const kind = stepRecordKind(step);
   if (kind === undefined) return;
