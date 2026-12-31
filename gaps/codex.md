@@ -13,7 +13,12 @@ The release gate's matrix builds each family's release string under the launcher
 - `model` the model id in the request and in the turn metadata
 - `date` today's date in the environment context
 - `shell` the shell the environment context names
-- `timezone` the IANA zone the environment context names
+- `timezone` the IANA zone the environment context names, read as Codex reads it (`local_time_context` in `turn_context.rs`, the iana-time-zone crate): on Linux the `/etc/localtime` link's target past a zoneinfo prefix, else `/etc/timezone` (empty for an empty file, printed as `<timezone></timezone>`), else `Etc/UTC`, and never `TZ`
+  - so the zone is the root's: the image's (`Etc/UTC`) under the container fence whatever the host's, the host's under bwrap and unshare, and a derived request's is the host root's
+  - the crate's OpenWrt route (`/etc/config/system`) is not read: a root naming its zone there alone reads `Etc/UTC` here where Codex prints the zone named
+  - the clock tool's two sentences, `Return the current time in UTC.` and its output's `Current UTC time formatted as YYYY-MM-DD HH:MM:SS UTC.` (a comment of the declaration), name `UTC` whatever the zone; the `exec` tool's description lists them under `clock__curr_time` where the tools ride as an input item (`gpt-6.3-astra`)
+  - both are prose the plug-in names, so a build on a root named `UTC` lists no `undeclared-site` row at them; a sentence past its pattern is listed again
+  - on macOS and Windows the plug-in reads Intl's zone, which honors a `TZ` variable the crate does not read; unmeasured there
 - `git` not carried: Codex writes no git line into the environment context at this version (`environment.rs` has no git field), and the plug-in declares no git slot, so the word `false` two tool descriptions and the turn metadata spell stays prose and the build marks none; what the turn metadata's `workspaces` map carries inside a git repository, filled by an asynchronous git discovery, is unmeasured
 
 ### unstable
@@ -105,7 +110,6 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
 - `git` the environment context inside a git repository: the source writes no git line there, and the turn metadata's `workspaces` map, filled by an asynchronous git discovery (`turn_metadata.rs`), is unmeasured
 - `token-budget` no budget line appears in any block at this version: the `token_budget` feature is off by default (`features/src/lib.rs`), and `model_context_window` rides in events alone
 - `web-search` `web_search = "disabled"` in config.toml stands in for `-c web_search=disabled`: both reach the one `web_search` setting (`config_toml.rs`), the flag at a higher layer, which only a project config.toml would tell apart
-- `undeclared-site` the environment context's `<timezone>` element, and under `gpt-6.3-astra` the clock tool's description, print the fence root's zone (`Etc/UTC` in the gate's container, the host's under bwrap), so on a host whose own zone is UTC the timezone slot's value stands at `body.input[*].content[*].text` and `body.input[*].tools[*].tools[*].description` with no declared site; the text is cloned from the probe (0.180.0)
 
 ### settled
 

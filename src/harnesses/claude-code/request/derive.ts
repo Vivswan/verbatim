@@ -56,6 +56,7 @@ import {
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import type { SlotProse } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   type Block,
@@ -400,11 +401,20 @@ export const DECLARED_SLOTS: readonly SlotName[] = [
 /** The plug-in's own reading of a slot: the shell as claude-code picks it (`shellRule`), the shared rules for the rest. */
 export const OWN_SLOT_RULES = { shell: shellRule } as const;
 
+// The environment piece's listing of the current line's model ids, each quoted after its name (`Model IDs - Fable
+// 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', ...` at 2.1.358): the harness's own prose, where a build
+// under a listed string, or under a prefix of one (`claude-sonnet-5` inside `'claude-sonnet-5-6'`), would otherwise
+// list the model slot as an undeclared site. The dash between is not spelled, since the binary's is not ASCII.
+const MODEL_LISTING = /Model IDs(?:[^\n':]*: '[^'\n]+')+\./g;
+
+/** The harness's own prose a model string is a word of: the environment piece's listing of the current line's model ids. */
+export const slotProse: SlotProse = { model: [MODEL_LISTING] };
+
 /**
  * Where the harness prints a slot: a path as it is wherever it refers to it; the project root as its projects/
  * folder slug alone, which the memory directory the system prompt names carries; the model in the body's `model`
  * and in the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its
- * label in the environment, date, or budget piece.
+ * label in the environment, date, or budget piece. The model-IDs listing is prose (`slotProse`), no site.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
   const own = { before: "", text: value };

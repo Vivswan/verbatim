@@ -285,6 +285,9 @@ export interface SessionStore {
  * One harness plug-in; `name` is the CLI's name for it and its folder under `src/harnesses/`, and `lines.current`
  * the harness version its shapes were measured at, which a session it reads need not match.
  */
+/** The harness's own prose that spells a name slot's value as a word of its text, by slot: global patterns whose matches the build's census passes over. */
+export type SlotProse = Readonly<Partial<Record<SlotName, readonly RegExp[]>>>;
+
 export interface Harness {
   readonly name: string;
 
@@ -360,6 +363,14 @@ export interface Harness {
    * refused there.
    */
   readonly slotRules?: Readonly<Partial<Record<SlotName, SlotValueRule>>>;
+
+  /**
+   * The prose of this harness that spells a name slot's value as a word of its own text (a system prompt's listing
+   * of model ids, a tool's description naming UTC), by slot, each a global pattern: no site, so nothing is marked or
+   * filled there and the derive clones it, and the build's census passes over each match in place of an
+   * `undeclared-site` row. A sentence that moves past its pattern is reported again. The probe digest covers it.
+   */
+  readonly slotProse?: SlotProse;
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text

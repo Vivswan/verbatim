@@ -74,10 +74,13 @@ import {
 
 const SKILLS_HEADER = "Available skills:\n";
 const SKILLS_CLOSE = "</skills>\n";
-// The text before the platform in the prompt's user information and in the `run_command` tool's description, and
-// before the shell in that description.
+// The text before the platform in the prompt's user information, in the `run_command` tool's description, and in
+// the `user-agent` header (`os_type=linux`, agy's own platform word; measured on Linux), and before the shell in that
+// description.
 const OS_USER_LABEL = "The USER's OS version is ";
 const OS_TOOL_LABEL = "Operating System: ";
+const OS_HEADER_LABEL = "os_type=";
+const OS_HEADER_LEAF = "headers.user-agent";
 const SHELL_LABEL = "Shell: ";
 const SKILL_LINE = /^- (?<name>.*?) \((?<path>.*?)\): (?<description>.*)$/;
 const USER_RULES_OPEN = "<user_rules>\n";
@@ -133,8 +136,8 @@ interface CompactionFrame {
  * Where agy prints a slot: a path wherever it refers to it, resolved, since agy prints its cwd and home with no
  * trailing separator and one would leave a double slash in every path built on it; the model as its display name
  * after the settings change's `from None to ` (`model-labels`), marked `{model:display}`, and in the body's `model`;
- * the platform after its label in the user information and in the `run_command` tool's description; the shell after
- * its label in that description.
+ * the platform after its label in the user information, in the `run_command` tool's description, and in the
+ * `user-agent` header's `os_type=`; the shell after its label in that description.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "cwd" || name === "home") return [{ before: "", text: resolve(value) }];
@@ -148,6 +151,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
     return [
       { before: OS_USER_LABEL, text: value },
       { before: OS_TOOL_LABEL, text: value },
+      { at: OS_HEADER_LEAF, before: OS_HEADER_LABEL, text: value },
     ];
   }
   if (name === "shell") return [{ before: SHELL_LABEL, text: value }];

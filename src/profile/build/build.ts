@@ -36,6 +36,7 @@ import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
   type DroppedWrite,
   type Harness as Plugin,
+  type SlotProse,
   writeLessRefused,
 } from "../../harnesses/contract/harness/harness.ts";
 import { rulesDigest } from "../../harnesses/contract/harness/rules.ts";
@@ -70,6 +71,7 @@ import {
   profileSlots,
   rendererOf,
   rulesOf,
+  type SlotDeclaration,
   type SlotRenderer,
   type SlotRules,
   type SlotValues,
@@ -1105,15 +1107,13 @@ export type Digested = Pick<
   | "name"
   | "probe"
   | "dialect"
-  | "slots"
-  | "slotSite"
-  | "slotRules"
   | "unstableSpan"
   | "owned"
   | "providers"
   | "suite"
   | "continuousHistory"
->;
+> &
+  SlotDeclaration;
 
 /**
  * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
@@ -1565,11 +1565,12 @@ async function suiteGaps(
 // A name slot's value spelled outside the declared sites: a site the plug-in lacks, or a literal the value equals,
 // left as text and stored as a row; noticed with the text around it, since the derive serves that text to every
 // request. The text the two runs varied in (the prompt's spans, the leaves of both lists) and each body's session
-// are not read: a spelling there stands for one run alone.
+// are not read: a spelling there stands for one run alone. Nor is the prose the plug-in declares as the harness's own.
 function undeclaredGaps(
   fields: ProfileFields,
   values: MarkingValues,
   render: SlotRenderer,
+  prose: SlotProse | undefined,
   lists: LeafLists,
   notice: BuildInput["notice"],
 ): UndeclaredSiteGap[] {
@@ -1579,7 +1580,7 @@ function undeclaredGaps(
     sessions: fields.sessions,
   };
 
-  return undeclaredSites(fields, values, render, varying).map((site) => {
+  return undeclaredSites(fields, values, render, varying, prose).map((site) => {
     const gap = undeclaredSiteGap(site);
     notice(`${gap.kind}: ${gap.note}: ${JSON.stringify(site.excerpt)}`);
 
@@ -1860,6 +1861,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     whole,
     withMemberValues(values, members.requests),
     render,
+    input.plugin.slotProse,
     lists,
     input.notice,
   );

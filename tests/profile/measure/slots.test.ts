@@ -13,7 +13,7 @@ import { omit } from "es-toolkit";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
-import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { Harness, SlotProse } from "../../../src/harnesses/contract/harness/harness.ts";
 import type { SlotInputs } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
@@ -32,7 +32,9 @@ import {
   profileSlots,
   rendererOf,
   rulesOf,
+  SLOT_RULES,
   type SlotRenderer,
+  type SlotRule,
   type SlotValues,
   slotIdentity,
   slotsMarkedIn,
@@ -478,8 +480,31 @@ test("a slot key with no value is no slot: nothing is matched and nothing throws
   });
 });
 
-test("an empty slot value is refused at the boundary rather than matched everywhere", () => {
-  expect(() => findSlots("abc", { cwd: "" })).toThrow("the cwd slot has an empty value");
+// Codex prints `<timezone></timezone>` for a root whose /etc/timezone is empty (GAPS codex `timezone`): the zone is
+// the empty string, a value, not an absent one. slotValues keeps it, the finder has nothing to mark for it, the
+// census lists nothing for it, and the fill renders the marker as nothing, so a profile built where a zone is
+// named derives the element empty on such a root; a spelling rendered empty is left out the same way.
+test("an empty slot value stands: kept by slotValues, marked nowhere, listed nowhere, and filled as nothing, raw or rendered", () => {
+  const empty: SlotRule = { kind: "name", note: "an empty zone", value: () => "" };
+
+  expect(slotValues(INPUTS, { ...SLOT_RULES, timezone: empty }).timezone).toBe("");
+  expect(findSlots("abc", { cwd: "" })).toEqual({ text: "abc", slots: [] });
+  expect(findSlots("<timezone></timezone>", { timezone: "" })).toEqual({
+    text: "<timezone></timezone>",
+    slots: [],
+  });
+  expect(notes(planted("", { timezone: "" }), { timezone: "" }, MODEL_ONLY)).toEqual([]);
+  expect(
+    fillSlots({ text: "<timezone>{timezone}</timezone>", slots: ["timezone"] }, { timezone: "" }),
+  ).toBe("<timezone></timezone>");
+  expect(
+    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => [
+      { before: "", text: "" },
+    ]),
+  ).toBe("");
+  expect(
+    findSlots("day 2026-12-27", { date: "2026-12-27" }, () => [{ before: "", text: "" }]),
+  ).toEqual({ text: "day 2026-12-27", slots: [] });
 });
 
 test("a value that contains a marker is not filled again", () => {
@@ -515,17 +540,6 @@ test("fillProfile keeps a property named __proto__ in a measured request body, a
   expect(JSON.stringify(filledExtras)).toBe(
     '{"__proto__":{"note":"/tmp/probe/work"},"plain":"/tmp/probe/work"}',
   );
-});
-
-test("an empty slot value, raw or rendered, is refused at fill as well as at find", () => {
-  expect(() => fillSlots({ text: "{cwd}", slots: ["cwd"] }, { cwd: "" })).toThrow(
-    "the cwd slot has an empty value",
-  );
-  expect(() =>
-    fillSlots({ text: "{date}", slots: ["date"] }, { date: "2026-12-27" }, () => [
-      { before: "", text: "" },
-    ]),
-  ).toThrow("the date slot has an empty value");
 });
 
 test("fillPrompt leaves a brace word for a slot the prompt does not list alone, span or no span", () => {
@@ -1350,6 +1364,54 @@ test("a plug-in's own slot rule replaces the shared value and note under the sha
   expect(() =>
     rulesOf({ ...example, slotRules: { timezone: { note: "a zone", value: () => "UTC" } } }),
   ).toThrow("the timezone slot has a rule of the plug-in's own and is not among its slots");
+});
+
+// A harness's own prose may spell a name slot's value as a word (a system prompt listing the current line's model
+// ids, a clock tool's description naming UTC): a site there would fill the word with the slot's value, so the
+// plug-in names the prose by pattern and the census passes over its matches alone, for that slot alone. The
+// controls: no prose declared, another slot's prose, and a sentence moved past its pattern each list the row again.
+test("the census passes over a name slot's spelling inside that slot's declared prose, and lists it under no prose, another slot's prose, or a moved sentence; the identity covers the prose; a non-global pattern or a word slot's prose is refused", () => {
+  const listing = /Model IDs[^.\n]*\./g;
+  const prose: SlotProse = { model: [listing] };
+  const sentence = "Model IDs - Fable: 'fable-2', Sonnet: 'sonnet-6', Haiku: 'haiku-5'.";
+  const fields = (text: string, model: string): MeasuredFields =>
+    markMeasured(
+      planted(`# Environment\n - ${text} Default to the latest.`, {
+        model,
+        system: [{ type: "text", text }],
+      }),
+      { model },
+      MODEL_ONLY,
+    );
+  const rows = (marked: MeasuredFields, model: string, declared: SlotProse): string[] =>
+    undeclaredSites(marked, both({ model }), MODEL_ONLY, undefined, declared).map(
+      (site) => undeclaredSiteGap(site).note,
+    );
+  const listed = (model: string): string[] => [
+    `model "${model}" at prompt.text`,
+    `model "${model}" at request.turn.body.system[*].text`,
+  ];
+  const under = fields(sentence, "sonnet-6");
+  // A prefix of a listed id stands as a whole word of it, `-` being no word character.
+  const prefix = fields(sentence, "sonnet");
+  const moved = fields(sentence.replace("Model IDs", "Model ids"), "sonnet-6");
+
+  expect(rows(under, "sonnet-6", prose)).toEqual([]);
+  expect(rows(prefix, "sonnet", prose)).toEqual([]);
+  expect(rows(under, "sonnet-6", {})).toEqual(listed("sonnet-6"));
+  expect(rows(prefix, "sonnet", {})).toEqual(listed("sonnet"));
+  expect(rows(under, "sonnet-6", { date: [listing] })).toEqual(listed("sonnet-6"));
+  expect(rows(moved, "sonnet-6", prose)).toEqual(listed("sonnet-6"));
+
+  const declared = { ...example, slotProse: prose };
+  expect(slotIdentity(declared)).not.toEqual(slotIdentity(example));
+  expect(slotIdentity({ ...example, slotProse: { model: [] } })).toEqual(slotIdentity(example));
+  expect(() => rendererOf({ ...example, slotProse: { model: [/Model IDs/] } })).toThrow(
+    "the model slot's prose pattern /Model IDs/ lacks the global flag",
+  );
+  expect(() => slotIdentity({ ...example, slotProse: { git: [/false/g] } })).toThrow(
+    "the git slot has prose declared and is a word slot, whose spelling in prose the census never lists",
+  );
 });
 
 // The control that the shared shell rule still serves the other harnesses: opencode's row measured `sh` under

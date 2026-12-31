@@ -38,7 +38,10 @@ import {
   fillSlots,
   findSlots,
   localDate,
+  type MeasuredFields,
   rendererOf,
+  undeclaredSiteGap,
+  undeclaredSites,
 } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
@@ -1565,6 +1568,60 @@ test("a slot the caller fixes wins over the rule: the date and the model as give
     expect(turn).toContain("You are powered by the model other-model.");
     expect(turn).toEndWith("Today's date is 2026-03-04.");
   });
+});
+
+// The environment piece's listing of the current line's model ids (the 2.1.358 sentence, its dash as the binary
+// spells it) names four ids and, as whole words, their prefixes (`claude-sonnet-5` inside `'claude-sonnet-5-6'`,
+// `-` being no word character): the harness's own prose, cloned by the derive, which the plug-in names so the census
+// passes over it through the registered harness, since a site there would fill a listed id with the slot's value
+// (GAPS `model`).
+test("the model-IDs listing is prose: a build under a listed string or a prefix of one lists no undeclared site in the prompt or the system leaves, and no prose or a listing past the pattern lists both", () => {
+  const listing =
+    "Model IDs \u2014 Fable 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', Sonnet 5.6: 'claude-sonnet-5-6', Haiku 5.5: 'claude-haiku-5-5'.";
+  const render = rendererOf(harness);
+  const rows = (sentence: string, model: string, prose = harness.slotProse): string[] => {
+    const text = `# Environment\n - The most recent Claude models are the Claude 5 family. ${sentence} When building AI applications, default to the latest and most capable Claude models.\n - Platform: linux`;
+    const marked: MeasuredFields = {
+      ...profile(),
+      prompt: { text, slots: [], unstable: [] },
+      tools: [],
+      request: {
+        turn: {
+          query: "",
+          headers: {},
+          body: { model: "{model}", system: [{ type: "text", text }] },
+        },
+        compact: null,
+        members: {},
+        process: null,
+      },
+    };
+    const values = {
+      prompt: { model },
+      turn: { model },
+      compact: { model },
+      members: {},
+      process: { model },
+    };
+
+    return undeclaredSites(marked, values, render, undefined, prose).map(
+      (site) => undeclaredSiteGap(site).note,
+    );
+  };
+  const listed = (model: string): string[] => [
+    `model "${model}" at prompt.text`,
+    `model "${model}" at request.turn.body.system[*].text`,
+  ];
+
+  for (const model of ["claude-sonnet-5-6", "claude-sonnet-5", "claude-fable-5-2", "probe-model"]) {
+    expect(rows(listing, model)).toEqual([]);
+  }
+  expect(rows(listing, "claude-sonnet-5-6", {})).toEqual(listed("claude-sonnet-5-6"));
+  expect(rows(listing, "claude-sonnet-5", {})).toEqual(listed("claude-sonnet-5"));
+  expect(rows(listing, "probe-model", {})).toEqual([]);
+  expect(rows(listing.replaceAll("'", ""), "claude-sonnet-5-6")).toEqual(
+    listed("claude-sonnet-5-6"),
+  );
 });
 
 test("a session whose last request follows the opening attachments gets one system turn, not two", async () => {

@@ -20,6 +20,7 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
   InjectedKind,
   StepExtension,
@@ -44,8 +45,11 @@ import { alignRequest } from "../../../../src/profile/measure/compare.ts";
 import {
   fillSlots,
   findSlots,
+  type MeasuredFields,
   markLive,
   rendererOf,
+  undeclaredSiteGap,
+  undeclaredSites,
 } from "../../../../src/profile/measure/slots.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
@@ -1219,6 +1223,75 @@ test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON
   expect(
     fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: 'a"b\\c' }, render),
   ).toBe('{"model":"a\\"b\\\\c"}');
+});
+
+// The clock tool's two sentences name UTC whatever the zone (tools/handlers/current_time.rs at the tag): its
+// description, and its output property's as a comment of the TypeScript declaration, both under `clock__curr_time`
+// inside the `exec` tool's description where the tools ride as an input item (measured under gpt-6.3-astra). On a
+// root whose zone is named `UTC` the timezone slot's value is a word of each: the plug-in's prose, which the census
+// passes over through the registered harness; a sentence moved past its pattern, or another tool's, is listed, and
+// `Etc/UTC`, the container image's zone, is no word of either (GAPS `timezone`).
+test("the clock tool's two sentences are prose: a zone of UTC lists no undeclared site at them, a moved or another tool's sentence lists it, and Etc/UTC is no word of them", () => {
+  const render = rendererOf(harness);
+  const environment =
+    "<environment_context>\n  <timezone>{timezone}</timezone>\n</environment_context>";
+  const fence = "```";
+  const declaration = (note: string): string =>
+    `exec tool declaration:\n${fence}ts\ndeclare const tools: { clock__curr_time(args: {}): Promise<{\n  // ${note}\n  current_time: string;\n}>; };\n${fence}`;
+  const rows = (clock: string, timezone: string, prose = harness.slotProse): string[] => {
+    const note = "Current UTC time formatted as YYYY-MM-DD HH:MM:SS UTC.";
+    const description = `Runs a command.\n\n### \`clock__curr_time\`\n${clock}\n\n${declaration(note)}\n`;
+    const marked: MeasuredFields = {
+      ...PROFILE,
+      prompt: { text: "", slots: [], unstable: [] },
+      tools: [],
+      request: {
+        turn: {
+          query: "",
+          headers: {},
+          body: {
+            input: [
+              {
+                type: "additional_tools",
+                role: "developer",
+                tools: [
+                  {
+                    type: "namespace",
+                    name: "functions",
+                    tools: [{ type: "custom", name: "exec", description }],
+                  },
+                ],
+              },
+              { role: "user", content: [{ type: "input_text", text: environment }] },
+            ],
+          },
+        },
+        compact: null,
+        members: {},
+        process: null,
+      },
+    };
+    const values = {
+      prompt: { timezone },
+      turn: { timezone },
+      compact: { timezone },
+      members: {},
+      process: { timezone },
+    };
+
+    return undeclaredSites(marked, values, render, undefined, prose).map(
+      (site) => undeclaredSiteGap(site).note,
+    );
+  };
+  const clock = "Return the current time in UTC.";
+  const listed = ['timezone "UTC" at request.turn.body.input[*].tools[*].tools[*].description'];
+
+  expect(rows(clock, "UTC")).toEqual([]);
+  expect(rows(clock, "UTC", {})).toEqual(listed);
+  expect(rows("Return the current time, in UTC.", "UTC")).toEqual(listed);
+  expect(rows(`${clock}\n\n### \`other__tool\`\nStamps in UTC.`, "UTC")).toEqual(listed);
+  expect(rows(clock, "Etc/UTC")).toEqual([]);
+  expect(rows(clock, "Etc/UTC", {})).toEqual([]);
 });
 
 test("a call whose arguments the model wrote as something other than an object is sent as Codex sent it: the kept text, byte for byte", async () => {

@@ -54,6 +54,7 @@ import {
 } from "../../../request/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
+import type { SlotProse } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { type ContextLine, type TrajectoryExtension, writtenProvider } from "../harness/records.ts";
@@ -155,6 +156,18 @@ const ENVIRONMENT_TAGS = {
   date: "<current_date>",
   timezone: "<timezone>",
 } as const;
+
+// The clock tool's two sentences (tools/handlers/current_time.rs at the tag): its description, and its output
+// property's, which the `exec` tool's description renders as a comment of the TypeScript declaration under
+// `clock__curr_time` where the tools ride as an input item. Constant text, where a build on a root whose zone is
+// named `UTC` would otherwise list the timezone slot as an undeclared site.
+const CLOCK_SENTENCES = [
+  /Return the current time in UTC\./g,
+  /Current UTC time formatted as YYYY-MM-DD HH:MM:SS UTC\./g,
+];
+
+/** The harness's own prose a zone name is a word of: the clock tool's two sentences, which name UTC whatever the zone. */
+export const slotProse: SlotProse = { timezone: CLOCK_SENTENCES };
 
 // The form the turn metadata spells the model under: the string as Codex's ASCII JSON writes it.
 const JSON_FORM = "json";

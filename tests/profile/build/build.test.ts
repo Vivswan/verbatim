@@ -1532,12 +1532,17 @@ test(
 
 // The example's prompt spells its own name, so a build under that string is the planted case of a value equal to a
 // literal: the word stays text where the plug-in declares no site, the body's model is marked, and the profile says
-// where the spelling stood. The exact build is the control: nothing of the probe name stands outside the sites.
+// where the spelling stood. The exact build is the control: nothing of the probe name stands outside the sites. A
+// plug-in that names the sentence as its prose stores no row, which is the one place the build's census is shown
+// to take the plug-in's prose.
 test(
-  "a build under a model string the example's prompt spells leaves the word as text, marks the body's model, lists each spelling under unverified as an undeclared site by leaf, and stays exact; the probe name lists none",
+  "a build under a model string the example's prompt spells leaves the word as text, marks the body's model, lists each spelling as an undeclared site by leaf, and stays exact; the probe name and a plug-in naming the sentence as prose list none",
   async () => {
     const profile = await buildProfile(input(example, "example"));
     const control = await exactBuild();
+    const prosed = await buildProfile(
+      input({ ...example, slotProse: { model: [/the example harness/g] } }, "example"),
+    );
     const undeclared = (built: Profile): string[] =>
       built.gaps.unverified
         .filter((gap) => gap.kind === UNDECLARED_SITE_KIND)
@@ -1554,6 +1559,9 @@ test(
       'model "example" at request.turn.body.system',
     ]);
     expect(undeclared(control)).toEqual([]);
+    expect(undeclared(prosed)).toEqual([]);
+    expect(prosed.prompt.text).toBe(profile.prompt.text);
+    expect(prosed.probe_digest).not.toBe(profile.probe_digest);
   },
   BUILD_CAP,
 );
@@ -1598,7 +1606,7 @@ test("a declared leaf's run-to-run variation is named at build time by its decla
 // declaration, how it spells a slot, and its own reading of one, and the leaves its rules declare under their
 // grammar, which every comparison of the profile reads; the slot declaration's order is no fact, so a reordered
 // one keeps every stored profile current.
-test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, a declared leaf, and a launcher-owned leaf, not with the slot declaration's order", () => {
+test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, its prose, a declared leaf, and a launcher-owned leaf, not with the slot declaration's order", () => {
   const digest = probeDigest(example, PROBE_MODEL);
 
   // A plug-in that now routes the model to another dialect serves another body from the same suites: a stored
@@ -1611,6 +1619,9 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
   expect(probeDigest({ ...example, slots: example.slots.slice(1) }, PROBE_MODEL)).not.toBe(digest);
   expect(
     probeDigest({ ...example, probe: (model) => example.probe(model).slice(1) }, PROBE_MODEL),
+  ).not.toBe(digest);
+  expect(
+    probeDigest({ ...example, slotProse: { model: [/Model IDs [^\n]*\./g] } }, PROBE_MODEL),
   ).not.toBe(digest);
   expect(
     probeDigest(

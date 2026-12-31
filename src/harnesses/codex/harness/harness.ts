@@ -4,7 +4,8 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
-import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
+import { zoneRule } from "../launch/zone.ts";
+import { deriveRequest, placementPaths, slotProse, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
@@ -38,6 +39,8 @@ export const harness: Harness = {
   // No git line, platform, or token budget in the environment context at this version (`environment.rs` writes
   // none), so a literal `false`, `linux`, or a count in its prose is never marked as one.
   slots: ["cwd", "home", "model", "date", "shell", "timezone"],
+  slotRules: { timezone: zoneRule },
+  slotProse,
   placementPaths,
   slotSite,
   // The MCP servers config.toml names extend the tool list; the skills and AGENTS.md items sit at turn-dependent

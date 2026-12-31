@@ -570,6 +570,33 @@ test("the model's display name is marked at the settings change as {model:displa
   ).toBe(sentence("other-model"));
 });
 
+// Measured by the 1.6.6 builds (GAPS `os`, `request-head`): the `user-agent` header spells the platform as
+// `os_type=linux`, agy's own word, beside the two prompt labels. The site is held to that header leaf, so the same
+// text in a prompt is prose; the derive fills the header back from the slot. The header is the turn's and the
+// compaction's alike, as the builds captured it.
+test("the os slot is marked in the user-agent header's os_type beside its two prompt labels, filled back there, and the same text in a prompt stays prose", () => {
+  const render = rendererOf(harness);
+  const agent = (platform: string): string =>
+    `antigravity/cli/1.6.6 (aidev_client; os_type=${platform}; arch=amd64; cl=1054886655; auth_method=gateway)`;
+  const head = (agent: string) => ({ query: "", headers: { "user-agent": agent }, body: {} });
+
+  expect(markLive(head(agent("linux")), { os: "linux" }, render, ["turn"])).toEqual(
+    head(agent("{os}")),
+  );
+  expect(markLive(head(agent("linux")), { os: "linux" }, render, ["compact"])).toEqual(
+    head(agent("{os}")),
+  );
+  expect(fillSlots({ text: agent("{os}"), slots: ["os"] }, { os: "linux" }, render)).toBe(
+    agent("linux"),
+  );
+  expect(
+    findSlots("os_type=linux. The USER's OS version is linux", { os: "linux" }, render),
+  ).toEqual({
+    text: "os_type=linux. The USER's OS version is {os}",
+    slots: ["os"],
+  });
+});
+
 test("the git slot is not declared: agy writes no git state, so the word false a tool description spells (Leave false (the default)) stays prose and the build marks no git slot; the control with every slot marks it", () => {
   const text = "Whether to wait for the command. Leave false (the default) unless the user asks.";
   const values = { git: "false", cwd: "/tmp/probe/work" };

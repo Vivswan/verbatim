@@ -3,13 +3,14 @@
 // match of its spelling right after the text that precedes it, or in the wire leaf named, and marks it; the same
 // rule fills the mark at request time, so the derived-vs-live diff is taken after the rule has spoken. A spelling
 // of a name slot's value outside every declared site is left as text and listed, never marked: a model string equal
-// to a tag name marked away would lose the derive its boundary.
+// to a tag name marked away would lose the derive its boundary. The prose a plug-in declares as the harness's own
+// (a listing of model ids) is left as text and not listed.
 import { realpathSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import { memoize } from "es-toolkit/compat";
-import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
+import type { Harness as Plugin, SlotProse } from "../../harnesses/contract/harness/harness.ts";
 import {
   claimedPath,
   type SlotInputs,
@@ -239,8 +240,8 @@ export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
  */
 export type SlotRenderer = (name: SlotName, value: string) => readonly SlotSite[];
 
-/** What a plug-in says of the slots: the ones its requests carry, how it spells each, and its own reading of one; the renderer, the rules, and the digest read it. */
-export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite" | "slotRules">;
+/** What a plug-in says of the slots: the ones its requests carry, how it spells each, its own reading of one, and the prose of its own a value stands in; the renderer, the rules, the census, and the digest read it. */
+export type SlotDeclaration = Pick<Plugin, "slots" | "slotSite" | "slotRules" | "slotProse">;
 
 /** The placement a project root is read for: the roots the claim is named through, and the environment git is found in. */
 export type ProjectInputs = Pick<SlotInputs, "workspace" | "tree" | "home" | "userHome" | "env">;
@@ -251,7 +252,7 @@ interface TreeRepository {
   readonly directories: GitDirectories;
 }
 
-/** The slot rules as a profile's probe digest covers them: every rule's name, kind, and note in order, and each declared slot's sites for a fixed value. */
+/** The slot rules as a profile's probe digest covers them: every rule's name, kind, and note in order, each declared slot's sites for a fixed value, and each slot's prose patterns as spelled. */
 export interface SlotIdentity {
   readonly rules: readonly {
     readonly name: SlotName;
@@ -259,15 +260,17 @@ export interface SlotIdentity {
     readonly note: string;
   }[];
   readonly declared: readonly { readonly name: SlotName; readonly sites: SlotSites }[];
+  readonly prose: readonly { readonly name: SlotName; readonly patterns: readonly string[] }[];
 }
 
 /** How a plug-in spells a declared slot: its `slotSite`. */
 type Spelling = SlotDeclaration["slotSite"];
 
-/** A declaration read once: the declared names as a set, and the spelling of a declared slot. */
+/** A declaration read once: the declared names as a set, the spelling of a declared slot, and the prose of each slot. */
 interface Declaration {
   readonly declared: ReadonlySet<SlotName>;
   readonly spell: Spelling;
+  readonly prose: SlotProse;
 }
 
 /** A site to search a text for, with its slot and, where it names a wire leaf, the test of a leaf's path. */
@@ -369,6 +372,29 @@ function isBare(site: SlotSite): boolean {
   return site.before === "" && (site.at === undefined || site.at === "");
 }
 
+// The prose a plug-in declares, each pattern global (matchAll's own demand) and under a name slot, the one kind
+// whose spelling in prose the census lists; a slot's empty list is no prose.
+function proseOf(plugin: SlotDeclaration): SlotProse {
+  const prose = plugin.slotProse ?? {};
+  for (const name of Object.keys(prose) as SlotName[]) {
+    const patterns = prose[name] ?? [];
+    const { kind } = SLOT_RULES[name];
+    if (kind !== "name" && patterns.length > 0) {
+      throw new Error(
+        `the ${name} slot has prose declared and is a ${kind} slot, whose spelling in prose the census never lists`,
+      );
+    }
+
+    for (const pattern of patterns) {
+      if (!pattern.global) {
+        throw new Error(`the ${name} slot's prose pattern ${pattern} lacks the global flag`);
+      }
+    }
+  }
+
+  return prose;
+}
+
 // A declaration read once: its spelling of a name or word slot refused where a site is bare, for every value
 // asked, since a spelling may turn bare under one value alone; a value equal to a literal the request carries (a
 // model string spelling a tag name or an item type) would mark the literal away.
@@ -385,14 +411,15 @@ function declarationOf(plugin: SlotDeclaration): Declaration {
     return sites;
   };
 
-  return { declared: new Set<SlotName>(plugin.slots), spell };
+  return { declared: new Set<SlotName>(plugin.slots), spell, prose: proseOf(plugin) };
 }
 
 /**
  * The renderer of a plug-in: nothing for a slot it does not declare, else its `slotSite`.
  *
  * @throws {Error} a name or word slot is declared with a bare site, named by slot: here for the digest's sample
- *   value, and from the renderer for the value asked
+ *   value, and from the renderer for the value asked; or a slot's prose is declared under a path or word slot, or
+ *   with a pattern that is not global
  */
 export function rendererOf(plugin: SlotDeclaration): SlotRenderer {
   const { declared, spell } = declarationOf(plugin);
@@ -427,15 +454,17 @@ export function rulesOf(plugin: SlotDeclaration): SlotRules {
 }
 
 /**
- * The slot rules' identity for `plugin`, which its profiles' probe digest covers, so a changed rule, declaration, or
- * spelling rebuilds a stored profile on first use; a declaration's order is no part of it. A rule is covered by its
- * kind and note, never its function, so a reader that changes carries a new note (the contract's `slotRules`).
+ * The slot rules' identity for `plugin`, which its profiles' probe digest covers, so a changed rule, declaration,
+ * spelling, or prose rebuilds a stored profile on first use; a declaration's order is no part of it. A rule is
+ * covered by its kind and note, never its function, so a reader that changes carries a new note (the contract's
+ * `slotRules`); a prose pattern by its spelling with its flags.
  *
- * @throws {Error} a name or word slot is declared with a bare site for the digest's sample value, named by slot, or
- *   a rule of the plug-in's own names a slot outside its declaration
+ * @throws {Error} a name or word slot is declared with a bare site for the digest's sample value, named by slot, a
+ *   rule of the plug-in's own names a slot outside its declaration, or a slot's prose is declared under a path or
+ *   word slot or with a pattern that is not global
  */
 export function slotIdentity(plugin: SlotDeclaration): SlotIdentity {
-  const { declared, spell } = declarationOf(plugin);
+  const { declared, spell, prose } = declarationOf(plugin);
   const rules = rulesOf(plugin);
 
   return {
@@ -448,6 +477,11 @@ export function slotIdentity(plugin: SlotDeclaration): SlotIdentity {
       name,
       sites: spell(name, DIGEST_VALUES[name]),
     })),
+    prose: SLOT_NAMES.flatMap((name) => {
+      const patterns = prose[name] ?? [];
+
+      return patterns.length === 0 ? [] : [{ name, patterns: patterns.map(String) }];
+    }),
   };
 }
 
@@ -592,28 +626,29 @@ export function localDate(instant: Date = new Date(), zone: string = processZone
 
 /**
  * Every slot's value for a request, from `rules` (the shared ones, or a plug-in's through `rulesOf`); a slot whose
- * rule has no value is absent.
+ * rule has no value is absent. An empty value stands: a zone file with nothing in it is a zone the harness prints as
+ * an empty element, which the fill renders and the finder has nothing to mark for.
  *
  * @throws {Error} a rule refuses, as a harness that cannot name a value it needs would
  */
 export function slotValues(inputs: SlotInputs, rules: SlotRules = SLOT_RULES): SlotValues {
   const entries = SLOT_NAMES.flatMap((name): [SlotName, string][] => {
     const value = rules[name].value(inputs);
-    return value === undefined || value === "" ? [] : [[name, value]];
+    return value === undefined ? [] : [[name, value]];
   });
 
   return Object.fromEntries(entries);
 }
 
-// The sites of the slots a request has values for, every spelling, the empty and the never-printed ones left out,
-// each wire-leaf test compiled once for the texts searched with it.
+// The sites of the slots a request has values for, every spelling, the never-printed ones left out and an empty
+// spelling too, since nothing stands where it is printed; each wire-leaf test compiled once for the texts searched.
 function sitesOf(values: SlotValues, render: SlotRenderer): PlacedSite[] {
   return slotEntries(values).flatMap(([name, value]): PlacedSite[] =>
-    render(name, value).map((site) => {
-      if (value === "" || site.text === "") throw new Error(`the ${name} slot has an empty value`);
-
-      return { name, site, inLeaf: site.at === undefined ? undefined : leafMatcher([site.at]) };
-    }),
+    render(name, value).flatMap((site) =>
+      site.text === ""
+        ? []
+        : [{ name, site, inLeaf: site.at === undefined ? undefined : leafMatcher([site.at]) }],
+    ),
   );
 }
 
@@ -642,7 +677,6 @@ function matchesOf(
  *
  * @param leaf - the wire path of the text's leaf, which a site at a wire leaf is held to; absent for a text that is
  *   no leaf of a live body, or whose path the caller does not have, where such a site is not matched
- * @throws {Error} a value is empty
  */
 export function slotMatches(
   text: string,
@@ -683,8 +717,7 @@ function markWith(
  * @param render - where and how the harness writes a value; the prompt is searched for that spelling at that site
  * @param where - what the refusal names when the text already spells a marker: the prompt, or a measured field's path
  * @returns the prompt with each occurrence replaced by its `{name}` marker, and the slots found, in rule order
- * @throws {Error} a value is empty, or the text already contains a marker, which a filled prompt could not tell
- *   from the slot
+ * @throws {Error} the text already contains a marker, which a filled prompt could not tell from the slot
  */
 export function findSlots(
   text: string,
@@ -700,8 +733,8 @@ export function findSlots(
  * left as it is.
  *
  * @param rules - the rules a missing value is named by, the plug-in's own through `rulesOf`
- * @throws {Error} a slot the prompt lists has no value here, or an empty one, or is one the harness never prints,
- *   or the prompt marks a spelling of it the harness has no site for
+ * @throws {Error} a slot the prompt lists has no value here, or is one the harness never prints, or the prompt
+ *   marks a spelling of it the harness has no site for
  */
 export function fillSlots(
   prompt: MarkedPrompt,
@@ -726,10 +759,7 @@ export function fillSlots(
       throw new Error(`the prompt marks the ${name} slot, which this harness never prints`);
     }
 
-    for (const site of sites) {
-      if (value === "" || site.text === "") throw new Error(`the ${name} slot has an empty value`);
-      filled.set(marker(name, site.form), site.text);
-    }
+    for (const site of sites) filled.set(marker(name, site.form), site.text);
   }
 
   return prompt.text.replace(markerPattern(prompt.slots), (whole, name: string) => {
@@ -788,8 +818,7 @@ export function markStrings<T extends JsonValue>(
  * Fill a profile prompt's slots and carry its unstable spans along, piece by piece, so each span still names the
  * text the harness varies.
  *
- * @throws {Error} a slot the prompt lists has no value here or an empty one, or an unstable span cuts through a
- *   marker
+ * @throws {Error} a slot the prompt lists has no value here, or an unstable span cuts through a marker
  */
 export function fillPrompt(
   prompt: Prompt,
@@ -907,7 +936,7 @@ export function unmarkedPrintedSlots(
 /**
  * Mark the slot values in every measured field of a profile under build, the prompt's text included, in one pass.
  *
- * @throws {Error} a value is empty, or a measured string already spells a marker, named by its field path
+ * @throws {Error} a measured string already spells a marker, named by its field path
  */
 export function markMeasured<T extends MeasuredFields>(
   fields: T,
@@ -942,13 +971,24 @@ function around(text: string, start: number, end: number): string {
   return `${from > 0 ? "..." : ""}${text.slice(from, to)}${to < text.length ? "..." : ""}`;
 }
 
-// The spans of a marked text's markers, which spell no value: a model string equal to a slot's name stands inside
-// its own marker.
-function markerSpans(text: string): Span[] {
-  return [...text.matchAll(MARKER)].map((match) => ({
+// The spans of a global pattern's matches in a text. A pattern is a shared RegExp, and matchAll starts where its
+// lastIndex stands, so the search runs on a fresh copy.
+function spansOf(text: string, pattern: RegExp): Span[] {
+  return [...text.matchAll(new RegExp(pattern.source, pattern.flags))].map((match) => ({
     start: match.index,
     end: match.index + match[0].length,
   }));
+}
+
+// The spans of a marked text's markers, which spell no value: a model string equal to a slot's name stands inside
+// its own marker.
+function markerSpans(text: string): Span[] {
+  return spansOf(text, MARKER);
+}
+
+// The spans of a text the harness's own prose owns for a slot: every match of the slot's patterns.
+function proseSpans(text: string, patterns: readonly RegExp[] = []): Span[] {
+  return patterns.flatMap((pattern) => spansOf(text, pattern));
 }
 
 // Where a spelling stands in a marked text as a whole word outside every taken span (a marker, the text the
@@ -1011,8 +1051,9 @@ function nameSpellings(
  * leaf pattern, in rule order then by spelling and leaf: a site the plug-in has not declared, or a literal the value
  * equals, which the build leaves as text and lists rather than marks. Each body is read against the values that
  * marked it; the value is searched as itself and as each spelling the harness's sites give it, the slot declared or
- * not, and never inside the text the build measured as the harness's own variation. A word slot's spelling in prose
- * and a path, marked wherever it stands, are no finding.
+ * not, and never inside the text the build measured as the harness's own variation nor inside the prose the
+ * plug-in declares for that slot. A word slot's spelling in prose and a path, marked wherever it stands, are no
+ * finding.
  */
 export function undeclaredSites(
   marked: MeasuredFields,
@@ -1023,6 +1064,7 @@ export function undeclaredSites(
     leaves: [],
     sessions: { turn: "", compact: null, process: null, members: {} },
   },
+  prose: SlotProse = {},
 ): UndeclaredSite[] {
   const spellings = {
     prompt: nameSpellings(values.prompt, render),
@@ -1052,7 +1094,7 @@ export function undeclaredSites(
         : { request: under, leaf: wireLeafPathOf(leafPattern(wire)) };
     const taken = [...markerSpans(text), ...varyingIn(text, keys, varying)];
     for (const { name, spelling } of spellingsAt(keys)) {
-      const at = undeclaredAt(text, spelling, taken);
+      const at = undeclaredAt(text, spelling, [...taken, ...proseSpans(text, prose[name])]);
       if (at !== undefined) {
         found.push({
           name,
@@ -1100,7 +1142,7 @@ export function undeclaredSiteGap(site: UndeclaredSite): UndeclaredSiteGap {
  * A profile text with its markers filled, the slots it marks read off the text itself: what a derive fills piece by
  * piece around the structure it regenerates, having located that structure in the marked text.
  *
- * @throws {Error} a marked slot has no value here, or an empty one, or is one the harness never prints
+ * @throws {Error} a marked slot has no value here, or is one the harness never prints
  */
 export function fillText(
   text: string,
@@ -1116,7 +1158,7 @@ export function fillText(
  * splices is the profile's and is filled, a splice's text is the request's own and is not.
  *
  * @param splices - in text order, none overlapping another
- * @throws {Error} a marked slot has no value here, or an empty one, or is one the harness never prints; the
+ * @throws {Error} a marked slot has no value here, or is one the harness never prints; the
  *   splices are out of order or overlap
  */
 export function fillSpliced(
@@ -1148,7 +1190,7 @@ export function fillSpliced(
  * themselves. The prompt's unstable spans move to the filled offsets and its slot list is empty, since nothing is
  * left to fill.
  *
- * @throws {Error} a slot the profile marks has no value here, or an empty one
+ * @throws {Error} a slot the profile marks has no value here
  */
 export function fillProfile<T extends MeasuredFields>(
   profile: T,
