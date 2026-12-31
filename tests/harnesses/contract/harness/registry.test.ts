@@ -1,32 +1,20 @@
-// A harness name outside its own folder and the registry is a leak of the plug-in boundary: the sandbox, the
-// profile, or the CLI would be special-casing one harness, and adding a harness would take more than one folder and
-// one registry line. Registered plug-ins join the checked set by themselves; the static list is for names not yet
-// registered and for aliases. Prose counts too: a comment under src/ avoids every registered name, the example
-// plug-in's included, a gaps page cited by its path (gaps/<name>.md) aside. A name is matched at its own word
-// boundaries only, so `codeX` is not codex while `launchAntiGravity` is antigravity. The guard takes a root, so the
-// planted case runs against a scratch tree.
-// The second concern is the contract line every plug-in must keep: an unwritten session in an empty home reads
-// as none yet, with no files, without a throw, since the probe reads the session before its first turn; and only
-// absence is none yet, so a home that cannot be a store refuses rather than passing as unwritten.
-// The third concern is the three places outside the registry that list the shipped plug-ins, which nothing else
-// ties to it: a plug-in registered without its README row or its gaps page ships undocumented, and one
-// without its pin runs outside the release gate. The example is the template, with a gaps page but no README row
-// or pin, so the census leaves it out. The check takes the three texts, so the control plants each omission beside
-// a mention that must not count.
-// The fourth is the model strings the same three places name per pinned harness: README's models cell and the
-// harness page's gated-models row must list exactly the pins', else a page claims a string no run proves or hides one.
-// The fifth is the version: a pin's version, README's version cell, the harness page's verified-version row, and the
-// authored fixture profiles must name the version the plug-in's record is verified at, the one home, which the
-// nightly's bump moves with the pin; a pin behind it would run the release tier at a version the plug-in no longer
-// claims, a cell or a row behind it would state one it no longer holds, and a fixture profile behind it plants a
-// cache that `to <name>@<verified>` finds empty (the nightly's bump of two pins reddened the large-session test
-// that way).
-// The sixth is each plug-in's declaration of the wire paths the home and the launcher own: a path outside the
-// grammar or the live request's roots, a kind twice, or a launcher pattern without the global flag would misclass
-// a check's differences, and the page's home-owned and launcher-owned rows must name each owner's declared classes.
-// The seventh is the key's header form: a plug-in's env() takes each form its `keyHeaders` declares and refuses the
-// rest by name, so a field run never has the harness send one form while the post sends another; and each
-// harness's gaps page key-header row names every variable env() fills with the key, so the page says where it goes.
+// The plug-in boundary and the documents every plug-in keeps, nine concerns checked in one place, each against a
+// root or texts, so a control plants the drift beside a mention that must not count:
+//   1. a harness name under src/ sits in its own folder and the registry alone, prose included; a name matches at
+//      its own word boundaries (`codeX` is not codex, `launchAntiGravity` is antigravity), and a gaps page cited by
+//      its path in a comment (gaps/<name>.md) is a citation, not a name, where the same path in code counts
+//   2. an unwritten session in an empty home reads as none yet, with no files and no throw; only absence is none yet
+//   3. README's row, the harness page and the pin list the shipped plug-ins; the example has a page alone
+//   4. README's models cell and the page's gated-models row list exactly the pins' strings
+//   5. a pin's version, README's cell, the page's verified-version row and the authored fixture profiles name the
+//      version the plug-in is verified at, which the nightly's bump moves together
+//   6. each plug-in's wire paths sit inside the grammar and the live roots, a kind once, the launcher pattern
+//      global, and the page's owner rows name the declared classes
+//   7. env() takes each key-header form `keyHeaders` declares and refuses the rest; the page's key-header row
+//      names every variable it fills
+//   8. the versions a plug-in reads: its line and the behaviors declared on it (the block at the end)
+//   9. every plug-in's page carries one continuous-history row, under settled where its derive composes that
+//      history and under unverified where it refuses
 
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
