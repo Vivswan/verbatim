@@ -11,7 +11,7 @@ import {
   namedErrors,
   type PlantedRow,
   plantedSource,
-} from "./biome.ts";
+} from "../helpers/lint/biome.ts";
 
 // Every plugin reports under `plugin`; the message names the suppression, which tells this plugin's diagnostics apart.
 const PLUGIN = "plugin";

@@ -6,7 +6,8 @@ import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-const REPO_ROOT = resolve(import.meta.dir, "..", "..");
+// The repository root, three levels up from tests/helpers/lint/.
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const BIOME = join(REPO_ROOT, "node_modules", ".bin", "biome");
 
 /** One diagnostic as biome's JSON reporter prints it: the fields the lint tests read. */
