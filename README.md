@@ -26,7 +26,7 @@ const next = await request({
 
 The library offers one function per command, `request` taking `live: true` for `--live`, with `requestCheck` for `--check` and `requestMap` for `--map` as functions of their own, each taking one options record and returning one result record (`profileBuild` one per model string, at least one); the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` streams bytes and `writeAtif` resolves to nothing.
 
-A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/index.ts` is the whole surface.
+A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/entry/index.ts` is the whole surface.
 
 `to`, `request`, `requestCheck`, and `requestMap` take `atif` as a file's path or as the document `from` returns, read as a file written from it would be, so a malformed document is refused as a malformed file is, and a `from` to `request` loop needs no ATIF file between the two.
 

@@ -1,0 +1,542 @@
+// `to` through the library: the result names the version it settled on, the session's files, and the workspace with
+// its source (the trajectory's first environment, else the caller's, else the process's cwd). A store that cannot
+// carry a field refuses by type before anything is written, `dropUnsupported` lists what it dropped, and a write
+// that fails after the drop still names it.
+//
+// A document in memory writes what its file writes, and a malformed one is refused with the file's own error. The
+// command tests pin the printed lines; this pins the records a caller gets and the errors it catches.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync } from "node:fs";
+import { realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
+import { omit, pick } from "es-toolkit";
+import { jsonl } from "js-jsonl";
+import {
+  type AtifTrajectory,
+  from,
+  MissingProfileError,
+  type ResolvedHarness,
+  resolveHarness,
+  type SessionDocument,
+  type Step,
+  type TrajectoryWithSteps,
+  to,
+  UnsupportedFieldsError,
+  WriteAfterDropError,
+} from "../../../src/api/entry/index.ts";
+import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import type { ApiRequestRow } from "../../../src/harnesses/claude-code/harness/records.ts";
+import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
+import { readRows } from "../../../src/harnesses/claude-code/store/rows.ts";
+import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
+import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
+import { cacheRoot } from "../../../src/profile/store/records.ts";
+import { writeProfile } from "../../../src/profile/store/store.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
+import {
+  MIXED_STRINGS_SESSION,
+  profileWithControl,
+} from "../../harnesses/claude-code/harness/fixtures.ts";
+import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
+import { rejection } from "../../helpers/atif/refusal.ts";
+import { atifText } from "../../helpers/atif/text.ts";
+import { listed, lockedDirectory } from "../../helpers/host/fs.ts";
+import { cacheScope } from "../../helpers/profile/cache.ts";
+import { BUILD_CAP } from "../../helpers/profile/constants.ts";
+import { builtExample, type SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+
+// The codex fixture profile, planted in the launcher's cache so its version needs no binary: the one plug-in among
+// the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for LONG
+// (a failing call's error, which no rollout field holds, and its flag, which the output text does not carry).
+const CODEX_ID = fixtureProfile(codex).harness;
+const CODEX: ResolvedHarness = { ...CODEX_ID, binary: undefined };
+const CODEX_REFUSES = ["steps[4].actions[0].error", "steps[4].actions[0].errored"];
+// The suite's fresh trajectory as `from` hands a document over: in memory, with no blobs.
+const FRESH_DOCUMENT: SessionDocument = { trajectory: FRESH.trajectory, blobs: new Map() };
+
+// The fields of a refusal a caller reads, compared whole between the two inputs.
+const SHOWN = ["name", "rule", "detail", "line", "message"] as const;
+
+/**
+ * One malformed shape, made on the document in memory and on the records of the file written from it alike; a hole
+ * among the file's records is an empty line.
+ */
+interface Malformed {
+  readonly name: string;
+  readonly object: (document: AtifTrajectory) => AtifTrajectory;
+  readonly file: (records: JsonObject[]) => (JsonObject | undefined)[];
+}
+
+/** A list of `length` holes with `items` at their indexes: what `new Array(n)` and an assignment make. */
+function sparse<T>(length: number, items: Readonly<Record<number, T>>): T[] {
+  return Object.assign(new Array<T>(length), items);
+}
+
+/** The records with the one of the step numbered `stepId` changed by `change`; undefined is an empty line. */
+function onStep(
+  records: JsonObject[],
+  stepId: number,
+  change: (record: JsonObject) => JsonObject | undefined,
+): (JsonObject | undefined)[] {
+  return records.map((record) =>
+    record.type === "step" && (record.step as JsonObject).step_id === stepId
+      ? change(record)
+      : record,
+  );
+}
+
+/** The records with the meta line's `meta` replaced by `meta`. */
+function withMeta(records: JsonObject[], meta: JsonObject | undefined): JsonObject[] {
+  const [header, ...rest] = records;
+  const first = header as JsonObject;
+
+  return [meta === undefined ? omit(first, ["meta"]) : { ...first, meta }, ...rest];
+}
+
+// One fault per case, so the first error Ajv names is the same from either spelling; Ajv promises no order among
+// several.
+const MALFORMED: readonly Malformed[] = [
+  {
+    name: "no meta",
+    object: (document) => omit(document, ["meta"]) as unknown as AtifTrajectory,
+    file: (records) => withMeta(records, undefined),
+  },
+  {
+    name: "another schema version",
+    object: (document) => setInUnsafe(document, ["meta", "schema_version"], "ATIF-v1.0"),
+    file: ([header, ...rest]) => [
+      setInUnsafe(header as JsonObject, ["meta", "schema_version"], "ATIF-v1.0"),
+      ...rest,
+    ],
+  },
+  {
+    name: "an events document",
+    object: (document) => setInUnsafe(document, ["meta", "document_type"], "events"),
+    file: ([header, ...rest]) => [
+      setInUnsafe(header as JsonObject, ["meta", "document_type"], "events"),
+      ...rest,
+    ],
+  },
+  {
+    name: "an events document with no schema version",
+    object: (document) =>
+      ({ ...document, meta: { document_type: "events" } }) as unknown as AtifTrajectory,
+    file: (records) => withMeta(records, { document_type: "events" }),
+  },
+  {
+    name: "a session that is not an object",
+    object: (document) => ({
+      ...document,
+      sessions: [{ type: "session", session_id: "probe-fresh", session: [] }],
+    }),
+    file: ([header, ...rest]) => [
+      header,
+      { type: "session", session_id: "probe-fresh", session: [] },
+      ...rest,
+    ],
+  },
+  {
+    name: "an unknown key beside the trajectory",
+    object: (document) => setInUnsafe(document, ["trajectories", 0, "extra"], 1),
+    file: (records) =>
+      records.map((record) =>
+        record.type === "trajectory" ? setInUnsafe(record, ["extra"], 1) : record,
+      ),
+  },
+  {
+    name: "a hole among the steps",
+    object: (document) => ({
+      ...document,
+      trajectories: document.trajectories.map((entry) => ({
+        ...entry,
+        steps: sparse(entry.steps.length, { 1: entry.steps[1] as Step }),
+      })),
+    }),
+    file: (records) => onStep(records, 1, () => undefined),
+  },
+  {
+    name: "a hole among the sessions",
+    object: (document) => ({ ...document, sessions: sparse(1, {}) }),
+    file: ([header, ...rest]) => [header, undefined, ...rest],
+  },
+  {
+    name: "a hole among the trajectories",
+    object: (document) => ({
+      ...document,
+      trajectories: sparse(2, { 0: document.trajectories[0] as TrajectoryWithSteps }),
+    }),
+    file: (records) => [...records, undefined],
+  },
+  {
+    name: "a hole among the extensions",
+    object: (document) => ({ ...document, extensions: sparse(1, {}) }),
+    file: (records) => [...records, undefined],
+  },
+  {
+    name: "a first step id with no steps",
+    object: (document) => ({
+      ...document,
+      trajectories: document.trajectories.map((entry) => ({
+        ...entry,
+        trajectory: { ...entry.trajectory, first_step_id: 1 },
+        steps: [],
+      })),
+    }),
+    // The file as the document spells it: no manifest, no step count, and no step lines.
+    file: (records) =>
+      withMeta(records, { schema_version: "ATIF-v2.0", document_type: "trajectories" })
+        .filter((record) => record.type !== "step")
+        .map((record) =>
+          record.type === "trajectory"
+            ? setInUnsafe(
+                setInUnsafe(record, ["trajectory", "first_step_id"], 1),
+                ["trajectory", "step_count"],
+                undefined,
+              )
+            : record,
+        ),
+  },
+  {
+    name: "an unknown key on a step",
+    object: (document) => setInUnsafe(document, ["trajectories", 0, "steps", 0, "extra"], 1),
+    file: (records) => onStep(records, 1, (record) => setInUnsafe(record, ["step", "extra"], 1)),
+  },
+  {
+    name: "a trajectory without its agent",
+    object: (document) =>
+      setInUnsafe(document, ["trajectories", 0, "trajectory", "agent"], undefined),
+    file: (records) =>
+      records.map((record) =>
+        record.type === "trajectory"
+          ? setInUnsafe(record, ["trajectory", "agent"], undefined)
+          : record,
+      ),
+  },
+  {
+    name: "a step whose actions are not a list",
+    object: (document) => setInUnsafe(document, ["trajectories", 0, "steps", 1, "actions"], {}),
+    file: (records) => onStep(records, 2, (record) => setInUnsafe(record, ["step", "actions"], {})),
+  },
+];
+
+let fx: SuiteFixture;
+let example: ResolvedHarness;
+
+beforeAll(async () => {
+  fx = await builtExample();
+  example = await resolveHarness({ harness: { name: "example" } });
+}, BUILD_CAP);
+
+afterAll(async () => {
+  await fx[Symbol.asyncDispose]();
+});
+
+test("the result names the settled version, the session's files, and the workspace by its source", async () => {
+  const home = join(fx.work, "home");
+  const cwdPath = join(fx.work, "with-cwd.atif.jsonl");
+  await writeFile(cwdPath, atifText(withRecordedCwd(FRESH.trajectory, "/from/atif/")));
+
+  const given = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w" });
+  const fromTrajectory = await to({ harness: example, atif: cwdPath, home });
+  // A recording names the cwd the session had, so it is kept whatever directory the caller names; an empty one
+  // names no directory and claims nothing.
+  const both = await to({ harness: example, atif: cwdPath, home, workspace: "/w" });
+  const emptyPath = join(fx.work, "empty-cwd.atif.jsonl");
+  await writeFile(emptyPath, atifText(withRecordedCwd(FRESH.trajectory, "")));
+  const emptied = await to({ harness: example, atif: emptyPath, home, workspace: "/w" });
+  const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
+  // A directory the caller names that stands on this host reaches the writer as the kernel resolves it; a spelling
+  // with no directory at it (a cwd of another machine, a regular file, a link to one, a name under one) reaches it
+  // as spelled, its separator included.
+  const slashed = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w/" });
+  const file = join(fx.work, "a-file");
+  await writeFile(file, "");
+  symlinkSync(file, join(fx.work, "to-a-file"));
+  const atFile = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: file });
+  const atLink = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home,
+    workspace: join(fx.work, "to-a-file"),
+  });
+  const underFile = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home,
+    workspace: `${file}/sub`,
+  });
+  // A fallback the kernel refuses to even look at (a link to itself, ELOOP) blocks nothing when the recording names
+  // the cwd, since only the selected workspace is resolved; without a recording it is the claim, and refused.
+  symlinkSync("loop", join(fx.work, "loop"));
+  const recordedOverLoop = await to({
+    harness: example,
+    atif: cwdPath,
+    home,
+    workspace: join(fx.work, "loop"),
+  });
+  const loopClaimed = to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home,
+    workspace: join(fx.work, "loop"),
+  });
+
+  // The home as the kernel reaches it, which the paths name; the temp directory may be an alias of it.
+  expect(given).toEqual({
+    harness: { name: "example", version: "1.0.0" },
+    sessionId: "probe-fresh",
+    paths: [join(await realpath(home), ".example", "sessions", "probe-fresh.json")],
+    workspace: { path: "/w", source: "given" },
+    dropped: [],
+  });
+  // The recorded cwd reaches the writer as recorded, its separator included, as the caller's spelling does.
+  expect(fromTrajectory.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  expect(both.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  expect(emptied.workspace).toEqual({ path: "/w", source: "given" });
+  expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
+  expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
+  expect(atFile.workspace).toEqual({ path: file, source: "given" });
+  expect(atLink.workspace).toEqual({ path: join(fx.work, "to-a-file"), source: "given" });
+  expect(underFile.workspace).toEqual({ path: `${file}/sub`, source: "given" });
+  expect(recordedOverLoop.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  await expect(loopClaimed).rejects.toThrow(expect.objectContaining({ code: "ELOOP" }));
+  expect(existsSync(given.paths[0] ?? "")).toBe(true);
+});
+
+// The home is made as spelled before the profile and resolved once it stands: a spelling the kernel refuses is its
+// own error before any write, and a refused write takes back every made name while a home that stood stays. A
+// review measured a walk refusing `new/../alias/home` as dangling, where the kernel's mkdir makes `new` and the
+// link then stands.
+test("a refused write takes back every name the home's making made and leaves a home that stood; a link a made name makes valid lands the home under it", async () => {
+  await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
+  using scratch = mkdtempDisposableSync(join(fx.work, "to-made-"));
+  const root = realpathSync.native(scratch.path);
+  mkdirSync(join(root, "stood"));
+  symlinkSync(join(root, "new"), join(root, "alias"));
+  const refused = { harness: CODEX, atif: fx.atif("long") };
+
+  await expect(to({ ...refused, home: `${root}/missing/../home` })).rejects.toBeInstanceOf(
+    UnsupportedFieldsError,
+  );
+  await expect(to({ ...refused, home: join(root, "stood") })).rejects.toBeInstanceOf(
+    UnsupportedFieldsError,
+  );
+  expect(listed(root)).toEqual(["alias", "stood"]);
+  expect(listed(join(root, "stood"))).toEqual([]);
+
+  const linked = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home: `${root}/new/../alias/home`,
+  });
+
+  expect(linked.paths).toEqual([
+    join(root, "new", "home", ".example", "sessions", "probe-fresh.json"),
+  ]);
+  expect(listed(root)).toEqual(["alias", "new", "stood"]);
+});
+
+// The kernel's refusals come before any write, as its own errors: an empty home is ENOENT (a walk predicted the
+// cwd and wrote there), and a name under a directory refusing writes is EACCES (a walk forgot the name and wrote
+// beside the directory); the latter is skipped where the write is not denied.
+test("an empty home spelling is the kernel's ENOENT before any write", async () => {
+  using scratch = mkdtempDisposableSync(join(fx.work, "to-empty-"));
+  const before = process.cwd();
+  process.chdir(scratch.path);
+  try {
+    await expect(to({ harness: example, atif: fx.atif("fresh"), home: "" })).rejects.toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+  } finally {
+    process.chdir(before);
+  }
+
+  expect(listed(scratch.path)).toEqual([]);
+});
+
+const LOCKED = lockedDirectory();
+afterAll(() => LOCKED[Symbol.dispose]());
+
+test.skipIf(!LOCKED.denied)(
+  "a home under a directory refusing writes is the kernel's EACCES before any write, nothing made",
+  async () => {
+    await expect(
+      to({ harness: example, atif: fx.atif("fresh"), home: `${LOCKED.path}/missing/../../home` }),
+    ).rejects.toThrow(expect.objectContaining({ code: "EACCES" }));
+    expect(listed(LOCKED.root)).toEqual(["locked"]);
+  },
+);
+
+// Each made directory is taken back by the physical path read when it was made: a notice that changes the cwd and
+// throws during a build (an empty cache is where `to` speaks one) leaves the new cwd's directory alone, for a
+// relative home and for one spelled through `/proc/self/cwd` alike (a review measured both deleting `home/keep`).
+test.each([
+  ["a relative home", "home"],
+  ["a home through /proc/self/cwd", "/proc/self/cwd/home"],
+])(
+  "a rollback after a notice changed the cwd takes back %s made, never a directory of the new cwd",
+  async (_name, home) => {
+    if (home.startsWith("/proc") && !existsSync("/proc/self/cwd")) return;
+    using cache = cacheScope();
+    using scratch = mkdtempDisposableSync(join(fx.work, "to-cwd-"));
+    const root = realpathSync.native(scratch.path);
+    mkdirSync(join(root, "a"));
+    mkdirSync(join(root, "b", "home", "keep"), { recursive: true });
+    const before = process.cwd();
+    process.chdir(join(root, "a"));
+    try {
+      await expect(
+        to({
+          harness: example,
+          atif: fx.atif("fresh"),
+          home,
+          notice: () => {
+            process.chdir(join(root, "b"));
+            throw new Error("the notice changed the cwd");
+          },
+        }),
+      ).rejects.toThrow("the notice changed the cwd");
+    } finally {
+      process.chdir(before);
+    }
+
+    expect(existsSync(cache.root)).toBe(false);
+    expect(listed(join(root, "a"))).toEqual([]);
+    expect(listed(join(root, "b", "home"))).toEqual(["keep"]);
+  },
+  BUILD_CAP,
+);
+
+test("a document in memory writes the session its file writes: the same result, and the same document read back from the home", async () => {
+  const fromFile = join(fx.work, "home-from-file");
+  const fromMemory = join(fx.work, "home-from-memory");
+
+  const file = await to({
+    harness: example,
+    atif: fx.atif("fresh"),
+    home: fromFile,
+    workspace: "/w",
+  });
+  const object = await to({
+    harness: example,
+    atif: FRESH_DOCUMENT,
+    home: fromMemory,
+    workspace: "/w",
+  });
+
+  expect(object).toEqual({
+    ...file,
+    paths: [join(await realpath(fromMemory), ".example", "sessions", "probe-fresh.json")],
+  });
+  expect(await from({ harness: { name: "example" }, home: fromMemory })).toEqual(
+    await from({ harness: { name: "example" }, home: fromFile }),
+  );
+});
+
+test.each(MALFORMED)(
+  "a malformed document in memory ($name) is refused with the error its file gets",
+  async ({ name, object, file }) => {
+    const path = join(fx.work, `malformed-${name.replaceAll(" ", "-")}.atif.jsonl`);
+    const records = jsonl.parse<JsonObject>(atifText(FRESH.trajectory));
+    await writeFile(path, `${jsonl.stringify(file(records))}\n`);
+    const home = join(fx.work, "home-malformed");
+    const document: SessionDocument = { trajectory: object(FRESH.trajectory), blobs: new Map() };
+
+    const fromObject = await rejection(to({ harness: example, atif: document, home }));
+    const fromFile = await rejection(to({ harness: example, atif: path, home }));
+
+    expect(pick(fromObject, SHOWN)).toEqual(pick(fromFile, SHOWN));
+    expect(existsSync(home)).toBe(false);
+  },
+);
+
+test("a store that cannot carry a field refuses by type with every path and writes nothing; dropUnsupported drops exactly those and lists them", async () => {
+  await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
+  const home = join(fx.work, "home-codex");
+  const options = { harness: CODEX, atif: fx.atif("long"), home };
+
+  const refusal = await to(options).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(refusal).toBeInstanceOf(UnsupportedFieldsError);
+  expect((refusal as UnsupportedFieldsError).paths.toSorted()).toEqual(CODEX_REFUSES);
+  expect(existsSync(home)).toBe(false);
+
+  const dropped = await to({ ...options, dropUnsupported: true });
+  expect(dropped.harness).toEqual(CODEX_ID);
+  expect(dropped.dropped.map((field) => field.path).toSorted()).toEqual(CODEX_REFUSES);
+  expect(dropped.paths.every((path) => existsSync(path))).toBe(true);
+
+  const file = join(fx.work, "home-is-a-file");
+  await writeFile(file, "");
+  const failed = await to({ ...options, home: file, dropUnsupported: true }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failed).toBeInstanceOf(WriteAfterDropError);
+  expect((failed as WriteAfterDropError).dropped.map((field) => field.path).toSorted()).toEqual(
+    CODEX_REFUSES,
+  );
+  expect((failed as WriteAfterDropError).cause).toBeInstanceOf(Error);
+});
+
+// `to` reads a profile under each model string the session's request index records, beside the document's own (GAPS
+// per-turn-control): a string with none stored and no binary to build one refuses by name before anything is
+// written; with every string's profile stored, the index is written whole. The plants go in a cache of the test's
+// own, so a rerun meets the missing profile again.
+test("to refuses by name a recorded model string with no profile and no binary, and writes the whole index once every string's profile is stored", async () => {
+  using cache = cacheScope();
+  const read = await readSession(MIXED_STRINGS_SESSION);
+  const atif = join(fx.work, "mixed-strings.atif.jsonl");
+  await writeFile(atif, atifText(read.trajectory));
+  const authored = fixtureProfile(claudeCode);
+  const settled: ResolvedHarness = { ...authored.harness, binary: undefined };
+  const home = join(fx.work, "home-mixed");
+  // The document's own string, the last response's, is stored, its body carrying the control as the second turn's
+  // request hashed it; the first turn's string is not.
+  await writeProfile(cache.root, {
+    ...profileWithControl({ effort: "medium" }),
+    model: "example-model-next",
+  });
+
+  const refusal = await to({ harness: settled, atif, home }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(refusal).toBeInstanceOf(MissingProfileError);
+  expect((refusal as MissingProfileError).key).toEqual({
+    harness: authored.harness,
+    model: "example-model",
+  });
+  expect(existsSync(home)).toBe(false);
+
+  await writeProfile(cache.root, { ...authored, model: "example-model" });
+  const written = await to({ harness: settled, atif, home });
+  const rows = (await Array.fromAsync(readRows(written.paths[0] ?? ""))).map(({ row }) => row);
+  expect(
+    rows.flatMap((row) => (row.type === "api-request" ? [(row as ApiRequestRow).id] : [])),
+  ).toEqual(["rrrrrrrr-0000-4000-8000-000000000901", "rrrrrrrr-0000-4000-8000-000000000902"]);
+});
+
+test("a document whose agent names an empty model writes under the probe name's profile, as one naming none does", async () => {
+  const document = (await readAtifFile(fx.atif("fresh"))).document;
+  const unnamed = join(fx.work, "to-unnamed.atif.jsonl");
+  await writeFile(
+    unnamed,
+    atifText(
+      setInUnsafe(document, ["trajectories", 0, "trajectory", "agent", "model", "name"], ""),
+    ),
+  );
+  const home = join(fx.work, "home-unnamed");
+  // No binary to build with: the write succeeds only off the probe name's stored profile.
+  const settled: ResolvedHarness = { ...example, binary: undefined };
+
+  const result = await to({ harness: settled, atif: unnamed, home });
+
+  expect(result.harness).toEqual({ name: "example", version: "1.0.0" });
+  expect(result.paths).toHaveLength(1);
+});

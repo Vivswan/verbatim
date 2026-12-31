@@ -26,7 +26,7 @@ import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { difference } from "es-toolkit";
-import { sessionOf } from "../../../src/api/atif.ts";
+import { sessionOf } from "../../../src/api/session/atif.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { EXIT_USAGE } from "../../../src/cli/app/records.ts";

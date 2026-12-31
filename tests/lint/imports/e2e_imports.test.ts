@@ -21,7 +21,7 @@ interface Depth {
 }
 
 const DEPTHS: readonly Depth[] = [
-  { module: "tests/api/reach.ts", up: "../" },
+  { module: "tests/shared/reach.ts", up: "../" },
   { module: "tests/cli/app/reach.ts", up: "../../" },
   { module: "tests/harnesses/codex/launch/reach.ts", up: "../../../" },
 ];
@@ -43,7 +43,7 @@ function rows({ up }: Depth): readonly PlantedRow[] {
     [`import { roundabout } from "./reach/../${up}e2e/helpers/request.ts";`, RESTRICTED],
     [`const required = require("${up}e2e/helpers/report.ts");`, COMMONJS],
     [`import { withVariable } from "${up}helpers/host/env.ts";`, undefined],
-    [`import { to } from "${up}../src/api/index.ts";`, undefined],
+    [`import { to } from "${up}../src/api/entry/index.ts";`, undefined],
     ['import { alike } from "./e2e_alike.ts";', undefined],
     ['import { test } from "bun:test";', undefined],
     // Reaching tests/e2e/ with no diagnostic from biome 2.6.11's rule, which reads a string literal alone for a

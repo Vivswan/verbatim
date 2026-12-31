@@ -20,7 +20,7 @@ import {
   UnsupportedFieldsError,
   UnwritableDocumentError,
   WriteAfterDropError,
-} from "../../api/index.ts";
+} from "../../api/entry/index.ts";
 import { integerOf } from "../../shared/json.ts";
 import { labelOf } from "./help.ts";
 import { EXIT_DRIFT, EXIT_USAGE } from "./records.ts";

@@ -8,7 +8,7 @@
 // reading must judge apart. The agreeing run and the clean run are outcomes as the CLI collects them.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-import { printHarnessRef, profileShow, resolveHarness, to } from "../../../src/api/index.ts";
+import { printHarnessRef, profileShow, resolveHarness, to } from "../../../src/api/entry/index.ts";
 import { EXIT_DRIFT, EXIT_OK } from "../../../src/cli/app/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";

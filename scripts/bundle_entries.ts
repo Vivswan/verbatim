@@ -76,7 +76,7 @@ export function bundles(): readonly Bundle[] {
     },
     {
       entrypoints: [LIBRARY_ENTRY],
-      files: { [LIBRARY_ENTRY]: 'export * from "./api/index.ts";\n', ...rules },
+      files: { [LIBRARY_ENTRY]: 'export * from "./api/entry/index.ts";\n', ...rules },
       banner: undefined,
     },
   ];

@@ -17,7 +17,7 @@
   },
   "exports": {
     ".": {
-      "types": "./dist/types/api/index.d.ts",
+      "types": "./dist/types/api/entry/index.d.ts",
       "default": "./dist/index.js"
     }
   },

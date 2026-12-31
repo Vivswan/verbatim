@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { cartesianProduct, omit } from "es-toolkit";
 import { ATIF_SPEC_CACHE } from "../../../scripts/fetch_atif_conformance.ts";
 import { HARNESS_GROUPS } from "../../../scripts/run_tests.ts";
-import { workspaceOf } from "../../../src/api/to.ts";
+import { workspaceOf } from "../../../src/api/session/to.ts";
 import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
 import { AtifError } from "../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";

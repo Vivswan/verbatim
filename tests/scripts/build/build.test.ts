@@ -40,7 +40,7 @@ const ANSWERS = [
 // A consumer of the published declarations through the exports map's types path, on the ES2025 lib with Node's
 // types alone and every declaration checked.
 const CONSUMER = [
-  'import type { JsonValue, NumberLiteral } from "../dist/types/api/index.js";',
+  'import type { JsonValue, NumberLiteral } from "../dist/types/api/entry/index.js";',
   "",
   'export const literal: NumberLiteral["rawJSON"] | undefined = undefined;',
   "export const value: JsonValue = 1;",

@@ -7,7 +7,7 @@ import { mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { profileBuild } from "../../../src/api/index.ts";
+import { profileBuild } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Binary, Harness } from "../../../src/harnesses/contract/records.ts";

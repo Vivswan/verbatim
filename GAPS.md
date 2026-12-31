@@ -68,7 +68,7 @@ Each shipped harness's `cross-harness` row counts, per other store, what this st
 
 The model's home is the same in every row: `trajectory.agent.model` is the recorded model, kept as the session's where the store has a line for it (a step naming its own model keeps that; codex carries it on the turn contexts the user turns open, a response's own model on its usage record), and `request --model` names the model under test.
 
-A derive announces the switch as its harness does, or refuses a derived request by name where the announcement is unmeasured (codex's `<model_switch>` item is derived and measured; a kept rollout's stored world under a switch stays refused, its `model-switch` row; `--live` resumes as the binary does either way). tests/api/request.test.ts holds one trajectory naming its model on the agent to every planted profile under `--model`.
+A derive announces the switch as its harness does, or refuses a derived request by name where the announcement is unmeasured (codex's `<model_switch>` item is derived and measured; a kept rollout's stored world under a switch stays refused, its `model-switch` row; `--live` resumes as the binary does either way). tests/api/request/request.test.ts holds one trajectory naming its model on the agent to every planted profile under `--model`.
 
 Each shipped harness's `conformance` row counts what this store does with the spec's valid trajectories documents at the pinned commit: the valid inputs, the hydration inputs and goldens, the other goldens, and the example.
 

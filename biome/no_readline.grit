@@ -8,7 +8,7 @@
 language js(typescript)
 
 predicate report($span) {
-  register_diagnostic(span=$span, message="node's readline splits a line at U+2028 and U+2029, which JSON leaves unescaped in a string: read the lines through src/shared/lines.ts, or from src/cli/ through the library behind src/api/index.ts", severity="error")
+  register_diagnostic(span=$span, message="node's readline splits a line at U+2028 and U+2029, which JSON leaves unescaped in a string: read the lines through src/shared/lines.ts, or from src/cli/ through the library behind src/api/entry/index.ts", severity="error")
 }
 
 // The member, bare or wrapped in parentheses or a non-null assertion, as `(handle.readLines)()` and

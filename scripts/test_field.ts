@@ -14,7 +14,6 @@ import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
 import { stringify as stringifyToml } from "smol-toml";
-import { type BoundHarness, binaryFor, bindHarness, SILENT } from "../src/api/harnesses.ts";
 import {
   parseHarnessRef,
   type Request,
@@ -24,8 +23,9 @@ import {
   type Verdict,
   type VerifyResult,
   verify,
-} from "../src/api/index.ts";
-import { failedVerdict, skippedVerdict, stepCount } from "../src/api/verify.ts";
+} from "../src/api/entry/index.ts";
+import { type BoundHarness, binaryFor, bindHarness, SILENT } from "../src/api/profile/harnesses.ts";
+import { failedVerdict, skippedVerdict, stepCount } from "../src/api/session/verify.ts";
 import { refuseFlagValues, reportLines } from "../src/cli/app/util.ts";
 import {
   droppedOf,
@@ -36,7 +36,7 @@ import {
   rowsOf,
   type VerdictRow,
   verifyOptions,
-} from "../src/cli/commands/verify.ts";
+} from "../src/cli/session/verify.ts";
 import { sessionMetaOf } from "../src/harnesses/codex/session/locate.ts";
 import type { Harness } from "../src/harnesses/contract/records.ts";
 import { DIALECTS } from "../src/request/dialects.ts";

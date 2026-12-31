@@ -31,7 +31,7 @@ const LIBRARY_TSCONFIG = join(REPO_ROOT, "tsconfig.library.json");
 const PROGRAM_FILES = PROGRAMS.map((name) => `${name}.js`);
 const LIBRARY_FILE = `${LIBRARY}.js`;
 const TYPES = "types";
-const TYPES_ENTRY = `${TYPES}/api/index.d.ts`;
+const TYPES_ENTRY = `${TYPES}/api/entry/index.d.ts`;
 const EXPECTED = [...PROGRAM_FILES, LIBRARY_FILE].sort();
 
 // js-yaml 3 requires esprima inside a try, through an aliased `require`, for its `!!js/function` type, which

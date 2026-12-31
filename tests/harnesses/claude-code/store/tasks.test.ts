@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sessionOf } from "../../../../src/api/atif.ts";
+import { sessionOf } from "../../../../src/api/session/atif.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { files, sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";

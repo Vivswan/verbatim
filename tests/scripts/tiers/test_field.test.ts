@@ -8,7 +8,7 @@ import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import type { VerifyResult } from "../../../src/api/index.ts";
+import type { VerifyResult } from "../../../src/api/entry/index.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";

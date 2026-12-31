@@ -3,14 +3,14 @@
 // looked up or any binary probed; the action settles the harness, then reads, builds, or runs.
 import { Command, type CommandUnknownOpts } from "commander";
 import { VERSION } from "../../shared/version.ts";
-import { fromCommand } from "../commands/from.ts";
-import { harnessesCommand } from "../commands/harnesses.ts";
-import { profileBuildCommand } from "../commands/profile-build.ts";
-import { profileCheckCommand } from "../commands/profile-check.ts";
-import { profileShowCommand } from "../commands/profile-show.ts";
-import { requestCommand } from "../commands/request.ts";
-import { toCommand } from "../commands/to.ts";
-import { verifyCommand } from "../commands/verify.ts";
+import { profileBuildCommand } from "../profile/build.ts";
+import { profileCheckCommand } from "../profile/check.ts";
+import { harnessesCommand } from "../profile/harnesses.ts";
+import { profileShowCommand } from "../profile/show.ts";
+import { requestCommand } from "../request/request.ts";
+import { fromCommand } from "../session/from.ts";
+import { toCommand } from "../session/to.ts";
+import { verifyCommand } from "../session/verify.ts";
 import { helpConfiguration, labelOf, pagesBelow, title, tree } from "./help.ts";
 import { refuseFlagValues } from "./util.ts";
 

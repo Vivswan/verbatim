@@ -17,7 +17,7 @@ import { Buffer } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { isEmptyObject, omit, pick, without } from "es-toolkit";
-import { documentBlobs } from "../../../src/api/atif.ts";
+import { documentBlobs } from "../../../src/api/session/atif.ts";
 import { type Blobs, sha256Urn } from "../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../src/atif/document/data-url.ts";
 import { markedStep, stepIdAt } from "../../../src/atif/document/model.ts";

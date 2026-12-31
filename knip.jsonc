@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "src/cli/app/main.ts",
-    "src/api/index.ts",
+    "src/api/entry/index.ts",
     "src/sandbox/process/inside.ts",
     "src/sandbox/fence/control/check.ts",
     "src/sandbox/fence/control/place.ts",

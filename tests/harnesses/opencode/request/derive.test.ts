@@ -414,7 +414,7 @@ test("an untimed trajectory under a foreign id gets one session id, in the write
 // The temp directory's spelling enters the system prompt, whose characters the harness counts toward the compaction
 // ceiling where no step carries a measured usage (a history of one unmeasured step), so a history that fits under
 // one temp opens with the harness's compaction under a longer one: the reference beside a live run derives under
-// the run's own temp (api/request.ts), never the host's.
+// the run's own temp (api/request/request.ts), never the host's.
 test(
   "a history at the compaction ceiling under one temp directory opens with the harness's compaction under a longer one",
   async () => {
