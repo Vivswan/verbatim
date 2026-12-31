@@ -102,7 +102,7 @@ describe("the built package", () => {
 
   aroundAll(async (runSuite) => {
     using built = mkdtempDisposableSync(join(tmpdir(), "verbatim-run-driver-build-"));
-    dist = buildPackage(built.path, "0.0.0");
+    dist = await buildPackage(built.path, "0.0.0");
     await runSuite();
   }, PACKAGE_BUILD_CAP);
 

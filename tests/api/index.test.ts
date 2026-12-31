@@ -19,11 +19,11 @@ import * as api from "../../src/api/index.ts";
 import { type Collected, runCollectedSync } from "../../src/sandbox/process/util.ts";
 import { scaled } from "../helpers/host/constants.ts";
 import { withVariable } from "../helpers/host/env.ts";
+import { builtDist } from "../helpers/repo/build.ts";
 
 setDefaultTimeout(scaled(180_000));
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
-const BUILD = join(REPO_ROOT, "scripts", "build.ts");
 const FIXTURE = join(REPO_ROOT, "tests", "fixtures", "atif", "text-turn.atif.jsonl");
 const PACKED_FILES = [
   "package.json",
@@ -220,17 +220,16 @@ function run(
   return runCollectedSync(argv, { cwd, env: { ...process.env, ...env } });
 }
 
-// The package as it would be published: the repository's own manifest and shipped pages beside a fresh dist/,
-// packed by bun into the tarball npm would publish.
-function packedTarball(root: string): string {
+// The package as it would be published: the repository's own manifest and shipped pages beside a copy of the run's
+// one build, packed by bun into the tarball npm would publish.
+async function packedTarball(root: string): Promise<string> {
   const pkg = join(root, "pkg");
   mkdirSync(pkg);
   for (const file of PACKED_FILES) copyFileSync(join(REPO_ROOT, file), join(pkg, file));
   for (const folder of PACKED_FOLDERS) {
     cpSync(join(REPO_ROOT, folder), join(pkg, folder), { recursive: true });
   }
-  const build = run([process.execPath, BUILD, join(pkg, "dist")], REPO_ROOT, {});
-  if (build.code !== 0) throw new Error(`build exited ${build.code}: ${build.stderr}`);
+  cpSync(await builtDist(), join(pkg, "dist"), { recursive: true });
 
   const pack = run([process.execPath, "pm", "pack", "--destination", root], pkg, {});
   if (pack.code !== 0) throw new Error(`pack exited ${pack.code}: ${pack.stderr}`);
@@ -265,7 +264,7 @@ async function consumerPackage(root: string, tarball: string): Promise<string> {
 
 test("from a package outside the repository, the built entry types under tsc and gives the request under node the source gives", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-package-test-"));
-  const consumer = await consumerPackage(scratch.path, packedTarball(scratch.path));
+  const consumer = await consumerPackage(scratch.path, await packedTarball(scratch.path));
   const tsc = join(consumer, "node_modules", "typescript", "bin", "tsc");
   const cache = join(scratch.path, "cache");
   const home = join(scratch.path, "home");

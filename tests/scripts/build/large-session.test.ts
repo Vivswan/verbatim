@@ -293,7 +293,7 @@ function node(args: readonly string[], env: Readonly<Record<string, string>> = {
 
 beforeAll(async () => {
   scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-large-session-"));
-  dist = buildPackage(scratch.path, "0.0.0-built");
+  dist = await buildPackage(scratch.path, "0.0.0-built");
   cache = join(scratch.path, "cache");
   for (const harness of HARNESSES) {
     await writeProfile(cacheRoot({ XDG_CACHE_HOME: cache }), fixtureProfile(harness));

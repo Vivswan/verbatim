@@ -92,9 +92,9 @@ function run(
 
 test(
   "the build emits the cli and every script the sandbox resolves, each running as the package will, and the library with its declarations where the exports map points",
-  () => {
+  async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
-    const dist = buildPackage(scratch.path, VERSION);
+    const dist = await buildPackage(scratch.path, VERSION);
     const scripts = [...Object.values(SANDBOX_SCRIPTS), EXAMPLE_SCRIPT];
     const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
     const built = pathsUnder(dist, (entry) => entry.isFile());
