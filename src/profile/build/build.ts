@@ -1042,7 +1042,7 @@ async function exemplarsOfRun(
 ): Promise<Exemplars> {
   const merged = new Map<string, Exemplars[string]>();
   for (const capture of run.captures) {
-    const found = await plugin.session.exemplars(capture.files);
+    const found = await plugin.session.exemplars(capture.files, capture.home);
     for (const [kind, record] of Object.entries(found)) {
       if (!merged.has(kind)) merged.set(kind, record);
     }

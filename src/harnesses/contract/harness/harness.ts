@@ -394,9 +394,9 @@ export interface SessionStore {
 
   /**
    * Reads the probe's own session files and returns one record of each kind the writer clones, identity fields
-   * blanked. The build stores the result under `Profile.exemplars`.
+   * blanked. `home` is the harness home the files were written under, standing still, for what a plug-in measures of it beside the files. The build stores the result under `Profile.exemplars`.
    */
-  exemplars(files: SessionFiles): Promise<Exemplars>;
+  exemplars(files: SessionFiles, home: string): Promise<Exemplars>;
 }
 
 /**

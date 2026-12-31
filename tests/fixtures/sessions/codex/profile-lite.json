@@ -397,6 +397,13 @@
     "process": null
   },
   "exemplars": {
+    "installed_skills": {
+      "type": "installed_skills",
+      "payload": [
+        { "directory": "review-agent", "name": "review-agent", "listed": false },
+        { "directory": "skill-creator", "name": "skill-creator", "listed": true }
+      ]
+    },
     "session_meta": {
       "timestamp": "",
       "ordinal": 0,

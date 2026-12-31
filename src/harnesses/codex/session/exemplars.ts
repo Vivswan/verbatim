@@ -10,6 +10,7 @@ import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { SessionFiles } from "../../contract/records/records.ts";
 import type { RolloutLine } from "../harness/records.ts";
+import { INSTALLED_SKILLS_EXEMPLAR, measureInstalledSkills } from "../request/customizations.ts";
 import { readRollout } from "../store/rollout.ts";
 
 const IDENTITY_KEY =
@@ -95,11 +96,12 @@ function authored(line: RolloutLine): boolean {
 }
 
 /**
- * One blanked line of each kind across the given rollouts.
+ * One blanked line of each kind across the given rollouts, and the installed set the run left under the home's
+ * system root (`installed_skills`), which the derive installs again into a home that lacks the marker.
  *
  * @throws {Error} a file cannot be read, or a line of it is out of its shape
  */
-export async function exemplars(files: SessionFiles): Promise<Exemplars> {
+export async function exemplars(files: SessionFiles, home: string): Promise<Exemplars> {
   const chosen = new Map<string, RolloutLine>();
   for (const path of files.paths) {
     const rollout = await readRollout(path);
@@ -112,10 +114,16 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
     }
   }
 
-  return Object.fromEntries(
-    [...chosen].map(([key, line]) => [
-      key,
-      withoutContent(blankIdentity(line as unknown as JsonObject)),
-    ]),
-  );
+  return {
+    ...Object.fromEntries(
+      [...chosen].map(([key, line]) => [
+        key,
+        withoutContent(blankIdentity(line as unknown as JsonObject)),
+      ]),
+    ),
+    [INSTALLED_SKILLS_EXEMPLAR]: {
+      type: INSTALLED_SKILLS_EXEMPLAR,
+      payload: measureInstalledSkills(home),
+    },
+  };
 }

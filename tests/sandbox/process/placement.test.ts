@@ -33,7 +33,12 @@ import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.t
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { systemText } from "../../../src/request/records.ts";
 import { makeHome } from "../../../src/sandbox/process/home.ts";
-import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
+import {
+  laidReachableSync,
+  layoutOf,
+  placementLayout,
+  placementOf,
+} from "../../../src/sandbox/process/placement.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
 import { placedAt } from "../../helpers/contract/placement.ts";
@@ -391,6 +396,40 @@ test("an empty directory met after its link in the sorted walk is laid on its ow
   expect(await workspaceLayout(workspace)).toEqual([
     link("workspace", "alias", "empty"),
     { kind: "directory", root: "workspace", path: "empty" },
+  ]);
+});
+
+// A reader laying one corner of the tree visits an entry once, as the fence does, so a corner the fence lays under
+// its bound is laid under a bound of the corner's own size; a link on the way to the corner redirects the way and
+// lays nothing of its target beyond it. Two links out of the corner reach one directory, the second through its
+// parent: what the first laid is counted once on the way through the second (the parent, left with nothing of its
+// own to lay, is laid as a directory), so the corner's nine entries fit a bound of nine and refuse one of eight.
+test("the reachable laying visits each entry once and lays the corner alone: a link on the way redirects, a descendant reached before its parent counts once, and a bound the corner's size is enough", () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const workspace = join(root.path, "ws");
+  mkdirSync(join(workspace, "tools", "skills", "greet"), { recursive: true });
+  writeFileSync(join(workspace, "tools", "skills", "greet", "SKILL.md"), "x");
+  writeFileSync(join(workspace, "tools", "other.txt"), "y");
+  symlinkSync("tools", join(workspace, ".agents"));
+  mkdirSync(join(workspace, "shared", "one"), { recursive: true });
+  writeFileSync(join(workspace, "shared", "one", "SKILL.md"), "z");
+  symlinkSync(join("..", "..", "shared", "one"), join(workspace, "tools", "skills", "a"));
+  symlinkSync(join("..", "..", "shared"), join(workspace, "tools", "skills", "b"));
+  const real = realpathSync.native(workspace);
+  const corner = join(real, ".agents", "skills");
+
+  expect(() => laidReachableSync("workspace", real, corner, 8)).toThrow("more than 8 entries");
+  expect(
+    laidReachableSync("workspace", real, corner, 9)
+      .map((entry) => entry.path)
+      .sort(),
+  ).toEqual([
+    ".agents",
+    "shared",
+    "shared/one/SKILL.md",
+    "tools/skills/a",
+    "tools/skills/b",
+    "tools/skills/greet/SKILL.md",
   ]);
 });
 

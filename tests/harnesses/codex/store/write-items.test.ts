@@ -71,10 +71,10 @@ setDefaultTimeout(STORE_CAP);
 const generated = once(
   async (): Promise<Profile> => ({
     ...PROFILE,
-    exemplars: await exemplars({
-      sessionId: "",
-      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
-    }),
+    exemplars: await exemplars(
+      { sessionId: "", paths: ROLLOUTS.map((name) => join(FIXTURES, name)) },
+      FIXTURES,
+    ),
   }),
 );
 

@@ -7,22 +7,47 @@
 // Both the home and a project directory are read for the override before the plain file (`codex-home/src/instructions`,
 // `agents_md.rs`).
 
-import { type Dirent, readdirSync, type Stats, statSync } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import { uniqBy } from "es-toolkit";
+import { lstatSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
+import { Option, Schema } from "effect";
+import { countBy, maxBy, trimEnd, uniq, uniqBy } from "es-toolkit";
 import {
+  CST,
   type Document,
   isAlias,
   isMap,
+  isPair,
   isScalar,
+  isSeq,
+  type Node,
+  type Pair,
   parseDocument,
   parse as parseYaml,
+  type Scalar,
   visit,
   type YAMLMap,
 } from "yaml";
-import { type FilledProfile, fillText, type SlotRenderer } from "../../../profile/measure/slots.ts";
+import {
+  type FilledProfile,
+  fillText,
+  type SlotRenderer,
+  type SlotRules,
+} from "../../../profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../profile/store/records.ts";
-import { isMissing, within } from "../../../shared/fs.ts";
+import { laidReachableSync, readEntrySync } from "../../../sandbox/process/placement.ts";
+import {
+  type LaidView,
+  type ViewKind,
+  viewCanonical,
+  viewEntries,
+  viewFile,
+  viewKind,
+  viewMkdir,
+  viewOf,
+  viewRemove,
+  viewWrite,
+} from "../../../sandbox/process/view.ts";
+import { within } from "../../../shared/fs.ts";
 import {
   byUtf8Bytes,
   isJsonObject,
@@ -39,6 +64,8 @@ import { fileBytes, fileText, isAbsent } from "../harness/files.ts";
 import type { InjectedKind } from "../harness/records.ts";
 import { isUserInstructionsText } from "../resumed/replay.ts";
 import { retainsFragment } from "../resumed/updates.ts";
+import { exemplarOf } from "../store/items.ts";
+import { asciiLower, trimWhiteSpace } from "../store/util.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
 import { instructionDirectories, resolvedPath, skillProjectDirectories } from "./trust.ts";
 import type { OriginatedItem } from "./wire.ts";
@@ -59,6 +86,8 @@ const SKILLS_HEADING = "## Skills";
 const ROOTS_HEADING = "### Skill roots";
 
 const LIST_HEADING = "### Available skills";
+
+const USAGE_HEADING = "### How to use skills";
 
 /**
  * What the model last saw of the AGENTS.md text, as Codex's own section keeps it: the snapshot's text and
@@ -175,57 +204,164 @@ interface ListingBounds {
   readonly markers: readonly string[];
 }
 
+// The section Codex closes the listing on for a model whose catalog row sets `include_skills_usage_instructions`
+// (`from_skill_lines`, `ext/skills/src/fragments.rs`; `gpt-5.5` alone at the tag), copied from the exemplar as it
+// stands, since the text names no path.
+function usageSection(lines: readonly string[]): string[] {
+  const heading = lines.indexOf(USAGE_HEADING);
+
+  return heading === -1 ? [] : lines.slice(heading, -1);
+}
+
+// Codex shows a root and a skill's path with every backslash a forward slash (`provider/host.rs`).
+function shownPath(path: string): string {
+  return path.replaceAll("\\", "/");
+}
+
+/** The listing's alias plan: the listed skills in alias order, the alias roots in order, and a path's alias and the rest of it under that root. */
+interface AliasPlan {
+  readonly listed: readonly { root: SkillRoot; skill: Skill }[];
+  readonly roots: readonly string[];
+  shorten(path: string): [number, string];
+}
+
+// A plugin marketplace's layout (`host_aliases.rs`): the deepest directory under a `plugins/cache` on the way to a
+// path is the marketplace, and the two names below it the plugin and its version; the path is read by its names, an
+// empty one (a doubled slash) no name, as Rust's `Path` walks its components.
+function marketplaceDepth(names: readonly string[]): number | undefined {
+  for (let depth = names.length - 1; depth >= 2; depth -= 1) {
+    if (names[depth - 1] === "cache" && names[depth - 2] === "plugins") return depth;
+  }
+
+  return undefined;
+}
+
+function pathNames(path: string): { readonly lead: string; readonly names: string[] } {
+  return { lead: path.startsWith("/") ? "/" : "", names: path.split("/").filter(Boolean) };
+}
+
+function marketplaceOf(path: string): string | undefined {
+  const { lead, names } = pathNames(path);
+  const depth = marketplaceDepth(names);
+
+  return depth === undefined ? undefined : lead + names.slice(0, depth + 1).join("/");
+}
+
+function pluginVersionOf(path: string): string | undefined {
+  const { lead, names } = pathNames(path);
+  const depth = marketplaceDepth(names);
+  if (depth === undefined || names.length < depth + 3) return undefined;
+
+  return lead + names.slice(0, depth + 3).join("/");
+}
+
+// The aliases (`render_dedup.rs`, `host_aliases.rs`, `aliases.rs`): the listed skills in the order a root with any
+// skill first reaches their canonical roots, hidden skills counted; each skill's alias root is its canonical root, or
+// the marketplace directory above it where the root sits under `plugins/cache/<marketplace>/<plugin>/<version>` and
+// is that version's one listed skill; one alias per distinct alias root in that order; a path is shortened by the
+// longest alias root that prefixes it, which may be another root than the one that found the skill.
+function aliasPlanOf(roots: readonly SkillRoot[]): AliasPlan {
+  const ordered = uniq(roots.map((root) => shownPath(root.named)));
+  const listed = roots
+    .flatMap((root) =>
+      root.skills.filter((skill) => skill.listed).map((skill) => ({ root, skill })),
+    )
+    .toSorted(
+      (a, b) => ordered.indexOf(shownPath(a.root.named)) - ordered.indexOf(shownPath(b.root.named)),
+    );
+  const versions = countBy(listed, ({ root }) => pluginVersionOf(shownPath(root.named)) ?? "");
+  const aliased = uniq(
+    listed.map(({ root }) => {
+      const named = shownPath(root.named);
+      const version = pluginVersionOf(named);
+
+      return version !== undefined && versions[version] === 1
+        ? (marketplaceOf(named) ?? named)
+        : named;
+    }),
+  );
+
+  return {
+    listed,
+    roots: aliased,
+    shorten(path) {
+      // The root's spelling less any trailing slash, as `root_for_locator` strips it.
+      const base = (named: string): string => trimEnd(named, "/");
+      const root = maxBy(
+        aliased.filter((named) => path.startsWith(`${base(named)}/`)),
+        (named) => base(named).length,
+      );
+
+      return root === undefined
+        ? [0, path]
+        : [aliased.indexOf(root), path.slice(base(root).length + 1)];
+    },
+  };
+}
+
 /**
  * The skills block for a placement: the exemplar's prose, the roots from the files in their order, the entries in
  * Codex's order (`render.rs` in the source): the system root's, the project roots', the user roots', by name
- * within a rank, by the SKILL.md's resolved path within a name; the listing checked against Codex's budget. An
- * untrusted project with a skill under its own root refuses by name: the source gates no skill root by trust, and
- * the fence cannot place the claimed path to measure it.
+ * within a rank, by the SKILL.md's resolved path within a name; the listing checked against Codex's budget; the
+ * usage section where the exemplar closes on one; nothing where no skill is listed, since Codex renders no fragment
+ * for a catalog without an entry (`PreparedSkillCatalog::render`, `render_dedup.rs`). An untrusted project with a
+ * skill under its own root refuses by name: the source gates no skill root by trust, and the fence cannot place the
+ * claimed path to measure it.
  */
 export function skillsBlock(
   profiles: FilledProfile,
   placement: Placement,
   slots: SlotValues,
   render: SlotRenderer,
+  rules: SlotRules,
   bounds: ListingBounds,
-): string {
-  // The exemplar's lines are cut marked, where no root path spells a line break, and each read filled, so a path
-  // marker in a line spells its value.
+): string | undefined {
+  // The exemplar's lines are cut marked, where no root path spells a line break, and each read filled under the
+  // plug-in's own rules, as the profile is, so a path marker in a line spells its value and a zone marker the root's.
   const lines = markedExemplar(profiles, "skills_instructions")
     .split("\n")
-    .map((line) => fillText(line, slots, render));
+    .map((line) => fillText(line, slots, render, rules));
   const intro = lines[lines.indexOf(SKILLS_HEADING) + 1];
   if (intro === undefined) {
     throw new Error("the profile's skills block has no line after its heading");
   }
 
-  const roots = skillRoots(placement, lines, bounds.markers);
-  const repository = roots.find((root) => root.rank === REPO_RANK);
+  const roots = skillRoots(placement, installedSkillsOf(profiles.filled), bounds.markers);
+  const repository = roots.find(
+    (root) => root.rank === REPO_RANK && root.skills.some((skill) => skill.listed),
+  );
   if (bounds.untrusted && repository !== undefined) {
+    const held = repository.skills.filter((skill) => skill.listed).length;
     throw new Error(
-      `${bounds.path} marks the project untrusted and ${repository.named} holds ${repository.skills.length} skill(s); whether Codex lists an untrusted project's skills is unmeasured, so trust the project or run Codex itself`,
+      `${bounds.path} marks the project untrusted and ${repository.named} holds ${held} skill(s); whether Codex lists an untrusted project's skills is unmeasured, so trust the project or run Codex itself`,
     );
   }
 
-  const entries = roots
-    .flatMap((root, index) =>
-      root.skills.map((skill) => {
-        const file = skill.directory === "" ? SKILL_FILE : `${skill.directory}/${SKILL_FILE}`;
+  const plan = aliasPlanOf(roots);
+  const entries = plan.listed
+    .map(({ root, skill }) => {
+      const file = shownPath(
+        skill.directory === "" ? SKILL_FILE : `${skill.directory}/${SKILL_FILE}`,
+      );
+      const absolute = `${shownPath(root.named)}/${file}`;
+      const [index, under] = plan.shorten(absolute);
 
-        return {
-          rank: root.rank,
-          name: skill.name,
-          canonical: skill.canonical,
-          aliased: `- ${skill.name}: (file: r${index}/${file})`,
-          absolute: `- ${skill.name}: (file: ${root.named}/${file})`,
-        };
-      }),
-    )
+      return {
+        rank: root.rank,
+        name: skill.name,
+        canonical: skill.canonical,
+        aliased: `- ${skill.name}: (file: r${index}/${under})`,
+        absolute: `- ${skill.name}: (file: ${absolute})`,
+      };
+    })
     .toSorted(
       (a, b) =>
         a.rank - b.rank || byUtf8Bytes(a.name, b.name) || byUtf8Bytes(a.canonical, b.canonical),
     );
-  const table = roots.map((root, index) => `- \`r${index}\` = \`${root.named}\``);
+  if (entries.length === 0) return undefined;
+
+  const table = plan.roots.map((named, index) => `- \`r${index}\` = \`${named}\``);
+  // The rows alone are priced: Codex charges a host listing's usage section nothing (`aliased_metadata_overhead_cost`).
   checkListing(intro, table, entries, bounds.budget);
   const body = [
     SKILLS_HEADING,
@@ -234,6 +370,7 @@ export function skillsBlock(
     ...table,
     LIST_HEADING,
     ...entries.map((entry) => entry.aliased),
+    ...usageSection(lines),
   ];
 
   return `${SKILLS_INSTRUCTIONS_OPEN}\n${body.join("\n")}\n${SKILLS_INSTRUCTIONS_CLOSE}`;
@@ -395,14 +532,194 @@ export function agentsDelta(
   return { kind: "loaded", block: agentsBlock(directory, text) };
 }
 
-// Codex's skill roots and skills as the fence lays them (`host_roots.rs`, `loader/discovery.rs`, `skills/src/parser.rs`):
-// each root read at its target and named as the harness sees it inside the fence, the SKILL.md files walked and
-// parsed as Codex parses them, and the system root's entries taken from the exemplar for a home Codex has not run in.
+// Codex's skill roots and skills as the fence lays them and Codex leaves them before discovery (`host_roots.rs`,
+// `loader/discovery.rs`, `skills/src/parser.rs`, `install_system_skills` in `skills/src/lib.rs`): each root read as a
+// view of what the fence lays, the home's `skills` with the system root installed as Codex installs it, the SKILL.md
+// files walked and parsed as Codex parses them, every path named as the harness sees it inside the fence.
 const SKILL_FILE = "SKILL.md";
-const SKILL_INTERFACE = join("agents", "openai.yaml");
-const SYSTEM_SKILLS = join("skills", ".system");
+const SKILL_INTERFACE = posix.join("agents", "openai.yaml");
 export const USER_SKILLS = "skills";
+const SYSTEM_DIR = ".system";
+const SYSTEM_SKILLS = join(USER_SKILLS, SYSTEM_DIR);
+const SYSTEM_MARKER = ".codex-system-skills.marker";
 export const AGENTS_SKILLS = join(".agents", "skills");
+
+/** The exemplar the build keeps the installed set under: what the probe measured in the built home's system root. */
+export const INSTALLED_SKILLS_EXEMPLAR = "installed_skills";
+
+// One skill Codex's install writes into the system root, as the probe measures it under the built home: its
+// directory, the name its SKILL.md gives, and whether its interface file leaves implicit invocation on.
+const InstalledSkillSchema = Schema.Struct({
+  directory: Schema.String,
+  name: Schema.String,
+  listed: Schema.Boolean,
+});
+const InstalledSkillsSchema = Schema.Array(InstalledSkillSchema);
+const decodeInstalledSkills = Schema.decodeUnknownOption(InstalledSkillsSchema);
+
+/** One skill of the installed set, as the probe measured it. */
+export type InstalledSkill = Schema.Schema.Type<typeof InstalledSkillSchema>;
+
+/** A YAML document as a value, and what of it lies outside the grammar the derivation composes, each named. */
+interface YamlValue {
+  readonly value: unknown;
+  readonly refused: readonly string[];
+}
+
+// A scalar's style, off the source token the parser keeps on the node: a quoted scalar holding an escape (a backslash
+// in double quotes, a doubled quote in single quotes) or folded over a line break, or a block scalar.
+function scalarOutside(scalar: Scalar): string | undefined {
+  if (scalar.type === "BLOCK_LITERAL" || scalar.type === "BLOCK_FOLDED") return "a block scalar";
+
+  const token = scalar.srcToken;
+  const inner = token !== undefined && CST.isScalar(token) ? token.source.slice(1, -1) : "";
+  const escaped =
+    (scalar.type === "QUOTE_DOUBLE" && /[\\\n]/.test(inner)) ||
+    (scalar.type === "QUOTE_SINGLE" && (inner.includes("''") || inner.includes("\n")));
+
+  return escaped ? "an escape in a quoted scalar" : undefined;
+}
+
+// The secondary tag handle every document carries (YAML 1.2, 6.8.2.2); a `%TAG` line declares another.
+const DEFAULT_TAG_HANDLE = "!!";
+
+// Where a node sits, by the keys and entry numbers above it (`dependencies.tools[0].oauth.callbackPort`); the
+// document itself where nothing stands above it.
+function placeOf(path: readonly (Document | Node | Pair)[], node: Node): string {
+  const chain = [...path, node];
+  const place = chain.reduce<string>((above, child, index) => {
+    const parent = chain[index - 1];
+    if (isPair(parent) && child === parent.value && isScalar(parent.key)) {
+      return above === "" ? String(parent.key.value) : `${above}.${String(parent.key.value)}`;
+    }
+
+    return isSeq(parent) ? `${above}[${parent.items.indexOf(child)}]` : above;
+  }, "");
+
+  return place === "" ? "the document" : place;
+}
+
+// What lies outside the grammar, as the refusal says it.
+function outside(what: string): string {
+  return `holds ${what}, outside the interface grammar the derivation composes`;
+}
+
+// The grammar the derivation composes is the one the measured interface files use: block style, plain scalars and
+// quoted scalars holding no escape, each carrying a value, read under the core schema as serde_yaml reads it (`no`
+// stays text); a mapping's keys are plain strings, each once (the parser's own `DUPLICATE_KEY`, read off the raw
+// document). A directive, a flow collection, an escape in a quoted scalar, a block scalar, an anchor, an alias, a
+// tag, a bare mapping key, an empty scalar, or a key outside that shape lies outside the grammar and is named, to
+// refuse by. A text the parser refuses otherwise is nothing, the failed file both parsers agree on.
+function yamlValue(text: string): YamlValue | undefined {
+  const document = parseDocument(text, {
+    schema: "core",
+    logLevel: "silent",
+    keepSourceTokens: true,
+  });
+  if (document.errors.some((error) => error.code === "DUPLICATE_KEY")) {
+    return { value: undefined, refused: [outside("a key given twice")] };
+  }
+  if (document.errors.length > 0) return undefined;
+
+  const refused: string[] = [];
+  const { yaml, tags } = document.directives;
+  if (yaml.explicit === true || Object.keys(tags).some((handle) => handle !== DEFAULT_TAG_HANDLE)) {
+    refused.push(outside("a directive"));
+  }
+  // A node's anchor, tag, and style, whatever its kind (the mapping and scalar visitors stand in for the node
+  // visitor on theirs).
+  const inspect = (_: unknown, node: Node): void => {
+    if (node.anchor !== undefined) refused.push(outside(`an anchor ${node.anchor}`));
+    if (node.tag !== undefined) refused.push(outside(`a tag ${node.tag}`));
+    if ((isMap(node) || isSeq(node)) && node.flow === true)
+      refused.push(outside("a flow collection"));
+  };
+  visit(document, {
+    Alias: () => {
+      refused.push(outside("an alias"));
+    },
+    Map: (key, map) => {
+      inspect(key, map);
+      for (const { key: name } of map.items) {
+        if (!(isScalar(name) && name.type === "PLAIN" && typeof name.value === "string")) {
+          refused.push(outside("a key that is no plain string"));
+        }
+      }
+    },
+    Pair: (_, pair) => {
+      if (pair.value === null) refused.push(outside("a bare mapping key"));
+    },
+    Scalar: (key, scalar, path) => {
+      inspect(key, scalar);
+      // An empty scalar (an empty mapping value, an empty sequence entry) composes with no source token, where a
+      // written `null` keeps its token; serde_yaml reads it by the field's type (an empty list, a None, a default;
+      // de.rs 0.9.34, `deserialize_seq`, `deserialize_option`), and the derivation composes no types.
+      if (scalar.value === null && scalar.srcToken === undefined) {
+        refused.push(`leaves ${placeOf(path, scalar)} empty; write the value or drop the key`);
+      } else {
+        const style = scalarOutside(scalar);
+        if (style !== undefined) refused.push(outside(style));
+      }
+    },
+    Node: inspect,
+  });
+
+  return { value: refused.length === 0 ? document.toJS() : undefined, refused };
+}
+
+// The interface file as Codex deserializes it (`SkillMetadataFile`, skills/src/metadata.rs; `SkillInterfaceFile`,
+// skills/src/interface.rs): a key read as an option may be absent or null; a list with a default may be absent,
+// never null; an unknown key is passed over; a text field takes the number or boolean the parser typed, as
+// serde_yaml reads a plain scalar as text; the OAuth port is a port under its camel-case name or its snake-case
+// alias, never both (a duplicate to serde). The products are Codex's (`Product`, protocol.rs: `codex`, `chatgpt`,
+// `atlas`, in lower or upper case), and a `codex exec` run is `codex` (`SessionSource::Exec`,
+// `restriction_product`).
+const Text = Schema.Union([Schema.String, Schema.Number, Schema.Boolean]);
+const optionalText = Schema.optionalKey(Schema.NullOr(Text));
+const optionalPort = Schema.optionalKey(Schema.NullOr(Schema.Port));
+const OAuthSchema = Schema.Struct({
+  callbackPort: optionalPort,
+  callback_port: optionalPort,
+}).check(Schema.makeFilter((oauth) => !("callbackPort" in oauth && "callback_port" in oauth)));
+const DependencyToolSchema = Schema.Struct({
+  type: optionalText,
+  value: optionalText,
+  description: optionalText,
+  transport: optionalText,
+  command: optionalText,
+  url: optionalText,
+  oauth: Schema.optionalKey(Schema.NullOr(OAuthSchema)),
+});
+const InterfaceSchema = Schema.Struct({
+  display_name: optionalText,
+  short_description: optionalText,
+  icon_small: optionalText,
+  icon_large: optionalText,
+  brand_color: optionalText,
+  default_prompt: optionalText,
+});
+const PolicySchema = Schema.Struct({
+  allow_implicit_invocation: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+  products: Schema.optionalKey(
+    Schema.Array(Schema.Literals(["codex", "chatgpt", "atlas", "CODEX", "CHATGPT", "ATLAS"])),
+  ),
+});
+const InterfaceFileSchema = Schema.Struct({
+  interface: Schema.optionalKey(Schema.NullOr(InterfaceSchema)),
+  dependencies: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ tools: Schema.optionalKey(Schema.Array(DependencyToolSchema)) })),
+  ),
+  policy: Schema.optionalKey(Schema.NullOr(PolicySchema)),
+});
+const decodeInterfaceFile = Schema.decodeUnknownOption(InterfaceFileSchema);
+const THIS_PRODUCT: ReadonlySet<string> = new Set(["codex", "CODEX"]);
+
+// The files an installed system root holds in a view: its marker, a SKILL.md under the measured name (a description
+// is never listed, `omit_skill_descriptions` on by default), and the interface file that hides a skill.
+const SYNTHETIC_MARKER = "installed\n";
+const SYNTHETIC_DESCRIPTION = "installed";
+const HIDDEN_INTERFACE = "policy:\n  allow_implicit_invocation: false\n";
+
 const FRONTMATTER_FENCE = "---";
 const MAX_SKILL_NAME = 64;
 const UNNAMED_SKILL = "skill";
@@ -416,40 +733,28 @@ const SYSTEM_RANK = 0;
 const REPO_RANK = 2;
 const USER_RANK = 3;
 
-const SKILL_ENTRY = /^- (?<name>.+?): \(file: (?<root>r\d+)\/(?<directory>.+)\/SKILL\.md\)$/;
-// A root line's path is a filled home or workspace, which may hold a line break; the line was cut before the fill.
-const SKILL_ROOT = /^- `(?<alias>r\d+)` = `(?<path>.*)`$/s;
-
 /**
- * One skill as the listing names it: under the directory that holds its SKILL.md, relative to its root, and the
- * SKILL.md's path with symlinks resolved, by which Codex tells one skill reached twice.
+ * One skill as the walk finds it: under the directory that holds its SKILL.md, relative to its root, the SKILL.md's
+ * path with symlinks resolved, by which Codex tells one skill reached twice, and whether its interface file leaves
+ * it listed. Codex drops a skill not served to this product before the roots merge, keeps the first discovery of a
+ * skill, and lists or hides it by that discovery's interface, so a hidden first discovery hides the skill wherever
+ * else it is reached.
  */
 interface Skill {
   readonly name: string;
   readonly directory: string;
-  /** The SKILL.md's path as the harness canonicalizes it inside the fence; empty for an entry taken from the exemplar. */
+  /** The SKILL.md's path as the harness canonicalizes it inside the fence, by which one skill reached twice is told. */
   readonly canonical: string;
-}
-
-/** A tree the fence lays whole, and the path the harness has it at: a link inside it is kept, one out of it is laid as a copy of what it reaches. */
-interface LaidTree {
-  readonly path: string;
-  readonly named: string;
+  readonly listed: boolean;
 }
 
 /**
- * Where a skill root is read and seen: the host directory the walk reads, the configured path it is spelled by
- * (the link's own where that directory is a link's target), and the laid tree it sits in (the whole workspace tree
- * for a repository root under it, a home's listed directory for a home root).
+ * One skill root: the path it is configured at, the path the harness names it by inside the fence, its rank in the
+ * listing, and the skills discovered under it that serve this product, hidden ones included (a hidden skill fixes
+ * its root's place in the alias order).
  */
-interface RootPlace {
-  readonly path: string;
+interface SkillRoot {
   readonly spelled: string;
-  readonly laid: LaidTree;
-}
-
-/** One skill root: its place, the path the harness names it by, its rank in the listing, and the skills listed under it. */
-interface SkillRoot extends RootPlace {
   readonly named: string;
   readonly rank: number;
   readonly skills: readonly Skill[];
@@ -477,32 +782,26 @@ interface Frontmatter {
   readonly description: string;
 }
 
-/** One directory the walk reads, with its depth below the root. */
-interface Level {
-  readonly directory: string;
+/** One directory the walk reads in a view: the path it was walked to through link names, its canonical path, and its depth below the root. */
+interface ViewLevel {
+  readonly walked: string;
+  readonly canonical: string;
   readonly depth: number;
-  readonly entries: readonly Dirent[];
-}
-
-/** One walk in progress: the root, the walk's limits, the directories reached, and the levels still to read. */
-interface Scan {
-  readonly root: RootPlace;
-  readonly walk: Walk;
-  readonly visited: Set<string>;
-  readonly queue: Level[];
 }
 
 // The frontmatter is the lines between a first line `---` and the next; a file without both has none
-// (`skills/src/parser.rs`).
+// (`extract_frontmatter`, skills/src/parser.rs). A fence line is trimmed as Rust trims.
 // gray-matter parses the block once, so `description: Build for AWS: ECS` (a colon-space in a plain value) is an
 // error to it where Codex repairs the value quoted (repairedFrontmatter below).
 function frontmatterOf(text: string): string | undefined {
   const [first, ...rest] = text.split(/\r?\n/);
-  if (first?.trim() !== FRONTMATTER_FENCE) return undefined;
+  if (first === undefined || trimWhiteSpace(first) !== FRONTMATTER_FENCE) return undefined;
 
   const lines: string[] = [];
   for (const line of rest) {
-    if (line.trim() === FRONTMATTER_FENCE) return lines.length === 0 ? undefined : lines.join("\n");
+    if (trimWhiteSpace(line) === FRONTMATTER_FENCE) {
+      return lines.length === 0 ? undefined : lines.join("\n");
+    }
 
     lines.push(line);
   }
@@ -624,14 +923,19 @@ function scalarText(node: unknown): string | undefined {
 
 // A field as one line: its words joined by one space.
 function singleLine(text: string): string {
-  return text.split(/\s+/).filter(Boolean).join(" ");
+  return text
+    .split(/\p{White_Space}+/u)
+    .filter(Boolean)
+    .join(" ");
 }
 
-// Codex reads `metadata` into a mapping with an optional `short-description` string; the key may be absent, but
-// any other shape, a null among them, is a parse error, so the skill is refused.
+// Codex reads `metadata` into a mapping with an optional `short-description` string; the key may be absent or
+// bare (an empty plain scalar is an empty mapping to serde_yaml), but any other shape, an explicit null among
+// them, is a parse error, so the skill is refused.
 function metadataFits(document: Document): boolean {
   const metadata = fieldNode(document, "metadata", document);
   if (metadata === undefined) return true;
+  if (isScalar(metadata) && metadata.type === "PLAIN" && metadata.source === "") return true;
   if (!isMap(metadata)) return false;
 
   return scalarText(fieldNode(metadata, "short-description", document)) !== undefined;
@@ -671,7 +975,7 @@ function skillOf(
   text: string,
   directory: string,
   fallback: string,
-): Omit<Skill, "canonical"> | undefined {
+): Omit<Skill, "canonical" | "listed"> | undefined {
   const frontmatter = frontmatterOf(text);
   const fields = frontmatter === undefined ? undefined : parsedFrontmatter(frontmatter);
   if (fields === undefined || singleLine(fields.description) === "") return undefined;
@@ -681,261 +985,315 @@ function skillOf(
   return [...name].length > MAX_SKILL_NAME ? undefined : { name, directory };
 }
 
-// A skill is listed unless its interface file turns implicit invocation off, which is how Codex hides three of
-// the skills it installs under the system root; an interface file YAML refuses hides nothing, as measured.
-function listed(directory: string): boolean {
-  const text = fileText(join(directory, SKILL_INTERFACE));
-  if (text === undefined) return true;
-
-  let parsed: unknown;
-  try {
-    parsed = parseYaml(text);
-  } catch {
-    return true;
-  }
-  const policy = isJsonObject(parsed) && isJsonObject(parsed.policy) ? parsed.policy : undefined;
-
-  return policy?.allow_implicit_invocation !== false;
+/** What a skill's interface file says of it: whether it serves this product at all, and whether it is listed. */
+interface Interface {
+  readonly serves: boolean;
+  readonly listed: boolean;
 }
 
-// The place inside a laid tree the fence has a host path at: the path resolved where its target stays inside the
-// tree, since the fence keeps such a link; its own place under its parent's otherwise, since the fence lays what a
-// link out of the tree reaches as a copy there. (The contract's `laidPath` maps the other way, a claim to its host path.)
-function placeInLaidTree(laid: LaidTree, path: string): string {
-  const real = resolvedPath(path);
-  if (real !== undefined && within(laid.path, real)) return real;
-  if (dirname(path) === path) return path;
+const SERVED_AND_LISTED: Interface = { serves: true, listed: true };
 
-  return join(placeInLaidTree(laid, dirname(path)), basename(path));
-}
+// The interface file as Codex reads it (`load_host_skill_metadata`, loader/metadata.rs): none, one that cannot be
+// read, or one the parser refuses (a YAML error, a field off its type) is no interface and the skill is served and
+// listed, as measured for a refused YAML; one outside the grammar the derivation composes is refused by name.
+// `policy.products` names the products the skill serves, an empty or absent list every product, and a skill not
+// served to this product is dropped before the roots merge (`host_merge.rs`); `policy.allow_implicit_invocation`
+// false hides the skill from the listing, which is how Codex hides some of the skills it installs under the system
+// root.
+function interfaceOf(text: string | undefined, named: string): Interface {
+  if (text === undefined) return SERVED_AND_LISTED;
 
-// The path the harness canonicalizes a host path under a root to, inside the fence: spelled through the root's
-// configured path, placed as the fence lays it, named under the laid tree's name.
-function visiblePath(root: RootPlace, path: string): string {
-  const spelled = join(root.spelled, relative(root.path, path));
+  const parsed = yamlValue(text);
+  if (parsed === undefined) return SERVED_AND_LISTED;
 
-  return spelledUnder(
-    root.laid.named,
-    relative(root.laid.path, placeInLaidTree(root.laid, spelled)),
-  );
-}
-
-// What an entry is to the walk: a directory or a file as it stands; a link out of the laid tree the copy of what
-// it reaches, a directory or a file alike; a link inside the tree a link, followed to a directory where the walk
-// follows links and never to a file.
-function entryKind(entry: Dirent, path: string, scan: Scan): "directory" | "file" | undefined {
-  if (!entry.isSymbolicLink()) {
-    if (entry.isDirectory()) return "directory";
-
-    return entry.isFile() ? "file" : undefined;
+  // What lies outside the grammar is refused by the file that holds it, never guessed.
+  const [refusal] = parsed.refused;
+  if (refusal !== undefined) {
+    throw new Error(`${named} ${refusal}; run with --live, under which Codex reads it`);
   }
 
-  const real = resolvedPath(path);
-  const copied = real !== undefined && !within(scan.root.laid.path, real);
-  if (!copied && !scan.walk.followLinks) return undefined;
+  const file = decodeInterfaceFile(parsed.value);
+  if (Option.isNone(file)) return SERVED_AND_LISTED;
 
-  const target = statOrNothing(path);
-  if (target?.isDirectory()) return "directory";
+  const policy = file.value.policy;
+  const products = policy?.products ?? [];
 
-  return copied && target?.isFile() === true ? "file" : undefined;
-}
-
-// What stands behind a link, or nothing for one that reaches nothing or loops, which the fence lays nothing for
-// and Codex's walk passes over.
-function statOrNothing(path: string): Stats | undefined {
-  try {
-    return statSync(path, { throwIfNoEntry: false });
-  } catch {
-    return undefined;
-  }
-}
-
-// A directory's entries in byte order of their names, the order the walk reads them in.
-function sortedEntries(directory: string): Dirent[] {
-  return readdirSync(directory, { withFileTypes: true }).toSorted((a, b) =>
-    byUtf8Bytes(a.name, b.name),
-  );
-}
-
-// The level the walk enters through a directory entry: nothing for one past the walk's depth, a hidden one, one
-// reached before (through a link the fence keeps), or one the walk cannot read (a warning on Codex's side).
-function entered(scan: Scan, path: string, name: string, depth: number): Level | undefined {
-  if (depth >= scan.walk.depth || name.startsWith(".")) return undefined;
-
-  const identity = scan.walk.followLinks ? visiblePath(scan.root, path) : path;
-  if (scan.visited.has(identity)) return undefined;
-
-  scan.visited.add(identity);
-  try {
-    return { directory: path, depth: depth + 1, entries: sortedEntries(path) };
-  } catch {
-    // Codex logs the directory as a scan warning and goes on, so the listing omits it.
-    return undefined;
-  }
-}
-
-// The skill directories one level holds, relative to the root, its directories queued for the levels below.
-function skillsAt(scan: Scan, level: Level): string[] {
-  const found: string[] = [];
-  for (const entry of level.entries) {
-    const path = join(level.directory, entry.name);
-    const kind = entryKind(entry, path, scan);
-    if (
-      kind === "file" &&
-      entry.name === SKILL_FILE &&
-      (!scan.walk.directChildren || level.depth === 1)
-    ) {
-      found.push(relative(scan.root.path, level.directory));
-    }
-    const next = kind === "directory" ? entered(scan, path, entry.name, level.depth) : undefined;
-    if (next !== undefined) scan.queue.push(next);
-  }
-
-  return found;
-}
-
-// The directories under a root that hold a SKILL.md, relative to the root, as Codex's walk finds them
-// (`loader/discovery.rs`, the walk in `exec-server`): breadth first to the walk's depth, a hidden directory
-// listed but not entered, a directory reached once; under a direct-children walk only a SKILL.md one level down
-// counts. Nothing at all for a root that is not a directory.
-//
-// fdir and readdirp document no order of their entries.
-// readdirp refuses a directory link that recurses (its 3.5 rule), where Codex lists the directory once and goes on.
-function skillDirectories(root: RootPlace, walk: Walk): string[] | undefined {
-  let entries: Dirent[];
-  try {
-    entries = sortedEntries(root.path);
-  } catch (error) {
-    // An absent root is none at all (a home Codex has not run in installs its system skills on first run); a root
-    // the walk cannot read (a parent that is a file, a loop at its path, a refused access) is an empty discovery,
-    // as Codex's install fails and its walk yields nothing (`host_service.rs`, `loader/discovery.rs`).
-    return isMissing(error) ? undefined : [];
-  }
-
-  const scan: Scan = {
-    root,
-    walk,
-    visited: new Set([visiblePath(root, root.path)]),
-    queue: [{ directory: root.path, depth: 0, entries }],
+  return {
+    serves: products.length === 0 || products.some((product) => THIS_PRODUCT.has(product)),
+    listed: policy?.allow_implicit_invocation !== false,
   };
-  const found: string[] = [];
-  for (let level = scan.queue.shift(); level !== undefined; level = scan.queue.shift()) {
-    found.push(...skillsAt(scan, level));
+}
+
+/**
+ * The installed set the probe measures under `home` after a build: each directory of the system root (as Codex's
+ * system walk reads it: a hidden name pruned, a link no entry) holding a SKILL.md Codex's parser accepts, by the
+ * name it gives, with whether its interface file leaves implicit invocation on, in directory order; none for a home
+ * without a system root.
+ *
+ * @throws {Error} the system root or a file under it cannot be read for a reason other than its absence
+ */
+export function measureInstalledSkills(home: string): InstalledSkill[] {
+  const system = join(home, SYSTEM_SKILLS);
+  let names: string[];
+  try {
+    names = readdirSync(system);
+  } catch (error) {
+    if (isAbsent(error)) return [];
+    throw error;
+  }
+
+  return names.toSorted(byUtf8Bytes).flatMap((directory) => {
+    if (directory.startsWith(".") || !lstatSync(join(system, directory)).isDirectory()) return [];
+
+    const text = fileText(join(system, directory, SKILL_FILE));
+    const skill = text === undefined ? undefined : skillOf(text, directory, directory);
+    if (skill === undefined) return [];
+
+    const face = interfaceOf(
+      fileText(join(system, directory, SKILL_INTERFACE)),
+      join(system, directory, SKILL_INTERFACE),
+    );
+
+    return face.serves ? [{ directory, name: skill.name, listed: face.listed }] : [];
+  });
+}
+
+/**
+ * The installed set a profile carries, as the probe measured it.
+ *
+ * @throws {Error} the profile holds no such exemplar, or one off its shape
+ */
+function installedSkillsOf(profile: Profile): InstalledSkill[] {
+  const decoded = decodeInstalledSkills(exemplarOf(profile, INSTALLED_SKILLS_EXEMPLAR).payload);
+  if (Option.isNone(decoded)) {
+    throw new Error(`the profile's ${INSTALLED_SKILLS_EXEMPLAR} exemplar is off its shape`);
+  }
+
+  return [...decoded.value];
+}
+
+// The text of the file at a path of the view, through its links: a copy's host file (nothing where it is gone), a
+// written file's text; nothing where no file stands there.
+function viewText(view: LaidView, path: string): string | undefined {
+  const file = viewFile(view, path);
+  if (file === undefined) return undefined;
+
+  return file.kind === "host" ? fileText(file.from) : file.text;
+}
+
+// The home's `skills` view as Codex leaves it before discovery (`install_system_skills`, skills/src/lib.rs): `skills`
+// is made where nothing stands, and a file there fails the install; a `.system` that resolves to a directory holding
+// a file at the marker is kept (Codex compares the file to a fingerprint of its embedded skills, which the derivation
+// does not have: any file passes, the `system-marker` row), a file at `.system` fails the install, and anything else
+// is removed (a link unlinked, never followed) and the installed set written under a fresh marker.
+function withSystemInstall(view: LaidView, installed: readonly InstalledSkill[]): LaidView {
+  const skills = viewKind(view, "", true);
+  if (skills === undefined) viewMkdir(view, "");
+  else if (skills !== "directory") return view;
+
+  const kept =
+    viewKind(view, SYSTEM_DIR, true) === "directory" &&
+    viewKind(view, posix.join(SYSTEM_DIR, SYSTEM_MARKER), true) === "file";
+  if (kept || viewKind(view, SYSTEM_DIR, false) === "file") return view;
+
+  viewRemove(view, SYSTEM_DIR);
+  viewMkdir(view, SYSTEM_DIR);
+  viewWrite(view, posix.join(SYSTEM_DIR, SYSTEM_MARKER), SYNTHETIC_MARKER);
+  for (const skill of installed) {
+    const directory = posix.join(SYSTEM_DIR, skill.directory);
+    viewWrite(view, posix.join(directory, SKILL_FILE), syntheticSkill(skill.name));
+    if (!skill.listed) viewWrite(view, posix.join(directory, SKILL_INTERFACE), HIDDEN_INTERFACE);
+  }
+
+  return view;
+}
+
+// The frontmatter an installed skill's synthetic SKILL.md carries: the measured name as a quoted scalar (a JSON
+// string is a YAML double-quoted one), so a name the YAML would read otherwise, a comment mark or a null, reads whole.
+function syntheticSkill(name: string): string {
+  return `${FRONTMATTER_FENCE}\nname: ${JSON.stringify(name)}\ndescription: ${SYNTHETIC_DESCRIPTION}\n${FRONTMATTER_FENCE}\n`;
+}
+
+// Whether the walk records a skill directory's interface directory (`discovery.rs`, `metadata_directory_parents`):
+// an entry named `agents` in any ASCII case that is a directory, or a directory link under a walk that follows
+// links (a linked directory is no entry of the system walk). Recorded, Codex probes `agents/openai.yaml` through
+// its links; unrecorded, no interface stands.
+function recordsInterface(
+  view: LaidView,
+  level: ViewLevel,
+  entries: readonly (readonly [string, ViewKind])[],
+  walk: Walk,
+): boolean {
+  const interfaceDirectory = posix.dirname(SKILL_INTERFACE);
+
+  return entries.some(([name, kind]) => {
+    if (asciiLower(name) !== interfaceDirectory) return false;
+    if (kind === "directory") return true;
+
+    return (
+      kind === "link" &&
+      walk.followLinks &&
+      viewKind(view, posix.join(level.walked, name), true) === "directory"
+    );
+  });
+}
+
+// The skill a level's SKILL.md makes, by the path it was walked to under `start` (Codex's first discovery path,
+// `host_merge.rs`) and the canonical path of the file; nothing where the file is gone, no skill as Codex parses it,
+// or not served to this product by the interface file the walk records; listed as that file says.
+function skillAt(
+  view: LaidView,
+  level: ViewLevel,
+  start: string,
+  recorded: boolean,
+): Skill | undefined {
+  const text = viewText(view, posix.join(level.walked, SKILL_FILE));
+  if (text === undefined) return undefined;
+
+  const canonical = spelledUnder(view.named, posix.join(level.canonical, SKILL_FILE));
+  const directory = posix.relative(start, level.walked);
+  const fallback = singleLine(basename(dirname(canonical))) || UNNAMED_SKILL;
+  const skill = skillOf(text, directory, fallback);
+  if (skill === undefined) return undefined;
+  const face = interfaceOf(
+    recorded ? viewText(view, posix.join(level.walked, SKILL_INTERFACE)) : undefined,
+    spelledUnder(view.named, posix.join(level.walked, SKILL_INTERFACE)),
+  );
+  if (!face.serves) return undefined;
+
+  return { ...skill, canonical, listed: face.listed };
+}
+
+// The directory an entry of `level` leads the walk into: a directory as it stands, a link followed where the walk
+// follows links; nothing past the walk's depth, for a hidden name, a non-directory, or one reached before.
+function enteredIn(
+  view: LaidView,
+  level: ViewLevel,
+  entry: readonly [string, ViewKind],
+  walk: Walk,
+  visited: Set<string>,
+): ViewLevel | undefined {
+  const [name, kind] = entry;
+  if (kind === "link" && !walk.followLinks) return undefined;
+  if (level.depth >= walk.depth || name.startsWith(".")) return undefined;
+
+  const walked = posix.join(level.walked, name);
+  const canonical = viewCanonical(view, walked);
+  if (canonical === undefined || viewKind(view, walked, true) !== "directory") return undefined;
+  if (visited.has(canonical)) return undefined;
+
+  visited.add(canonical);
+  return { walked, canonical, depth: level.depth + 1 };
+}
+
+// A level holds a skill file where a regular file named SKILL.md stands in it (a link of that name is never one) and
+// the walk reads one at its depth: anywhere below the root, or one level down alone.
+function holdsSkillFile(
+  entries: readonly (readonly [string, ViewKind])[],
+  level: ViewLevel,
+  walk: Walk,
+): boolean {
+  if (walk.directChildren && level.depth !== 1) return false;
+
+  return entries.some(([name, kind]) => kind === "file" && name === SKILL_FILE);
+}
+
+// Codex's discovery (`loader/discovery.rs`) over a view from `start`: breadth first to the walk's depth, a hidden
+// directory listed but not entered, a directory reached once by its canonical path, a directory link followed where
+// the walk follows links and a file link never a skill; under a direct-children walk only a SKILL.md one level down
+// counts. Nothing for a start that is no directory.
+//
+// fdir (which takes an injected fs) and readdirp walk depth first and document no order of their entries, where
+// Codex walks breadth first by sorted names; readdirp refuses a directory link that recurses (its 3.5 rule), where
+// Codex lists the directory once and goes on.
+function walkView(view: LaidView, start: string, walk: Walk): Skill[] {
+  const canonical = viewCanonical(view, start);
+  if (canonical === undefined || viewKind(view, start, true) !== "directory") return [];
+
+  const visited = new Set([canonical]);
+  const queue: ViewLevel[] = [{ walked: start, canonical, depth: 0 }];
+  const found: Skill[] = [];
+  for (let level = queue.shift(); level !== undefined; level = queue.shift()) {
+    const entries = viewEntries(view, level.walked);
+    const skill = holdsSkillFile(entries, level, walk)
+      ? skillAt(view, level, start, recordsInterface(view, level, entries, walk))
+      : undefined;
+    if (skill !== undefined) found.push(skill);
+    for (const entry of entries.filter(([, kind]) => kind !== "file")) {
+      const next = enteredIn(view, level, entry, walk, visited);
+      if (next !== undefined) queue.push(next);
+    }
   }
 
   return found;
 }
 
-// The skills a root lists, each named by the directory of its SKILL.md's path inside the fence as one line when
-// its frontmatter names none (Codex canonicalizes the path before naming, and a nameless directory gives
-// `skill`); nothing at all for a root that is not a directory.
-function skillsUnder(root: RootPlace, walk: Walk): Skill[] | undefined {
-  return skillDirectories(root, walk)?.flatMap((directory) => {
-    const absolute = join(root.path, directory);
-    const file = join(absolute, SKILL_FILE);
-    const canonical = visiblePath(root, file);
-    const text = fileText(file);
-    const fallback = singleLine(basename(dirname(canonical))) || UNNAMED_SKILL;
-    const skill = text === undefined ? undefined : skillOf(text, directory, fallback);
-
-    return skill !== undefined && listed(absolute) ? [{ ...skill, canonical }] : [];
-  });
-}
-
-// The system root's entries as the marked exemplar lists them, for a home Codex has not run in yet: it installs
-// those skills on its first run, so a derivation for such a home lists what the probe's run installed.
-function exemplarSystemSkills(lines: readonly string[]): Skill[] {
-  const systemAlias = lines
-    .map((line) => SKILL_ROOT.exec(line)?.groups)
-    .find((root) => root?.path?.endsWith(`/${SYSTEM_SKILLS}`) === true)?.alias;
-
-  return lines.flatMap((line): Skill[] => {
-    const entry = SKILL_ENTRY.exec(line)?.groups;
-    const { name, directory, root } = entry ?? {};
-    if (name === undefined || directory === undefined || root !== systemAlias) return [];
-
-    return [{ name, directory, canonical: "" }];
-  });
-}
-
-// A skill root's identity: the path as the filesystem canonicalizes it, or as spelled where the filesystem refuses
-// it (an absent root is still a root, with no skills).
-function rootPath(path: string): string {
-  return resolvedPath(path) ?? resolve(path);
+// A root at `start` inside a view: configured at the start's own path, named by the canonical path the harness
+// sees there (the start itself where it resolves to nothing), its skills walked from it.
+function rootOf(view: LaidView, start: string, rank: number, walk: Walk): SkillRoot {
+  return {
+    spelled: spelledUnder(view.named, start),
+    named: spelledUnder(view.named, viewCanonical(view, start) ?? start),
+    rank,
+    skills: walkView(view, start, walk),
+  };
 }
 
 // Codex's roots in its order (`host_roots.rs`): the home's own `skills`, the user home's `.agents/skills` (by HOME,
 // not CODEX_HOME: measured with the two apart), the system root it installs under the home, then `.agents/skills`
 // from the project root (the nearest directory holding one of `markers`) down to the workspace, each path once by
-// the name the harness sees. A home root is read at
-// its target and named by its configured path, where the fence lays it (a copy, where the configured path is a link
-// out of its listed directory); a root with no skill to list has no alias. The system root of a home Codex has not
-// run in lists what it installs on its first run.
+// the name the harness sees. A home root is a listed path laid whole at its configured path; a repository root
+// inside the tree is the corner of the whole laid tree its walk can reach, named under the claimed workspace; one
+// above the tree is outside the fence and keeps its configured path. A root with no skill to list has no alias.
 function skillRoots(
   placement: Placement,
-  exemplar: readonly string[],
+  installed: readonly InstalledSkill[],
   markers: readonly string[],
 ): SkillRoot[] {
-  const homeRoot = (configured: string, laidUnder: string, rank: number): SkillRoot => {
-    const place: RootPlace = {
-      path: rootPath(configured),
-      spelled: configured,
-      laid: { path: rootPath(laidUnder), named: laidUnder },
-    };
-
-    return { ...place, named: configured, rank, skills: skillsUnder(place, HOST_WALK) ?? [] };
-  };
-  // A repository root under the tree sits in the whole tree the fence lays and is named as the harness names it
-  // at the workspace; one above the tree is outside the fence and keeps its configured path. The tree is read
-  // resolved, as a placement may spell it with a trailing separator.
+  const userSkills = join(placement.home, USER_SKILLS);
+  const home = withSystemInstall(
+    viewOf(userSkills, readEntrySync("home", placement.home, USER_SKILLS)),
+    installed,
+  );
+  const userAgents = join(placement.userHome, AGENTS_SKILLS);
+  const userHome = viewOf(userAgents, readEntrySync("userHome", placement.userHome, AGENTS_SKILLS));
+  // The tree is read resolved, as a placement may spell it with a trailing separator.
   const treePath = resolve(placement.tree);
-  const tree: LaidTree = {
-    path: treePath,
-    named: claimedPath(placement, { root: "workspace", path: "" }),
-  };
+  const treeReal = resolvedPath(treePath) ?? treePath;
+  const treeNamed = claimedPath(placement, { root: "workspace", path: "" });
   const repository = (directory: string): SkillRoot => {
     const configured = join(directory, AGENTS_SKILLS);
-    const path = rootPath(configured);
-    const inTree = within(treePath, directory) || within(treePath, path);
-    const place: RootPlace = {
-      path,
-      spelled: configured,
-      laid: inTree ? tree : { path, named: configured },
-    };
-    const named = inTree ? visiblePath(place, path) : configured;
+    const real = resolvedPath(configured);
+    if (!within(treePath, directory) && (real === undefined || !within(treeReal, real))) {
+      const view = viewOf(configured, readEntrySync("workspace", directory, AGENTS_SKILLS));
 
-    return { ...place, named, rank: REPO_RANK, skills: skillsUnder(place, HOST_WALK) ?? [] };
-  };
-  const userSkills = join(placement.home, USER_SKILLS);
-  const systemSkills = join(placement.home, SYSTEM_SKILLS);
-  const system: RootPlace = {
-    path: rootPath(systemSkills),
-    spelled: systemSkills,
-    laid: { path: rootPath(userSkills), named: userSkills },
+      return rootOf(view, "", REPO_RANK, HOST_WALK);
+    }
+
+    const at = within(treePath, directory)
+      ? relative(treePath, configured)
+      : relative(treeReal, real ?? configured);
+    const start = at.split(sep).join("/");
+    const view = viewOf(treeNamed, laidReachableSync("workspace", treeReal, join(treeReal, at)));
+
+    return rootOf(view, start, REPO_RANK, HOST_WALK);
   };
   const roots: SkillRoot[] = [
-    homeRoot(userSkills, userSkills, USER_RANK),
-    homeRoot(
-      join(placement.userHome, AGENTS_SKILLS),
-      join(placement.userHome, AGENTS_SKILLS),
-      USER_RANK,
-    ),
-    // The system root is named as Codex canonicalizes it inside the fence (`loader/host.rs`), as its skills are.
-    {
-      ...system,
-      named: visiblePath(system, system.path),
-      rank: SYSTEM_RANK,
-      skills: skillsUnder(system, SYSTEM_WALK) ?? exemplarSystemSkills(exemplar),
-    },
+    rootOf(home, "", USER_RANK, HOST_WALK),
+    rootOf(userHome, "", USER_RANK, HOST_WALK),
+    rootOf(home, SYSTEM_DIR, SYSTEM_RANK, SYSTEM_WALK),
     ...skillProjectDirectories(placement, markers).map(repository),
   ];
-  // Two roots the harness sees at one path are one root, whatever host directory each reads; a skill is listed
-  // under the first root that reaches the path the harness canonicalizes it to inside the fence.
+  // Codex's order (`host_roots.rs`, `host_merge.rs`): the configured paths once each, every root canonicalized and
+  // walked by its own rules, a skill not served dropped, then a skill the first discovery of the path the harness
+  // canonicalizes it to, carried with that discovery's verdict, so a hidden first discovery hides the skill wherever
+  // else it is reached; the listing filters the hidden ones after. Two roots canonicalizing to one path both stand,
+  // the second carrying what the first did not reach; a root with skills stands even where every one is hidden,
+  // since its place fixes the alias order.
   const seen = new Set<string>();
-  const once = uniqBy(roots, (root) => root.named).map((root) => ({
+  const once = uniqBy(roots, (root) => root.spelled).map((root) => ({
     ...root,
     skills: root.skills.filter((skill) => {
-      if (skill.canonical === "") return true;
       if (seen.has(skill.canonical)) return false;
 
       seen.add(skill.canonical);

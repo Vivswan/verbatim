@@ -112,6 +112,7 @@ import {
   DECLARATION_TYPE,
   environmentDelta,
   type Fragment,
+  type HostListing,
   hostSkillsBlock,
   mergeUpdates,
   selectedSkillsNotice,
@@ -733,26 +734,35 @@ function windowPrefix(
   };
 }
 
+// What the host section has to list: nothing under `skills.include_instructions` off, else the placement's listing,
+// or none where it lists no skill (skillsBlock).
+function hostListing(from: DerivedFrom, untrusted: boolean): HostListing {
+  const { profiles, slots, placement, configured } = from;
+  if (!configured.skillsListing) return { kind: "hidden" };
+
+  const text = skillsBlock(profiles, placement, slots, slotSite, RULES, {
+    budget: skillsBudget(configured, catalogWindow(profiles.filled)),
+    untrusted,
+    path: configured.path,
+    markers: configured.rootMarkers,
+  });
+
+  return text === undefined ? { kind: "empty" } : { kind: "listed", text };
+}
+
 /** What Codex injects at this turn: each block whose state differs from the stored world, every block without one. */
 function deltaBlocks(
   stored: JsonObject | undefined,
   from: DerivedFrom,
   opened = false,
 ): Omit<Delta, "catalog"> {
-  const { profiles, slots, placement, configured, history, trust } = from;
+  const { profiles, placement, configured, history, trust } = from;
   const profile = profiles.filled;
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
   const untrusted =
     projectTrust(configured.projects, trustLookup(placement, trust)) === "untrusted";
-  const skills = configured.skillsListing
-    ? skillsBlock(profiles, placement, slots, slotSite, {
-        budget: skillsBudget(configured, catalogWindow(profile)),
-        untrusted,
-        path: configured.path,
-        markers: configured.rootMarkers,
-      })
-    : undefined;
+  const skills = hostListing(from, untrusted);
   const permissions = profileWorld(profile).permissions;
   const samePermissions =
     stored !== undefined &&
@@ -765,7 +775,7 @@ function deltaBlocks(
     ...(opened && instructions !== undefined
       ? [{ kind: "developer_instructions" as const, text: instructions }]
       : []),
-    ...hostSkillsBlock(stored, skills),
+    ...hostSkillsBlock(stored, skills, history),
     ...(samePermissions
       ? []
       : [

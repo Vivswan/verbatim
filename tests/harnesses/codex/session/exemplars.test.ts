@@ -2,14 +2,15 @@
 // writer builds; a kind missing from the set would leave the writer with nothing to clone; and the harness's
 // own block standing in for the person's message would give fresh user turns the wrong passthrough.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { visit } from "neotraverse/safe";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { readRollout } from "../../../../src/harnesses/codex/store/rollout.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { linesOf, writeRollout } from "../harness/fixtures.ts";
+import { linesOf, PROFILE, writeRollout } from "../harness/fixtures.ts";
+import { fresh, inputOf, requestFor, texts, withPlacement } from "../request/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -41,7 +42,7 @@ function identityValues(value: unknown): string[] {
 }
 
 test("one line of each kind the writer clones, keyed by type, item type, and role", async () => {
-  const found = await exemplars(FILES);
+  const found = await exemplars(FILES, FIXTURES);
 
   expect(Object.keys(found).sort()).toEqual([
     "compacted",
@@ -49,6 +50,7 @@ test("one line of each kind the writer clones, keyed by type, item type, and rol
     "event_msg.task_complete",
     "event_msg.task_started",
     "event_msg.token_count",
+    "installed_skills",
     "response_item.custom_tool_call",
     "response_item.custom_tool_call_output",
     "response_item.function_call",
@@ -64,8 +66,52 @@ test("one line of each kind the writer clones, keyed by type, item type, and rol
   ]);
 });
 
+// The installed set is the probe's measurement of the built home's system root, handed to every derivation through
+// the profile: a skill its interface file hides is carried hidden, and a fresh home lists the visible one alone.
+test("the installed set measured in a built home reaches a fresh placement's listing through the profile, the hidden skill hidden", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-exemplars-"));
+  const system = join(home.path, "skills", ".system");
+  for (const [path, text] of [
+    [".codex-system-skills.marker", "installed\n"],
+    ["hidden/SKILL.md", "---\nname: hidden\ndescription: Hidden.\n---\n"],
+    ["hidden/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n"],
+    ["visible/SKILL.md", "---\nname: visible\ndescription: Visible.\n---\n"],
+  ] as const) {
+    mkdirSync(join(system, dirname(path)), { recursive: true });
+    writeFileSync(join(system, path), text);
+  }
+
+  const found = await exemplars(FILES, home.path);
+  const installed = found.installed_skills;
+
+  expect(installed).toEqual({
+    type: "installed_skills",
+    payload: [
+      { directory: "hidden", name: "hidden", listed: false },
+      { directory: "visible", name: "visible", listed: true },
+    ],
+  });
+  await withPlacement({ "home/skills/.keep": "" }, async (placement) => {
+    const profile = {
+      ...PROFILE,
+      exemplars: {
+        ...PROFILE.exemplars,
+        ...(installed === undefined ? {} : { installed_skills: installed }),
+      },
+    };
+    const [, developer] = inputOf(
+      await requestFor(fresh(), profile, { type: "user", text: "Hi." }, placement, {}),
+    );
+    const lines = texts(developer)[0]?.split("\n") ?? [];
+
+    expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+      "- visible: (file: r0/visible/SKILL.md)",
+    ]);
+  });
+});
+
 test("every id, timestamp, path, and duration is blanked and every content the writer supplies is emptied; the shape stays", async () => {
-  const found = await exemplars(FILES);
+  const found = await exemplars(FILES, FIXTURES);
 
   expect(identityValues(found)).toEqual([]);
   expect(found.session_meta).toMatchObject({
@@ -90,10 +136,10 @@ test("every id, timestamp, path, and duration is blanked and every content the w
 });
 
 test("the person's own message outranks the harness's block as the user message exemplar, its content emptied", async () => {
-  const found = await exemplars({
-    sessionId: FILES.sessionId,
-    paths: [join(FIXTURES, "text-turn.jsonl")],
-  });
+  const found = await exemplars(
+    { sessionId: FILES.sessionId, paths: [join(FIXTURES, "text-turn.jsonl")] },
+    FIXTURES,
+  );
   const user = found["response_item.message.user"] as {
     payload: {
       content: unknown[];
@@ -116,7 +162,7 @@ test("the person's own message outranks the harness's block as the user message 
 // pattern (the header's id, a thread id) is the writer's to fill, not a shape the reader takes as blanked.
 test("the extracted response items of the local shell and web search fixtures stay lines the rollout reader accepts, nulls and action types kept", async () => {
   const paths = [join(FIXTURES, "web-search.jsonl"), join(FIXTURES, "local-shell.jsonl")];
-  const found = await exemplars({ sessionId: FILES.sessionId, paths });
+  const found = await exemplars({ sessionId: FILES.sessionId, paths }, FIXTURES);
   const [header] = readFileSync(paths[0] as string, "utf8").split("\n");
   const body = Object.entries(found)
     .filter(([key]) => key.startsWith("response_item."))
@@ -151,7 +197,7 @@ test("an identity key inside a list of lists is blanked", async () => {
   using directory = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-exemplars-"));
   const path = writeRollout(directory.path, lines);
 
-  const found = await exemplars({ sessionId: FILES.sessionId, paths: [path] });
+  const found = await exemplars({ sessionId: FILES.sessionId, paths: [path] }, FIXTURES);
 
   expect(identityValues(found)).toEqual([]);
   expect(found["event_msg.task_started"]).toMatchObject({

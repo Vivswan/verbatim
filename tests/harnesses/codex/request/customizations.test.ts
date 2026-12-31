@@ -5,8 +5,9 @@
 // under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -34,6 +35,7 @@ test("a real placement: the `.agents/skills` root and its skill come from the us
       "user-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
       "home/.agents/skills/decoy/SKILL.md": "---\nname: decoy\ndescription: Never listed.\n---\n",
       "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/.system/.codex-system-skills.marker": "installed\n",
       "home/skills/.system/skill-creator/SKILL.md":
         "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
       "home/AGENTS.md": "# Home\n\nBe brief.\n",
@@ -86,6 +88,7 @@ test("the placement's files decide the listing (roots in Codex's order, entries 
       "home/AGENTS.md": "# Home\n\nBe brief.\n",
       "home/installation_id": "00000000-0000-4000-8000-0000000000aa",
       "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/.system/.codex-system-skills.marker": "installed\n",
       "home/skills/.system/skill-creator/SKILL.md":
         "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
       "home/skills/.system/review-agent/SKILL.md":
@@ -166,8 +169,10 @@ test("a SKILL.md is a skill as Codex's parser accepts it and where its walk find
         "---\nname: meta\ndescription: Listed.\nmetadata:\n  short-description: Short.\n---\n",
       "workspace/.agents/skills/scalar-meta/SKILL.md":
         "---\nname: scalar-meta\ndescription: Refused.\nmetadata: invalid\n---\n",
+      "workspace/.agents/skills/bare-meta/SKILL.md":
+        "---\nname: bare-meta\ndescription: Listed.\nmetadata:\n---\n",
       "workspace/.agents/skills/null-meta/SKILL.md":
-        "---\nname: null-meta\ndescription: Refused.\nmetadata:\n---\n",
+        "---\nname: null-meta\ndescription: Refused.\nmetadata: null\n---\n",
       "workspace/.agents/skills/bools/SKILL.md":
         "---\nname: bools\ndescription: true\nmetadata:\n  short-description: 42\n---\n",
       "workspace/.agents/skills/plain/SKILL.md": "---\nname: plain\ndescription: Listed.\n---\n",
@@ -215,6 +220,7 @@ test("a SKILL.md is a skill as Codex's parser accepts it and where its walk find
         "- 0x10: (file: r1/hex/SKILL.md)",
         "- aliased: (file: r1/aliased/SKILL.md)",
         "- aws: (file: r1/aws/SKILL.md)",
+        "- bare-meta: (file: r1/bare-meta/SKILL.md)",
         "- bools: (file: r1/bools/SKILL.md)",
         "- broken: (file: r1/broken/SKILL.md)",
         "- f: (file: r1/a/b/c/d/e/f/SKILL.md)",
@@ -533,14 +539,19 @@ test("a workspace spelling a skills entry line adds no skill, a home spelling a 
   expect(block).not.toContain("- fake:");
 });
 
-// The lines of the marked block are read filled, so a marker standing in the system skill's entry spells its value
-// and a home Codex has not run in still lists the skill. The marker is planted (the build marks a model at its
-// declared sites alone); the control is the same derivation under a model string that overlaps nothing.
+// The lines of the marked block are read filled, so a marker standing in the exemplar's skills text spells its
+// value, and the installed set rides in an exemplar of its own that a build never marks. The marker is planted (the
+// build marks a model at its declared sites alone); the control is the same derivation under a model string that
+// overlaps nothing.
 test("a model string equal to the system skill's name lists the skill as the plain model string does", async () => {
   const control = "codex-control-1";
-  const planted = JSON.parse(
-    JSON.stringify(PROFILE).replaceAll("skill-creator", "{model}"),
-  ) as Profile;
+  // A build marks a slot in the live body alone, never in the exemplars the installed set rides in.
+  const planted: Profile = {
+    ...PROFILE,
+    request: JSON.parse(
+      JSON.stringify(PROFILE.request).replaceAll("skill-creator", "{model}"),
+    ) as Profile["request"],
+  };
   const turn = { type: "user", text: "Hi." } as const;
 
   const plain = await requestFor(fresh(), PROFILE, turn, PLACEMENT, {
@@ -586,37 +597,706 @@ test("a tree spelled with a trailing separator names its skill root under the wo
   );
 });
 
-// Codex canonicalizes a root's path inside the fence (`loader/host.rs`), so a system root that is a link to a
-// sibling inside the home's `skills` is named by the sibling, as its skills are.
-test("a system root linked to a sibling inside the home's skills is named by the sibling", async () => {
-  await withPlacement(
-    {
-      "home/skills/.hidden-sys/skill-creator/SKILL.md":
-        "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
+// The external contract the table pins, once: the home's `skills` is read as one view, what the fence lays
+// (`laidEntry`, `laidLink`, sandbox/process/placement.ts: a link inside the tree kept as a link to its resolved
+// target; a link out of the tree as what it reaches) with the system root as
+// Codex leaves it before discovery (`install_system_skills`, `skills/src/lib.rs`: kept where a file stands at its
+// marker, failed where a file stands at the root or at `skills`, else cleared without following a link and the
+// installed set the profile measured written there), walked as Codex's discovery walks it (`loader/discovery.rs`,
+// `host_merge.rs`: the user root first, a skill kept under its first discovery path), each root named by the
+// canonical path the harness sees (`loader/host.rs`). One row per laid shape and outcome; the fixture's installed set
+// lists skill-creator and hides review-agent.
+const OTHER_SKILL = "---\nname: other\ndescription: Cleared by the install.\n---\n";
+const MARKER = ".codex-system-skills.marker";
+const DISABLING_POLICY = "policy:\n  allow_implicit_invocation: false\n";
+const SYSTEM_VIEW: readonly {
+  laid: string;
+  files: Readonly<Record<string, string>>;
+  lay?: (home: string) => void;
+  roots: readonly string[];
+  rows: readonly string[];
+}[] = [
+  {
+    laid: "a regular file where the home's skills stand",
+    files: { "home/skills": "a file" },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "an empty system root without the marker",
+    files: { "home/skills/.system/.keep": "" },
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a system root holding another skill and no marker",
+    files: { "home/skills/.system/other/SKILL.md": OTHER_SKILL },
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a system root with the marker and no skill",
+    files: { [`home/skills/.system/${MARKER}`]: "installed\n" },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a regular file at the system root",
+    files: { "home/skills/.system": "a file" },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a link to an unmarked sibling at the system root",
+    files: { "home/skills/.hidden-sys/other/SKILL.md": OTHER_SKILL },
+    lay: (home) => symlinkSync(".hidden-sys", join(home, "skills", ".system")),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a link to a marked sibling at the system root",
+    files: {
+      [`home/skills/.hidden-sys/${MARKER}`]: "installed\n",
+      "home/skills/.hidden-sys/other/SKILL.md": OTHER_SKILL,
     },
-    async (placement) => {
+    lay: (home) => symlinkSync(".hidden-sys", join(home, "skills", ".system")),
+    roots: [".hidden-sys"],
+    rows: ["- other: (file: r0/other/SKILL.md)"],
+  },
+  {
+    laid: "a marked system root linked to a sibling by an absolute path",
+    files: {
+      [`home/skills/.hidden-sys/${MARKER}`]: "installed\n",
+      "home/skills/.hidden-sys/other/SKILL.md": OTHER_SKILL,
+    },
+    lay: (home) =>
+      symlinkSync(join(home, "skills", ".hidden-sys"), join(home, "skills", ".system")),
+    roots: [".hidden-sys"],
+    rows: ["- other: (file: r0/other/SKILL.md)"],
+  },
+  {
+    laid: "a link to a file inside the tree at the system root",
+    files: { "home/skills/a-file": "" },
+    lay: (home) => symlinkSync("a-file", join(home, "skills", ".system")),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a link to a marked directory outside the tree at the system root",
+    files: {
+      "home/skills/.keep": "",
+      [`shared/outer/${MARKER}`]: "installed\n",
+      "shared/outer/outer/SKILL.md": "---\nname: outer\ndescription: Laid whole.\n---\n",
+    },
+    lay: (home) =>
+      symlinkSync(join(dirname(home), "shared", "outer"), join(home, "skills", ".system")),
+    roots: [".system"],
+    rows: ["- outer: (file: r0/outer/SKILL.md)"],
+  },
+  {
+    laid: "a link to a file outside the tree at the system root",
+    files: { "shared/a-file": "", "home/skills/.keep": "" },
+    lay: (home) =>
+      symlinkSync(join(dirname(home), "shared", "a-file"), join(home, "skills", ".system")),
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a marker that is a link inside the tree to a file",
+    files: {
+      "home/skills/marker-src": "installed\n",
+      "home/skills/.system/other/SKILL.md": OTHER_SKILL,
+    },
+    lay: (home) => symlinkSync("../marker-src", join(home, "skills", ".system", MARKER)),
+    roots: [".system"],
+    rows: ["- other: (file: r0/other/SKILL.md)"],
+  },
+  {
+    laid: "a marker that is a directory",
+    files: { [`home/skills/.system/${MARKER}/.keep`]: "" },
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link into a directory the install writes",
+    files: { "home/skills/.system/skill-creator/.keep": "" },
+    lay: (home) => symlinkSync(join(".system", "skill-creator"), join(home, "skills", "old")),
+    roots: [""],
+    rows: ["- skill-creator: (file: r0/old/SKILL.md)"],
+  },
+  {
+    laid: "a user link into a directory the install writes and hides",
+    files: { "home/skills/.system/review-agent/.keep": "" },
+    lay: (home) => symlinkSync(join(".system", "review-agent"), join(home, "skills", "old")),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link to the unmarked system root itself",
+    files: { "home/skills/.system/.keep": "" },
+    lay: (home) => symlinkSync(".system", join(home, "skills", "old")),
+    roots: [""],
+    rows: ["- skill-creator: (file: r0/old/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link into a cleared directory",
+    files: { "home/skills/.system/other/SKILL.md": OTHER_SKILL },
+    lay: (home) => symlinkSync(join(".system", "other"), join(home, "skills", "old")),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link through a cleared directory out to a hidden skill",
+    files: {
+      "home/skills/.hidden/SKILL.md": OTHER_SKILL,
+      "home/skills/.system/obsolete/.keep": "",
+    },
+    lay: (home) => {
+      symlinkSync("../../.hidden", join(home, "skills", ".system", "obsolete", "child"));
+      symlinkSync(join(".system", "obsolete"), join(home, "skills", "old"));
+    },
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link spelled through a system root that is a link to an unmarked sibling",
+    files: { "home/skills/.hidden-sys/other/SKILL.md": OTHER_SKILL },
+    lay: (home) => {
+      symlinkSync(".hidden-sys", join(home, "skills", ".system"));
+      symlinkSync(join(".system", "other"), join(home, "skills", "old"));
+    },
+    roots: ["", ".system"],
+    rows: [
+      "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+      "- other: (file: r0/old/SKILL.md)",
+    ],
+  },
+  {
+    laid: "an agents link from a user skill into a cleared directory with a disabling policy",
+    files: {
+      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/.system/obsolete/agents/openai.yaml": DISABLING_POLICY,
+    },
+    lay: (home) =>
       symlinkSync(
-        join(placement.home, "skills", ".hidden-sys"),
-        join(placement.home, "skills", ".system"),
+        join("..", ".system", "obsolete", "agents"),
+        join(home, "skills", "mine", "agents"),
+      ),
+    roots: ["", ".system"],
+    rows: [
+      "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+      "- mine: (file: r0/mine/SKILL.md)",
+    ],
+  },
+  {
+    laid: "an agents link from a user skill into a cleared directory whose policy links out of it",
+    files: {
+      "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
+      "home/skills/policy.yaml": DISABLING_POLICY,
+      "home/skills/.system/obsolete/agents/.keep": "",
+    },
+    lay: (home) => {
+      symlinkSync(
+        join("..", "..", "..", "policy.yaml"),
+        join(home, "skills", ".system", "obsolete", "agents", "openai.yaml"),
+      );
+      symlinkSync(
+        join("..", ".system", "obsolete", "agents"),
+        join(home, "skills", "mine", "agents"),
+      );
+    },
+    roots: ["", ".system"],
+    rows: [
+      "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+      "- mine: (file: r0/mine/SKILL.md)",
+    ],
+  },
+  {
+    laid: "a skill six levels down whose agents link lands in a directory the install writes and hides",
+    files: {
+      "home/skills/a/b/c/d/e/f/SKILL.md": "---\nname: deep\ndescription: Six down.\n---\n",
+      "home/skills/.system/review-agent/agents/.keep": "",
+    },
+    lay: (home) =>
+      symlinkSync(
+        join("..", "..", "..", "..", "..", "..", ".system", "review-agent", "agents"),
+        join(home, "skills", "a", "b", "c", "d", "e", "f", "agents"),
+      ),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link six levels down, past the walk's depth",
+    files: {
+      "home/skills/a/b/c/d/e/f/.keep": "",
+      "home/skills/.extra/other/SKILL.md": OTHER_SKILL,
+    },
+    lay: (home) =>
+      symlinkSync(
+        join("..", "..", "..", "..", "..", "..", ".extra", "other"),
+        join(home, "skills", "a", "b", "c", "d", "e", "f", "old"),
+      ),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a user link five levels down, within the walk's depth",
+    files: {
+      "home/skills/a/b/c/d/e/.keep": "",
+      "home/skills/.extra/other/SKILL.md": OTHER_SKILL,
+    },
+    lay: (home) =>
+      symlinkSync(
+        join("..", "..", "..", "..", "..", ".extra", "other"),
+        join(home, "skills", "a", "b", "c", "d", "e", "old"),
+      ),
+    roots: ["", ".system"],
+    rows: [
+      "- skill-creator: (file: r1/skill-creator/SKILL.md)",
+      "- other: (file: r0/a/b/c/d/e/old/SKILL.md)",
+    ],
+  },
+  {
+    laid: "an unmarked system skill whose host SKILL.md names another skill",
+    files: {
+      "home/skills/.system/skill-creator/SKILL.md":
+        "---\nname: obsolete\ndescription: Stale.\n---\n",
+    },
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "an unmarked system skill whose host interface file leaves it listed",
+    files: {
+      "home/skills/.system/review-agent/SKILL.md":
+        "---\nname: review-agent\ndescription: Stale.\n---\n",
+      "home/skills/.system/review-agent/agents/openai.yaml":
+        "policy:\n  allow_implicit_invocation: true\n",
+    },
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+  {
+    laid: "a kept system skill whose agents directory is a link to a disabling policy",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.policy/openai.yaml": DISABLING_POLICY,
+    },
+    lay: (home) =>
+      symlinkSync(
+        join("..", "..", ".policy"),
+        join(home, "skills", ".system", "example", "agents"),
+      ),
+    roots: [".system"],
+    rows: ["- example: (file: r0/example/SKILL.md)"],
+  },
+  {
+    laid: "a kept system skill whose interface file is a link to a disabling policy",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/agents/.keep": "",
+      "home/skills/.policy/openai.yaml": DISABLING_POLICY,
+    },
+    lay: (home) =>
+      symlinkSync(
+        join("..", "..", "..", ".policy", "openai.yaml"),
+        join(home, "skills", ".system", "example", "agents", "openai.yaml"),
+      ),
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a user link to a directory whose name begins with two dots",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/..shared/SKILL.md": "---\nname: shared\ndescription: Linked.\n---\n",
+    },
+    lay: (home) => symlinkSync("..shared", join(home, "skills", "alias")),
+    roots: [""],
+    rows: ["- shared: (file: r0/alias/SKILL.md)"],
+  },
+  {
+    laid: "a user link into a kept system skill the user walk hides and the system walk lists",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.policy/openai.yaml": DISABLING_POLICY,
+    },
+    lay: (home) => {
+      symlinkSync(
+        join("..", "..", ".policy"),
+        join(home, "skills", ".system", "example", "agents"),
+      );
+      symlinkSync(join(".system", "example"), join(home, "skills", "old"));
+    },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a kept system skill whose interface directory is spelled in capitals, a lowercase link beside it",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/AGENTS/openai.yaml": DISABLING_POLICY,
+    },
+    lay: (home) => symlinkSync("AGENTS", join(home, "skills", ".system", "example", "agents")),
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a kept system skill whose interface directory is spelled in capitals alone",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/AGENTS/openai.yaml": DISABLING_POLICY,
+    },
+    roots: [".system"],
+    rows: ["- example: (file: r0/example/SKILL.md)"],
+  },
+  {
+    laid: "a kept system skill whose interface restricts it to another product",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/agents/openai.yaml": "policy:\n  products:\n    - chatgpt\n",
+    },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a kept system skill whose interface names this product among others",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/agents/openai.yaml":
+        "policy:\n  products:\n    - chatgpt\n    - CODEX\n",
+    },
+    roots: [".system"],
+    rows: ["- example: (file: r0/example/SKILL.md)"],
+  },
+  {
+    laid: "a kept system skill whose interface file holds a hiding policy beside an interface mapping",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/agents/openai.yaml": `interface:\n  display_name: Example\n${DISABLING_POLICY}`,
+    },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a system root linked to the skills root itself, listing a skill the user walk drops for its product",
+    files: {
+      [`home/skills/${MARKER}`]: "installed\n",
+      "home/skills/example/SKILL.md": "---\nname: example\ndescription: Served to chatgpt.\n---\n",
+      "home/skills/.policy/openai.yaml": "policy:\n  products:\n    - chatgpt\n",
+    },
+    lay: (home) => {
+      symlinkSync(".", join(home, "skills", ".system"));
+      symlinkSync(join("..", ".policy"), join(home, "skills", "example", "agents"));
+    },
+    roots: [""],
+    rows: ["- example: (file: r0/example/SKILL.md)"],
+  },
+  {
+    laid: "a system root linked to the skills root itself, its skill and the user root's sharing one alias",
+    files: {
+      [`home/skills/${MARKER}`]: "installed\n",
+      "home/skills/example/SKILL.md": "---\nname: example\ndescription: Served to chatgpt.\n---\n",
+      "home/skills/other/SKILL.md": OTHER_SKILL,
+      "home/skills/.policy/openai.yaml": "policy:\n  products:\n    - chatgpt\n",
+    },
+    lay: (home) => {
+      symlinkSync(".", join(home, "skills", ".system"));
+      symlinkSync(join("..", ".policy"), join(home, "skills", "example", "agents"));
+    },
+    roots: [""],
+    rows: ["- example: (file: r0/example/SKILL.md)", "- other: (file: r0/other/SKILL.md)"],
+  },
+  {
+    laid: "a system root linked to a subdirectory whose skill the user walk drops, a deeper user skill shown under the nearer root",
+    files: {
+      [`home/skills/bundle/${MARKER}`]: "installed\n",
+      "home/skills/bundle/solo/SKILL.md": "---\nname: solo\ndescription: Served to chatgpt.\n---\n",
+      "home/skills/bundle/team/deploy/SKILL.md": "---\nname: deploy\ndescription: Deploys.\n---\n",
+      "home/skills/.policy/openai.yaml": "policy:\n  products:\n    - chatgpt\n",
+    },
+    lay: (home) => {
+      symlinkSync("bundle", join(home, "skills", ".system"));
+      symlinkSync(join("..", "..", ".policy"), join(home, "skills", "bundle", "solo", "agents"));
+    },
+    roots: ["", "bundle"],
+    rows: ["- solo: (file: r1/solo/SKILL.md)", "- deploy: (file: r1/team/deploy/SKILL.md)"],
+  },
+  {
+    laid: "a kept system skill whose interface file quotes a display name with no escape beside a hiding policy",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/agents/openai.yaml": `interface:\n  display_name: "Example \u{1F600}"\n${DISABLING_POLICY}`,
+    },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a kept system skill whose interface file names a plain decimal OAuth port beside a hiding policy",
+    files: {
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+      "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
+      "home/skills/.system/example/agents/openai.yaml": `dependencies:\n  tools:\n    - type: mcp\n      oauth:\n        callbackPort: 8080\n${DISABLING_POLICY}`,
+    },
+    roots: [],
+    rows: [],
+  },
+  {
+    laid: "a user link to a regular file the install replaces with a directory",
+    files: { "home/skills/.system/skill-creator": "a file" },
+    lay: (home) => symlinkSync(join(".system", "skill-creator"), join(home, "skills", "old")),
+    roots: [""],
+    rows: ["- skill-creator: (file: r0/old/SKILL.md)"],
+  },
+  {
+    laid: "a user link into an absent system root",
+    files: { "home/skills/.keep": "" },
+    lay: (home) => symlinkSync(join(".system", "skill-creator"), join(home, "skills", "old")),
+    roots: [".system"],
+    rows: ["- skill-creator: (file: r0/skill-creator/SKILL.md)"],
+  },
+];
+test.each(SYSTEM_VIEW)(
+  "$laid lists what Codex lists after its install, under the roots it names",
+  async ({ files, lay, roots, rows }) => {
+    await withPlacement(files, async (placement) => {
+      lay?.(placement.home);
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
       );
       const block =
-        texts(
-          inputOf(
-            await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
-          )[1],
-        )[0] ?? "";
+        texts(inputOf(request)[1]).find((text) => text.startsWith("<skills_instructions>")) ?? "";
 
-      expect(block).toContain(`= \`${placement.home}/skills/.hidden-sys\``);
-      expect(block).not.toContain(`= \`${placement.home}/skills/.system\``);
-      expect(block).toContain("- skill-creator: (file: r0/skill-creator/SKILL.md)");
+      expect([...(block.match(/^- .*SKILL\.md\)$/gm) ?? [])]).toEqual([...rows]);
+      expect([...(block.match(/^- `r\d+` = .*$/gm) ?? [])]).toEqual(
+        roots.map(
+          (root, index) =>
+            `- \`r${index}\` = \`${root === "" ? join(placement.home, "skills") : join(placement.home, "skills", root)}\``,
+        ),
+      );
+    });
+  },
+);
+
+// A workspace root is the corner of the laid tree its walk reaches: a link up to an ancestor or to the workspace root
+// lays what it reaches once (the fence lays the tree once), and Codex enters a directory once by its canonical path.
+test("a workspace skills link to its own ancestor and one to the workspace root lay the tree once and list the skill under the root the harness names", async () => {
+  await withPlacement(
+    {
+      "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+    },
+    async (placement) => {
+      symlinkSync("..", join(placement.workspace, ".agents", "skills", "up"));
+      symlinkSync(join("..", ".."), join(placement.workspace, ".agents", "skills", "top"));
+      const [, developer] = inputOf(
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
+        `- \`r0\` = \`${placement.workspace}/.agents/skills\``,
+      ]);
+      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+        "- greet: (file: r0/greet/SKILL.md)",
+      ]);
     },
   );
+});
+
+// An empty scalar is refused by its place, whatever Codex makes of it: Codex keeps the hiding policy beside an empty
+// tools entry and rejects a file naming the callback port twice, and both refuse here alike.
+const EMPTY_INTERFACE_VALUES = [
+  {
+    empty: "a mapping value",
+    text: "policy:\n  allow_implicit_invocation: false\n  products:\n",
+    place: "policy.products",
+  },
+  {
+    empty: "a sequence entry",
+    text: "dependencies:\n  tools:\n    -\npolicy:\n  allow_implicit_invocation: false\n",
+    place: "dependencies.tools[0]",
+  },
+  {
+    empty: "an oauth port beside its alias",
+    text: "dependencies:\n  tools:\n    - oauth:\n        callbackPort:\n        callback_port: 8080\n",
+    place: "dependencies.tools[0].oauth.callbackPort",
+  },
+];
+test.each(EMPTY_INTERFACE_VALUES)(
+  "an interface file leaving $empty empty is refused by its place",
+  async ({ text, place }) => {
+    await withPlacement(
+      {
+        "home/skills/example/SKILL.md": "---\nname: example\ndescription: An example.\n---\n",
+        "home/skills/example/agents/openai.yaml": text,
+      },
+      async (placement) => {
+        await expect(
+          requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+        ).rejects.toThrow(`leaves ${place} empty; write the value or drop the key`);
+      },
+    );
+  },
+);
+
+// The fence lays a link on the way to the configured root as the link it is, so the harness canonicalizes the root
+// through it (`canonicalize_for_skill_identity`, `loader/host.rs`) and names it by the link's target.
+test("a workspace whose .agents is a link inside the tree names its skill root by the link's target, as the fence lays the link", async () => {
+  await withPlacement(
+    {
+      "workspace/tools/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+      [`home/skills/.system/${MARKER}`]: "installed\n",
+    },
+    async (placement) => {
+      symlinkSync("tools", join(placement.workspace, ".agents"));
+      const [, developer] = inputOf(
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
+        `- \`r0\` = \`${placement.workspace}/tools/skills\``,
+      ]);
+      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+        "- greet: (file: r0/greet/SKILL.md)",
+      ]);
+    },
+  );
+});
+
+// A root under a plugin marketplace's layout (`plugins/cache/<marketplace>/<plugin>/<version>/...`) whose version
+// holds one listed skill takes the marketplace directory as its alias root (`host_aliases.rs`), so two such roots
+// share one alias and each skill's path runs from the marketplace; a version with two listed skills keeps its root.
+test("singleton plugin versions share the marketplace directory as their alias root, and a version with two skills keeps its own", async () => {
+  await withPlacement({}, async (placement) => {
+    const marketplace = join(dirname(placement.home), "plugins", "cache", "openai-curated");
+    const github = join(marketplace, "github", "hash123");
+    const slack = join(marketplace, "slack", "hash456");
+    for (const [path, text] of [
+      [join(github, "skills", ".system", MARKER), "installed\n"],
+      [
+        join(github, "skills", "github", "SKILL.md"),
+        "---\nname: github\ndescription: GitHub.\n---\n",
+      ],
+      [
+        join(slack, ".agents", "skills", "slack", "SKILL.md"),
+        "---\nname: slack\ndescription: Slack.\n---\n",
+      ],
+    ] as const) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+    const shared = { ...placement, home: github, userHome: slack };
+    const [, developer] = inputOf(
+      await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, shared, {}),
+    );
+    const lines = texts(developer)[0]?.split("\n") ?? [];
+
+    expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
+      `- \`r0\` = \`${marketplace}\``,
+    ]);
+    expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+      "- github: (file: r0/github/hash123/skills/github/SKILL.md)",
+      "- slack: (file: r0/slack/hash456/.agents/skills/slack/SKILL.md)",
+    ]);
+
+    // The control: a second listed skill under the github version keeps that root as its own alias root.
+    mkdirSync(join(github, "skills", "other"), { recursive: true });
+    writeFileSync(
+      join(github, "skills", "other", "SKILL.md"),
+      "---\nname: other\ndescription: Other.\n---\n",
+    );
+    const [, again] = inputOf(
+      await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, shared, {}),
+    );
+    const control = texts(again)[0]?.split("\n") ?? [];
+
+    expect(control.filter((line) => line.startsWith("- `r"))).toEqual([
+      `- \`r0\` = \`${github}/skills\``,
+      `- \`r1\` = \`${marketplace}\``,
+    ]);
+    expect(control.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+      "- github: (file: r0/github/SKILL.md)",
+      "- other: (file: r0/other/SKILL.md)",
+      "- slack: (file: r1/slack/hash456/.agents/skills/slack/SKILL.md)",
+    ]);
+  });
+});
+
+// The alias order is the order roots with any skill reach their canonical paths, hidden skills counted: a user root
+// holding one hidden skill fixes its canonical path first, and the system root linked to it shares that place, so
+// its visible skill takes r0 ahead of the user home's.
+test("a user root whose only skill is hidden keeps its canonical root first in the alias order for the system root linked to it", async () => {
+  await withPlacement(
+    {
+      [`home/skills/${MARKER}`]: "installed\n",
+      "home/skills/quiet/SKILL.md": "---\nname: quiet\ndescription: Hidden.\n---\n",
+      "home/skills/quiet/agents/openai.yaml": DISABLING_POLICY,
+      "home/skills/example/SKILL.md": "---\nname: example\ndescription: Served to chatgpt.\n---\n",
+      "home/skills/.policy/openai.yaml": "policy:\n  products:\n    - chatgpt\n",
+      "user-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
+    },
+    async (placement) => {
+      symlinkSync(".", join(placement.home, "skills", ".system"));
+      symlinkSync(join("..", ".policy"), join(placement.home, "skills", "example", "agents"));
+      const [, developer] = inputOf(
+        await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, placement, {}),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines.filter((line) => line.startsWith("- `r"))).toEqual([
+        `- \`r0\` = \`${placement.home}/skills\``,
+        `- \`r1\` = \`${placement.userHome}/.agents/skills\``,
+      ]);
+      expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+        "- example: (file: r0/example/SKILL.md)",
+        "- tide: (file: r1/tide/SKILL.md)",
+      ]);
+    },
+  );
+});
+
+// The installed set's names are written into synthetic frontmatter as quoted scalars, so a name the YAML would read
+// otherwise (a comment mark, a null, a flow indicator) lists as the probe measured it.
+test("an installed name the YAML would read otherwise is written quoted and listed as measured", async () => {
+  const planted = setInUnsafe(
+    PROFILE,
+    ["exemplars", "installed_skills", "payload", 1, "name"],
+    "skill #creator",
+  );
+
+  await withPlacement({ "home/skills/.keep": "" }, async (placement) => {
+    const [, developer] = inputOf(
+      await requestFor(fresh(), planted, { type: "user", text: "Hi." }, placement, {}),
+    );
+    const lines = texts(developer)[0]?.split("\n") ?? [];
+
+    expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
+      "- skill #creator: (file: r0/skill-creator/SKILL.md)",
+    ]);
+  });
 });
 
 // Codex reads a root's identity through `canonicalize_for_skill_identity`, which falls back to the path as given on
 // any error (`loader/host.rs`); where `skills` under the home is a regular file its system-skill install fails
 // (`host_service.rs`) and a walk error is an empty discovery (`loader/discovery.rs`): such a root lists nothing and
-// refuses nothing, where an absent home root alone lists the system skills a first run installs.
+// refuses nothing, where an absent home root alone lists the system skills a first run installs. A placement with
+// nothing to list sends no listing at all: Codex renders no fragment for a catalog without an entry
+// (`PreparedSkillCatalog::render`, `render_dedup.rs`), so the developer item opens on the permissions block.
 const UNREADABLE_ROOTS: readonly {
   laid: string;
   files: Readonly<Record<string, string>>;
@@ -647,10 +1327,13 @@ test.each(UNREADABLE_ROOTS)(
         placement,
         {},
       );
-      const block = texts(inputOf(request)[1])[0] ?? "";
+      const block = texts(inputOf(request)[1]).find((text) =>
+        text.startsWith("<skills_instructions>"),
+      );
 
-      expect(block.match(/^- `r\d+` = /gm) ?? []).toHaveLength(roots);
-      expect(block.includes("- skill-creator: (file: r0/skill-creator/SKILL.md)")).toBe(
+      expect(block !== undefined).toBe(roots > 0);
+      expect((block ?? "").match(/^- `r\d+` = /gm) ?? []).toHaveLength(roots);
+      expect((block ?? "").includes("- skill-creator: (file: r0/skill-creator/SKILL.md)")).toBe(
         systemSkill,
       );
     });

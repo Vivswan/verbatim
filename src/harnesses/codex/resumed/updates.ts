@@ -57,6 +57,9 @@ const ENVIRONMENT_TIME_UNAVAILABLE = '<current_date status="unavailable" />';
 // measured on a fresh thread the writer wrote).
 const HIDDEN_HOST_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Host skills update\nHost skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 
+// The update the host section draws over a stored listing when the placement lists no skill (`NO_HOST_SKILLS_BODY`).
+const NO_HOST_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Host skills update\nNo host skills are currently available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
+
 const HIDDEN_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nSelected-environment skills are not listed automatically. Explicit skill mentions can still be resolved when available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
 
 const NO_SELECTED_SKILLS = `${SKILLS_INSTRUCTIONS_OPEN}\n## Skills update\nNo selected-environment skills are currently available.\n${SKILLS_INSTRUCTIONS_CLOSE}`;
@@ -326,28 +329,46 @@ function standsAlready(snapshot: JsonObject, listing: boolean): boolean {
   );
 }
 
+/** What the host skills section lists this turn: the listing under `skills.include_instructions`, nothing to list under it, or the setting off. */
+export type HostListing =
+  | { readonly kind: "listed"; readonly text: string }
+  | { readonly kind: "empty" }
+  | { readonly kind: "hidden" };
+
 /**
- * The host skills block a turn sends, where the host listing stands (before the permissions block): the listing
- * where the model saw another body or none, nothing where it saw this one; with `skills.include_instructions` off
- * (`listing` absent) the hidden-listing notice where the stored snapshot is known and not already hidden, nothing
- * where the section has no snapshot (the host section has no legacy matcher, so a listing in the history alone
- * leaves it absent; measured on a stored listing).
+ * The host skills block a turn sends, where the host listing stands (before the permissions block). A listing is
+ * sent unless the stored snapshot holds its body and a surviving developer message carries the whole tagged text:
+ * the section carries a retained matcher whenever it lists anything (`host_skills_world_state_section`,
+ * ext/skills/src/world_state.rs L235-255), and a history with no match reads as absent whatever the snapshot says
+ * (`render_history_diff`, world_state/mod.rs L773-810). Without a listing there is no matcher and the snapshot
+ * alone decides: nothing where the section has none (the host section has no legacy matcher, so a listing in the
+ * history alone leaves it absent; measured on a stored listing) or already holds this state, else the no-skills
+ * update where the placement lists nothing, the hidden-listing notice where `skills.include_instructions` is off.
  */
 export function hostSkillsBlock(
   stored: JsonObject | undefined,
-  listing: string | undefined,
+  listing: HostListing,
+  history: readonly OriginatedItem[],
 ): Block[] {
   const snapshot = isJsonObject(stored?.host_skills) ? stored.host_skills : undefined;
-  if (listing === undefined) {
-    return snapshot !== undefined && !standsAlready(snapshot, false)
-      ? [{ kind: "skills_instructions", text: HIDDEN_HOST_SKILLS }]
+  if (listing.kind !== "listed") {
+    const text = listing.kind === "empty" ? NO_HOST_SKILLS : HIDDEN_HOST_SKILLS;
+
+    return snapshot !== undefined && !standsAlready(snapshot, listing.kind === "empty")
+      ? [{ kind: "skills_instructions", text }]
       : [];
   }
 
   // The skills state holds a flag beside its body; the body is the text the block carries, so it decides.
-  const body = listing.slice(SKILLS_INSTRUCTIONS_OPEN.length, -SKILLS_INSTRUCTIONS_CLOSE.length);
+  const body = listing.text.slice(
+    SKILLS_INSTRUCTIONS_OPEN.length,
+    -SKILLS_INSTRUCTIONS_CLOSE.length,
+  );
+  const retained = retainsFragment(history, "developer", (text) => text.includes(listing.text));
 
-  return snapshot?.body === body ? [] : [{ kind: "skills_instructions", text: listing }];
+  return snapshot?.body === body && retained
+    ? []
+    : [{ kind: "skills_instructions", text: listing.text }];
 }
 
 // Whether a text is a skills listing, as the selected environment's section matches a retained legacy one

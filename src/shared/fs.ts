@@ -55,6 +55,15 @@ export function isMissing(error: unknown): boolean {
   return errorCode(error) === "ENOENT";
 }
 
+// The errors that say a path reaches nothing through its links: no target, a file where a directory was needed, a
+// loop of links.
+const UNREACHED: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+
+/** Whether an error says a path reaches nothing through its links: no target (ENOENT), a file on the way (ENOTDIR), or a loop of links (ELOOP). */
+export function isUnreached(error: unknown): boolean {
+  return UNREACHED.has(errorCode(error) ?? "");
+}
+
 /** Whether an error says a name on the path is a file, not a directory (ENOTDIR), so nothing stands under it. */
 export function isUnderFile(error: unknown): boolean {
   return errorCode(error) === "ENOTDIR";

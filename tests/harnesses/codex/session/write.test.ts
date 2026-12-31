@@ -906,10 +906,10 @@ test("a fresh response's usage record is followed by a token_count event with it
 test("a profile whose exemplars came from exemplars() over hand-authored rollouts writes a foreign trajectory that reads back", async () => {
   const profile = {
     ...PROFILE,
-    exemplars: await exemplars({
-      sessionId: "",
-      paths: ROLLOUTS.map((name) => join(FIXTURES, name)),
-    }),
+    exemplars: await exemplars(
+      { sessionId: "", paths: ROLLOUTS.map((name) => join(FIXTURES, name)) },
+      FIXTURES,
+    ),
   };
   const document = withModel(foreign("tool-action.atif.jsonl"), "example-model");
   await withHome(async (home) => {

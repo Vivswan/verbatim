@@ -409,7 +409,7 @@ test.concurrent(
       },
       session: {
         ...example.session,
-        exemplars: async (files) => {
+        exemplars: async (files, home) => {
           const [path] = files.paths;
           const model =
             path === undefined ? undefined : modelOf((await readExampleSession(path)).trajectory);
@@ -420,7 +420,7 @@ test.concurrent(
               .toBe(true);
           }
 
-          return example.session.exemplars(files);
+          return example.session.exemplars(files, home);
         },
       },
     };

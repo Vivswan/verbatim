@@ -34,6 +34,7 @@ import { approximateTokens } from "../request/listing.ts";
 import { type OriginatedItem, recordList, stringList } from "../request/wire.ts";
 import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL, type OutputOfCall } from "../store/items.ts";
 import {
+  asciiLower,
   foldWorld,
   kindOf,
   trimLeadingWhiteSpace,
@@ -294,11 +295,6 @@ export interface UnreportedItems {
 
   /** Whether the asked text's estimate counts: the history has items and no developer message follows the boundary. */
   readonly countsPendingInput: boolean;
-}
-
-// `eq_ignore_ascii_case`: the ASCII letters folded, nothing else.
-function asciiLower(text: string): string {
-  return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 
 /**

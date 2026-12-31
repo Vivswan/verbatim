@@ -58,7 +58,7 @@ import type { Request } from "../../../../src/request/records.ts";
 import { makeHome } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
-import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { type JsonObject, type JsonValue, mapStrings } from "../../../../src/shared/json.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
@@ -1037,6 +1037,118 @@ test("a moved home re-injects the skills block alone, a moved workspace and anot
   ]);
   expect(inputOf(await derive(PLACEMENT, tomorrow))[5]).toMatchObject({
     content: [{ text: expect.stringContaining("<current_date>2026-03-05</current_date>") }],
+  });
+});
+
+// Codex closes the host skills listing on a `### How to use skills` section for a model whose catalog row sets
+// `include_skills_usage_instructions` (`gpt-5.5` alone in models.json at rust-v0.180.0; `from_skill_lines`,
+// `ext/skills/src/fragments.rs`), pushed after the rows and stored with them in the world's `host_skills.body`.
+// Measured on the fenced gpt-5.5 build: a derivation rendering the rows alone differed at the first turn's block and
+// drew the block again at every later turn, the stored body holding the section and the rendered one not. The
+// section stands only while a surviving developer message carries the whole tagged listing: the host section's
+// retained matcher (`host_skills_world_state_section`) reads a history without one as absent whatever the snapshot
+// holds (`render_history_diff`, world_state/mod.rs), from the source alone.
+test("a listing closing on the How-to-use section renders it after the placement's rows, stands while the stored body and a surviving developer message carry it, and comes again on a mismatched body, history, or profile", async () => {
+  const section =
+    "### How to use skills\n- Discovery: The list above is the skills available in this session (name + short path).";
+  const close = "\n</skills_instructions>";
+  const usage: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      turn: mapStrings(PROFILE.request.turn, (text) =>
+        text.replace(close, `\n${section}${close}`),
+      ) as LiveRequest,
+    },
+  };
+
+  await withPlacement({ "workspace/.agents/skills/greet/SKILL.md": GREET_SKILL }, async (laid) => {
+    const first = await requestFor(fresh(), usage, { type: "user", text: "Hi." }, laid, RECORDED);
+
+    expect(texts(inputOf(first)[1])[0]).toBe(
+      [
+        "<skills_instructions>",
+        "## Skills",
+        SKILLS_INTRO,
+        "### Skill roots",
+        `- \`r0\` = \`${laid.home}/skills/.system\``,
+        `- \`r1\` = \`${laid.workspace}/.agents/skills\``,
+        "### Available skills",
+        "- skill-creator: (file: r0/skill-creator/SKILL.md)",
+        "- greet: (file: r1/greet/SKILL.md)",
+        section,
+        "</skills_instructions>",
+      ].join("\n"),
+    );
+  });
+
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const { path, lines } = keptRollout(document);
+  const developer = lines.findIndex(
+    (line) => line.type === "response_item" && line.payload.role === "developer",
+  );
+  // The history is built from the steps; the kept rollout line mirrors the step, so both carry the edit.
+  const mirrored = [...path, "lines", developer, "payload", "content", 0, "text"];
+  const step = ["trajectories", 0, "steps", 0, "content", 0, "text"];
+  const body = [...worldStatePath(document, true), "host_skills", "body"];
+  const stored = `${String(getInUnsafe(document.trajectory, body))}${section}\n`;
+  const tagged = `<skills_instructions>${stored}</skills_instructions>`;
+  const withBody = planted(document, body, stored);
+  const withBoth = planted(planted(withBody, step, tagged), mirrored, tagged);
+  const derive = (edited: SessionDocument, profile: Profile) =>
+    requestFor(edited, profile, { type: "user", text: "x" }, PLACEMENT, RECORDED);
+
+  expect(injectedOf(await derive(withBoth, usage))).toEqual([]);
+  expect(injectedOf(await derive(withBody, usage))).toEqual([
+    ["developer", "<skills_instructions>"],
+  ]);
+  // The stored body decides beside the retained text: the history retains the rendered listing, the snapshot stored
+  // the one with the section, so the listing comes again.
+  expect(injectedOf(await derive(withBody, PROFILE))).toEqual([
+    ["developer", "<skills_instructions>"],
+  ]);
+  expect(injectedOf(await derive(withBoth, PROFILE))).toEqual([
+    ["developer", "<skills_instructions>"],
+  ]);
+  expect(injectedOf(await derive(document, usage))).toEqual([
+    ["developer", "<skills_instructions>"],
+  ]);
+});
+
+// A placement listing no skill: Codex renders no fragment for a catalog without an entry
+// (`PreparedSkillCatalog::render`, `render_dedup.rs` L168-175), so a fresh thread gets no listing; over a stored
+// listing the section, with no body and so no retained matcher, draws the no-host-skills update from the snapshot
+// alone (`skills_world_state_section`, `ext/skills/src/world_state.rs`), the update measured under
+// `skills.bundled.enabled = false` on a resumed thread, the fresh thread and this placement from the source alone.
+// A regular file at the home's `skills` blocks the system install and the home root both.
+test("a placement listing no skill sends no listing on a fresh thread, and the no-host-skills update over a stored listing", async () => {
+  await withPlacement({ "home/skills": "a file" }, async (laid) => {
+    const emptied = { ...PLACEMENT, home: laid.home };
+    const first = await requestFor(
+      fresh(),
+      PROFILE,
+      { type: "user", text: "Hi." },
+      emptied,
+      RECORDED,
+    );
+
+    expect(texts(inputOf(first)[1]).map((text) => text.slice(0, 21))).toEqual([
+      "<permissions instruct",
+    ]);
+
+    const document = await readFixtureDocument("text-turn.jsonl");
+    const resumed = await requestFor(
+      document,
+      PROFILE,
+      { type: "user", text: "x" },
+      emptied,
+      RECORDED,
+    );
+
+    expect(injectedOf(resumed)).toEqual([["developer", "<skills_instructions>"]]);
+    expect(texts(inputOf(resumed)[5])[0]).toBe(
+      "<skills_instructions>\n## Host skills update\nNo host skills are currently available.\n</skills_instructions>",
+    );
   });
 });
 

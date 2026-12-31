@@ -161,7 +161,7 @@ type TextParts = readonly { readonly type: string; readonly text: string }[];
  *
  * @throws {Error} the profile has no exemplar of that kind
  */
-function exemplarOf(profile: Profile, key: string): JsonObject {
+export function exemplarOf(profile: Profile, key: string): JsonObject {
   const exemplar = profile.exemplars[key];
   if (exemplar === undefined) {
     throw new Error(
