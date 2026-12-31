@@ -1676,12 +1676,11 @@ function underRowModel(fixture: Conversation, model: RowModel): Conversation {
 }
 
 // Measured on agy 1.6.5 in the fence, one turn per id handed to the gateway list (GAPS `model-labels`): agy stores
-// its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`), prints the label in the
-// settings blocks, and sends the id as the body's model, which the gateway answers with. The reader serves the
-// label as stored, and a label handed to a provider is refused, so the body takes the rows' answer; the same
-// session asked for under the id derives the same request. Control: the fixture's rows answer with their own
-// name, and its expected request stands (the first test).
-test("a session whose rows label the model derives the body's model from the rows' gateway answer and prints the label, under the label or its id alike; two answers refuse by name", async () => {
+// its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`) and prints it in the settings
+// blocks; the body names the id under the label, its first (measured on 1.6.6: a Pro conversation resumed under
+// its label sent the preview). Control: the fixture's rows answer with their own name, and its expected request
+// stands (the first test).
+test("a session whose rows label the model derives the body's model as the id under the label, whatever the rows answer, and prints the label, under the label or its id alike", async () => {
   const neon: RowModel = {
     placeholder: "MODEL_PLACEHOLDER_M467",
     name: "Gemini 4 Neon (High)",
@@ -1707,9 +1706,8 @@ test("a session whose rows label the model derives the body's model from the row
     expect(settingsChanges(underLabel)).toEqual([`None -> ${neon.name}`, `None -> ${neon.name}`]);
     expect(derived({ model: neon.response })).toEqual(underLabel);
 
-    // No row naming the asked display name leaves the profile's body model: a profile built under
-    // gemini-3.1-pro-high carries agy's rewrite in its body (measured), so the fixture's rows, answering for
-    // probe-model, leave that rewrite in place while the blocks print the asked id, which agy gives no label.
+    // A profile built under gemini-3.1-pro-high carries agy's rewrite in its body (measured), which the body
+    // keeps while the blocks print the asked id, which agy gives no label.
     const plain = await readTrajectory(fixtureDb(dir));
     const rewritten = setInUnsafe(
       fixture,
@@ -1722,12 +1720,12 @@ test("a session whose rows label the model derives the body's model from the row
     const other = deriveRequest(plain, profile, SAY_HELLO, placement, values);
     expect(other.model).toBe("gemini-3.1-pro-preview");
     expect(settingsChanges(other)).toEqual(["None -> ", "None -> ", " -> gemini-3.1-pro-high"]);
-    // An id under a shared label prints that label, as agy does for both ids.
+    // An id under a shared label prints that label, as agy does for each id under it.
     expect(settingsChanges(derived({ model: "gemini-3.1-pro-low" }, plain)).at(-1)).toBe(
       " -> Gemini 3.1 Pro",
     );
-    // No row naming the label and a profile whose body fills with the asked string (the fixture's `{model}`): the
-    // fallback passes the launcher's map too, so the label never reaches the body.
+    // A profile whose body fills with the asked string (the fixture's `{model}`) resolves a label to its first
+    // id, so the label never reaches the body.
     expect(derived({ model: neon.name }, plain).model).toBe(neon.response);
 
     // A store from a run handed the label answers with the label (measured: a spelling placeholder, the label sent);
@@ -1744,8 +1742,7 @@ test("a session whose rows label the model derives the body's model from the row
       neon.response,
     );
 
-    // Two gateway answers under one display name are no one body model; a row whose steps are gone (agy's reading
-    // of it unmeasured) names none, so its other answer leaves the first standing.
+    // The rows' answers do not enter: two under one display name leave the body the id under the label.
     const rows = labeled.tables.gen_metadata;
     const last = rows.at(-1);
     if (last === undefined) throw new Error("the fixture has no generator row");
@@ -1761,14 +1758,82 @@ test("a session whose rows label the model derives the body's model from the row
       },
     });
     writeConversation(join(dir, "two-answers.db"), answering(step_indices ?? []));
-    const twoAnswers = await readTrajectory(join(dir, "two-answers.db"));
-    expect(() => derived({}, twoAnswers)).toThrow(
-      new RegExp(`"${RegExp.escape(neon.name)}".*\\b2 gateway models\\b`),
-    );
-    writeConversation(join(dir, "orphan-answer.db"), answering([]));
-    expect(derived({}, await readTrajectory(join(dir, "orphan-answer.db"))).model).toBe(
+    expect(derived({}, await readTrajectory(join(dir, "two-answers.db"))).model).toBe(
       neon.response,
     );
+  });
+});
+
+// Measured on agy 1.6.6 in the fence (GAPS `model-labels`): gemini-3.1-pro and gemini-3.1-pro-preview both store
+// `Gemini 3.1 Pro` and answer with their own id; a Pro conversation resumed under the label sent the preview, the
+// first id under the label; gemini-3.1-pro-low's body carries agy's rewrite to the preview.
+test("the body's model is the filled profile's, a label resolved to its first id, whatever the rows answer", async () => {
+  const preview: RowModel = {
+    placeholder: "MODEL_PLACEHOLDER_M36",
+    name: "Gemini 3.1 Pro",
+    response: "gemini-3.1-pro-preview",
+  };
+  const fixture = profileFixture();
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "pro-preview.db");
+    writeConversation(path, underRowModel(readFixture(CONVERSATION), preview));
+    const document = await readTrajectory(path);
+    const derived = (slots: { model?: string }): Request => {
+      const { profile, values } = filledFor(fixture, document, placement, slots);
+
+      return deriveRequest(document, profile, SAY_HELLO, placement, values);
+    };
+
+    const underLabel = derived({});
+    expect(underLabel.model).toBe(preview.response);
+    expect(derived({ model: preview.response })).toEqual(underLabel);
+
+    const pro = derived({ model: "gemini-3.1-pro" });
+    expect(pro.model).toBe("gemini-3.1-pro");
+    expect(settingsChanges(pro)).toEqual(settingsChanges(underLabel));
+
+    // A Pro conversation's rows answer gemini-3.1-pro; under the label the body is still the preview, as agy sent.
+    const proPath = join(dir, "pro.db");
+    writeConversation(
+      proPath,
+      underRowModel(readFixture(CONVERSATION), { ...preview, response: "gemini-3.1-pro" }),
+    );
+    const proDocument = await readTrajectory(proPath);
+    const proFilled = filledFor(fixture, proDocument, placement, {});
+    expect(
+      deriveRequest(proDocument, proFilled.profile, SAY_HELLO, placement, proFilled.values).model,
+    ).toBe(preview.response);
+
+    // A profile built under gemini-3.1-pro-low carries agy's rewrite in its body; the id asked by name keeps it.
+    const rewritten = setInUnsafe(
+      fixture,
+      ["request", "turn", "body", "model"],
+      preview.response,
+    ) as Profile;
+    const { profile, values } = filledFor(rewritten, document, placement, {
+      model: "gemini-3.1-pro-low",
+    });
+    expect(deriveRequest(document, profile, SAY_HELLO, placement, values).model).toBe(
+      preview.response,
+    );
+
+    // A profile built under the label writes the preview literally into both bodies; the label asked keeps it on
+    // the user turn and the compaction turn alike.
+    if (fixture.request.compact === null) throw new Error("the fixture has no compaction request");
+    const literal = setInUnsafe(
+      setInUnsafe(fixture, ["request", "turn", "body", "model"], preview.response),
+      ["request", "compact", "body", "model"],
+      preview.response,
+    ) as Profile;
+    const labeled = filledFor(literal, document, placement, { model: preview.name });
+    expect(
+      deriveRequest(document, labeled.profile, SAY_HELLO, placement, labeled.values).model,
+    ).toBe(preview.response);
+    expect(
+      deriveRequest(document, labeled.profile, { type: "compact" }, placement, labeled.values)
+        .model,
+    ).toBe(preview.response);
   });
 });
 

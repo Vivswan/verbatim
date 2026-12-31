@@ -95,13 +95,21 @@ export interface LabeledModel {
   readonly label: string;
 }
 
-/** The ids agy labels, measured on 1.6.5 in the fence one turn per id (GAPS `model-labels`); two ids under one label are one model to agy, and the first listed is the one a run asks for. */
+/** The ids agy labels, with the label its settings blocks print, measured in the fence (GAPS `model-labels`); the first id under a label is the one a run asks for under the label alone. */
 export const LABELED_MODELS: readonly LabeledModel[] = [
   { id: "gemini-4-neon", label: "Gemini 4 Neon (High)" },
   { id: "gemini-4-carbon", label: "Gemini 4 Carbon (Medium)" },
   { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen (Medium)" },
   { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro" },
   { id: "gemini-3.1-pro-low", label: "Gemini 3.1 Pro" },
+  { id: "gemini-3.1-pro", label: "Gemini 3.1 Pro" },
+  { id: "gemini-4-argon", label: "Gemini 4 Argon (Medium)" },
+  { id: "gemini-helium", label: "Gemini Helium (High)" },
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Medium)" },
+  { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash (Medium)" },
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash" },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash" },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite" },
 ];
 
 /** The enums a stored step's type and status name, the two the store writes into its row's columns as well. */

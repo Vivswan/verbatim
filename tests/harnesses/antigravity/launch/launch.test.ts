@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
+import { difference } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { LABELED_MODELS } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import {
@@ -26,6 +27,7 @@ import {
 import { tarballOf } from "../../../helpers/host/npm.ts";
 import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import { modelLabels } from "../../../helpers/repo/gaps_rows.ts";
+import { pinnedModels, pinsOf } from "../../../helpers/repo/pins.ts";
 import { withScratch } from "../harness/shared.ts";
 
 const RECORDER = recorderEndpointOf(harness, "probe-model");
@@ -105,7 +107,7 @@ test("fetch refuses a download whose sha512 is not the manifest's", async () => 
 });
 
 // Measured on agy 1.6.5 in the fence, one turn per string handed to the gateway list (GAPS `model-labels`): agy
-// stores its catalog label as the configured name of five ids, so a session read from the store names the label,
+// stores its catalog label as the configured name of the ids it labels, so a session read from the store names the label,
 // and the label handed back as a model string is a name agy does not know (a hash placeholder, the label sent as
 // the body's model); the id under the label is what the run asks for, and any other string goes as given.
 test("env names HOME as the one home beside the gateway variables, the recorder's base as given since it ends in /v1, asks for the id under a measured label and for any other string as given, and refuses a placement with two homes", async () => {
@@ -132,7 +134,7 @@ test("env names HOME as the one home beside the gateway variables, the recorder'
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   });
   expect(await asked("Gemini 4 Neon (High)")).toBe("gemini-4-neon");
-  // Two ids share the label, the placeholder, and the body's model; the first listed is the one asked for.
+  // Three ids share the label (the preview and the low form the body's model too); the first listed is the one asked for.
   expect(await asked("Gemini 3.1 Pro")).toBe("gemini-3.1-pro-preview");
   expect(await asked("gemini-4-neon")).toBe("gemini-4-neon");
   await expect(launch.env({ ...input, userHome: "/tmp/example-other" })).rejects.toThrow(
@@ -171,6 +173,23 @@ test("env spells a real endpoint off /v1 as its /chat/completions route ending i
       "x-test": "1",
     }),
   });
+});
+
+// A pinned id the table lacks renders no settings-change block, so its release build reads an open `derive` gap
+// (measured on 1.6.6 under eight such ids); the pins file and the table move together.
+test("every antigravity id the pins list has a label row, so a pinned id cannot ship unlabeled", () => {
+  const pins = pinsOf(
+    readFileSync(new URL("../../../e2e/release/pins.json", import.meta.url), "utf8"),
+  );
+  const pin = pins.find((entry) => entry.plugin.name === "antigravity");
+  if (pin === undefined) throw new Error("the pins file names no antigravity pin");
+
+  expect(
+    difference(
+      pinnedModels(pin),
+      LABELED_MODELS.map((entry) => entry.id),
+    ),
+  ).toEqual([]);
 });
 
 test("a resume whose harness home is not its user home is refused by name before the store is written or the binary runs", async () => {

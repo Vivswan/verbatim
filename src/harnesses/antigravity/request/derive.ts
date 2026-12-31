@@ -53,7 +53,6 @@ import {
 import {
   type CallExtras,
   fourDigitYears,
-  type Generation,
   type Generations,
   type History,
   type HistoryWalk,
@@ -154,32 +153,6 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   if (name === "shell") return [{ before: SHELL_LABEL, text: value }];
 
   return [{ before: "", text: value }];
-}
-
-// The body's model under the asked name: the gateway's answer in the rows naming it, since a session read under a
-// label agy gives a model (`model-labels`) names a string the provider refuses, and the rows carry the id it served;
-// with no such row the profile's own body model, which a build under the name spells the same. Either passes the
-// launcher's map (a store from a run handed the label answers with it), so no label reaches a provider. A row whose
-// steps are all gone names no answer, since agy's reading of it is unmeasured (`model-name`). Rows that answer
-// apart name no one model.
-function bodyModelOf(
-  generations: readonly Generation[],
-  display: string,
-  profiled: string,
-): string {
-  const answers = uniq(
-    generations.flatMap(({ lastRow, name, gateway }) =>
-      lastRow !== -1 && name === display && gateway ? [modelIdOf(gateway)] : [],
-    ),
-  );
-  if (answers.length > 1) {
-    const listed = answers.map((answer) => JSON.stringify(answer)).join(", ");
-    throw new Error(
-      `the generator rows naming ${JSON.stringify(display)} answer ${answers.length} gateway models (${listed}), so the body names no one model`,
-    );
-  }
-
-  return answers[0] ?? modelIdOf(profiled);
 }
 
 // What the last call agy made reported, which it measures its context by: the last generator row's usage, unless
@@ -555,8 +528,7 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  *   none, the date slot is not a calendar date in YYYY-MM-DD, a step's time is not RFC 3339, either renders a year
  *   outside 0000 to 9999 in local or UTC time, the profile holds no compaction request for a compaction turn, the
  *   last reply reported more input tokens than the build measured under a model whose context bound is unmeasured,
- *   the generator rows naming the model answer with two gateway models, or a background task of the conversation
- *   was canceled, whose queued message the store does not carry
+ *   or a background task of the conversation was canceled, whose queued message the store does not carry
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -625,9 +597,10 @@ export function deriveRequest(
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
   const conversation = conversationNameOf(filled, conversationIdOf(trajectory));
+  // The body's model is the filled profile's, a label resolved to its first id (`model-labels`).
   const request = {
     ...base,
-    model: bodyModelOf(generations.calls, display, base.model),
+    model: modelIdOf(base.model),
     system: systemBlocks(marked.system ?? [], placement, conversation, slots),
     messages,
   };

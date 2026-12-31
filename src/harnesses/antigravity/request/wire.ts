@@ -144,12 +144,11 @@ export interface CallExtras {
   readonly rest: Extras;
 }
 
-/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder, configured name, and the gateway's answer, and what its usage reported. */
+/** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder and configured name, and what its usage reported. */
 export interface Generation {
   readonly lastRow: number;
   readonly placeholder: string | undefined;
   readonly name: string | undefined;
-  readonly gateway: string | undefined;
   readonly reported: Reported;
 }
 
@@ -378,8 +377,7 @@ export function settingsChange(change: SettingsChange, from: string, to: string)
  * The model calls agy made in the conversation, from the `gen_metadata` rows the writer keeps: the retained ones
  * while the header is unchanged since read, none otherwise (a document from elsewhere, one agy never generated in).
  *
- * The name is the configured one agy prints (`model_display_name`); `response_model` is the gateway's answer, the
- * body's model as agy sent it (on 1.6.5 gemini-3.1-pro-high went as gemini-3.1-pro-preview, a label's id).
+ * The name is the configured one agy prints (`model_display_name`); `response_model`, the gateway's answer, stays in the rows and enters no derived body.
  *
  * The steps are placed as the writer places them (`storedStepsOf`). A row's indices are written rows. Each step's
  * retention is the writer's, whether or not the header changed. A conversation read back after a write derives the same.
@@ -402,7 +400,6 @@ export function keptGenerations(trajectory: TrajectoryWithSteps, profile: Profil
         lastRow: Math.max(-1, ...(step_indices ?? [])),
         placeholder: chat_model?.model,
         name: chat_model?.model_display_name,
-        gateway: chat_model?.response_model,
         reported: {
           prompt:
             Number(chat_model?.usage?.input_tokens ?? 0) +
