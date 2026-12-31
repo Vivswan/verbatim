@@ -27,7 +27,7 @@ import {
 import { tarballOf } from "../../../helpers/host/npm.ts";
 import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import { modelLabels } from "../../../helpers/repo/gaps_rows.ts";
-import { pinnedModels, pinsOf } from "../../../helpers/repo/pins.ts";
+import { pinnedHarness, pinnedModels, pinsOf } from "../../../helpers/repo/pins.ts";
 import { withScratch } from "../harness/shared.ts";
 
 const RECORDER = recorderEndpointOf(harness, "probe-model");
@@ -178,11 +178,11 @@ test("env spells a real endpoint off /v1 as its /chat/completions route ending i
 // A pinned id the table lacks renders no settings-change block, so its release build reads an open `derive` gap
 // (measured on 1.6.6 under eight such ids); the pins file and the table move together.
 test("every antigravity id the pins list has a label row, so a pinned id cannot ship unlabeled", () => {
-  const pins = pinsOf(
-    readFileSync(new URL("../../../e2e/release/pins.json", import.meta.url), "utf8"),
+  const pin = pinnedHarness(
+    pinsOf(readFileSync(new URL("../../../e2e/release/pins.json", import.meta.url), "utf8")),
+    "antigravity",
+    "tests/e2e/release/pins.json",
   );
-  const pin = pins.find((entry) => entry.plugin.name === "antigravity");
-  if (pin === undefined) throw new Error("the pins file names no antigravity pin");
 
   expect(
     difference(
