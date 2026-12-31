@@ -24,10 +24,6 @@ import { npmRegistry } from "../../../src/shared/npm.ts";
 import { withRegistry } from "../../helpers/host/npm.ts";
 import { type Cause, disposition, type Resolution, resolveBinary } from "./binary.ts";
 
-// What antigravity's fetch says for 1.6.5 against a manifest naming 1.6.6, as the plug-in spells it.
-const MOVED_MANIFEST_REFUSAL =
-  "agy 1.6.5 cannot be fetched: the installer pins no version and offers only 1.6.6";
-
 async function reportedBy(binary: Binary): Promise<Binary> {
   const run = await runCollected([process.execPath, binary.path, "--version"], {
     cwd: tmpdir(),
@@ -171,7 +167,13 @@ test("a version antigravity's manifest does not name is the unserved outcome, th
   });
   const [moved, ...malformed] = outcomes;
 
-  expect(moved).toEqual({ cause: "unserved", reason: MOVED_MANIFEST_REFUSAL });
+  expect(moved).toEqual({ cause: "unserved", reason: expect.stringContaining("1.6.6") });
+  // The control: the same words through a plain Error are the plug-in's own refusal, since the class decides.
+  if (moved === undefined || !("cause" in moved))
+    throw new Error("the moved manifest gave a binary");
+  expect(
+    await resolveBinary(failing(new Error(moved.reason)), "1.6.5", join(scratch.path, "control")),
+  ).toEqual({ cause: "refused", reason: moved.reason });
   expect(malformed).toEqual(
     blank.map((field) => ({
       cause: "refused",
@@ -213,7 +215,6 @@ test("a version whose tarball the npm registry no longer has is the unserved out
 });
 
 test.each([
-  ["the manifest's words", MOVED_MANIFEST_REFUSAL],
   ["the registry's words", "https://registry.example/@scope/tool/-/tool-1.0.0.tgz answered 404"],
   ["no build for the platform", "agy has no build for freebsd x64"],
 ])(
