@@ -71,7 +71,7 @@
         "content-type": "application/json",
         "anthropic-version": "2023-06-01",
         "anthropic-beta": "example-beta-2026-01-01,fixture-beta-2026-02-02",
-        "user-agent": "example-cli/2.1.353 (external, cli)",
+        "user-agent": "example-cli/2.1.353 (external, sdk-cli)",
         "x-app": "cli",
         "x-claude-code-session-id": "00000000-0000-4000-8000-000000000f17"
       },
@@ -216,7 +216,7 @@
         "content-type": "application/json",
         "anthropic-version": "2023-06-01",
         "anthropic-beta": "example-beta-2026-01-01,fixture-beta-2026-02-02",
-        "user-agent": "example-cli/2.1.353 (external, cli)",
+        "user-agent": "example-cli/2.1.353 (external, sdk-cli)",
         "x-app": "cli",
         "x-claude-code-session-id": "00000000-0000-4000-8000-000000000f17"
       },
@@ -347,7 +347,7 @@
         "content-type": "application/json",
         "anthropic-version": "2023-06-01",
         "anthropic-beta": "example-beta-2026-01-01,fixture-beta-2026-02-02",
-        "user-agent": "example-cli/2.1.353 (external, cli)",
+        "user-agent": "example-cli/2.1.353 (external, sdk-cli)",
         "x-app": "cli",
         "x-claude-code-session-id": "00000000-0000-4000-8000-000000000f17"
       },

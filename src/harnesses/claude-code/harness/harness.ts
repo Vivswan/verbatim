@@ -74,16 +74,16 @@ export const harness: Harness = {
   placementPaths,
   // The list the home's plugins and MCP servers extend, and the user_id metadata whose device and account ids the
   // config file holds; a system block a real home also moves stays undeclared until the block is known. The
-  // launcher hands a resume the rows' entrypoint, which a headless run sends at both sites but for `cli`, rewritten
-  // to `sdk-cli` (GAPS launcher-owned): the one value the derive prints that no check can meet.
+  // launcher hands a resume the rows' entrypoint, which a headless run sends at all three sites but for `cli`,
+  // rewritten to `sdk-cli` (GAPS launcher-owned): the one value the derive prints that no check can meet.
   owned: [
     { owner: "home", kind: "tools", paths: ["body.tools"] },
     { owner: "home", kind: "settings", paths: ["body.metadata.user_id"] },
     {
       owner: "launcher",
       kind: "entrypoint",
-      paths: ["body.metadata.user_id", "body.system[0].text"],
-      pattern: /"cc_entrypoint":"[^"]*"|cc_entrypoint=[^;]*;/g,
+      paths: ["body.metadata.user_id", "body.system[0].text", "headers.user-agent"],
+      pattern: /"cc_entrypoint":"[^"]*"|cc_entrypoint=[^;]*;|(?<=\([a-z]+, )[^),]*/g,
     },
   ],
   slotSite,

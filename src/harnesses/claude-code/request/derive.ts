@@ -185,6 +185,7 @@ import {
   type TurnItems,
   turnControlOf,
   type WireMessage,
+  withAgentEntrypoint,
   withBillingHeader,
   withoutAdvancedToolUse,
   withoutCallers,
@@ -897,7 +898,7 @@ function latestInstructions(steps: readonly Step[]): StoredInstruction[] {
   });
 }
 
-// The entrypoint the written file's first chain row carries, the row the launcher hands a resume too, so the two
+// The entrypoint the written file's first chain row carries, the row the launcher hands a resume too, so the three
 // sites and the variable agree (GAPS `launcher-owned`); none where the trajectory writes no chain row.
 function writtenEntrypoint(rows: readonly StoreRow[]): string | undefined {
   const entrypoint = firstChainRow(rows)?.entrypoint;
@@ -2061,14 +2062,16 @@ function metadataOf(values: Values, sessionId: string, deviceId: string): JsonOb
 }
 
 // The probe's head with the session's own id where the harness names the session (a head without the header, a
-// profile of a version that sends none, is sent as measured), and one beta fewer under a resume with tool search off.
-function headOf(live: LiveRequest, sessionId: string, toolSearch: boolean): Head {
+// profile of a version that sends none, is sent as measured), the user-agent's entrypoint clause the rows' word as
+// the two body sites carry it (GAPS `launcher-owned`), and one beta fewer under a resume with tool search off.
+function headOf(live: LiveRequest, values: Values, sessionId: string, toolSearch: boolean): Head {
   const named =
     live.headers[SESSION_HEADER] === undefined
       ? live.headers
       : { ...live.headers, [SESSION_HEADER]: sessionId };
+  const headers = withAgentEntrypoint(named, values.entrypoint);
 
-  return { query: live.query, headers: toolSearch ? named : withoutAdvancedToolUse(named) };
+  return { query: live.query, headers: toolSearch ? headers : withoutAdvancedToolUse(headers) };
 }
 
 /**
@@ -2232,8 +2235,8 @@ export function deriveRequest(
   }
 }
 
-// What the metadata and the billing header are rendered from: the placement, and the entrypoint the written file's
-// first chain row carries, else the clone's.
+// What the metadata, the billing header and the user-agent are rendered from: the placement, and the entrypoint the
+// written file's first chain row carries, else the clone's.
 function metadataValuesOf(
   rows: readonly StoreRow[],
   body: JsonObject,
@@ -2305,7 +2308,11 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
     metadata: metadataOf(values, sessionId, settings.deviceId),
     messages: messages.map(asSent),
   };
-  const parsed = anthropic.parse(wire, profile.harness, headOf(live, sessionId, toolSearch));
+  const parsed = anthropic.parse(
+    wire,
+    profile.harness,
+    headOf(live, values, sessionId, toolSearch),
+  );
 
   return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
 }
@@ -2334,7 +2341,8 @@ function composeRequest(
   refuseUnseenServers(settings.mcpServers, snapshot, since);
   const exemplars = exemplarsOf(filled, opened, turn);
   // The live request of the turn's kind: its body is cloned in the rendering (`requestOf`), and its head goes out
-  // as measured, less the advanced-tool-use beta under a resume with tool search off (`headOf`).
+  // as measured but for the session id, the user-agent's entrypoint word, and the advanced-tool-use beta under a
+  // resume with tool search off (`headOf`).
   const live = liveExemplarOf(exemplars, turn);
   const { body } = live;
   const model = String(body.model ?? filled.model);

@@ -72,8 +72,11 @@ const BILLING_PAD = "0";
 const BILLING_SUFFIX_LENGTH = 3;
 const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
 
-// The header's entrypoint clause, which the derive fills from the session's rows (GAPS `launcher-owned`).
+// The billing header's entrypoint clause, filled from the session's rows (GAPS `launcher-owned`).
 const BILLING_ENTRYPOINT = /(cc_entrypoint=)([^;]*);/;
+
+// The entrypoint word of the user-agent header's clause (`(external, sdk-cli)`), filled from the rows too.
+const AGENT_ENTRYPOINT = /(\([a-z]+, )([^),]*)/;
 
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
@@ -138,6 +141,8 @@ const CALLER_KEY = "caller";
 // The header the betas ride in, and the one a resume with tool search off leaves out of it (GAPS `beta-header`).
 const BETA_HEADER = "anthropic-beta";
 const ADVANCED_TOOL_USE_BETA = "advanced-tool-use-2025-11-20";
+
+const USER_AGENT_HEADER = "user-agent";
 
 /**
  * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
@@ -468,6 +473,23 @@ export function withoutAdvancedToolUse(headers: Head["headers"]): Head["headers"
   const kept = betas.split(",").filter((beta) => beta !== ADVANCED_TOOL_USE_BETA);
 
   return { ...headers, [BETA_HEADER]: kept.join(",") };
+}
+
+/**
+ * The head's user-agent with the entrypoint word of its clause replaced by `entrypoint`, the session's rows' word,
+ * as the billing header's clause and the user_id member name it (GAPS `launcher-owned`), the rest of the header as
+ * measured; a head without the header, or one whose user-agent carries no clause, is sent as measured.
+ */
+export function withAgentEntrypoint(headers: Head["headers"], entrypoint: string): Head["headers"] {
+  const agent = headers[USER_AGENT_HEADER];
+  if (agent === undefined) return headers;
+
+  const named = agent.replace(
+    AGENT_ENTRYPOINT,
+    (_match: string, key: string) => `${key}${entrypoint}`,
+  );
+
+  return { ...headers, [USER_AGENT_HEADER]: named };
 }
 
 // A reminder row's piece of texts alone, which the harness folds into a tool result it joins; a block of the turn's
@@ -1717,7 +1739,7 @@ function billingSuffix(firstText: string, version: string): string {
 /**
  * The system blocks with the billing header's suffix following `firstText` and its entrypoint clause `entrypoint`:
  * the clone's header carries the probe's, and the derived request's follow its own first message and the session's
- * rows (GAPS `launcher-owned`), as the user_id member does.
+ * rows (GAPS `launcher-owned`), as the user_id member and the user-agent do.
  */
 export function withBillingHeader(
   system: JsonValue | undefined,

@@ -101,8 +101,8 @@ const MANAGED_SETTINGS_ROOTS: Readonly<Record<string, string>> = {
   win32: "C:\\Program Files\\ClaudeCode",
 };
 
-// The variable the binary takes its entrypoint from, into the billing header and the user_id member alike (GAPS
-// `launcher-owned`): set to the written session's own, so a resume sends what the session's rows carry.
+// The variable the binary takes its entrypoint from, into the billing header, the user_id member and the user-agent
+// alike (GAPS `launcher-owned`): set to the written session's own, so a resume sends what the session's rows carry.
 const ENTRYPOINT_VARIABLE = "CLAUDE_CODE_ENTRYPOINT";
 
 const PERMISSION_ARGS = [

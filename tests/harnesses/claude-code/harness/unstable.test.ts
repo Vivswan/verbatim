@@ -2,10 +2,10 @@
 // GAPS.md row: the word diff hands the build a fragment (the seconds of a clock, the tail of a uuid), a kind with no
 // row fails the release tier's GAPS check, and a place no grammar holds fails the build naming both runs' slices.
 // The launcher-owned declaration is the other grammar the comparison reads: a terminal session's `cli` entrypoint,
-// which a headless resume rewrites to `sdk-cli` at both sites (measured on 2.1.353), would otherwise fail every
-// check of such a session.
+// which a headless resume rewrites to `sdk-cli` at all three sites (the body's two measured on 2.1.353, the
+// user-agent's on 2.1.358), would otherwise fail every check of such a session.
 import { expect, test } from "bun:test";
-import { deleteInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { deleteInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { Row } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { unstableSpan } from "../../../../src/harnesses/claude-code/harness/unstable.ts";
@@ -16,6 +16,7 @@ import { firstChainRow } from "../../../../src/harnesses/claude-code/store/rows.
 import { writeSession } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { compareRequests } from "../../../../src/profile/measure/compare.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -39,11 +40,12 @@ const RECORDER = recorderEndpointOf(harness, "probe-model");
 const NO_PROMPT = { text: "", unstable: [] };
 const UNPLACED = { system: [], messages: [], parts: [] };
 
-// The live body a headless resume of `derived` would send, as the fence showed one: the entrypoint `sdk-cli` at
-// both sites, and `edit` applied to the user_id member besides.
+// The live request a headless resume of `derived` would send, as the fence showed one: the entrypoint `sdk-cli` at
+// all three sites, `edit` applied to the user_id member and `agent` to the user-agent besides.
 function headless(
   derived: Request,
   edit: (member: Record<string, string>) => Record<string, string> = (member) => member,
+  agent: (header: string) => string = (header) => header,
 ): { request: Request; body: string } {
   const rendered = ANTHROPIC.render(derived) as JsonObject;
   const [header, ...rest] = rendered.system as JsonObject[];
@@ -62,29 +64,55 @@ function headless(
     ],
     metadata: { user_id: JSON.stringify(edit({ ...member, cc_entrypoint: "sdk-cli" })) },
   };
+  const head = {
+    ...derived,
+    headers: {
+      ...derived.headers,
+      "user-agent": agent(
+        String(derived.headers["user-agent"]).replace("(external, cli)", "(external, sdk-cli)"),
+      ),
+    },
+  };
 
-  return { request: ANTHROPIC.parse(wire, derived.harness, derived), body: JSON.stringify(wire) };
+  return { request: ANTHROPIC.parse(wire, derived.harness, head), body: JSON.stringify(wire) };
 }
 
-// The entrypoint at a request's two sites: the billing header's clause and the user_id member.
-function sites(request: Request): [string | undefined, string] {
+// The entrypoint at a request's three sites: the billing header's clause, the user_id member, and the user-agent
+// header's clause.
+function sites(request: Request): [string | undefined, string, string | undefined] {
   const rendered = ANTHROPIC.render(request) as JsonObject;
   const header = String((rendered.system as JsonObject[])[0]?.text);
   const member = JSON.parse(String((rendered.metadata as JsonObject).user_id)) as JsonObject;
 
-  return [/cc_entrypoint=([^;]*);/.exec(header)?.[1], String(member.cc_entrypoint)];
+  return [
+    /cc_entrypoint=([^;]*);/.exec(header)?.[1],
+    String(member.cc_entrypoint),
+    /\(external, ([^)]*)\)/.exec(request.headers["user-agent"] ?? "")?.[1],
+  ];
 }
 
-// Measured on 2.1.353 in the fence: the two sites always agree, the binary carrying its entrypoint variable into
-// both, so the derive prints the rows' value at both; a document from elsewhere has no rows, and the profile's own,
-// the headless launcher's, stands.
-test("the full fixture's cli is printed at both sites, a document from elsewhere gets the profile's sdk-cli; a headless resume's sdk-cli reads as the launcher's own and nothing else, a device id moved beside it still drift", async () => {
+// The fixture profile with a clause after the user-agent's parenthetical, which the derive leaves as it stands.
+function profileWithAgentSuffix(suffix: string): Profile {
+  return updateIn(
+    profile(),
+    ["request", "turn", "headers", "user-agent"],
+    (agent) => `${agent}${suffix}`,
+  );
+}
+
+// Measured in the fence (the body's two sites on 2.1.353, the user-agent's on 2.1.358): the three sites always agree,
+// the binary carrying its entrypoint variable into each, so the derive prints the rows' value at all three and the
+// comparison owns that word alone; a document from elsewhere has no rows, and the profile's own, the headless
+// launcher's, stands.
+test("the full fixture's cli is printed at all three sites with the user-agent's tail kept; a headless resume's sdk-cli is the launcher's own alone, and a moved device id or user type or an added clause still drift", async () => {
   await withScratch(async (scratch) => {
     const placement = { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: WORKSPACE };
     const turn = { type: "user", text: "And now?" } as const;
-    const derived = deriveRequest(
-      await readSession(FULL_SESSION),
-      profile(),
+    const session = await readSession(FULL_SESSION);
+    const derived = deriveRequest(session, profile(), turn, placement, fixtureValues(placement));
+    const suffixed = deriveRequest(
+      session,
+      profileWithAgentSuffix(" example-sdk/1.0.0"),
       turn,
       placement,
       fixtureValues(placement),
@@ -92,8 +120,11 @@ test("the full fixture's cli is printed at both sites, a document from elsewhere
     const own = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
     const foreign = deriveRequest(foreignDocument(), profile(), turn, own, fixtureValues(own));
     const setAside = { unstable: { paths: [], namer: harness }, owned: harness.owned };
-    expect(sites(derived)).toEqual(["cli", "cli"]);
-    expect(sites(foreign)).toEqual(["sdk-cli", "sdk-cli"]);
+    expect(sites(derived)).toEqual(["cli", "cli", "cli"]);
+    expect(suffixed.headers["user-agent"]).toBe(
+      "example-cli/2.1.353 (external, cli) example-sdk/1.0.0",
+    );
+    expect(sites(foreign)).toEqual(["sdk-cli", "sdk-cli", "sdk-cli"]);
 
     const owned = compareRequests(
       derived,
@@ -107,9 +138,10 @@ test("the full fixture's cli is printed at both sites, a document from elsewhere
     expect(owned.launcherOwned).toEqual([
       { kind: "entrypoint", path: "body.metadata.user_id" },
       { kind: "entrypoint", path: "body.system[0].text" },
+      { kind: "entrypoint", path: "headers.user-agent" },
     ]);
     expect(owned.report).toBe(
-      "launcher-owned: entrypoint at body.metadata.user_id, body.system[0].text\n",
+      "launcher-owned: entrypoint at body.metadata.user_id, body.system[0].text, headers.user-agent\n",
     );
 
     const moved = compareRequests(
@@ -121,7 +153,35 @@ test("the full fixture's cli is printed at both sites, a document from elsewhere
       UNPLACED,
     );
     expect(moved.entries.map((entry) => entry.path)).toEqual(["body.metadata.user_id"]);
-    expect(moved.launcherOwned).toEqual([{ kind: "entrypoint", path: "body.system[0].text" }]);
+    expect(moved.launcherOwned).toEqual([
+      { kind: "entrypoint", path: "body.system[0].text" },
+      { kind: "entrypoint", path: "headers.user-agent" },
+    ]);
+
+    const retyped = compareRequests(
+      derived,
+      headless(derived, undefined, (header) => header.replace("(external,", "(internal,")),
+      NO_PROMPT,
+      ANTHROPIC,
+      setAside,
+      UNPLACED,
+    );
+    expect(retyped.entries.map((entry) => entry.path)).toEqual(["headers.user-agent"]);
+    expect(retyped.launcherOwned).toEqual([
+      { kind: "entrypoint", path: "body.metadata.user_id" },
+      { kind: "entrypoint", path: "body.system[0].text" },
+    ]);
+
+    const appended = compareRequests(
+      foreign,
+      headless(foreign, undefined, (header) => header.replace(")", ", extra)")),
+      NO_PROMPT,
+      ANTHROPIC,
+      setAside,
+      UNPLACED,
+    );
+    expect(appended.entries.map((entry) => entry.path)).toEqual(["headers.user-agent"]);
+    expect(appended.launcherOwned).toEqual([]);
   });
 });
 
@@ -162,7 +222,7 @@ test.each([
 });
 
 // The first chain row the writer emits decides what the launcher hands the binary, and the derive prints the same
-// value at both sites through the writer's own row plan, on the document as `to` writes it: the retained row's
+// value at all three sites through the writer's own row plan, on the document as `to` writes it: the retained row's
 // `cli` for the fixture as it is; the exemplar's `sdk-cli`, the launcher's own, where the first step brought no
 // row, or where its source no longer maps to its retained row's kind, which the walk drops and the writer renders
 // afresh, whatever the later rows carry.
@@ -182,7 +242,7 @@ test.each([
     entrypoint: "sdk-cli",
   },
 ])(
-  "$case: the derive's two sites, the written file's first chain row, and the variable env hands the binary all carry $entrypoint",
+  "$case: the derive's three sites, the written file's first chain row, and the variable env hands the binary all carry $entrypoint",
   async ({ edit, entrypoint }) => {
     await withScratch(async (scratch) => {
       const placement = { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: WORKSPACE };
@@ -212,7 +272,7 @@ test.each([
         runtimeDir: "/tmp/example-runtime",
       });
 
-      expect(sites(derived)).toEqual([entrypoint, entrypoint]);
+      expect(sites(derived)).toEqual([entrypoint, entrypoint, entrypoint]);
       expect(first?.entrypoint).toBe(entrypoint);
       expect(variables).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: entrypoint });
     });

@@ -335,10 +335,12 @@ test("a session the store wrote: its messages composed from the store's rows in 
     // agents listings whole (the skills listing is empty for the placement, so it is dropped), and the attribution
     // (GAPS `model-switch`, `listings`).
     expect(request.model).toBe("probe-model");
-    // The head is the probe's, the session named in its header with the session's own id (measured on 2.1.353).
+    // The head is the probe's, the session named in its header with the session's own id (measured on 2.1.353) and
+    // the rows' entrypoint in the user-agent's clause (2.1.358).
     expect(request.query).toBe("beta=true");
     expect(request.headers).toEqual({
       ...profile().request.turn.headers,
+      "user-agent": "example-cli/2.1.353 (external, cli)",
       "x-claude-code-session-id": sessionIdOf(rootTrajectory(document.trajectory).trajectory_id),
     });
     expect(texts(messages[0])[0]).toStartWith("<system-reminder>\nCodebase and user instructions");

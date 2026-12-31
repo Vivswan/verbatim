@@ -195,7 +195,7 @@ The report's shape:
 +++ body.messages[2].content[0].content (step 2, action call_1)	live
 ```
 
-A leaf the plug-in declares the launcher's own, where the two sides differ inside the declared token alone (Claude Code's entrypoint at both its sites, measured: a `-p` run rewrites a session's `cli` to `sdk-cli`), is named by class at the report's end, `launcher-owned: entrypoint at body.metadata.user_id, body.system[0].text`; [GAPS.md](GAPS.md) holds a `launcher-owned` row per harness whose launcher owns one.
+A leaf the plug-in declares the launcher's own, where the two sides differ inside the declared token alone (Claude Code's entrypoint at its three sites, measured: a `-p` run rewrites a session's `cli` to `sdk-cli`), is named by class at the report's end, `launcher-owned: entrypoint at body.metadata.user_id, body.system[0].text, headers.user-agent`; [GAPS.md](GAPS.md) holds a `launcher-owned` row per harness whose launcher owns one.
 
 The exit is 1 on any difference remaining after the set-asides the `request` row names below (the slots, the unstable spans, the leaves the launcher owns), 0 on none.
 
