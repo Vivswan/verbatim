@@ -856,12 +856,12 @@ test(
         live: true,
       });
 
-    await expect(failing("fresh")).rejects.toBeInstanceOf(TurnExitError);
-    await expect(failing("fresh")).rejects.not.toHaveProperty("dropped");
-    await expect(failing("after-compaction")).rejects.toBeInstanceOf(TurnExitError);
-    await expect(failing("after-compaction")).rejects.toMatchObject({
-      dropped: [{ path: COMPACTION_COUNT }],
-    });
+    const fresh = failing("fresh");
+    await expect(fresh).rejects.toBeInstanceOf(TurnExitError);
+    await expect(fresh).rejects.not.toHaveProperty("dropped");
+    const compacted = failing("after-compaction");
+    await expect(compacted).rejects.toBeInstanceOf(TurnExitError);
+    await expect(compacted).rejects.toMatchObject({ dropped: [{ path: COMPACTION_COUNT }] });
   },
   scaled(120_000),
 );
