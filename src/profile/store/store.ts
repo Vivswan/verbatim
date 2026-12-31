@@ -342,7 +342,7 @@ export async function storedProfiles(root: CacheRoot, name: string): Promise<Pro
   );
 }
 
-/** The keys of one harness `profile build --keep` left a binary and evidence for, sorted by version and model. */
+/** The keys of one harness `profile build --keep` left evidence for, sorted by version and model. */
 export async function keptProfiles(root: CacheRoot, name: string): Promise<ProfileKey[]> {
   return keysUnder(dirname(dirname(keptDir(root, ANY_KEY))), name, "", (entry) =>
     entry.isDirectory(),

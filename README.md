@@ -225,7 +225,7 @@ profiles/<harness>@<version>/
   <model>.json                   one profile per model string
   <model>@<provider>.json        the same under a provider the harness declares
 kept/<harness>@<version>/
-  <model>/                       `--keep`: evidence/, binary/ when fetched
+  <model>/                       `--keep`: evidence/ of the build
   <model>@<provider>/            the same under a provider
 binaries/<harness>@<version>/    fetched once, reused by later builds and runs
 ```

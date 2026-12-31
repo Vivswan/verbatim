@@ -449,7 +449,7 @@ export function profilePath(root: CacheRoot, key: ProfileKey): string {
   return join(root, PROFILES_DIR, printHarnessRef(key.harness), `${keyFileName(key)}.json`);
 }
 
-/** Where `profile build --keep` leaves the fetched binary and the probe's session files and requests. */
+/** Where `profile build --keep` leaves the probe's session files and requests of one build; the fetched binary stays in the binaries folder. */
 export function keptDir(root: CacheRoot, key: ProfileKey): string {
   return join(root, KEPT_DIR, printHarnessRef(key.harness), keyFileName(key));
 }
