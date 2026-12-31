@@ -74,13 +74,13 @@ import {
   type KeptHeader,
   KIND_OF_TYPE,
   MODEL_ENUM,
-  type ProtoTimestamp,
   SIDE_TABLES,
   SIZED_TABLE,
   type SideRow,
   type SideTables,
   STEP_TYPE,
   STORE_VERSION,
+  type StepMetadata,
   type StepNames,
   type StoredStep,
   type TrajectoryMetadata,
@@ -132,6 +132,9 @@ const MARKER_STAGE = 3;
 
 /** The largest error code the wire keeps. */
 const UINT32_MAX = 4294967295;
+
+/** The two metadata timestamps the reader turns into text: a step's created_at and completed_at, a header's created_at. */
+const INSTANT_FIELDS: readonly (keyof Instants)[] = ["created_at", "completed_at"];
 
 // The reason each rule gives, in the words the refusal carries.
 const NO_HOME = "agy's store has no home for it";
@@ -317,6 +320,9 @@ interface Surviving {
   readonly index: number;
 }
 
+/** The timestamps the reader turns into text, as it decodes them. */
+type Instants = Pick<StepMetadata, "created_at" | "completed_at">;
+
 // A text the wire carries whole: its UTF-8 has no bytes for a lone surrogate, which the decode refuses.
 function wellFormed(text: string): boolean {
   return text.isWellFormed();
@@ -334,15 +340,13 @@ function wireDefect(back: () => unknown, given: unknown): string | undefined {
 }
 
 // A record's times, which the reader turns into text: each names an instant RFC 3339 spells, or the reader throws.
-function timestampsDefect(metadata: unknown): string | undefined {
-  if (!isJsonObject(metadata)) return undefined;
-
-  for (const key of ["created_at", "completed_at"]) {
-    const value = metadata[key];
+function timestampsDefect(metadata: Instants | undefined): string | undefined {
+  for (const key of INSTANT_FIELDS) {
+    const value = metadata?.[key];
     if (value === undefined) continue;
 
     try {
-      timestampToIso(value as ProtoTimestamp);
+      timestampToIso(value);
     } catch (error) {
       return `${key} is no instant agy keeps: ${messageOf(error)}`;
     }
@@ -378,11 +382,11 @@ function metadataDefect(metadata: TrajectoryMetadata): string | undefined {
     wireDefect(() => TRAJECTORY_METADATA.decode(TRAJECTORY_METADATA.encode(metadata)), metadata);
   if (defect !== undefined) return defect;
 
-  const [workspace] = Array.isArray(metadata.workspace_uris) ? metadata.workspace_uris : [];
+  const [workspace] = metadata.workspace_uris ?? [];
   if (workspace === undefined) return undefined;
 
   try {
-    fileURLToPath(String(workspace));
+    fileURLToPath(workspace);
 
     return undefined;
   } catch {
