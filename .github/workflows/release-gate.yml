@@ -123,12 +123,11 @@ jobs:
           restore-keys: harness-binaries-${{ runner.os }}-${{ runner.arch }}-
 
       # Each job's profile, restored under the key the script prints: the runner, the fence, the harness and its pin,
-      # the model string with its route and the build's probe digest, so a changed probe source misses and a changed
-      # page hits. A
-      # miss builds it in the tier and saves it when the job is green; a hit leaves it for the tier, which judges it
-      # as a built one (the probe name's check builds once more and compares). Never an artifact: the profile holds
-      # the harness's prompt and tools. A latest run has no pin to key by, and the nightly asks for none, so both
-      # build from scratch.
+      # the model string with its route and the build's two digests, the probe's and the derive rules', so a changed
+      # probe source or rule misses and a changed page hits. A miss builds it in the tier and saves it when the job is
+      # green; a hit leaves it for the tier, which judges it as a built one (the probe name's check builds once more
+      # and compares). Never an artifact: the profile holds the harness's prompt and tools. A latest run has no pin to
+      # key by, and the nightly asks for none, so both build from scratch.
       - name: What names this job's profile in the cache
         id: profile
         if: ${{ inputs.cache && !inputs.latest }}

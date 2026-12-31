@@ -55,7 +55,9 @@ README's `models` cell and the harness's `gated-models` row on its gaps page lis
 
 A string enters a family when users name it; one that shows a request shape no family covers opens a family of its own, its first string the release one; past about eight strings in a family, the list is reviewed. The opencode families hold every chat model the field tier's endpoint serves, by the repository owner's decision.
 
-The release gate restores each job's profile from the actions cache, keyed by the runner, the fence, the harness and its pin, the model string and the build's probe digest (`bun run profile:cache-key` prints the key and the file), and saves what a miss built; a hit is judged as a built one, the probe name's check building once more against it.
+The release gate restores each job's profile from the actions cache, keyed by the runner, the fence, the harness and its pin, the model string with its route (the launcher's own, or a provider the plug-in declares) and the build's probe and rules digests; `bun run profile:cache-key` prints the key and the file.
+
+A miss builds in the tier and saves what it built on a green job; a hit is judged as a built one, the probe name's check building once more against it.
 
 The profile cache, `verbatim-cache` under the runner's temp directory, is never published as an artifact: a profile holds the harness's prompt and tools. The nightly builds every profile from scratch (`cache: false`), so a change on the vendor's side at an unchanged pin shows there.
 
