@@ -14,13 +14,7 @@ import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { anthropicVoice } from "../../src/recorder/anthropic.ts";
 import { openaiChatVoice } from "../../src/recorder/openai-chat.ts";
 import { openaiResponsesVoice } from "../../src/recorder/openai-responses.ts";
-import type {
-  Answer,
-  Recorded,
-  ScriptedTurn,
-  SseEvent,
-  Stamp,
-} from "../../src/recorder/records.ts";
+import type { Recorded, ScriptedTurn, SseEvent, Stamp } from "../../src/recorder/records.ts";
 import { DONE_TURN } from "../../src/recorder/script.ts";
 import type { Recorder } from "../../src/recorder/server.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
@@ -158,7 +152,7 @@ const SIDE_CALLS: readonly [
   path: string,
   init: RequestInit,
   status: number,
-  answer: Answer,
+  answer: Recorded["answer"],
   errorType: string,
 ][] = [
   [

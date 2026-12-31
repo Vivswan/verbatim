@@ -83,9 +83,6 @@ export interface Unreadable extends CallRecord {
 /** One call as requests.jsonl keeps it, raw and parsed; every kind but a scripted turn is a side call. */
 export type Recorded = Answered | Rejected | NotFound | Unreadable;
 
-/** How a call was answered. */
-export type Answer = Recorded["answer"];
-
 /** One server-sent event. Chat Completions names no event and ends on a bare `[DONE]` line, so both parts bend. */
 export interface SseEvent {
   /** The `event:` line; absent where the grammar sends data lines alone. */
