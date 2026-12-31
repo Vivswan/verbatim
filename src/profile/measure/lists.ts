@@ -14,9 +14,13 @@ import { type Spare, subsequence } from "./pair.ts";
 
 type Keys = readonly (string | number)[];
 
-/** A leaf of the remainder: the diff's entry, with the derived side's components the site lookup reads, the leaf's own where that side holds it, the holding object's for a key only the live side holds, none for an item only the live list holds. */
+/** A leaf of the remainder: the diff's entry, with where each side holds it. */
 export interface Leaf extends DiffEntry {
+  /** The lookup path in derived coordinates: the leaf's own, a live-only key's under the derived object that holds it, none for an item only the live list holds. */
   readonly site: Keys | undefined;
+
+  /** The live side's components where it holds the leaf (the shifted index under a pair included), the leaf's own for a key or an item the derived side alone holds. */
+  readonly liveKeys: Keys;
 }
 
 /** The two sides' paths to one place: the derived side's and the live side's. */
@@ -31,8 +35,14 @@ type Pairing =
   | { readonly kind: "derived"; readonly spare: Spare<unknown> }
   | { readonly kind: "live"; readonly spare: Spare<unknown> };
 
-function leafOf(keys: Keys, site: Keys | undefined, before: unknown, after: unknown): Leaf {
-  return { keys, path: pathOf(keys), before, after, site };
+function leafOf(
+  keys: Keys,
+  liveKeys: Keys,
+  site: Keys | undefined,
+  before: unknown,
+  after: unknown,
+): Leaf {
+  return { keys, path: pathOf(keys), before, after, site, liveKeys };
 }
 
 // The spares of one gap by position: a pair where both sides hold an item there, else the side that does.
@@ -65,10 +75,12 @@ function pairItems(before: readonly unknown[], after: readonly unknown[]): Pairi
 // A leaf under a pair as the diff gave it, at both sides' paths to it: the derived side's components where that
 // side holds the leaf, the live side's where only the live side does, with the derived coordinates kept for the site.
 function placed(leaf: DiffEntry, at: Paths): Leaf {
-  if (leaf.before !== undefined)
-    return leafOf(at.beforeKeys, at.beforeKeys, leaf.before, leaf.after);
+  if (leaf.before === undefined) {
+    return leafOf(at.afterKeys, at.afterKeys, at.beforeKeys, undefined, leaf.after);
+  }
+  const liveKeys = leaf.after === undefined ? at.beforeKeys : at.afterKeys;
 
-  return leafOf(at.afterKeys, at.beforeKeys, undefined, leaf.after);
+  return leafOf(at.beforeKeys, liveKeys, at.beforeKeys, leaf.before, leaf.after);
 }
 
 // One leaf's leaves: itself, unless both sides are lists (of two lengths, since the diff walks lists of one), which
@@ -80,12 +92,12 @@ function leavesOf(leaf: Leaf, under: Paths): Leaf[] {
     if (pairing.kind === "derived") {
       const keys = [...under.beforeKeys, pairing.spare.at];
 
-      return [leafOf(keys, keys, pairing.spare.item, undefined)];
+      return [leafOf(keys, keys, keys, pairing.spare.item, undefined)];
     }
     if (pairing.kind === "live") {
       const keys = [...under.afterKeys, pairing.spare.at];
 
-      return [leafOf(keys, undefined, undefined, pairing.spare.item)];
+      return [leafOf(keys, keys, undefined, undefined, pairing.spare.item)];
     }
 
     const beforeKeys = [...under.beforeKeys, pairing.derived.at];
@@ -108,6 +120,9 @@ function leavesOf(leaf: Leaf, under: Paths): Leaf[] {
  */
 export function listLeaves(entries: readonly DiffEntry[]): Leaf[] {
   return entries.flatMap((entry) =>
-    leavesOf({ ...entry, site: entry.keys }, { beforeKeys: entry.keys, afterKeys: entry.keys }),
+    leavesOf(
+      { ...entry, site: entry.keys, liveKeys: entry.keys },
+      { beforeKeys: entry.keys, afterKeys: entry.keys },
+    ),
   );
 }

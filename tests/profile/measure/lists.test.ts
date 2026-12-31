@@ -40,6 +40,7 @@ test("an inserted message beside a changed leaf: the leaf by its path, the inser
       before: "medium",
       after: "high",
       site: ["messages", 1, "output_config", "effort"],
+      liveKeys: ["messages", 1, "output_config", "effort"],
     },
     {
       keys: ["messages", 3],
@@ -47,6 +48,7 @@ test("an inserted message beside a changed leaf: the leaf by its path, the inser
       before: undefined,
       after: INSERTED,
       site: undefined,
+      liveKeys: ["messages", 3],
     },
   ]);
 });
@@ -70,8 +72,22 @@ const PAIRED: readonly [name: string, before: unknown, after: unknown, leaves: L
     { t: [{ n: 1 }, { a: [1] }] },
     { t: [{ n: 9 }, { n: 1 }, { a: [1, 2] }] },
     [
-      { keys: ["t", 0], path: "t[0]", before: undefined, after: { n: 9 }, site: undefined },
-      { keys: ["t", 2, "a", 1], path: "t[2].a[1]", before: undefined, after: 2, site: undefined },
+      {
+        keys: ["t", 0],
+        path: "t[0]",
+        before: undefined,
+        after: { n: 9 },
+        site: undefined,
+        liveKeys: ["t", 0],
+      },
+      {
+        keys: ["t", 2, "a", 1],
+        path: "t[2].a[1]",
+        before: undefined,
+        after: 2,
+        site: undefined,
+        liveKeys: ["t", 2, "a", 1],
+      },
     ],
   ],
   [
@@ -79,8 +95,70 @@ const PAIRED: readonly [name: string, before: unknown, after: unknown, leaves: L
     { t: [{ n: 1 }, { a: 1 }] },
     { t: [{ n: 0 }, { n: 1 }, { a: 1, b: 2 }] },
     [
-      { keys: ["t", 0], path: "t[0]", before: undefined, after: { n: 0 }, site: undefined },
-      { keys: ["t", 2, "b"], path: "t[2].b", before: undefined, after: 2, site: ["t", 1, "b"] },
+      {
+        keys: ["t", 0],
+        path: "t[0]",
+        before: undefined,
+        after: { n: 0 },
+        site: undefined,
+        liveKeys: ["t", 0],
+      },
+      {
+        keys: ["t", 2, "b"],
+        path: "t[2].b",
+        before: undefined,
+        after: 2,
+        site: ["t", 1, "b"],
+        liveKeys: ["t", 2, "b"],
+      },
+    ],
+  ],
+  [
+    "a changed item shifted by an insertion carries the live side's components beside its own",
+    { tools: [{ name: "read" }, { name: "write", description: "Write." }] },
+    {
+      tools: [{ name: "list" }, { name: "read" }, { name: "write", description: "Write a file." }],
+    },
+    [
+      {
+        keys: ["tools", 0],
+        path: "tools[0]",
+        before: undefined,
+        after: { name: "list" },
+        site: undefined,
+        liveKeys: ["tools", 0],
+      },
+      {
+        keys: ["tools", 1, "description"],
+        path: "tools[1].description",
+        before: "Write.",
+        after: "Write a file.",
+        site: ["tools", 1, "description"],
+        liveKeys: ["tools", 2, "description"],
+      },
+    ],
+  ],
+  [
+    "a key the derived side alone holds under a shifted pair keeps its own components as the live side's too",
+    { tools: [{ name: "read" }, { name: "write", description: "Write." }] },
+    { tools: [{ name: "list" }, { name: "read" }, { name: "write" }] },
+    [
+      {
+        keys: ["tools", 0],
+        path: "tools[0]",
+        before: undefined,
+        after: { name: "list" },
+        site: undefined,
+        liveKeys: ["tools", 0],
+      },
+      {
+        keys: ["tools", 1, "description"],
+        path: "tools[1].description",
+        before: "Write.",
+        after: undefined,
+        site: ["tools", 1, "description"],
+        liveKeys: ["tools", 1, "description"],
+      },
     ],
   ],
   [
@@ -88,21 +166,44 @@ const PAIRED: readonly [name: string, before: unknown, after: unknown, leaves: L
     { t: ["a", { n: 1 }, "c"] },
     { t: ["a", { n: 2 }, "y", "c"] },
     [
-      { keys: ["t", 1, "n"], path: "t[1].n", before: 1, after: 2, site: ["t", 1, "n"] },
-      { keys: ["t", 2], path: "t[2]", before: undefined, after: "y", site: undefined },
+      {
+        keys: ["t", 1, "n"],
+        path: "t[1].n",
+        before: 1,
+        after: 2,
+        site: ["t", 1, "n"],
+        liveKeys: ["t", 1, "n"],
+      },
+      {
+        keys: ["t", 2],
+        path: "t[2]",
+        before: undefined,
+        after: "y",
+        site: undefined,
+        liveKeys: ["t", 2],
+      },
     ],
   ],
   [
     "an item the derived side alone holds",
     { t: [1, 2] },
     { t: [2] },
-    [{ keys: ["t", 0], path: "t[0]", before: 1, after: undefined, site: ["t", 0] }],
+    [
+      {
+        keys: ["t", 0],
+        path: "t[0]",
+        before: 1,
+        after: undefined,
+        site: ["t", 0],
+        liveKeys: ["t", 0],
+      },
+    ],
   ],
   [
     "a list against a scalar stays the one leaf the diff gave",
     { t: [1] },
     { t: "x" },
-    [{ keys: ["t"], path: "t", before: [1], after: "x", site: ["t"] }],
+    [{ keys: ["t"], path: "t", before: [1], after: "x", site: ["t"], liveKeys: ["t"] }],
   ],
 ];
 

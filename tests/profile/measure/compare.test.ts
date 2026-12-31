@@ -39,6 +39,19 @@ const DERIVED: Request = {
   messages: [{ role: "user", parts: [{ type: "text", text: "Say hello." }] }],
   params: { max_tokens: 1024 },
 };
+// Three hand-written tools the list cases build their derived and live lists from.
+const READ_TOOL = { type: "function", name: "read_file", parameters: { type: "object" } } as const;
+const WRITE_TOOL = {
+  type: "function",
+  name: "write_file",
+  parameters: { type: "object" },
+} as const;
+const LIST_TOOL = {
+  type: "function",
+  name: "list_files",
+  parameters: { type: "object" },
+} as const;
+
 // The two probe runs differed in the seconds alone; the spans are what the build makes of them with a plug-in whose
 // grammar owns the whole clock, built from the production classifier.
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
@@ -650,15 +663,9 @@ test("differences elsewhere are one gap per top-level wire key, with the leaf pa
 // headed as the live side's, where the whole list printed as text showed both lists around it; a key the live side
 // alone holds inside a tool both hold stays a leaf of that tool, headed bare.
 test("a tool only the live list holds is its own leaf headed as live only, and a live-only key inside a shared tool keeps its bare heading", () => {
-  const readTool = { type: "function", name: "read_file", parameters: { type: "object" } } as const;
-  const writeTool = {
-    type: "function",
-    name: "write_file",
-    parameters: { type: "object" },
-  } as const;
   const live: Request = {
     ...DERIVED,
-    tools: [{ ...readTool, description: "Read." }, writeTool],
+    tools: [{ ...READ_TOOL, description: "Read." }, WRITE_TOOL],
   };
 
   const remainder = compareRequests(DERIVED, body(live), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
@@ -676,6 +683,38 @@ test("a tool only the live list holds is its own leaf headed as live only, and a
   expect(remainder.report.split("\n").filter((line) => line.startsWith("--- "))).toEqual([
     "--- body.tools[0].description\tderived",
     "--- body.tools[1] (live only)\tderived",
+  ]);
+});
+
+// A changed tool the live list shifted by inserting one before it: the two header lines name each side's own path,
+// and the gap note names the live path beside the derived one, so a reader finds the changed leaf on both bodies.
+test("a changed item shifted by an insertion heads the derived path on one line and the live path on the other, the note naming both", () => {
+  const derived: Request = {
+    ...DERIVED,
+    tools: [READ_TOOL, { ...WRITE_TOOL, description: "Write." }],
+  };
+  const live: Request = {
+    ...DERIVED,
+    tools: [LIST_TOOL, READ_TOOL, { ...WRITE_TOOL, description: "Write a file." }],
+  };
+
+  const remainder = compareRequests(derived, body(live), PROMPT, ANTHROPIC, NOTHING, UNPLACED);
+
+  expect(
+    remainder.report
+      .split("\n")
+      .filter((line) => line.startsWith("--- ") || line.startsWith("+++ ")),
+  ).toEqual([
+    "--- body.tools[0] (live only)\tderived",
+    "+++ body.tools[0] (live only)\tlive",
+    "--- body.tools[1].description\tderived",
+    "+++ body.tools[2].description\tlive",
+  ]);
+  expect(remainder.gaps).toEqual([
+    {
+      kind: "tools",
+      note: "derived differs from live at body.tools[0], body.tools[1].description (live body.tools[2].description)",
+    },
   ]);
 });
 

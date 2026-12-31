@@ -3,7 +3,7 @@
 // prompt reads as its changed lines and a changed tool as its changed keys.
 
 import { isDeepStrictEqual } from "node:util";
-import { createPatch, FILE_HEADERS_ONLY } from "diff";
+import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
 import { union } from "es-toolkit";
 import { isJsonObject, ownValue } from "../../shared/json.ts";
 
@@ -17,10 +17,11 @@ export interface DiffEntry {
   readonly after: unknown;
 }
 
-/** What the two sides are called in the report, and what stands behind a leaf's path, shown after it in the headers. */
+/** What the two sides are called in the report; what stands behind a leaf's path, shown after it in the headers; and the after side's own path where it is not the entry's (a leaf the after side holds at another index), on the after header. */
 export interface DiffOptions {
   readonly labels: { readonly before: string; readonly after: string };
   readonly placeOf?: (entry: DiffEntry) => string | undefined;
+  readonly afterPathOf?: (entry: DiffEntry) => string | undefined;
 }
 
 /** A key path as the report prints it: `input[3].id`, `client_metadata.turn_id`. */
@@ -89,23 +90,22 @@ export function structuralDiff(
   return entries;
 }
 
-function headingOf(entry: DiffEntry, options: DiffOptions): string {
-  const place = options.placeOf?.(entry);
-
-  return place === undefined ? entry.path : `${entry.path} (${place})`;
+function headingOf(path: string, place: string | undefined): string {
+  return place === undefined ? path : `${path} (${place})`;
 }
 
 /**
- * The entries as one report: a unified patch per leaf, headed by its path, what stands behind it when the options
- * say, and the two labels; empty for none.
+ * The entries as one report: a unified patch per leaf, each header its side's path, what stands behind the leaf
+ * when the options say, and its label; empty for none.
  */
 export function renderDiff(entries: readonly DiffEntry[], options: DiffOptions): string {
   return entries
     .map((entry) => {
-      const heading = headingOf(entry, options);
+      const place = options.placeOf?.(entry);
 
-      return createPatch(
-        heading,
+      return createTwoFilesPatch(
+        headingOf(entry.path, place),
+        headingOf(options.afterPathOf?.(entry) ?? entry.path, place),
         asText(entry.before, entry.after),
         asText(entry.after, entry.before),
         options.labels.before,

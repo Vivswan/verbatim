@@ -43,7 +43,7 @@ import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import type { Gap, LiveRequest } from "../store/records.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "./diff.ts";
-import { listLeaves } from "./lists.ts";
+import { type Leaf, listLeaves } from "./lists.ts";
 import { type Pair, pairBySequence, type Score } from "./pair.ts";
 import {
   agrees,
@@ -281,10 +281,17 @@ function wireOf(head: Head, body: JsonValue): JsonObject {
   return { query: head.query, headers: head.headers, [BODY]: body };
 }
 
+// A leaf's place in the note: its path, and the live side's beside it where that side holds it at another index.
+function noted(leaf: Leaf): string {
+  const live = pathOf(leaf.liveKeys);
+
+  return live === leaf.path ? leaf.path : `${leaf.path} (live ${live})`;
+}
+
 // One gap per kind, the kinds in the order the leaves meet them.
-function gapsOf(entries: readonly DiffEntry[]): Gap[] {
-  return [...Map.groupBy(entries, (entry) => wireKind(entry.keys))].map(([kind, group]) => {
-    const paths = group.map((entry) => entry.path);
+function gapsOf(leaves: readonly Leaf[]): Gap[] {
+  return [...Map.groupBy(leaves, (leaf) => wireKind(leaf.keys))].map(([kind, group]) => {
+    const paths = group.map(noted);
 
     return {
       kind,
@@ -725,16 +732,19 @@ export function compareRequests(
   );
   const owned = ownedVariation(unstable, leaves);
   const kept = leaves.filter((leaf) => !owned(leaf));
-  // The entries keep the diff's own shape; the derived coordinates each leaf is placed at ride beside them.
-  const placedEntries = kept.map(({ site, ...entry }) => [entry, site] as const);
+  // The entries keep the diff's own shape; the derived coordinates each leaf is placed at, and the live side's
+  // own path to it, ride beside them.
+  const placedEntries = kept.map(
+    ({ site, liveKeys, ...entry }) => [entry, { site, liveKeys }] as const,
+  );
   const entries = placedEntries.map(([entry]) => entry);
-  const coordinatesOf = new Map(placedEntries);
+  const placingOf = new Map(placedEntries);
   const siteOf = dialect.sites(derived);
   // A head's leaf stands behind no step, nor does an item only the live list holds, which has no derived
   // coordinates; a body's leaf is placed by its derived coordinates, a key of the live side alone at the object
   // that holds it. An item one list alone holds says so after its place.
   const placeOf = (entry: DiffEntry): string | undefined => {
-    const [root, ...keys] = coordinatesOf.get(entry) ?? [];
+    const [root, ...keys] = placingOf.get(entry)?.site ?? [];
     const side = onlyItemOn(entry);
     const site = root === BODY ? siteOf(keys) : undefined;
     const place = site === undefined ? undefined : placeAt(alignment, site);
@@ -744,9 +754,16 @@ export function compareRequests(
     return shown.length === 0 ? undefined : shown.join(", ");
   };
 
+  // The live header names the live side's own path where an insertion before the leaf's item shifted it.
+  const afterPathOf = (entry: DiffEntry): string | undefined => {
+    const liveKeys = placingOf.get(entry)?.liveKeys;
+
+    return liveKeys === undefined ? undefined : pathOf(liveKeys);
+  };
+
   return {
     entries,
-    gaps: gapsOf(entries),
-    report: renderDiff(entries, { labels: LABELS, placeOf }),
+    gaps: gapsOf(kept),
+    report: renderDiff(entries, { labels: LABELS, placeOf, afterPathOf }),
   };
 }
