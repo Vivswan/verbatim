@@ -2,6 +2,7 @@
 // in memory, for every operation that reads a session whole, and a document given back as the one-shot stream a
 // plug-in that reads its files whole offers.
 
+import { numberedAlike } from "../../atif/document/model.ts";
 import type {
   Step,
   StreamedTrajectory,
@@ -39,6 +40,7 @@ export async function sessionDocumentOf(stream: SessionStream): Promise<SessionD
   while (!next.done) {
     const streamed = next.value;
     const { steps, trajectory } = await collected(streamed.steps);
+    numberedAlike(streamed, trajectory);
     trajectories.push({
       type: "trajectory",
       ...(streamed.session_id === undefined ? {} : { session_id: streamed.session_id }),

@@ -73,21 +73,14 @@ type LineageFields = Pick<
 
 type CostFields = Pick<Mutable<FinalMetrics>, "total_cost_usd" | "cost_source">;
 
-// A part of the same kind with its payload emptied: hydration reads a part's kind and nothing else.
-function partKind(part: ContentPart): ContentPart {
-  switch (part.type) {
-    case "text":
-      return { type: "text", text: "" };
-    case "reasoning":
-      return { type: "reasoning", reasoning: {} };
-    case "data":
-      return { type: "data", data: {} };
-    case "action":
-      return { type: "action", action_id: part.action_id };
-    default:
-      return { type: part.type, source: { media_type: part.source.media_type } };
-  }
+// Whether the step's content holds a part besides its action markers: the one thing hydration reads of a step's
+// content, so a summary keeps it as at most one empty data part and reads no part's payload, one missing or null
+// included; the writer's check judges the step's own line.
+function hasModelContent(step: Step): boolean {
+  return (step.content ?? []).some((part) => part.type !== "action");
 }
+
+const MODEL_CONTENT: ContentPart = { type: "data", data: {} };
 
 function actionRead(action: Action): Action {
   return pick(action, ACTION_READ);
@@ -103,7 +96,7 @@ export function hydrationStep(step: Step): Step {
 
   return {
     ...pick(step, STEP_READ),
-    ...(step.content === undefined ? {} : { content: step.content.map(partKind) }),
+    ...(hasModelContent(step) ? { content: [MODEL_CONTENT] } : {}),
     ...(step.actions === undefined ? {} : { actions: step.actions.map(actionRead) }),
     ...(v1 === undefined ? {} : { extensions: { [V1_EXTENSION_NAMESPACE]: v1 } }),
   };
@@ -168,8 +161,7 @@ function ownLlmCalls(step: Step): number {
   if (step.metrics !== undefined) return 1;
   if (step.source !== "agent") return 0;
 
-  const hasModelContent = (step.content ?? []).some((part) => part.type !== "action");
-  return hasModelContent || step.stop_reason !== undefined ? 1 : 0;
+  return hasModelContent(step) || step.stop_reason !== undefined ? 1 : 0;
 }
 
 function tokenTotals(

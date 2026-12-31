@@ -12,6 +12,7 @@ import type { JsonObject } from "../../shared/json.ts";
 import { chunked, fileLines, framed } from "../../shared/lines.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { type Blobs, writeArchive } from "../document/blobs.ts";
+import { numberedAlike } from "../document/model.ts";
 import type {
   AtifStream,
   AtifTrajectory,
@@ -74,15 +75,6 @@ function spelledStep(entry: StreamedTrajectory, step: Step, index: number): stri
       step,
       index,
     ),
-  );
-}
-
-// The header's numbering is the one the steps were spelled under, or the file would number them apart from its record.
-function numberedAlike(entry: StreamedTrajectory, trajectory: Trajectory): void {
-  if ((entry.first_step_id ?? 1) === (trajectory.first_step_id ?? 1)) return;
-
-  throw new Error(
-    `trajectory "${entry.trajectory_id}" streamed its steps from ${entry.first_step_id ?? 1} and its header from ${trajectory.first_step_id ?? 1}`,
   );
 }
 

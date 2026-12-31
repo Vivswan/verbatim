@@ -20,6 +20,7 @@ import {
   resolveHarness,
   type SessionDocument,
   type Step,
+  sessionDocumentOf,
   type TrajectoryWithSteps,
   to,
   UnsupportedFieldsError,
@@ -431,9 +432,9 @@ test("a document in memory writes the session its file writes: the same result, 
     ...file,
     paths: [join(await realpath(fromMemory), ".example", "sessions", "probe-fresh.json")],
   });
-  expect(await from({ harness: { name: "example" }, home: fromMemory })).toEqual(
-    await from({ harness: { name: "example" }, home: fromFile }),
-  );
+  expect(
+    await sessionDocumentOf(await from({ harness: { name: "example" }, home: fromMemory })),
+  ).toEqual(await sessionDocumentOf(await from({ harness: { name: "example" }, home: fromFile })));
 });
 
 test.each(MALFORMED)(

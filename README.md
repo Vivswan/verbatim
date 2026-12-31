@@ -26,7 +26,7 @@ const next = await request({
 
 The library offers one function per command, `request` taking `live: true` for `--live`, with `requestCheck` for `--check` and `requestMap` for `--map` as functions of their own, each taking one options record and returning one result record (`profileBuild` one per model string, at least one); the two listings, `harnesses` and `inventory`, take none and `harnesses` returns the list itself, `serializeAtif` streams bytes and `writeAtif` resolves to nothing.
 
-`from` returns the session as a stream of its trajectories, so a session larger than the heap writes; `await sessionDocumentOf(await from(options))` folds it into the document the other functions take, and a consumer of the stream itself draws each trajectory's steps whole before asking for the next.
+`from` returns the session as a stream of its trajectories: the claude-code store completes them one at a time, so a claude-code session larger than the heap writes, while the other plug-ins read a session whole and offer the one-shot stream. `await sessionDocumentOf(await from(options))` folds it into the document the other functions take, and a consumer of the stream itself draws each trajectory's steps whole before asking for the next.
 
 A settled harness from `resolveHarness` is what the operations that run or read a version take, so a caller settles once; `src/api/entry/index.ts` is the whole surface.
 

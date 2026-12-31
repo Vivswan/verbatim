@@ -12,6 +12,8 @@ import {
   type ContentPart,
   type Extensible,
   type Step,
+  type StreamedTrajectory,
+  type Trajectory,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -92,6 +94,21 @@ export function modelOf(document: AtifTrajectory): string | undefined {
 /** The wire step id of the step at `index` of `entry`: its header's `first_step_id`, 1 where none is declared, plus the index. */
 export function stepIdAt(entry: StepNumbering, index: number): number {
   return (entry.trajectory.first_step_id ?? 1) + index;
+}
+
+/**
+ * A streamed trajectory's header numbers its steps as the stream declared before them, or the steps a writer
+ * spelled under the declaration would stand apart from the header's record; the fold and the staged writer refuse
+ * alike.
+ *
+ * @throws {Error} the header's first_step_id differs from the one the steps were streamed under
+ */
+export function numberedAlike(entry: StreamedTrajectory, trajectory: Trajectory): void {
+  if ((entry.first_step_id ?? 1) === (trajectory.first_step_id ?? 1)) return;
+
+  throw new Error(
+    `trajectory "${entry.trajectory_id}" streamed its steps from ${entry.first_step_id ?? 1} and its header from ${trajectory.first_step_id ?? 1}`,
+  );
 }
 
 /**

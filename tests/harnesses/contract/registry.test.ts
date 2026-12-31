@@ -50,6 +50,7 @@ import { memberNameOf } from "../../../src/profile/store/records.ts";
 import { KEY_HEADERS, type KeyHeader } from "../../../src/request/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { documentRead } from "../../helpers/atif/stream.ts";
 import { REAL_ENDPOINT } from "../../helpers/launch/endpoints.ts";
 import { authoredProfilePaths } from "../../helpers/profile/fixtures.ts";
 import {
@@ -454,8 +455,8 @@ test("the control for none yet: a session the example wrote reads back and names
 
   await example.session.lay(written.paths[0] ?? "", laid);
   expect(example.session.pick(laid)).toBe(written.sessionId);
-  expect(await example.session.read(laid, written.sessionId)).toEqual(
-    await example.session.read(target.home, written.sessionId),
+  expect(await documentRead(example.session, laid, written.sessionId)).toEqual(
+    await documentRead(example.session, target.home, written.sessionId),
   );
 });
 

@@ -333,6 +333,16 @@ function settleBoundaries(
   }
 }
 
+/**
+ * Whether a response opened at `candidate` takes a call from the response opened at `holder` (none yet, or the
+ * same or an earlier one): the latest-opened response making a call holds it, so a result joins the response the
+ * harness answered, whatever order the rows came in. The reader (session/read.ts Builder) and the settlement index
+ * (Responses) select the owner by this one rule.
+ */
+export function claimsCall(holder: number | undefined, candidate: number): boolean {
+  return holder === undefined || holder <= candidate;
+}
+
 /** The responses opened so far by their first row's line, and the response each call was last made by, as the reader keeps them (session/read.ts Builder). */
 class Responses {
   readonly #opened = new Map<string, number>();
@@ -345,10 +355,7 @@ class Responses {
     const first = this.#opened.get(node.messageId) ?? node.line;
     this.#opened.set(node.messageId, first);
     for (const id of node.actionIds) {
-      const held = this.#holder.get(id);
-      if (held === undefined || (this.#opened.get(held) ?? 0) <= first) {
-        this.#holder.set(id, node.messageId);
-      }
+      if (claimsCall(this.holding(id), first)) this.#holder.set(id, node.messageId);
     }
 
     return first;

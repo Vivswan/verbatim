@@ -179,8 +179,9 @@ export interface SessionTail extends StreamTail {
 /**
  * A session as a store reads it, trajectory by trajectory (AtifStream with the store's tail): the sessions, known
  * up front, then each trajectory with its steps as the store completes them, and the tail once the last ends. The
- * whole document is the fold of one (stream.ts), so a session larger than the heap streams to a file while every
- * other operation reads the fold.
+ * whole document is the fold of one (stream.ts); a store that completes trajectories one at a time streams a
+ * session larger than the heap to a file, a store that reads its files whole offers the one-shot stream (streamOf),
+ * and every other operation reads the fold.
  */
 export interface SessionStream {
   readonly sessions: readonly SessionRecord[];

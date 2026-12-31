@@ -10,15 +10,16 @@ import { buffer } from "node:stream/consumers";
 import { blobPath } from "../../../src/atif/document/blobs.ts";
 import type {
   AtifTrajectory,
-  SessionRecord,
+  ContentPart,
+  RuleSlug,
   Step,
   Trajectory,
 } from "../../../src/atif/document/records.ts";
 import { serializeAtifStream, writeAtifStream } from "../../../src/atif/v2/stage.ts";
 import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
-import type { SessionDocument } from "../../../src/harnesses/contract/records.ts";
-import { streamOf } from "../../../src/harnesses/contract/stream.ts";
+import type { SessionDocument, SessionStream } from "../../../src/harnesses/contract/records.ts";
+import { sessionDocumentOf, streamOf } from "../../../src/harnesses/contract/stream.ts";
 import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { refusal, rejection } from "../../helpers/atif/refusal.ts";
@@ -165,38 +166,67 @@ test.each(DOCUMENTS)(
   },
 );
 
-// A content marker naming an action the step does not declare breaks a record rule at its own line, the one
-// place both writers must name; the staged writer learns it only when the check runs over the staged lines.
-test("the staged writer refuses what the whole writer refuses, at the same rule and line, and leaves no temp root behind the refusal", async () => {
-  const marked = withOtherSteps([
+// A step the whole writer refuses at its own line is refused by the staged writer at the same rule and line, the
+// one place both must name: a content marker naming an action the step does not declare breaks a record rule, and a
+// media part without its source breaks the schema, which the staged writer learns only when the check runs over
+// the staged lines, after the step's hydration summary was taken.
+const REFUSED: readonly (readonly [name: string, step: Step, rule: RuleSlug])[] = [
+  [
+    "a content marker naming an action the step does not declare",
     {
       source: "agent",
       start_time: "2026-03-04T10:00:00Z",
       content: [{ type: "action", action_id: "never-declared" }],
     },
-  ]);
-  using tmp = tmpdirScope("verbatim-atif-stage-");
-  const session: SessionDocument = { trajectory: marked, blobs: new Map() };
+    "unresolved-action-ref",
+  ],
+  [
+    "a media part without its source",
+    {
+      source: "user",
+      start_time: "2026-03-04T10:00:00Z",
+      content: [{ type: "image" } as unknown as ContentPart],
+    },
+    "invalid-content-part",
+  ],
+  [
+    "a media part whose source is null",
+    {
+      source: "user",
+      start_time: "2026-03-04T10:00:00Z",
+      content: [{ type: "image", source: null } as unknown as ContentPart],
+    },
+    "invalid-content-part",
+  ],
+];
 
-  const whole = refusal(() => atifText(marked));
-  const staged = await rejection(
-    writeAtifStream(join(tmp.path, "refused.atif.jsonl"), streamOf(session)),
-  );
-  const streamed = await rejection(stagedBytes(session, false));
+test.each(REFUSED)(
+  "the staged writer refuses %s as the whole writer does, at the same rule and line, and leaves no temp root behind the refusal",
+  async (_name, step, rule) => {
+    const marked = withOtherSteps([step]);
+    using tmp = tmpdirScope("verbatim-atif-stage-");
+    const session: SessionDocument = { trajectory: marked, blobs: new Map() };
 
-  expect(whole.rule).toBe("unresolved-action-ref");
-  expect([staged.rule, staged.line, staged.message]).toEqual([
-    whole.rule,
-    whole.line,
-    whole.message,
-  ]);
-  expect([streamed.rule, streamed.line, streamed.message]).toEqual([
-    whole.rule,
-    whole.line,
-    whole.message,
-  ]);
-  expect(tmp.leftovers()).toEqual([]);
-});
+    const whole = refusal(() => atifText(marked));
+    const staged = await rejection(
+      writeAtifStream(join(tmp.path, "refused.atif.jsonl"), streamOf(session)),
+    );
+    const streamed = await rejection(stagedBytes(session, false));
+
+    expect(whole.rule).toBe(rule);
+    expect([staged.rule, staged.line, staged.message]).toEqual([
+      whole.rule,
+      whole.line,
+      whole.message,
+    ]);
+    expect([streamed.rule, streamed.line, streamed.message]).toEqual([
+      whole.rule,
+      whole.line,
+      whole.message,
+    ]);
+    expect(tmp.leftovers()).toEqual([]);
+  },
+);
 
 // Hydration renumbers a compaction's range from its event ids once every step is known, after the staged writer
 // spelled the step; no store writes one, so the step is refused by name instead of spelled wrong.
@@ -215,10 +245,12 @@ test("a streamed step whose compaction names event ids is refused by name", asyn
   expect(atifText(compacting)).toContain('"event_id_start":"e1"');
 });
 
-// A stream names where a trajectory's numbering starts before its steps and its header after them; the two must
-// agree, or the step records carry ids the trajectory record disowns.
-test("a trajectory streamed under one numbering with a header declaring another is refused", async () => {
-  const sessions: SessionRecord[] = [];
+// The message both consumers refuse a misnumbered stream with: the header numbers its steps apart from the
+// declaration before them.
+const MISNUMBERED_REFUSAL = 'trajectory "root" streamed its steps from 1 and its header from 3';
+
+// A stream declaring its one trajectory's steps from 1 and a header numbering them from 3, fresh generators each call.
+function misnumberedStream(): SessionStream {
   const header: Trajectory = { agent: { name: "example-agent" }, first_step_id: 3 };
   async function* steps(): AsyncGenerator<Step, Trajectory> {
     yield { source: "user", start_time: "2026-03-04T09:00:00Z" };
@@ -231,9 +263,17 @@ test("a trajectory streamed under one numbering with a header declaring another 
     return { meta: META, extensions: [], blobs: new Map() };
   }
 
+  return { sessions: [], trajectories: trajectories() };
+}
+
+// A stream names where a trajectory's numbering starts before its steps and its header after them; the two must
+// agree, or the step records carry ids the trajectory record disowns. The fold and the staged writer read one rule
+// (numberedAlike), so a stream both consume refuses with one message from each.
+test("a trajectory streamed under one numbering with a header declaring another is refused by the staged writer and by the fold alike", async () => {
   await expect(
-    buffer(Readable.from(serializeAtifStream({ sessions, trajectories: trajectories() }, false))),
-  ).rejects.toThrow('trajectory "root" streamed its steps from 1 and its header from 3');
+    buffer(Readable.from(serializeAtifStream(misnumberedStream(), false))),
+  ).rejects.toThrow(MISNUMBERED_REFUSAL);
+  await expect(sessionDocumentOf(misnumberedStream())).rejects.toThrow(MISNUMBERED_REFUSAL);
 });
 
 // A refusal mid-way must return the store's generators, or what they hold open (a session file's handle in the

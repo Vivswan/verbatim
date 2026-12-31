@@ -64,7 +64,7 @@ import {
   type UserRow,
 } from "../harness/records.ts";
 
-import { ChainIndex } from "../store/chain.ts";
+import { ChainIndex, claimsCall } from "../store/chain.ts";
 import { resultDigest } from "../store/hash.ts";
 import {
   fragmentFormsOf,
@@ -546,13 +546,12 @@ class Builder {
     throw new StoreError(where, { rule: "second-result-row", call: id });
   }
 
-  // The last draft making a call, as the drafts stand in the file, whatever order its rows came in.
+  // The last draft making a call, as the drafts stand in the file, whatever order its rows came in (claimsCall).
   #indexCalls(draft: AgentDraft, reads: readonly ReadPart[]): void {
     for (const { action } of reads) {
       if (action === undefined) continue;
 
-      const holder = this.#byCall.get(action.action_id);
-      if (holder === undefined || holder.position <= draft.position) {
+      if (claimsCall(this.#byCall.get(action.action_id)?.position, draft.position)) {
         this.#byCall.set(action.action_id, draft);
       }
     }
