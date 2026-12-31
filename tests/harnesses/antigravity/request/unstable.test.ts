@@ -76,7 +76,7 @@ test("every wire leaf the derive's clock moves, two of them, is owned through th
     const workspace = join(dir, "workspace");
     mkdirSync(home, { recursive: true });
     mkdirSync(workspace, { recursive: true });
-    const placement = { home, osHome: home, workspace, tree: workspace };
+    const placement = { home, osHome: home, userHome: home, workspace, tree: workspace };
     const document = await readTrajectory(fixtureDb(dir));
     const wire = (date: string) => {
       const { profile, values } = filledFor(fixture, document, placement, { date });
