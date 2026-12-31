@@ -31,7 +31,7 @@ export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
 /** The fence a profile was built inside; `none` means the real network was reachable. */
 export type Fence = "bwrap" | "unshare" | "container" | "none";
 
-/** A value the probe chose and later found in the prompt; each has a rule that fills it at request time. */
+/** A value the probe chose and later found in the prompt, or one a derive reads with no printed site (`worktree`); each has a rule that fills it at request time. */
 export type SlotName =
   | "cwd"
   | "date"
@@ -41,6 +41,7 @@ export type SlotName =
   | "home"
   | "shell"
   | "git"
+  | "worktree"
   | "token-budget"
   | "timezone";
 

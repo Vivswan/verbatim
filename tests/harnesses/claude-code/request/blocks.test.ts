@@ -10,7 +10,10 @@ import {
   COMPACT_BOUNDARY,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import { memoryPath } from "../../../../src/harnesses/claude-code/request/blocks.ts";
+import {
+  memoryPath,
+  withLaunchLines,
+} from "../../../../src/harnesses/claude-code/request/blocks.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
@@ -62,9 +65,21 @@ const QUOTE_NOTE = `Each line's leading "> " was added here: leave it out of edi
 const UPDATE_HEADING = "# Environment update";
 const CWD_LINE = ` - Primary working directory: ${ELSEWHERE} (was ${WORKSPACE})`;
 const GIT_LINE = " - Is a git repository: false (was true)";
+const GIT_ENTERED_LINE = " - Is a git repository: true (was false)";
 const ADDED = " - Additional working directories added:";
 const REMOVED = " - Additional working directories removed:";
 const entry = (directory: string): string => `  - ${directory}`;
+// The worktree's lines, an em dash in each of the two the environment block carries.
+const WORKTREE_LINE =
+  " - This is a git worktree \u2014 an isolated copy of the repository. Run all commands from this directory. Do NOT `cd` to the original repository root.";
+const STASH_LINE = [
+  " - The git stash stack is shared with the main checkout and all other worktrees, and other Claude sessions may push or pop it concurrently.",
+  " Never use bare `git stash` / `git stash pop` \u2014 you could pop another session's changes.",
+  ' Prefer a temporary WIP commit to set work aside; if you must stash, use `git stash push -u -m "<unique-tag>"`,',
+  " immediately capture your entry's SHA via `git stash list --format='%H %gs'`, restore with `git stash apply <sha>` (not pop),",
+  " and afterwards drop the entry, re-finding its current `stash@{n}` by tag first.",
+].join("");
+const WORKTREE_GONE = " - The primary working directory is no longer a git worktree.";
 const DATE_LINE =
   "The date has changed. Today's date is now 2026-03-05. No need to announce the new date \u2014 the user's own clock shows it.";
 const REREAD = "Instruction files were re-read when this session started";
@@ -424,6 +439,118 @@ test("the environment piece lists the launch's directories after its git line, a
     ]);
   });
 });
+
+// Measured in the fence (2.1.353 under claude-fable-5-1, the fence's own tree under a scratch repository's linked
+// worktree, its main checkout, and no repository; the worktree slot gives the tree's state here): the row's
+// worktree flag off under a linked worktree draws the block's two worktree lines after the working directory line
+// and before the git line; the flag on under no worktree draws the one line saying so there; a matching flag
+// draws nothing. The directories' lines close the update, as the block's order has them (composed; the two were
+// not varied together).
+test.each<{
+  name: string;
+  stored: (dirs: Directories) => JsonObject;
+  slots: SlotValues;
+  lines: (dirs: Directories) => string[];
+}>([
+  {
+    name: "the row's worktree flag off under a linked worktree",
+    stored: () => ({}),
+    slots: { worktree: "true" },
+    lines: () => [WORKTREE_LINE, STASH_LINE],
+  },
+  {
+    name: "the flag on under no worktree",
+    stored: () => ({ isWorktree: true }),
+    slots: {},
+    lines: () => [WORKTREE_GONE],
+  },
+  {
+    name: "the flag on under a linked worktree, nothing of the worktree",
+    stored: () => ({ isWorktree: true }),
+    slots: { worktree: "true" },
+    lines: () => [],
+  },
+  {
+    name: "the flag on under no repository, the git line after the worktree's",
+    stored: () => ({ isWorktree: true }),
+    slots: { git: "false" },
+    lines: () => [WORKTREE_GONE, GIT_LINE],
+  },
+  {
+    name: "the flag off under a worktree beside a dropped directory and a repository entered, the directories last",
+    stored: ({ alpha }) => ({ isGitRepo: false, additionalWorkingDirectories: [alpha] }),
+    slots: { worktree: "true" },
+    lines: ({ alpha }) => [WORKTREE_LINE, STASH_LINE, GIT_ENTERED_LINE, REMOVED, entry(alpha)],
+  },
+])(
+  "a resume elsewhere announces $name after the working directory line",
+  async ({ stored, slots, lines }) => {
+    await withScratch(async (home) => {
+      const dirs = launchingWith(home, () => []);
+      const document = await written(home, withSnapshot(stored(dirs)));
+      const placement = placed(home, ELSEWHERE, PROJECT_FILE);
+
+      expect(tail(derive(document, placement, slots)).system).toEqual([
+        [UPDATE_HEADING, CWD_LINE, ...lines(dirs)].join("\n"),
+      ]);
+    });
+  },
+);
+
+// Measured at a fenced opening in a linked worktree and in the piece sent again for a changed shell there: the
+// two worktree lines sit between the working directory and git lines.
+test("the environment piece carries the worktree lines before its git line, at an opening in a linked worktree and when sent again", async () => {
+  const worktreeLines = `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`;
+  await withScratch(async (home) => {
+    const opening = placed(home, WORKSPACE, NO_FILES);
+    const openingTurn = tail(derive(foreignDocument(), opening, { worktree: "true" })).system?.[0];
+    expect(openingTurn?.split("\n\n")[0]).toBe(
+      `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${worktreeLines}\n - Platform: linux\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
+    );
+
+    const storing = await written(home, withSnapshot({ isWorktree: true }));
+    const moved = placed(home, ELSEWHERE, PROJECT_FILE);
+    expect(tail(derive(storing, moved, { shell: "zsh", worktree: "true" })).system).toEqual([
+      ENVIRONMENT_PIECE("zsh", "linux").replace("\n - Is a git repository: true", worktreeLines),
+    ]);
+  });
+});
+
+// A profile built with the probe's tree inside a linked worktree carries the two lines in its opening (fenced
+// builds under one did), so the derive lifts them out and puts them back by the worktree slot alone: once under
+// a worktree, not at all under none.
+test("the environment piece of a profile built inside a worktree carries the worktree lines once under a worktree and not at all under none", () => {
+  const plain = ENVIRONMENT_PIECE("bash", "linux");
+  const captured = plain.replace(
+    "\n - Is a git repository: true",
+    `\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true`,
+  );
+  const none = { worktree: false, directories: [] };
+  const worktree = { worktree: true, directories: [] };
+
+  expect(withLaunchLines(captured, none)).toBe(plain);
+  expect(withLaunchLines(captured, worktree)).toBe(captured);
+  expect(withLaunchLines(plain, worktree)).toBe(captured);
+});
+
+// A session recorded in a worktree (the row's flag planted) resumed at its own working directory: under no worktree
+// the update is the one line saying the worktree is gone and nothing else; under a linked worktree nothing is
+// announced. The fixture members keep their rows as the harness wrote them outside a worktree, since the two
+// worktree lines a marked row's opening would carry hold an em dash, which no plain-ASCII fixture spells.
+test.each<{ name: string; slots: SlotValues; system: string[] | undefined }>([
+  { name: "no worktree", slots: {}, system: [`${UPDATE_HEADING}\n${WORKTREE_GONE}`] },
+  { name: "a linked worktree", slots: { worktree: "true" }, system: undefined },
+])(
+  "a session recorded in a worktree, resumed at its working directory under $name",
+  async ({ slots, system }) => {
+    await withScratch(async (home) => {
+      const document = await written(home, withSnapshot({ isWorktree: true }));
+      const placement = placed(home, WORKSPACE, PROJECT_FILE);
+
+      expect(tail(derive(document, placement, slots)).system).toEqual(system);
+    });
+  },
+);
 
 // The line follows the latest `date` row against the day; it closes the system turn, after a switch's pieces.
 test("a day other than the date row's adds the date line last in the system turn, after a model switch's pieces; the row's day adds none", async () => {
@@ -833,9 +960,9 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
 });
 
 // Every capture moved the workspace, so what the harness says of a file changed or gone at its own path, of a
-// file type the derive does not lay, of two files of one type, of a worktree, and of a reopening with the
-// environment changed is unmeasured: each refuses by name, and a stored file gone at the same path too, as does
-// a row storing the directories in a shape the harness never wrote.
+// file type the derive does not lay, of two files of one type, and of a reopening with the environment changed
+// is unmeasured: each refuses by name, and a stored file gone at the same path too, as does a row storing the
+// directories or the worktree flag in a shape the harness never wrote.
 test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; refused: RegExp }>([
   {
     name: "the project file changed at its path",
@@ -922,18 +1049,18 @@ test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; r
     refused: /rules under \.claude\/rules, which no capture measured/,
   },
   {
-    name: "a snapshot that marks a worktree",
-    files: [STORED_PROJECT],
-    snapshot: { isWorktree: true },
-    tree: PROJECT_FILE,
-    refused: /marks a worktree/,
-  },
-  {
     name: "a snapshot storing the additional working directories as no list of strings",
     files: [STORED_PROJECT],
     snapshot: { additionalWorkingDirectories: "/home/example/other" },
     tree: PROJECT_FILE,
     refused: /additionalWorkingDirectories is not a list of strings/,
+  },
+  {
+    name: "a snapshot storing the worktree flag as no boolean",
+    files: [STORED_PROJECT],
+    snapshot: { isWorktree: "true" },
+    tree: PROJECT_FILE,
+    refused: /isWorktree is not a boolean/,
   },
 ])("unmeasured, refused by name: $name", async ({ files, snapshot, tree, refused }) => {
   await withScratch(async (home) => {

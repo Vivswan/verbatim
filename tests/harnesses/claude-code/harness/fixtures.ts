@@ -113,6 +113,7 @@ export const FULL_SLOTS: SlotValues = {
   "os-version": "Linux 6.6.0-example",
   shell: "bash",
   git: "true",
+  worktree: "false",
 };
 
 /** The session file inside the full home. */

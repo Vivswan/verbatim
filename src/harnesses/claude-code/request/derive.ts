@@ -85,6 +85,7 @@ import {
   type EnvironmentChange,
   environmentChange,
   instructionsText,
+  type LaunchEnvironment,
   memoryPath,
   memoryText,
   type ResumedInstructions,
@@ -96,7 +97,7 @@ import {
   unwrappedRun,
   type Values,
   withAttribution,
-  withDirectories,
+  withLaunchLines,
 } from "./blocks.ts";
 import {
   isMcpName,
@@ -365,8 +366,8 @@ interface TurnPieces {
   readonly announced: Announced | undefined;
   readonly resumed: Resumed;
 
-  /** The launch's additional working directories, which the environment piece lists wherever it goes out. */
-  readonly directories: readonly string[];
+  /** The placement's worktree and the launch's additional working directories, which the environment piece carries wherever it goes out. */
+  readonly launch: LaunchEnvironment;
 
   /** The opening's user-side reminders as the settings leave them: the attribution reminder with the file's strings, or without it where both are empty. */
   readonly reminders: readonly Block[];
@@ -1068,11 +1069,12 @@ function withdrawalsOf({ withdrawnTools, withdrawnAgents }: Announced): Withdraw
 // placement skills directory is read for one that sends no listing (the agents listing came with the pieces, the
 // withdrawal needing its types); a listing left empty (every bundled skill a probe's, none in the placement) drops
 // its piece, as the harness sends none; a withdrawal whose listing the profile's opening lacks has no measured
-// place and refuses. The environment piece lists the launch's additional working directories (GAPS `settings-files`).
+// place and refuses. The environment piece carries the placement's worktree lines and the launch's additional
+// working directories (GAPS `resume-announcements`, `settings-files`).
 function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { listing, agents, announced, directories, hiddenSkills }: TurnPieces,
+  { listing, agents, announced, launch, hiddenSkills }: TurnPieces,
 ): SystemPiece[] {
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
@@ -1081,7 +1083,7 @@ function contextPieces(
     }
     if (piece.kind === "agents") return { ...piece, text: agents.text };
     if (piece.kind === "environment") {
-      return { ...piece, text: withDirectories(piece.text, directories) };
+      return { ...piece, text: withLaunchLines(piece.text, launch) };
     }
 
     return piece;
@@ -1125,7 +1127,7 @@ function contextPieces(
 // wrote gets the task reminder and the budget alone. On a later turn `announced` adds the context pieces, the withdrawals, the note, and the user-side reminders its rows
 // have not announced, each where the opening puts it (GAPS `model-switch`, `listings`, `listing-withdrawal`), and
 // `resumed` adds the changed placement's pieces (GAPS `resume-announcements`): the environment update, or the
-// environment piece again with the launch's directories, first of all; the re-read notice and the memory reminder
+// environment piece again with the worktree lines and the launch's directories, first of all; the re-read notice and the memory reminder
 // sent again where the files would go; the date line where the date goes.
 function openingAttachments(
   situation: Situation,
@@ -1133,7 +1135,7 @@ function openingAttachments(
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
-  const { task, announced, resumed, directories, reminders } = turnPieces;
+  const { task, announced, resumed, launch, reminders } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
   const context = contextPieces(pieces, placement, turnPieces);
   const taskRows =
@@ -1149,7 +1151,7 @@ function openingAttachments(
   const changed = resumedRows(resumed, () =>
     ofKind("environment").map((piece) => ({
       ...piece,
-      text: withDirectories(piece.text, directories),
+      text: withLaunchLines(piece.text, launch),
     })),
   );
   // The environment change, the context pieces, the task reminder, and the per-turn rows lead every turn's rows in
@@ -1419,6 +1421,11 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
   const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
   const announced = turnAnnouncement(inputs, reminders, agents.types);
 
+  const launch: LaunchEnvironment = {
+    worktree: inputs.slots.worktree === "true",
+    directories: settings.directories,
+  };
+
   return {
     kind: "user",
     text: turn.text,
@@ -1428,7 +1435,7 @@ function turnItemsOf(inputs: TurnInputs, prompts: number): TurnItems {
       agents,
       announced,
       resumed: resumedOf(trajectory, situation, placement, inputs.slots, settings.directories),
-      directories: settings.directories,
+      launch,
       reminders,
       hiddenSkills: settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL],
     }),

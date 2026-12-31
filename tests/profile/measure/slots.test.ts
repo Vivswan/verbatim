@@ -6,7 +6,7 @@
 // none the wiser.
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
@@ -38,6 +38,7 @@ import {
 } from "../../../src/profile/measure/slots.ts";
 import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { tempRoot } from "../../../src/shared/temp.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 /** A live request of `body` under no query and `headers`, none by default. */
@@ -64,6 +65,7 @@ const VALUES: SlotValues = {
   "os-version": "Linux 6.6.0-example",
   shell: "zsh",
   git: "false",
+  worktree: "false",
   "token-budget": "190000",
   timezone: "Europe/Paris",
 };
@@ -179,8 +181,68 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     os: platform(),
     "os-version": `${type()} ${release()}`,
     git: "false",
+    worktree: "false",
     timezone: expect.any(String),
   });
+});
+
+// Claude Code's own reading (GAPS claude-code `resume-announcements`): a linked worktree's subdirectory stored the
+// flag, its main checkout and no repository did not; git's answer is the rule's, so no git, no repository, and an
+// empty .git read as none, and a git that prints other than the two paths refuses by name rather than reading one.
+// A tree spelled through a link reads by its target: git prints the physical git directory beside a relative
+// common one, which a link's spelling would resolve apart.
+test("the worktree slot is true under a linked worktree, its subdirectory included, and false under the main checkout, through a link to it, no repository, an empty .git, and no git on PATH; a git printing other than two paths refuses", () => {
+  using scratch = tempRoot("verbatim-slots-");
+  const repository = join(scratch.path, "repository");
+  const linked = join(scratch.path, "linked");
+  const viaLink = join(scratch.path, "via-link");
+  const emptyGit = join(scratch.path, "empty-git");
+  const plain = join(scratch.path, "plain");
+  const withoutGit = join(scratch.path, "without-git");
+  const oneLineGit = join(scratch.path, "one-line-git");
+  const env = { PATH: process.env.PATH };
+  const git = (...args: string[]): void => {
+    execFileSync("git", args, { env, stdio: "ignore" });
+  };
+  git("init", "-q", repository);
+  git(
+    "-C",
+    repository,
+    "-c",
+    "user.name=example",
+    "-c",
+    "user.email=example-user@example.com",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "scratch",
+  );
+  git("-C", repository, "worktree", "add", "-q", linked);
+  mkdirSync(join(repository, "sub"));
+  mkdirSync(join(linked, "sub"));
+  symlinkSync(repository, viaLink);
+  mkdirSync(join(emptyGit, ".git"), { recursive: true });
+  mkdirSync(plain);
+  mkdirSync(withoutGit);
+  mkdirSync(oneLineGit);
+  writeFileSync(join(oneLineGit, "git"), "#!/bin/sh\necho .git\n", { mode: 0o755 });
+  const worktree = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
+    slotValues({ ...INPUTS, tree, env: environment }).worktree;
+
+  expect(worktree(linked)).toBe("true");
+  expect(worktree(join(linked, "sub"))).toBe("true");
+  expect(worktree(repository)).toBe("false");
+  expect(worktree(join(repository, "sub"))).toBe("false");
+  expect(worktree(viaLink)).toBe("false");
+  expect(worktree(join(viaLink, "sub"))).toBe("false");
+  expect(worktree(emptyGit)).toBe("false");
+  expect(worktree(plain)).toBe("false");
+  expect(worktree(join(scratch.path, "missing"))).toBe("false");
+  expect(worktree(linked, { PATH: withoutGit })).toBe("false");
+  expect(() => worktree(repository, { PATH: oneLineGit })).toThrow(
+    /printed "\.git\\n", not the two paths the worktree slot reads/,
+  );
 });
 
 test("the git slot answers as the harnesses' own git call does: true in a repository, a ~ in its configuration, and in a subdirectory of one; false for an empty .git directory, no .git, no git on PATH, and a GIT_DIR of the caller's alone", () => {

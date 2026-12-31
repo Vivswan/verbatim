@@ -4,15 +4,16 @@
 // rule fills the mark at request time, so the derived-vs-live diff is taken after the rule has spoken. A spelling
 // of a name slot's value outside every declared site is left as text and listed, never marked: a model string equal
 // to a tag name marked away would lose the derive its boundary.
+import { realpathSync } from "node:fs";
 import { platform, release, type, version } from "node:os";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { mapValues, sortBy, uniqBy } from "es-toolkit";
 import type {
   Harness as Plugin,
   SlotInputs,
   SlotValueRule,
 } from "../../harnesses/contract/records.ts";
-import { gitEnvironment, runCollectedSync } from "../../sandbox/process/util.ts";
+import { type Collected, gitEnvironment, runCollectedSync } from "../../sandbox/process/util.ts";
 import {
   type JsonKeys,
   type JsonObject,
@@ -92,6 +93,18 @@ export const SLOT_RULES: SlotRules = {
       }
     },
   },
+  worktree: {
+    kind: "word",
+    note: "whether the workspace's files sit in a linked git worktree, as true or false",
+    // A harness that prints lines for a worktree rather than the word declares no such slot and its derive reads
+    // the value alone (one stored its flag so under a worktree's subdirectory, not under its main checkout or
+    // outside a repository): git's own directory for the tree apart from the repository's common one.
+    value: (inputs) => {
+      const directories = gitDirectories(inputs);
+
+      return String(directories !== undefined && directories.own !== directories.common);
+    },
+  },
   "token-budget": {
     kind: "name",
     note: "the context budget the harness reports, in tokens",
@@ -151,6 +164,7 @@ const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
   "os-version": "Linux 1.0.0",
   shell: "sh",
   git: "true",
+  worktree: "false",
   "token-budget": "1",
   timezone: "UTC",
 };
@@ -425,6 +439,41 @@ function disjoint(matches: readonly SlotMatch[]): SlotMatch[] {
   }
 
   return kept;
+}
+
+/** Git's own directory for a tree and the repository's common one, as absolute paths. */
+interface GitDirectories {
+  readonly own: string;
+  readonly common: string;
+}
+
+// The two directories as `git rev-parse --git-dir --git-common-dir` prints them at the tree, each resolved against
+// the tree's real path: git 2.13 and later prints a path relative to the cwd where it can (`.git` at the main
+// checkout's top, the common directory below it) and the physical path otherwise, so a tree spelled through a
+// link is read by its target. Git runs as the git slot runs it; nothing where git is absent, the tree is missing,
+// or the tree is in no repository.
+function gitDirectories(inputs: SlotInputs): GitDirectories | undefined {
+  let tree: string;
+  let result: Collected;
+  try {
+    tree = realpathSync.native(inputs.tree);
+    result = runCollectedSync(["git", "rev-parse", "--git-dir", "--git-common-dir"], {
+      cwd: tree,
+      env: gitEnvironment(inputs.env.PATH, inputs.osHome),
+    });
+  } catch {
+    return undefined;
+  }
+  if (result.code !== 0) return undefined;
+
+  const [own, common, ...rest] = result.stdout.trim().split("\n");
+  if (own === undefined || common === undefined || rest.length > 0) {
+    throw new Error(
+      `git rev-parse --git-dir --git-common-dir at ${tree} printed ${JSON.stringify(result.stdout)}, not the two paths the worktree slot reads`,
+    );
+  }
+
+  return { own: resolve(tree, own), common: resolve(tree, common) };
 }
 
 /** The IANA zone this process resolves dates in, from TZ or the system: the one the sandbox hands the harness as TZ. */

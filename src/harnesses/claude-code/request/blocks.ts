@@ -84,6 +84,21 @@ const DIRECTORIES_REMOVED_HEADING = " - Additional working directories removed:"
 const DIRECTORY_LINE = (directory: string): string => `  - ${directory}`;
 const GIT_LINE = /^ - Is a git repository: .*$/m;
 const DIRECTORIES_FIELD = "additionalWorkingDirectories";
+// The worktree's lines, the harness's words with an em dash in each of the two: the environment block carries the
+// two between its working directory and git lines in a linked worktree, and the update draws them where the row
+// stored no worktree and the tree is one now, or the one line where the row's worktree is gone.
+const WORKTREE_LINES: readonly string[] = [
+  " - This is a git worktree \u2014 an isolated copy of the repository. Run all commands from this directory. Do NOT `cd` to the original repository root.",
+  [
+    " - The git stash stack is shared with the main checkout and all other worktrees, and other Claude sessions may push or pop it concurrently.",
+    " Never use bare `git stash` / `git stash pop` \u2014 you could pop another session's changes.",
+    ' Prefer a temporary WIP commit to set work aside; if you must stash, use `git stash push -u -m "<unique-tag>"`,',
+    " immediately capture your entry's SHA via `git stash list --format='%H %gs'`, restore with `git stash apply <sha>` (not pop),",
+    " and afterwards drop the entry, re-finding its current `stash@{n}` by tag first.",
+  ].join(""),
+];
+const WORKTREE_GONE_LINE = " - The primary working directory is no longer a git worktree.";
+const WORKTREE_FIELD = "isWorktree";
 
 // The instruction file types the harness stores and the derive lays: the config directory's CLAUDE.md, the
 // workspace's, and the auto-memory file; any other type refuses, since the derive reads no such file. The two
@@ -97,11 +112,10 @@ const PARENTHETICAL = {
 } as const;
 
 // The snapshot fields the environment block prints, each against the slot it fills: a changed working directory
-// or git state draws an update line, a changed platform, shell, or OS version the whole environment piece again.
-const UPDATE_LINES = [
-  { field: "workingDirectory", label: "Primary working directory" },
-  { field: "isGitRepo", label: "Is a git repository" },
-] as const;
+// or git state draws a `label: now (was then)` line, the worktree's lines between the two; a changed platform,
+// shell, or OS version the whole environment piece again.
+const CWD_UPDATE = { field: "workingDirectory", label: "Primary working directory" } as const;
+const GIT_UPDATE = { field: "isGitRepo", label: "Is a git repository" } as const;
 const WHOLE_PIECE_FIELDS = ["platform", "shell", "osVersion"] as const;
 
 // The harness loads the memory file's first 200 lines, then at most 25,000 characters of them, cut at a line end;
@@ -772,9 +786,15 @@ export function dateChangedText(stored: string, today: string): string | undefin
   return stored === today ? undefined : DATE_CHANGED(today);
 }
 
-/** What a resume announces of the environment: the update block for a changed working directory, git state, or set of additional working directories, or the environment piece again where the platform, shell, or OS version changed. */
+/** What a resume announces of the environment: the update block for a changed working directory, worktree, git state, or set of additional working directories, or the environment piece again where the platform, shell, or OS version changed. */
 export type EnvironmentChange =
   { readonly kind: "update"; readonly text: string } | { readonly kind: "whole" };
+
+/** What the launch's placement adds to the environment block beyond the printed slots: whether the tree sits in a linked git worktree (the `worktree` slot's value), and the additional working directories the user settings file lists. */
+export interface LaunchEnvironment {
+  readonly worktree: boolean;
+  readonly directories: readonly string[];
+}
 
 // A snapshot field as the environment block prints it: a boolean as `true` or `false`, a string as it is.
 function printed(value: unknown): string | undefined {
@@ -797,37 +817,60 @@ function storedDirectories(snapshot: JsonObject): string[] {
   return stored;
 }
 
-/**
- * The environment piece with the launch's additional working directories listed after its git line, as the
- * harness prints them at an opening and in the piece sent again (fenced captures of 2.1.353); the piece as it is
- * where the launch names none.
- *
- * @throws {Error} the piece has no git line, so the profile's environment piece is not the measured block
- */
-export function withDirectories(piece: string, directories: readonly string[]): string {
-  if (directories.length === 0) return piece;
-  if (!GIT_LINE.test(piece)) {
-    throw new Error(
-      "the profile's environment piece has no git line to list the additional working directories after",
+// The worktree flag the snapshot stores, the harness's own boolean; none where the row has no field.
+function storedWorktree(snapshot: JsonObject): boolean | undefined {
+  const stored = snapshot[WORKTREE_FIELD];
+  if (stored === undefined) return undefined;
+  if (typeof stored !== "boolean") {
+    refuseResume(
+      `the session's environment row's ${WORKTREE_FIELD} is not a boolean, which no capture wrote`,
     );
   }
 
-  return piece.replace(GIT_LINE, (line) =>
-    [line, DIRECTORIES_HEADING, ...directories.map(DIRECTORY_LINE)].join("\n"),
-  );
+  return stored;
+}
+
+/**
+ * The environment piece with the launch's lines around its git line, as the harness prints them at an opening and
+ * in the piece sent again (fenced captures of 2.1.353): the worktree lines before it in a linked worktree, the
+ * additional working directories listed after it. A profile built with the probe's tree inside a linked worktree
+ * carries the worktree lines in its opening already, so they come out first and go back in by the launch's value.
+ *
+ * @throws {Error} the piece has no git line, so the profile's environment piece is not the measured block
+ */
+export function withLaunchLines(piece: string, launch: LaunchEnvironment): string {
+  const bare = piece
+    .split("\n")
+    .filter((line) => !WORKTREE_LINES.includes(line))
+    .join("\n");
+  const before = launch.worktree ? WORKTREE_LINES : [];
+  const after =
+    launch.directories.length === 0
+      ? []
+      : [DIRECTORIES_HEADING, ...launch.directories.map(DIRECTORY_LINE)];
+  if (before.length === 0 && after.length === 0) return bare;
+  if (!GIT_LINE.test(bare)) {
+    throw new Error(
+      "the profile's environment piece has no git line to place the worktree lines before or the additional working directories after",
+    );
+  }
+
+  return bare.replace(GIT_LINE, (line) => [...before, line, ...after].join("\n"));
 }
 
 /**
  * The environment change a resume announces against the session's latest `environment` row's snapshot, where the
  * run's values differ from it (fenced captures of 2.1.353, each field varied alone): the working directory and
- * the git state draw `# Environment update` with one `label: now (was then)` line each, in the block's order, then
- * the additional working directories the launch added and those it dropped, each list under its heading one per
- * line (the added in the launch's order, the dropped in the row's); the platform, the shell, or the OS version
- * draws the whole environment piece in its place. `workspace` is the cwd the harness runs at, `slots` the run's
- * values, and `directories` the launch's additional working directories; nothing where every field the snapshot
- * holds matches, and a field the run has no value for is not compared.
+ * the git state draw `# Environment update` with one `label: now (was then)` line each, in the block's order, the
+ * worktree's lines between them (the block's two where the tree is a linked worktree now, the one saying it is
+ * gone where it was), then the additional working directories the launch added and those it dropped, each list
+ * under its heading one per line (the added in the launch's order, the dropped in the row's); the platform, the
+ * shell, or the OS version draws the whole environment piece in its place. `workspace` is the cwd the harness
+ * runs at, `slots` the run's values (the `worktree` slot among them), and `directories` the launch's additional
+ * working directories; nothing where every field the snapshot holds matches, and a field the run has no value for
+ * is not compared.
  *
- * @throws {Error} the snapshot marks a worktree, which no capture had, or stores the directories as no list of strings
+ * @throws {Error} the snapshot stores the directories as no list of strings, or the worktree flag as no boolean
  */
 export function environmentChange(
   snapshot: JsonObject,
@@ -835,8 +878,8 @@ export function environmentChange(
   slots: SlotValues,
   directories: readonly string[],
 ): EnvironmentChange | undefined {
-  if (snapshot.isWorktree === true) refuseResume("the session's environment row marks a worktree");
   const stored = storedDirectories(snapshot);
+  const worktree = storedWorktree(snapshot);
 
   const now: Readonly<Record<string, string | undefined>> = {
     workingDirectory: workspace,
@@ -853,9 +896,17 @@ export function environmentChange(
   };
   if (WHOLE_PIECE_FIELDS.some(differs)) return { kind: "whole" };
 
-  const lines = UPDATE_LINES.flatMap(({ field, label }) =>
-    differs(field) ? [UPDATED_LINE(label, now[field] ?? "", printed(snapshot[field]) ?? "")] : [],
-  );
+  const updated = ({ field, label }: typeof CWD_UPDATE | typeof GIT_UPDATE): string[] =>
+    differs(field) ? [UPDATED_LINE(label, now[field] ?? "", printed(snapshot[field]) ?? "")] : [];
+  const lines = updated(CWD_UPDATE);
+  if (
+    worktree !== undefined &&
+    slots.worktree !== undefined &&
+    printed(worktree) !== slots.worktree
+  ) {
+    lines.push(...(slots.worktree === "true" ? WORKTREE_LINES : [WORKTREE_GONE_LINE]));
+  }
+  lines.push(...updated(GIT_UPDATE));
   const added = difference(directories, stored);
   const removed = difference(stored, directories);
   if (added.length > 0) lines.push(DIRECTORIES_ADDED_HEADING, ...added.map(DIRECTORY_LINE));
