@@ -3,6 +3,7 @@
 // around it. The rule names the member call (`fs.mkdtempSync(...)`), which no import shows; the bare functions are
 // refused by their import (noRestrictedImports in biome.local.jsonc, which scopes both to tests/). A maker of our
 // own named mkdtemp takes `// biome-ignore lint/plugin/no_mkdtemp: <reason>`.
+// tests/lint/calls/no_mkdtemp.test.ts plants each form.
 language js(typescript)
 
 predicate report($span) {

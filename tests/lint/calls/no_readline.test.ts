@@ -106,5 +106,7 @@ test("biome refuses node's readline under src, the module's import and the readL
     .sort(byLine);
 
   const diagnostics = lintPlanted(files, "verbatim-readline-guard-").map(byPlugin);
+  // A plugin that errored reports under `plugin` with no pointer in its message; none may remain, or a control passes vacuously.
+  expect(diagnostics.filter((entry) => entry.category === PLUGIN)).toEqual([]);
   expect(namedErrors(diagnostics, [RESTRICTED, READLINE, MERGE])).toEqual(expected);
 });

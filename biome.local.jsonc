@@ -181,7 +181,7 @@
     // the rule as under src/, since the installed biome reads a require() for the rule's paths option and not for its
     // patterns. tests/lint/imports/e2e_imports.test.ts plants each form. A temp directory under tests/ comes from node's
     // disposable makers: the string makers' import is refused here and under tests/e2e/ below, their member call by
-    // biome/no_mkdtemp.grit.
+    // biome/no_mkdtemp.grit; tests/lint/calls/no_mkdtemp.test.ts plants each form.
     {
       "includes": ["tests/**", "!tests/e2e/**"],
       "linter": {

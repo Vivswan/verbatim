@@ -176,5 +176,7 @@ test("biome refuses a bare number in a registration's timeout slot under tests/,
     .sort(byLine);
 
   const diagnostics = lintPlanted(files, "verbatim-literal-timeout-guard-").map(byPlugin);
+  // A plugin that errored reports under `plugin` with no pointer in its message; none may remain, or a control passes vacuously.
+  expect(diagnostics.filter((entry) => entry.category === PLUGIN)).toEqual([]);
   expect(namedErrors(diagnostics, [LITERAL])).toEqual(expected);
 });
