@@ -225,10 +225,12 @@ test("the gated-models row reads as its own code spans past the kind, none where
   expect(gatedModels(GATED, "alpha")).toEqual({ models: ["a-1", "a-2"] });
   expect(gatedModels(GATED, "beta")).toEqual({ models: [] });
   expect(gatedModels(GATED, "gamma")).toEqual({
-    failure: "GAPS.md gamma has 2 - `gated-models` rows under ### settled, not one",
+    failure: "gaps/gamma.md has 2 - `gated-models` rows under ### settled, not one",
   });
   expect(gatedModels(GATED, "delta")).toEqual({
-    failure: "GAPS.md delta has 0 - `gated-models` rows under ### settled, not one",
+    failure: "gaps/delta.md has 0 - `gated-models` rows under ### settled, not one",
   });
-  expect(gatedModels(GATED, "epsilon")).toEqual({ failure: "GAPS.md has no ## epsilon section" });
+  expect(gatedModels(GATED, "epsilon")).toEqual({
+    failure: "gaps/epsilon.md has no ## epsilon section",
+  });
 });

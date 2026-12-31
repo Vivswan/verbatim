@@ -1,7 +1,7 @@
 // The nightly's pin bump joins the artifacts the release gate uploads at latest (one folder per job, holding one
 // file named for the job's harness with the version it was green at, empty where it was not) with the five places
 // under the repository root that name a harness's version: the pins file, the plug-in's verified-version.json, its
-// README.md version cell, its GAPS.md verified-version row, and its authored fixture profiles. A harness moves when
+// README.md version cell, its gaps page's verified-version row, and its authored fixture profiles. A harness moves when
 // every job its pin names (its own and one per string and route; a plug-in declaring a provider has one route more)
 // reported green at one version; a missing job, a red one, two
 // versions, or no pin at all hold it, named on stderr, and the green harnesses beside it move all the same. Every edit is computed before one is written, so a place without its line leaves
@@ -220,7 +220,7 @@ const CASES: readonly [
   ],
 ];
 
-/** What a plug-in's four other places name under a root: its data file parsed whole, its README.md cell's and its GAPS.md row's version as the registry census reads them, and each authored fixture profile's version by its file name. */
+/** What a plug-in's four other places name under a root: its data file parsed whole, its README.md cell's and its gaps page row's version as the registry census reads them, and each authored fixture profile's version by its file name. */
 interface Named {
   readonly data: unknown;
   readonly readme: string | undefined;
@@ -620,7 +620,7 @@ const BROKEN: readonly [
     identity,
     (text) =>
       text.replace(rowOf(OPENCODE), rowOf(OPENCODE).replace("verified-version", "verified")),
-    "GAPS.md opencode has 0 - `verified-version` rows under ### settled, not one",
+    "gaps/opencode.md has 0 - `verified-version` rows under ### settled, not one",
   ],
   [
     "a section with the row twice",
@@ -628,7 +628,7 @@ const BROKEN: readonly [
     identity,
     identity,
     (text) => text.replace("- `store-version` a row naming no version", rowOf(OPENCODE)),
-    "GAPS.md opencode has 2 - `verified-version` rows under ### settled, not one",
+    "gaps/opencode.md has 2 - `verified-version` rows under ### settled, not one",
   ],
   [
     "a section holding the row under another list",
@@ -636,7 +636,7 @@ const BROKEN: readonly [
     identity,
     identity,
     (text) => text.replace("## opencode\n\n### settled", "## opencode\n\n### open"),
-    "GAPS.md opencode has 0 - `verified-version` rows under ### settled, not one",
+    "gaps/opencode.md has 0 - `verified-version` rows under ### settled, not one",
   ],
   [
     "a page without the section",
@@ -644,7 +644,7 @@ const BROKEN: readonly [
     identity,
     identity,
     (text) => text.replace("## opencode", "## open-code"),
-    "GAPS.md has no ## opencode section",
+    "gaps/opencode.md has no ## opencode section",
   ],
 ];
 

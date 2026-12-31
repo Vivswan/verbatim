@@ -419,7 +419,7 @@ test.concurrent(
     ).toEqual([]);
     expect(settledFieldVerdicts(profile, refusedBullets(gapsPage("example"), "example"))).toEqual([
       {
-        label: "GAPS.md example atif-fields: the row lists what settled for after-compaction",
+        label: "gaps/example.md atif-fields: the row lists what settled for after-compaction",
         ok: true,
       },
     ]);

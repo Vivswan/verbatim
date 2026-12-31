@@ -380,7 +380,8 @@ export type SettledRows =
 /** The rows of `kind` in the harness's settled list of a page, in page order; a page without the section is the failure, named. */
 export function settledRows(markdown: string, harness: string, kind: string): SettledRows {
   const lists = rowsUnder(markdown, harness);
-  if (lists === undefined) return { failure: `GAPS.md has no ## ${harness} section` };
+  if (lists === undefined)
+    return { failure: `${gapsPagePath(harness)} has no ## ${harness} section` };
 
   return { rows: (lists.get(SETTLED_LIST) ?? []).filter((row) => row.kind === kind) };
 }
@@ -400,7 +401,7 @@ function settledRowIn(markdown: string, harness: string, kind: string): SettledR
   const [row, ...more] = rows;
   if (row === undefined || more.length > 0) {
     return {
-      failure: `GAPS.md ${harness} has ${rows.length} - \`${kind}\` rows under ### ${SETTLED_LIST}, not one`,
+      failure: `${gapsPagePath(harness)} has ${rows.length} - \`${kind}\` rows under ### ${SETTLED_LIST}, not one`,
     };
   }
 
@@ -446,7 +447,7 @@ export function verifiedVersion(markdown: string, harness: string): VersionReadi
   const [version, ...more] = read.spans;
   if (version === undefined || more.length > 0) {
     return {
-      failure: `GAPS.md ${harness}'s \`${VERIFIED_VERSION_KIND}\` row has ${read.spans.length} code spans past its kind, not one`,
+      failure: `${gapsPagePath(harness)}'s \`${VERIFIED_VERSION_KIND}\` row has ${read.spans.length} code spans past its kind, not one`,
     };
   }
 
@@ -521,13 +522,17 @@ export function ownFieldsOf(harness: string): ReadonlySet<string> {
   const bullets = atifFieldsBullets(harness);
   const own = bullets.get(OWN_BULLET);
   if (own === undefined) {
-    throw new Error(`GAPS.md ${harness} atif-fields row has no bullet opening "${OWN_BULLET}"`);
+    throw new Error(
+      `${gapsPagePath(harness)} atif-fields row has no bullet opening "${OWN_BULLET}"`,
+    );
   }
 
   const names = [...own, ...(bullets.get(FILLED_BULLET) ?? [])];
   const bare = names.filter((name) => !name.includes("."));
   if (bare.length > 0) {
-    throw new Error(`GAPS.md ${harness} own fields are not scoped to a record: ${bare.join(", ")}`);
+    throw new Error(
+      `${gapsPagePath(harness)} own fields are not scoped to a record: ${bare.join(", ")}`,
+    );
   }
 
   return new Set(names);

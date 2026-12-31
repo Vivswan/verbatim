@@ -205,13 +205,13 @@ test("a kind passes only with a row in its own list: a slots row covers no open 
   );
 
   expect(verdicts).toEqual([
-    ["GAPS.md alpha slots: a row for `cwd`", true],
-    ["GAPS.md alpha open: a row for `model`", false],
-    ["GAPS.md alpha unverified: a row for `compaction`", false],
-    ["GAPS.md alpha settled: a row for `atif-fields`", true],
-    ["GAPS.md alpha settled: a row for `retained-shape`", false],
+    ["gaps/alpha.md slots: a row for `cwd`", true],
+    ["gaps/alpha.md open: a row for `model`", false],
+    ["gaps/alpha.md unverified: a row for `compaction`", false],
+    ["gaps/alpha.md settled: a row for `atif-fields`", true],
+    ["gaps/alpha.md settled: a row for `retained-shape`", false],
   ]);
-  expect(missing).toEqual([["GAPS.md has a ## gamma section", false]]);
+  expect(missing).toEqual([["gaps/gamma.md has a ## gamma section", false]]);
 });
 
 test("a settled atif-fields note is judged path by path against the refused bullets; the member's verdict names every path they do not, with the words the row would say it in; another settled kind draws none", () => {
@@ -226,9 +226,9 @@ test("a settled atif-fields note is judged path by path against the refused bull
   ]);
 
   expect(settledFieldVerdicts(judged, REFUSED)).toEqual([
-    { label: "GAPS.md alpha atif-fields: the row lists what settled for fresh", ok: true },
+    { label: "gaps/alpha.md atif-fields: the row lists what settled for fresh", ok: true },
     {
-      label: "GAPS.md alpha atif-fields: the row lists what settled for long",
+      label: "gaps/alpha.md atif-fields: the row lists what settled for long",
       ok: false,
       detail:
         'the profile settled steps[7], steps[1].actions, extensions["com.example, x"] for long; no refused bullet of the atif-fields row under ## alpha names a step whole, actions, extensions',

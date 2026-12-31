@@ -15,7 +15,7 @@ import {
   type UnstableRow,
   type UnverifiedGap,
 } from "../../../src/profile/store/records.ts";
-import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "./gaps_rows.ts";
+import { gapsPagePath, LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "./gaps_rows.ts";
 import { type Verdict, verdict } from "./verdict.ts";
 
 // The kind the build settles a member's dropped paths under, and its note: the member under its kind's label, then
@@ -84,12 +84,12 @@ function noteOf(gap: UnverifiedGap | UnstableRow): string {
   return "note" in gap ? gap.note : printUnstableRow(gap);
 }
 
-/** One verdict per kind the profile reports in each list: ok when GAPS.md has its row under the harness's list. */
+/** One verdict per kind the profile reports in each list: ok when the harness's page has its row under that list. */
 export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
   const { name } = profile.harness;
   const kinds = rowKindsUnder(markdown, name);
   if (kinds === undefined) {
-    return [verdict(`GAPS.md has a ## ${name} section`, `no "## ${name}" heading`)];
+    return [verdict(`${gapsPagePath(name)} has a ## ${name} section`, `no "## ${name}" heading`)];
   }
 
   return LISTS.flatMap((list) => {
@@ -99,7 +99,7 @@ export function gapKindVerdicts(profile: Profile, markdown: string): Verdict[] {
 
     return [...noteByKind].map(([kind, note]) =>
       verdict(
-        `GAPS.md ${name} ${list}: a row for \`${kind}\``,
+        `${gapsPagePath(name)} ${list}: a row for \`${kind}\``,
         rows.has(kind)
           ? undefined
           : `the profile reports the ${list} kind ${kind} (${note}); no row under ## ${name}, ### ${list} starts with it`,
@@ -255,7 +255,7 @@ export function settledFieldVerdicts(profile: Profile, refused: readonly string[
       const words = uniq(unlisted.map((path) => namesOf(path).words)).join(", ");
 
       return verdict(
-        `GAPS.md ${name} ${ATIF_FIELDS}: the row lists what settled for ${member}`,
+        `${gapsPagePath(name)} ${ATIF_FIELDS}: the row lists what settled for ${member}`,
         unlisted.length === 0
           ? undefined
           : `the profile settled ${unlisted.join(", ")} for ${member}; no refused bullet of the ${ATIF_FIELDS} row under ## ${name} names ${words}`,

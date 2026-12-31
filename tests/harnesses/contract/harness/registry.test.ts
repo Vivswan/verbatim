@@ -12,9 +12,9 @@
 // without its pin runs outside the release gate. The example is the template, with a gaps page but no README row
 // or pin, so the census leaves it out. The check takes the three texts, so the control plants each omission beside
 // a mention that must not count.
-// The fourth is the model strings the same three places name per pinned harness: README's models cell and
-// GAPS.md's gated-models row must list exactly the pins', else a page claims a string no run proves or hides one.
-// The fifth is the version: a pin's version, README's version cell, GAPS.md's verified-version row, and the
+// The fourth is the model strings the same three places name per pinned harness: README's models cell and the
+// harness page's gated-models row must list exactly the pins', else a page claims a string no run proves or hides one.
+// The fifth is the version: a pin's version, README's version cell, the harness page's verified-version row, and the
 // authored fixture profiles must name the version the plug-in's record is verified at, the one home, which the
 // nightly's bump moves with the pin; a pin behind it would run the release tier at a version the plug-in no longer
 // claims, a cell or a row behind it would state one it no longer holds, and a fixture profile behind it plants a
@@ -175,14 +175,19 @@ function disagreement(
   return `${name}: ${page}'s ${place} lists ${listed(read.models)}; the pins list ${listed(pinned)}`;
 }
 
-/** Where README's models cell or GAPS.md's gated-models row of a pinned harness differs from its pin, one line each, in the pins' order. */
+/** Where README's models cell or the harness page's gated-models row of a pinned harness differs from its pin, one line each, in the pins' order. */
 function modelsDisagreements(documents: Documents): string[] {
   return pinsOf(documents.pins).flatMap((pin) => {
     const name = pin.plugin.name;
 
     return [
       disagreement(pin, "README.md", "models cell", listedModels(documents.readme, name)),
-      disagreement(pin, "GAPS.md", "gated-models row", gatedModels(pageOf(documents, name), name)),
+      disagreement(
+        pin,
+        gapsPagePath(name),
+        "gated-models row",
+        gatedModels(pageOf(documents, name), name),
+      ),
     ].filter((line) => line !== undefined);
   });
 }
@@ -201,7 +206,7 @@ function versionLine(
   return `${name}: ${place} names ${read.version}; the plug-in is verified at ${verified}`;
 }
 
-// What the pins file, README.md, and GAPS.md say of one plug-in's version against the version its record is
+// What the pins file, README.md, and the harness page say of one plug-in's version against the version its record is
 // verified at: each reading's own failure, or each copy that differs with both values; nothing where the four agree.
 function versionDisagreement(pin: Pin, documents: Documents): string[] {
   const { name } = pin.plugin;
@@ -216,14 +221,14 @@ function versionDisagreement(pin: Pin, documents: Documents): string[] {
     versionLine(name, "README.md's version cell", listedVersion(documents.readme, name), verified),
     versionLine(
       name,
-      "GAPS.md's verified-version row",
+      `${gapsPagePath(name)}'s verified-version row`,
       verifiedVersion(pageOf(documents, name), name),
       verified,
     ),
   ].filter((line) => line !== undefined);
 }
 
-/** Where a pin's version, README's version cell, or GAPS.md's verified-version row differs from the version the plug-in is verified at, one line each, in the pins' order. */
+/** Where a pin's version, README's version cell, or the harness page's verified-version row differs from the version the plug-in is verified at, one line each, in the pins' order. */
 function versionDisagreements(documents: Documents): string[] {
   return pinsOf(documents.pins).flatMap((pin) => versionDisagreement(pin, documents));
 }
@@ -298,7 +303,7 @@ function undeclaredRows(name: string, rowKind: string, page: string): string[] {
   return found.rows.length === 0
     ? []
     : [
-        `${name}: GAPS.md ${name} has ${found.rows.length} - \`${rowKind}\` rows under ### settled, which the plug-in declares no class for`,
+        `${name}: ${gapsPagePath(name)} has ${found.rows.length} - \`${rowKind}\` rows under ### settled, which the plug-in declares no class for`,
       ];
 }
 
@@ -507,7 +512,7 @@ test("the controls: each omission is named, and a mention outside the three plac
   ]);
 });
 
-test("README's models cell and GAPS.md's gated-models row of every pinned harness list the pins' strings, which the gate builds and judges beyond the probe name", () => {
+test("README's models cell and the harness page's gated-models row (gaps/<name>.md) of every pinned harness list the pins' strings, which the gate builds and judges beyond the probe name", () => {
   expect(modelsDisagreements(documentsUnder(REPO_ROOT))).toEqual([]);
 });
 
@@ -550,14 +555,14 @@ test("the controls: a missing, an extra, a misspelled, and an absent list are ea
 
   expect(modelsDisagreements(documents)).toEqual([
     "claude-code: README.md's models cell lists claude-sonnet-4-5; the pins list claude-sonnet-4-5, claude-opus-5",
-    "codex: GAPS.md's gated-models row lists gpt-5; the pins list none",
+    "codex: gaps/codex.md's gated-models row lists gpt-5; the pins list none",
     "opencode: README.md's models cell lists gpt-5, gpt-5-mini; the pins list gpt-5-mini",
-    "opencode: GAPS.md's gated-models row lists gpt-5-mimi; the pins list gpt-5-mini",
-    "antigravity: GAPS.md antigravity has 0 - `gated-models` rows under ### settled, not one",
+    "opencode: gaps/opencode.md's gated-models row lists gpt-5-mimi; the pins list gpt-5-mini",
+    "antigravity: gaps/antigravity.md has 0 - `gated-models` rows under ### settled, not one",
   ]);
 });
 
-test("every pin's version, README's version cell, and GAPS.md's verified-version row name the version the plug-in's record is verified at, which the nightly's bump moves together", () => {
+test("every pin's version, README's version cell, and the harness page's verified-version row (gaps/<name>.md) name the version the plug-in's record is verified at, which the nightly's bump moves together", () => {
   expect(versionDisagreements(documentsUnder(REPO_ROOT))).toEqual([]);
 });
 
@@ -606,11 +611,11 @@ test("the controls: a pin, a cell, or a row at another version, a cell or a row 
   expect(versionDisagreements(documents)).toEqual([
     `claude-code: ${PINS_FILE} pins ${other("claude-code")}; the plug-in is verified at ${verified("claude-code")}`,
     `codex: README.md's version cell names ${other("codex")}; the plug-in is verified at ${verified("codex")}`,
-    `codex: GAPS.md's verified-version row names ${other("codex")}; the plug-in is verified at ${verified("codex")}`,
+    `codex: gaps/codex.md's verified-version row names ${other("codex")}; the plug-in is verified at ${verified("codex")}`,
     `opencode: the version cell for opencode reads "\`${verified("opencode")}\`, \`${other("opencode")}\`"; the grammar is \`<version>\``,
-    "opencode: GAPS.md opencode's `verified-version` row has 2 code spans past its kind, not one",
+    "opencode: gaps/opencode.md's `verified-version` row has 2 code spans past its kind, not one",
     "antigravity: README.md's harness table has no row for antigravity",
-    "antigravity: GAPS.md antigravity has 0 - `verified-version` rows under ### settled, not one",
+    "antigravity: gaps/antigravity.md has 0 - `verified-version` rows under ### settled, not one",
   ]);
 });
 
@@ -739,19 +744,19 @@ test("the controls: a malformed path, a path outside the live request, a repeate
     "repeated: a home-owned kind is declared twice",
     "other: the home-owned row lists memory; the plug-in declares tools",
     "fewer: the home-owned row lists tools; the plug-in declares tools, settings",
-    "rowless: GAPS.md rowless has 0 - `home-owned` rows under ### settled, not one",
+    "rowless: gaps/rowless.md has 0 - `home-owned` rows under ### settled, not one",
     "pageless: no gaps/pageless.md",
-    "undeclared: GAPS.md undeclared has 1 - `launcher-owned` rows under ### settled, which the plug-in declares no class for",
-    "bare: GAPS.md bare has 1 - `launcher-owned` rows under ### settled, which the plug-in declares no class for",
+    "undeclared: gaps/undeclared.md has 1 - `launcher-owned` rows under ### settled, which the plug-in declares no class for",
+    "bare: gaps/bare.md has 1 - `launcher-owned` rows under ### settled, which the plug-in declares no class for",
     "global: the launcher-owned entrypoint pattern lacks the global flag",
   ]);
 });
 
-// Every plug-in says how it meets the continuous history (the derived request's two histories): its GAPS.md
-// section carries one `continuous-history` row, under settled where its derive composes that history and under
+// Every plug-in says how it meets the continuous history (the derived request's two histories): its page
+// (gaps/<name>.md) carries one `continuous-history` row, under settled where its derive composes that history and under
 // unverified where it refuses with its why; a plug-in that flips `continuousHistory` moves the row, and a new
 // plug-in without the row fails here before the end-to-end tier builds it.
-test("every plug-in's GAPS.md section carries one continuous-history row, under settled where it derives the history and under unverified where it refuses", () => {
+test("every plug-in's page (gaps/<name>.md) carries one continuous-history row, under settled where it derives the history and under unverified where it refuses", () => {
   const placed = HARNESSES.map((plugin) => {
     const own = plugin.continuousHistory.derived ? "settled" : "unverified";
     const other = plugin.continuousHistory.derived ? "unverified" : "settled";
