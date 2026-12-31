@@ -1137,7 +1137,7 @@ test(
     expect(plain.dropped).toEqual([]);
     expect(write).toHaveBeenCalledTimes(1);
     expect(notices).toHaveLength(1);
-    expect(notices[0]).toContain("no fence");
+    expect(notices[0]).toContain("fence: none");
 
     // A directory the caller names is the claim when nothing is recorded, so the fence is asked for it.
     notices.length = 0;

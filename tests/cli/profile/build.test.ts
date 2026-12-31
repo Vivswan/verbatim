@@ -193,13 +193,23 @@ test(
     expect(kept.stdout).toMatch(
       new RegExp(
         "^example@3\\.0\\.0 --model probe-model: profile built at .*; derived served; the verified version is example@1\\.0\\.0; " +
-          "from the fetched binary under .*binaries/example@3\\.0\\.0; kept under .*kept/example@3\\.0\\.0/probe-model; for the probe name alone ",
+          "from the fetched binary under .*binaries/example@3\\.0\\.0; evidence kept under .*kept/example@3\\.0\\.0/probe-model; for the probe name alone ",
       ),
     );
     expect((await readdir(binaries)).sort()).toEqual(["example@2.0.0", "example@3.0.0"]);
+    // The evidence alone is kept: the fetched binary is the cache's one copy.
     expect(
-      existsSync(join(cache.path, "verbatim", "kept", "example@3.0.0", "probe-model", "binary")),
-    ).toBe(true);
+      (await readdir(join(cache.path, "verbatim", "kept", "example@3.0.0", "probe-model"))).sort(),
+    ).toEqual(["evidence"]);
+
+    // The profile stands now, so --keep alone builds nothing and says what it kept: nothing.
+    const standing = await verbatimWith(env, "profile", "build", "example@3.0.0", "--keep");
+    expect(standing.stdout).toMatch(
+      new RegExp(
+        "^example@3\\.0\\.0 --model probe-model: profile present at .*; derived served; the verified version is example@1\\.0\\.0; " +
+          "nothing kept, since no build ran \\(--rebuild builds again\\); for the probe name alone ",
+      ),
+    );
   },
   2 * BUILD_CAP,
 );

@@ -45,7 +45,7 @@ const REFUSALS: readonly [string, (root: string) => Env, (root: string) => strin
   [
     "a tier the launcher did not name",
     () => ({ VERBATIM_TEST_TIER: "nope" }),
-    () => "must name the tier as unit or e2e",
+    () => "must name the tier as unit or release",
   ],
   [
     "a harness within the unit tier's reach",

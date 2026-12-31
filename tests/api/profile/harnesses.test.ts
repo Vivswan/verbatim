@@ -93,7 +93,7 @@ test("a probe that fails between two that succeed is one row's state, not the li
 
 // Fifteen profiles written and five launchers fetched are store I/O, under the store cap.
 test(
-  "inventory lists the profiles stored, the binaries kept, and the binaries fetched, by plug-in in registry order, each under its version and model string",
+  "inventory lists the profiles stored, the evidence kept, and the binaries fetched, by plug-in in registry order, each under its version and model string",
   async () => {
     const root = cacheRoot(process.env);
     for (const plugin of HARNESSES) {
