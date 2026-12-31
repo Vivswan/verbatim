@@ -553,7 +553,7 @@ test.each(SOURCES)(
   scaled(180_000),
 );
 
-// The three documents reach every object node the schema declares under its roots (tests/harnesses/schema-objects.ts):
+// The three documents reach every object node the schema declares under its roots (tests/harnesses/census/schema-objects.ts):
 // a declared node no census document holds is one the mutations never met. The fixture and the foreign document
 // alone leave sixteen uncovered; the coverage document is hand authored to close them.
 test("the census documents reach every object the record schema declares", async () => {
