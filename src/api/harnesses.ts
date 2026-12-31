@@ -4,6 +4,7 @@
 // itself never leaves this folder, and nothing here remembers the machine between calls: a caller settles once and
 // passes the settled harness to each operation.
 
+import { noop } from "es-toolkit";
 import { rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
 import {
@@ -42,7 +43,7 @@ import { messageOf } from "../shared/error.ts";
 export type Notice = (line: string) => void;
 
 /** The notice an operation uses when the caller gave none. */
-export const SILENT: Notice = () => {};
+export const SILENT: Notice = noop;
 
 /** What probing a plug-in's binary here found: a version installed, none, or a probe that failed, with its message. */
 export type BinaryState =
