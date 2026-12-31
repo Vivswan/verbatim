@@ -40,9 +40,11 @@ import {
 import type {
   Placement,
   SessionDocument,
+  Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
+import { OWN_PROVIDER } from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { deriveRequest, slotSite } from "../../../../src/harnesses/opencode/request/derive.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots, localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
@@ -88,10 +90,10 @@ import {
   CHAT_MODEL,
   chatMessages,
   derive,
-  GPT_MODEL,
   iso,
   MEMORY,
   PLACEMENT,
+  RESPONSES_MODEL,
   ROW_TIME,
   type Roots,
   response,
@@ -1847,13 +1849,13 @@ test("the derivation refuses what the writer refuses: a forged blob key as the w
 // The Responses and Chat fixtures are the Messages fixture's bodies in the other two dialects' shapes, hand-written
 // from one fenced build per family: the prompt as one developer item or one system message, the dialect's text
 // types, and the items' own keys. Under each the derive renders what 2.7.0 sends, and never the Messages blocks.
-test("under a gpt id the derive renders the Responses body: the developer item regenerated for the placement, typed items, status completed on the model's, calls and outputs as items, the session in prompt_cache_key, no cache mark", async () => {
+test("under the openai entry the derive renders the Responses body: the developer item regenerated for the placement, typed items, status completed on the model's, calls and outputs as items, the session in prompt_cache_key, no cache mark", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
   // The steps before the compaction hold the fixture's calls and their results.
-  const model = "gpt-6.3-astra";
+  const model = "example-responses-model";
   const document = withSteps(place.document, root.steps.slice(0, 6));
   const request = derive(
     document,
@@ -1872,7 +1874,7 @@ test("under a gpt id the derive renders the Responses body: the developer item r
   expect(developer?.role).toBe("developer");
   expect(developer?.type).toBe("message");
   const prompt = String(developer?.content);
-  expect(prompt).toContain("Provider ID: openai-responses");
+  expect(prompt).toContain("Provider ID: openai");
   expect(prompt).toContain("<id>example-skill</id>");
   expect(prompt).toContain(`Instructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}`);
   expect(prompt).not.toContain("probe-skill");
@@ -1904,7 +1906,8 @@ test("under a gpt id the derive renders the Responses body: the developer item r
   });
 });
 
-test("under a gemini id the derive renders the Chat body: the prompt as the system message regenerated for the placement, bare texts, calls under tool_calls, results as tool messages, a textless model message as content null, no cache mark", async () => {
+// Bare texts, calls under tool_calls, results as tool messages, a textless model message as content null, no cache mark.
+test("under the github-copilot entry the derive renders the Chat body, the prompt as the system message regenerated for the placement", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
@@ -1926,7 +1929,7 @@ test("under a gemini id the derive renders the Chat body: the prompt as the syst
   expect(body.stream_options).toEqual({ include_usage: true });
   expect(system?.role).toBe("system");
   const prompt = String(system?.content);
-  expect(prompt).toContain("Provider ID: openai-chat");
+  expect(prompt).toContain("Provider ID: github-copilot");
   expect(prompt).toContain("<id>example-skill</id>");
   expect(prompt).toContain(`Instructions from: ${place.workspace}/AGENTS.md\n${PLACEMENT}`);
   expect(request.system?.[0]?.origin).toEqual({ from: "prompt" });
@@ -1976,7 +1979,7 @@ function withAgentModel(
 
 test(
   "a counted response anchors the prompt by the entry the writer files it under: another entry's under a model override is none, " +
-    "so the turn stays plain where the pinned entry's count would compact; a claude step under a gpt agent, neither naming a provider, " +
+    "so the turn stays plain where the pinned entry's count would compact; a claude step naming no provider under an agent on the openai entry " +
     "inherits the agent's entry and compacts",
   async () => {
     using place = await scratch();
@@ -1989,21 +1992,25 @@ test(
       input.some((item) => JSON.stringify(item.content ?? "").includes("You MUST summarize"));
     const claude = { name: "claude-opus-5" };
 
-    // The agent and the response name a claude id with no provider: the writer files the row under the anthropic
-    // entry, which the request's openai-responses entry does not count.
-    const foreign = withAgentModel(withSteps(place.document, [USER_STEP, counted(claude)]), claude);
+    // The response names a claude id under the anthropic entry: the writer files the row there, which the request's
+    // openai entry does not count.
+    const foreign = withSteps(place.document, [
+      USER_STEP,
+      counted({ ...claude, provider: OWN_PROVIDER }),
+    ]);
     expect(compactionPrompt(responsesInput(foreign, place))).toBe(false);
 
-    // The agent names the gpt id: the writer spells the row's provider from the session's (the walk's admitted
-    // step, through records.ts responseModel), and the pinned entry counts the row whatever its model id
-    // (compaction.ts hasMeasuredPrompt).
+    // The response names the claude id with no provider under the openai agent: the writer spells the row's provider
+    // from the session's (the walk's admitted step, through records.ts responseModel), and the pinned entry counts
+    // the row whatever its model id (compaction.ts hasMeasuredPrompt).
     const inherited = withAgentModel(withSteps(place.document, [USER_STEP, counted(claude)]), {
-      name: "gpt-6.3-astra",
+      name: "example-responses-model",
+      provider: "openai",
     });
     expect(compactionPrompt(responsesInput(inherited, place))).toBe(true);
 
     // Control: the same count under the pinned entry compacts the turn.
-    const own = withSteps(place.document, [USER_STEP, counted(GPT_MODEL)]);
+    const own = withSteps(place.document, [USER_STEP, counted(RESPONSES_MODEL)]);
     expect(compactionPrompt(responsesInput(own, place))).toBe(true);
   },
 );
@@ -2028,6 +2035,29 @@ test(
     expect(compacts(withSteps(place.document, [USER_STEP, counted(["abcd"])]))).toBe(true);
   },
 );
+
+// The copilot hook marks a compaction's request agent-initiated whichever turn opened it (github-copilot.ts at
+// v2.7.0: the model.request hook sets x-initiator by the interaction, session/model-request.ts prepares the
+// compaction the ceiling opens as the compaction turn's).
+test("a user turn past the ceiling opens with the harness's compaction, whose head the copilot hook marks agent-initiated as a compaction turn's is; under the ceiling the turn's head stays user", async () => {
+  using place = await scratch();
+  const counted = (input: number): SessionDocument =>
+    withSteps(place.document, [
+      USER_STEP,
+      response(2, [{ text: "Hi." }], {
+        model: CHAT_MODEL,
+        metrics: { input_tokens: input, output_tokens: 10 },
+      }),
+    ]);
+  const initiator = (document: SessionDocument, turn: Turn): string | undefined =>
+    derive(stored(document), turn, place, { model: CHAT_MODEL.name }, CHAT_PROFILE).headers[
+      "x-initiator"
+    ];
+
+  expect(initiator(counted(84_000), { type: "user", text: "More." })).toBe("agent");
+  expect(initiator(counted(84_000), { type: "compact" })).toBe("agent");
+  expect(initiator(counted(100), { type: "user", text: "More." })).toBe("user");
+});
 
 test("the instruction files are read under the tree and named under the workspace the session claims", async () => {
   using place = await scratch();
@@ -2096,7 +2126,7 @@ test("the output limit asked for is the live body's fitted to the room the promp
       stored(withSteps(place.document, [USER_STEP, reading(chars)])),
       { type: "user", text: "more" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     );
 
@@ -2149,7 +2179,7 @@ test("a compaction's output limit is the compaction body's lowered to the room t
       stored(withSteps(place.document, [USER_STEP, reading])),
       { type: "compact" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     );
 
@@ -2195,7 +2225,7 @@ test("the media bound runs over the whole history before a compaction cuts the k
     stored(withSteps(images, [first, second, third, seen, tail])),
     { type: "compact" },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   const kinds = (request.messages ?? [])
@@ -2297,7 +2327,7 @@ test(
       ),
       { type: "compact" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     );
     expect(originsOf(uncut)).toEqual([
@@ -2341,12 +2371,18 @@ test(
         stored(small),
         { type: "user", text: "More." },
         place,
-        { model: "gpt-6.3-astra" },
+        { model: "example-responses-model" },
         trimmed,
       ),
     );
     const compactFrame = frameOf(
-      derive(stored(small), { type: "compact" }, place, { model: "gpt-6.3-astra" }, trimmed),
+      derive(
+        stored(small),
+        { type: "compact" },
+        place,
+        { model: "example-responses-model" },
+        trimmed,
+      ),
     );
     expect(turnFrame - compactFrame).toBeGreaterThan(0);
     const nudge =
@@ -2361,7 +2397,7 @@ test(
       stored(withSteps(place.document, [USER_STEP, long])),
       { type: "user", text: "More." },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       trimmed,
     );
     expect(originsOf(whole)).toEqual([
@@ -2377,7 +2413,7 @@ test(
       stored(small),
       { type: "user", text: "" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     );
     expect(originsOf(emptyTurn)).toEqual([
@@ -2541,4 +2577,55 @@ test("a request at a claim that is a self-link on this host derives, its project
   expect(
     derive(place.document, { type: "user", text: "x" }, roots).headers["x-opencode-project"],
   ).toBe(Hash.fast(`directory:${app}`));
+});
+
+// One gpt id under two entries: the catalog's anthropic row gives it Messages and the openai row Responses, where
+// the name tables read the id alone and gave Responses under both.
+test("the wire follows the session's provider entry, not the model's name", async () => {
+  using place = await scratch();
+  const model = "gpt-6.3-astra";
+  const turn = { type: "user", text: "More." } as const;
+
+  const messages = derive(place.document, turn, place, { model });
+  const responses = derive(place.document, turn, place, { model }, RESPONSES_PROFILE);
+
+  expect(messages.dialect).toBe("anthropic");
+  expect(responses.dialect).toBe("openai-responses");
+  const body = DIALECTS.anthropic.render(messages);
+  expect(body.model).toBe(model);
+  expect(Array.isArray(body.system)).toBe(true);
+  expect((body.messages as JsonObject[]).length).toBeGreaterThan(0);
+  const rendered = DIALECTS["openai-responses"].render(responses);
+  expect(rendered.model).toBe(model);
+  expect(rendered.messages).toBeUndefined();
+  expect((rendered.input as JsonObject[]).length).toBeGreaterThan(0);
+});
+
+// The control for the helper that places a fixture under a profile's entry: the fixture names anthropic on its root
+// agent, so handed straight to a profile built under openai the derive refuses the mismatch by path.
+test("a document whose agent names one provider is refused under a profile built under another", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  const agent = root?.trajectory.agent;
+  if (root === undefined || agent?.model === undefined) throw new Error("the fixture is short");
+
+  const placement = { ...place, tree: place.workspace };
+  const values = slotValues({
+    ...placement,
+    temp: place.temp,
+    model: "example-responses-model",
+    date: localDate(),
+    env: process.env,
+  });
+
+  expect(agent.model.provider).toBe(OWN_PROVIDER);
+  expect(() =>
+    deriveRequest(
+      place.document,
+      ownProfile(RESPONSES_PROFILE),
+      { type: "user", text: "x" },
+      placement,
+      values,
+    ),
+  ).toThrow("the session runs under anthropic while the profile was built under openai");
 });

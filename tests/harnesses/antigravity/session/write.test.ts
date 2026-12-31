@@ -1053,6 +1053,7 @@ test("a workspace spelled with a trailing separator stores the same URI as one w
 
     const started = startConversation("started", {
       home: join(dir, "started"),
+      userHome: join(dir, "started"),
       workspace: `${WORKSPACE}/`,
     });
     expect(readConversation(started).metadata.workspace_uris?.[0]).toBe(plain);

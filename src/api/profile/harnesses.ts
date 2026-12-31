@@ -5,20 +5,23 @@
 // passes the settled harness to each operation.
 
 import { noop, uniq } from "es-toolkit";
-import { rootTrajectory } from "../../atif/document/model.ts";
-import type { AtifTrajectory } from "../../atif/document/records.ts";
+import { rootModelProvider, UnwritableDocumentError } from "../../atif/document/model.ts";
 import {
   installedVersion,
   type Harness as Plugin,
   type ProfilesUnder,
+  type Reduced,
   verifiedClause,
 } from "../../harnesses/contract/harness/harness.ts";
 import { HARNESSES, harnessNamed } from "../../harnesses/contract/harness/registry.ts";
+import type { SessionDocument, SessionTarget } from "../../harnesses/contract/records/records.ts";
 import {
   type Binary,
   type HarnessRef,
   printHarnessRef,
 } from "../../harnesses/contract/records/records.ts";
+import { stripFields } from "../../harnesses/contract/walk/paths.ts";
+import { refusalOf } from "../../harnesses/contract/walk/walk.ts";
 import { buildProfile, storedState } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";
 import {
@@ -159,30 +162,101 @@ export async function binaryFor(harness: BoundHarness, notice: Notice): Promise<
   return cachedBinary(plugin, resolved.version, cacheRoot(process.env), notice);
 }
 
+/** A session's provider as a request reads it: the one the plug-in resolves the root under, and the profile key's (none for the launcher's own, or an identity the plug-in builds no profile under). */
+export interface SessionProvider {
+  readonly resolved: string | undefined;
+  readonly provider: string | undefined;
+}
+
 /**
- * The provider identity a trajectory's agent names, when the plug-in declares it as one it builds a profile under;
- * nothing for a trajectory naming none, or one the plug-in sends its launcher's own shape for.
+ * The document as the store would write it, less what its walk refuses where the caller asked for the drop (the walk
+ * settled to its fixed point, as `reduceSession` settles it), with the fields dropped and the removal map a refusal
+ * on the reduction is read back to the caller's coordinates through; the document whole where nothing is dropped.
+ * The provider a session runs under is read off this, as `request` and `to` write it.
+ *
+ * @throws {Error} the walk named a path the document does not hold, the writer's defect
+ */
+export function reducedForProvider(
+  plugin: Plugin,
+  session: SessionDocument,
+  target: SessionTarget,
+  drop: boolean,
+): Reduced {
+  const { trajectory } = session;
+  const refusal = drop
+    ? refusalOf(plugin.name, trajectory, (reduced) =>
+        plugin.session.walk({ ...session, trajectory: reduced }, target),
+      )
+    : undefined;
+  if (refusal === undefined) return { document: session, dropped: [], removed: new Map() };
+
+  const { document, removed } = stripFields(trajectory, refusal.paths);
+
+  return { document: { ...session, trajectory: document }, dropped: refusal.fields, removed };
+}
+
+/**
+ * The provider a session runs under, read once for the write, the launch and the derive: the plug-in's
+ * `underProviders` resolves the root as its launcher would launch it (a plug-in without it leaves the document as
+ * given), the root's provider is read off the result (rootModelProvider), and the profile key normalizes it
+ * (namedProvider). An empty provider is none here, the walk's refusal by path. A plug-in that answers the hook and
+ * resolves an identity it builds no profile under refuses here, before any run, since no request of this plug-in
+ * derives under the launcher's own for it.
+ *
+ * @throws {UnwritableDocumentError} as the plug-in's `underProviders`, and a resolved identity the plug-in builds no
+ *   profile under
+ */
+export function sessionProvider(
+  plugin: Plugin,
+  session: SessionDocument,
+  target: SessionTarget & { readonly tree?: string },
+  model: string | undefined,
+): SessionProvider {
+  const resolvedSession = plugin.session.underProviders?.(session, target, model) ?? session;
+  const named = rootModelProvider(resolvedSession.trajectory);
+  const resolved = named === undefined || named.provider === "" ? undefined : named.provider;
+  const provider = namedProvider(plugin, resolved);
+  if (
+    plugin.session.underProviders !== undefined &&
+    named !== undefined &&
+    resolved !== undefined &&
+    provider === undefined &&
+    resolved !== plugin.ownProvider
+  ) {
+    throw new UnwritableDocumentError(
+      `the session runs under ${resolved}, which ${plugin.name} builds no profile under; the request has no shape to derive`,
+      { harness: plugin.name, path: named.path },
+    );
+  }
+
+  return { resolved, provider };
+}
+
+/**
+ * The provider a written session runs under as the profile key reads it: none where none is named, where the
+ * launcher's own is, or where the plug-in declares no profile under the name; the launcher decides the shape for
+ * such a name, `underProviders` having refused before one it cannot launch under.
  */
 export function namedProvider(
-  plugin: Pick<Plugin, "providers">,
-  trajectory: AtifTrajectory,
+  plugin: Pick<Plugin, "providers" | "ownProvider">,
+  named: string | undefined,
 ): string | undefined {
-  const named = rootTrajectory(trajectory).trajectory.agent.model?.provider;
+  if (named === undefined || named === plugin.ownProvider) return undefined;
 
   return plugin.providers?.some((provider) => provider.id === named) === true ? named : undefined;
 }
 
 /**
  * A provider a command names, held to the plug-in's declared ones at the boundary, so no profile is built or read
- * under an identity `request` never selects; none when none is named.
+ * under an identity `request` never selects; none when none is named, or the launcher's own is.
  *
  * @throws {Error} the plug-in declares no such provider
  */
 export function declaredProvider(
-  plugin: Pick<Plugin, "name" | "providers">,
+  plugin: Pick<Plugin, "name" | "providers" | "ownProvider">,
   provider: string | undefined,
 ): string | undefined {
-  if (provider === undefined) return undefined;
+  if (provider === undefined || provider === plugin.ownProvider) return undefined;
 
   const declared = (plugin.providers ?? []).map((own) => own.id);
   if (declared.includes(provider)) return provider;

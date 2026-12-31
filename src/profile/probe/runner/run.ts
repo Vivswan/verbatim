@@ -531,7 +531,12 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
   if (refused !== undefined) throw new Error(refused);
 
   const sessionId = options.plugin.session.mint();
-  const fresh = freshDocument(sessionId, options.plugin.name, options.model, options.provider);
+  const fresh = freshDocument(
+    sessionId,
+    options.plugin.name,
+    options.model,
+    options.provider ?? options.plugin.ownProvider,
+  );
   const beforeCompact: Metrics = {
     ...BASE_USAGE,
     input_tokens: options.plugin.launch.tokensBeforeCompact,

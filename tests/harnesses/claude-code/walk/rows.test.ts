@@ -1509,7 +1509,10 @@ const OWN_ROW_CASES: Case[] = [
     refused: ["agent.model"],
     walked: ["agent.model"],
     back: (_reduced, read) => {
-      expect(read.trajectories[0]?.trajectory.agent.model).toEqual({ name: "example-model" });
+      expect(read.trajectories[0]?.trajectory.agent.model).toEqual({
+        name: "example-model",
+        provider: "anthropic",
+      });
     },
   },
 ];

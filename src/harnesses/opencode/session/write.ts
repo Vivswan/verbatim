@@ -29,6 +29,7 @@ import { Slug } from "@opencode/core/util/slug";
 import { Identifier } from "@opencode/schema/identifier";
 import { Session } from "@opencode/schema/session";
 import { omit } from "es-toolkit";
+import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -50,10 +51,18 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../contract/records/records.ts";
-import { trajectoryKeys } from "../../contract/walk/paths.ts";
+import { rootIndex, trajectoryKeys } from "../../contract/walk/paths.ts";
 import { admit as admitWalk, storeSession } from "../../contract/walk/walk.ts";
 import { GitUnmodelled, type ProjectRoot, resolvedProject } from "../discovery/discovery.ts";
 import { stopReasonOf, withCalls } from "../harness/end-state.ts";
+import {
+  type Configuration,
+  configurationOf,
+  launchable,
+  providerFor,
+  refuseProjectOverrides,
+  withProvider,
+} from "../harness/provider.ts";
 import {
   HARNESS_NAME,
   INLINE_PART,
@@ -64,10 +73,12 @@ import {
   type MessageRow,
   type MessageTokens,
   type MessageType,
+  OPENCODE_VERSION,
   type PartRow,
   type ProjectRow,
   recordedIdOf,
   recordedUsageOf,
+  refusal,
   SESSION_TITLE,
   SESSION_USAGE_COLUMNS,
   type SessionRow,
@@ -78,7 +89,7 @@ import {
   usageAsRead,
 } from "../harness/records.ts";
 import { hostProjectId } from "../launch/project.ts";
-import { admission } from "../walk/walk.ts";
+import { admission, reachable } from "../walk/walk.ts";
 import type {
   AdmittedAgentStep,
   AdmittedAttachment,
@@ -1023,6 +1034,24 @@ function sessionModel(
   return spelled;
 }
 
+// Whether the session's model column stays null: a session read back from the store (its retained session record,
+// `fromStore`; a harness mark alone is no record) kept none and the agent's model is the newest response's, the one the reader fills in for a null column (read.ts), so
+// a null column resumes on that response's model as the harness leaves it for a session it creates (GAPS
+// `model-column`) and the round trip gives the column back as read. A document from elsewhere names its agent's
+// model on the column, since a null column would let the harness select an agent's own model over it.
+function inferredColumn(session: AdmittedSession, record: JsonObject, fromStore: boolean): boolean {
+  const newest = session.steps.findLast((step) => step.kind === "agent");
+
+  return (
+    fromStore &&
+    !isJsonObject(record.model) &&
+    session.model !== undefined &&
+    newest?.kind === "agent" &&
+    newest.model.id === session.model.id &&
+    newest.model.providerID === session.model.providerID
+  );
+}
+
 function sessionRow(
   session: AdmittedSession,
   ids: ReadonlyMap<string, string>,
@@ -1064,7 +1093,10 @@ function sessionRow(
     directory: target.workspace,
     title: trajectory.title ?? SESSION_TITLE,
     version,
-    model: session.model === undefined ? null : JSON.stringify(sessionModel(session.model, record)),
+    model:
+      session.model === undefined || inferredColumn(session, record, isJsonObject(retained?.record))
+        ? null
+        : JSON.stringify(sessionModel(session.model, record)),
     time_created: created,
     time_updated: Math.max(updated, created),
     ...sessionUsage(entry.steps, record),
@@ -1250,9 +1282,12 @@ function writeSession(
  * @throws {UnwritableDocumentError} a document no drop makes writable (no trajectory, an unspelled root id, an
  *   agent step naming no model, a blob that does not hash to its digest)
  */
-export function admitted(document: SessionDocument): AdmittedDocument {
+export function admitted(
+  document: SessionDocument,
+  configuration?: Configuration,
+): AdmittedDocument {
   return admitWalk(HARNESS_NAME, document.trajectory, (reduced) =>
-    admission(reduced, document.blobs),
+    admission(reduced, document.blobs, configuration),
   );
 }
 
@@ -1261,8 +1296,76 @@ export function admitted(document: SessionDocument): AdmittedDocument {
  *
  * @throws as `admitted`
  */
-export function admit(document: SessionDocument, _profile: Profile, _target: SessionTarget): void {
-  admitted(document);
+export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
+  admitted(document, configurationOf(target.userHome));
+}
+
+/**
+ * The document with its trajectories under the providers the store writes them under, read as the launcher would
+ * launch it: each walked trajectory's agent model, else each of its agent steps' models, resolved where one names no
+ * provider as the writer resolves them (withProvider), and a root with no agent model and no step naming one given
+ * the request's `model` under the provider it resolves to. A model naming no provider that no entry lists is refused by its own path, as
+ * the walk refuses it; the request's model resolving to none is refused the same, the one source of a provider the
+ * document has. A workspace whose project file sets any key but `$schema` is refused before any of it.
+ *
+ * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, or the root's provider is one
+ *   the launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no package
+ *   picks its wire)
+ * @throws {Error} as `refuseProjectOverrides`
+ */
+export function underProviders(
+  document: SessionDocument,
+  target: SessionTarget & { readonly tree?: string },
+  model?: string,
+): SessionDocument {
+  // The project file the harness would load sits in the tree laid into the fence, which the caller names; the
+  // recorded cwd the walk judges the session against is never read for it.
+  if (target.tree !== undefined) refuseProjectOverrides(target.tree);
+  const root = rootIndex(document.trajectory);
+  const configuration = configurationOf(target.userHome);
+  // Every trajectory the walk would write is resolved, as the walk resolves them, so a derive beside a live run
+  // reads the caller's resolution for a child too, not the pin's; a model naming no provider that no entry lists
+  // is that model's own refusal, here and in the walk alike, and no provider is read off another response for it.
+  const { walked } = reachable(document.trajectory);
+  let resolved = withProvider(document, configuration, (index) => walked.has(index));
+  const entry = resolved.trajectory.trajectories[root];
+  // A root with no agent model at all, and no step naming one, runs under the request's model, so that model and
+  // its provider go on its agent; an agent model lacking its name is left to the walk's refusal.
+  if (
+    entry !== undefined &&
+    entry.trajectory.agent.model === undefined &&
+    modelOf(resolved.trajectory) === undefined &&
+    model !== undefined
+  ) {
+    const agent = {
+      ...entry.trajectory.agent,
+      model: {
+        name: model,
+        provider: providerFor(model, fieldPath("agent", "model"), configuration),
+      },
+    };
+    resolved = {
+      ...resolved,
+      trajectory: {
+        ...resolved.trajectory,
+        trajectories: resolved.trajectory.trajectories.with(root, {
+          ...entry,
+          trajectory: { ...entry.trajectory, agent },
+        }),
+      },
+    };
+  }
+  const named = rootModelProvider(resolved.trajectory);
+  if (named !== undefined && named.provider !== "" && !launchable(named.provider, configuration)) {
+    const where = configuration?.path ?? "the configuration under the user home";
+    throw refusal(
+      named.path,
+      `opencode cannot launch under ${named.provider}: neither the catalog OpenCode ${OPENCODE_VERSION} carries nor ${where} names such an entry,` +
+        ` so no package picks its wire; name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home`,
+    );
+  }
+
+  return resolved;
 }
 
 /**
@@ -1277,7 +1380,9 @@ export async function write(
   profile: Profile,
   target: Placement,
 ): Promise<SessionFiles> {
-  const walked = admitted(document);
+  // The rows spell the providers the walk resolves under the user home's configuration, the launch's and the
+  // derive's reading alike.
+  const walked = admitted(document, configurationOf(target.userHome));
 
   const { trajectory } = document;
   const { root } = walked;

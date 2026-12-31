@@ -80,7 +80,7 @@ export interface ProfileShowOptions {
 
 /** The provider a command reads under, as a key's optional half: the one given, held to the plug-in's declared ones; an empty string is none. */
 function keyProvider(
-  plugin: Pick<Harness, "name" | "providers">,
+  plugin: Pick<Harness, "name" | "providers" | "ownProvider">,
   provider: string | undefined,
 ): { readonly provider?: string } {
   const declared = declaredProvider(plugin, provider === "" ? undefined : provider);

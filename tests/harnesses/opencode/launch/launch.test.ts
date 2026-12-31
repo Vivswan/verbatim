@@ -26,12 +26,19 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import type { Binary } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
+  CONFIG_PATH,
+  configurationOf,
+  providerEntryOf,
+} from "../../../../src/harnesses/opencode/harness/provider.ts";
+import {
+  CONTEXT_LIMIT,
   type MessageModel,
+  OUTPUT_LIMIT,
   SESSION_TITLE,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
@@ -355,13 +362,21 @@ test("env spells a real endpoint: baseURL is the URL with /v1 appended, the auth
   expect(env.VERBATIM_API_KEY).toBe(REAL_ENDPOINT.key);
   expect(config.providers).toEqual({
     anthropic: {
+      package: "@opencode/ai/providers/anthropic",
       settings: { baseURL: "https://gateway.example.com/llm/v1" },
       headers: {
         "anthropic-beta": "feature-one, feature-two",
         "x-test": "1",
         authorization: "Bearer {env:VERBATIM_API_KEY}",
       },
-      models: { "probe-model": { name: "probe-model" } },
+      models: {
+        "probe-model": {
+          name: "probe-model",
+          package: "@opencode/ai/providers/anthropic",
+          capabilities: { input: ["text", "image"] },
+          disabled: false,
+        },
+      },
     },
   });
 });
@@ -436,63 +451,147 @@ test("compact starts the server, posts the compaction and then the wait under it
   }
 });
 
-// The model's family picks the provider entry: one named after the dialect it speaks, with the entrypoint that speaks
-// it, so none of the harness's built-in provider plug-ins runs. Every entry's base is the recorder's origin with /v1,
-// where its SDK appends /messages, /responses or /chat/completions. Measured by one fenced build per family.
+// The run's provider entry is pinned with the package it resolves to (providerEntryOf): the launcher's own, the
+// catalog's `anthropic` row, where the run names none; a catalog row's package under its id; under github-copilot
+// the route its plug-in gives each listed model and the row's own package for one it does not list. The package and the input modalities are written on the
+// model too, since a listed model's own package outlives the entry's (config/plugin/provider.ts). Every entry's base
+// is the recorder's origin with /v1, where its SDK appends /messages, /responses or /chat/completions. Measured by
+// one fenced build under the probe name.
 test.each([
-  ["claude-opus-5", "anthropic", undefined],
-  ["gpt-6.3-astra", "openai-responses", "@opencode/ai/providers/openai/responses"],
-  ["grok-4.7", "openai-responses", "@opencode/ai/providers/openai/responses"],
-  ["mai-code-2", "openai-responses", "@opencode/ai/providers/openai/responses"],
-  ["gemini-4-neon", "openai-chat", "@opencode/ai/providers/openai-compatible"],
-  ["gpt-4o", "openai-chat", "@opencode/ai/providers/openai-compatible"],
+  [undefined, "claude-opus-5", "anthropic", "@opencode/ai/providers/anthropic"],
+  [undefined, "gpt-6.3-astra", "anthropic", "@opencode/ai/providers/anthropic"],
+  ["openai", "example-responses-model", "openai", "@opencode/ai/providers/openai/responses"],
+  ["github-copilot", "gemini-4-neon", "github-copilot", "@opencode/ai/providers/openai-compatible"],
+  [
+    "github-copilot",
+    "grok-4.7",
+    "github-copilot",
+    "@opencode/ai/providers/openai-compatible/responses",
+  ],
+  [
+    "github-copilot",
+    "example-unlisted-model",
+    "github-copilot",
+    "@opencode/ai/providers/openai/responses",
+  ],
 ])(
-  "env pins %s under the %s entry with its entrypoint, the recorder's origin taking /v1",
-  async (model, provider, entrypoint) => {
+  "env under the provider %s pins %s under the %s entry with its package, the recorder's origin taking /v1",
+  async (provider, model, entry, named) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
     const root = scratch.path;
     const env = await launch.env({
       home: join(root, "home"),
       userHome: join(root, "user-home"),
       workspace: join(root, "ws"),
-      endpoint: recorderEndpointOf(harness, model),
+      endpoint: recorderEndpointOf(harness, model, provider),
       window: launch.probeWindow,
       tempDir: join(root, "tmp"),
       runtimeDir: "/tmp/vs-example",
       model,
+      ...(provider === undefined ? {} : { provider }),
       sessionId: SESSION,
     });
     const recorded = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
       model: string;
-      providers: Record<string, { package?: string; settings: { baseURL: string } }>;
+      providers: Record<
+        string,
+        {
+          package?: string;
+          settings: { baseURL: string };
+          models: Record<string, { package?: string; capabilities?: { input?: string[] } }>;
+        }
+      >;
     };
+    const pinned = recorded.providers[entry]?.models[model];
 
-    expect(Object.keys(recorded.providers)).toEqual([provider]);
-    expect(recorded.model).toBe(`${provider}/${model}`);
-    expect(recorded.providers[provider]?.package).toBe(entrypoint);
-    expect(recorded.providers[provider]?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
+    expect(Object.keys(recorded.providers)).toEqual([entry]);
+    expect(recorded.model).toBe(`${entry}/${model}`);
+    expect(recorded.providers[entry]?.package).toBe(named);
+    expect(pinned?.package).toBe(named);
+    expect(pinned?.capabilities?.input).toEqual([...providerEntryOf(entry, model).input]);
+    expect(recorded.providers[entry]?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
   },
 );
 
-test("env refuses a model string the endpoint serves as an embedding, image, or decision model, by name", async () => {
+// The entry is read from the configuration the placement laid, as the derive reads it after the run (builtEntry):
+// a laid package other than the catalog's is refused by name before anything runs, since no profile stands under it;
+// a laid model's own modalities are read into the pin, and the launch's own file then replaces the laid one.
+test("env refuses a laid package other than the catalog's before the run, reads a laid model's modalities into the pin, and writes the launch's own file in the laid one's place", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
   const root = scratch.path;
-  for (const model of ["text-embedding-3-small", "gpt-image-2.5-flare", "gpt-6-luna-decisions"]) {
-    await expect(
-      launch.env({
-        home: join(root, "home"),
-        userHome: join(root, "user-home"),
-        workspace: join(root, "ws"),
-        endpoint: RECORDER,
-        window: launch.probeWindow,
-        tempDir: join(root, "tmp"),
-        runtimeDir: "/tmp/vs-example",
-        model,
-        sessionId: SESSION,
-      }),
-    ).rejects.toThrow(`${JSON.stringify(model)} names no chat model`);
-  }
+  const userHome = join(root, "user-home");
+  const laid = join(userHome, CONFIG_PATH);
+  mkdirSync(dirname(laid), { recursive: true });
+  const input = (model: string) => ({
+    home: join(root, "home"),
+    userHome,
+    workspace: join(root, "ws"),
+    endpoint: recorderEndpointOf(harness, model, "openai"),
+    window: launch.probeWindow,
+    tempDir: join(root, "tmp"),
+    runtimeDir: "/tmp/vs-example",
+    model,
+    provider: "openai",
+    sessionId: SESSION,
+  });
+
+  writeFileSync(
+    laid,
+    JSON.stringify({
+      providers: { openai: { package: "@opencode/ai/providers/openai-compatible" } },
+    }),
+  );
+  await expect(launch.env(input("example-responses-model"))).rejects.toThrow(
+    `${laid} gives the openai entry the package @opencode/ai/providers/openai-compatible for example-responses-model, while the profile was built under @opencode/ai/providers/openai/responses`,
+  );
+
+  // A laid key the derive does not read is refused by name before the run, as the derive refuses it after.
+  writeFileSync(laid, JSON.stringify({ instructions: ["laid.md"] }));
+  await expect(launch.env(input("example-responses-model"))).rejects.toThrow(
+    `${laid} sets instructions, which the derive does not read; drop it or run --live`,
+  );
+
+  writeFileSync(
+    laid,
+    JSON.stringify({
+      $schema: "https://opencode.ai/config.json",
+      providers: {
+        openai: { models: { "example-responses-model": { capabilities: { input: ["text"] } } } },
+      },
+    }),
+  );
+  const env = await launch.env(input("example-responses-model"));
+  const recorded = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as JsonObject;
+  // The launch's own file is the pin on the next turn: env runs again over it and writes the same file, and the
+  // derive's configuration read after the run gives the pinned selection (the file's keys beyond the read ones are the
+  // launch's own, recognized whole).
+  const again = await launch.env(input("example-responses-model"));
+  expect(JSON.parse(readFileSync(again.OPENCODE_CONFIG ?? "", "utf8"))).toEqual(recorded);
+  expect(configurationOf(userHome)?.model).toEqual({
+    providerID: "openai",
+    model: "example-responses-model",
+  });
+
+  expect(env.OPENCODE_CONFIG).toBe(laid);
+  expect(recorded.providers).toEqual({
+    openai: {
+      package: "@opencode/ai/providers/openai/responses",
+      settings: { baseURL: "http://127.0.0.1:4242/v1" },
+      headers: { authorization: "Bearer {env:VERBATIM_API_KEY}" },
+      models: {
+        "example-responses-model": {
+          name: "example-responses-model",
+          package: "@opencode/ai/providers/openai/responses",
+          capabilities: { input: ["text"] },
+          disabled: false,
+          limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+        },
+      },
+    },
+  });
+  expect(recorded.instructions).toBeUndefined();
 });
+
 // A real provider's endpoint under each key form: the SDK appends /messages alone to baseURL, so the Anthropic base
 // takes /v1; the key stays out of the file behind the variable the one credential line names, authorization as
 // Bearer or x-api-key bare by the form, which follows the given headers (a repeated name's values joined); and the

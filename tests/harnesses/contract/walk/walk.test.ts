@@ -229,6 +229,63 @@ test("a walk whose second pass names a consequence gives one refusal, the part's
   expect(refusalOf("example", withoutFields(document, refusal?.paths ?? []), walk)).toBeUndefined();
 });
 
+// A refusal a later pass throws by path, a provider the pass resolves and cannot, is read back to the document as
+// given through what the earlier passes dropped; a first pass's throw is already on that document.
+test("a refusal a later pass throws by path is spelled on the document as given", () => {
+  const document: AtifTrajectory = {
+    meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "root",
+        trajectory: { agent: { name: "a" } },
+        steps: [
+          { source: "system", content: [{ type: "text", text: "rules" }] },
+          {
+            source: "agent",
+            model: { name: "probe-model" },
+            content: [{ type: "text", text: "hi" }],
+          },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+  // A system step has no row; a model naming no provider is resolved once every field stands, and none lists it.
+  const walk = (current: AtifTrajectory): UnsupportedField[] => {
+    const steps = current.trajectories[0]?.steps ?? [];
+    const named = steps.flatMap((step, index) =>
+      step.source === "system" ? [{ path: `steps[${index}]`, why: "no row" }] : [],
+    );
+    if (named.length > 0) return named;
+
+    const at = steps.findIndex(
+      (step) => step.model?.provider === undefined && step.model !== undefined,
+    );
+    if (at >= 0) {
+      throw new UnwritableDocumentError("no provider entry lists it", {
+        harness: "example",
+        path: `steps[${at}].model.provider`,
+      });
+    }
+
+    return [];
+  };
+
+  let thrown: unknown;
+  try {
+    refusalOf("example", document, walk);
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+  expect((thrown as UnwritableDocumentError).path).toBe("steps[1].model.provider");
+  expect((thrown as UnwritableDocumentError).message).toBe(
+    "example cannot write steps[1].model.provider: no provider entry lists it",
+  );
+});
+
 test("a trajectory record refused whole shifts the root and takes its extension records, and the second pass's paths are spelled on the document as given", () => {
   const document = twoTrajectories();
   // One thread per file; with one left, its first extension record and the agent's version have no place.

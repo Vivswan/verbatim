@@ -20,7 +20,7 @@ const SOURCES = {
   "claude-code": { version: "2.1.358", models: { bare: ["claude-opus-9", "claude-opus-8-5"] } },
   codex: { version: "0.180.0", models: { lite: ["gpt-9-astra"] } },
 };
-// The union of the three, newest first, under the plug-in's wire rule: the gate's green verdict; the example
+// The union of the three, newest first, each under the launcher's own entry: the gate's green verdict; the example
 // harness, pinned with a string of its own, stays outside it.
 const HELD = {
   ...SOURCES,
@@ -34,7 +34,8 @@ const HELD = {
     },
   },
 };
-// A family pinned against the union's order, and one straddling two of the plug-in's entries: red too.
+// A family pinned against the union's order: red too. Every opencode string is marked with the launcher's own
+// entry, so no family straddles two; catalog.test.ts pins the straddle on marks of its own.
 const MISORDERED = {
   ...SOURCES,
   opencode: {
@@ -43,17 +44,6 @@ const MISORDERED = {
       anthropic: ["claude-opus-8-5", "claude-opus-9"],
       "openai-chat": ["gemini-9-argon"],
       "openai-responses": ["gpt-9-astra"],
-    },
-  },
-};
-const STRADDLING = {
-  ...SOURCES,
-  opencode: {
-    version: "2.7.0",
-    models: {
-      mixed: ["claude-opus-9", "gpt-9-astra"],
-      "openai-chat": ["gemini-9-argon"],
-      anthropic: ["claude-opus-8-5"],
     },
   },
 };
@@ -71,7 +61,7 @@ function catalog(...args: string[]): Promise<Collected> {
   return runCollected([process.execPath, SCRIPT, ...args], { cwd: REPO_ROOT, env: process.env });
 }
 
-test("opencode's list prints as the source pins' union under the wire rule, a pin outside the sources left out, and its check passes where the pins hold it", async () => {
+test("opencode's list prints as the source pins' union under the launcher's own entry, a pin outside the sources left out, and its check passes where the pins hold it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, JSON.stringify(HELD));
@@ -82,7 +72,7 @@ test("opencode's list prints as the source pins' union under the wire rule, a pi
   expect(printed).toEqual({
     code: 0,
     stdout:
-      "claude-opus-9\tanthropic\ngemini-9-argon\topenai-chat\ngpt-9-astra\topenai-responses\nclaude-opus-8-5\tanthropic\n",
+      "claude-opus-9\tanthropic\ngemini-9-argon\tanthropic\ngpt-9-astra\tanthropic\nclaude-opus-8-5\tanthropic\n",
     stderr: "",
   });
   expect(checked).toEqual({
@@ -93,14 +83,12 @@ test("opencode's list prints as the source pins' union under the wire rule, a pi
   });
 });
 
-test("a drifted opencode list fails the check naming what the pins hold and the union lacks and the other way round, a family out of the union's order, and a family straddling two entries", async () => {
+test("a drifted opencode list fails the check naming what the pins hold and the union lacks and the other way round, and a family out of the union's order", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, JSON.stringify(DRIFTED));
   const misordered = join(scratch.path, "misordered.json");
   writeFileSync(misordered, JSON.stringify(MISORDERED));
-  const straddling = join(scratch.path, "straddling.json");
-  writeFileSync(straddling, JSON.stringify(STRADDLING));
 
   expect(await catalog("opencode", "--check", "--pins", file)).toEqual({
     code: 1,
@@ -113,12 +101,6 @@ test("a drifted opencode list fails the check naming what the pins hold and the 
     stdout: "",
     stderr:
       "pins_catalog: the catalog of opencode differs from the pins' families: anthropic is pinned as claude-opus-8-5, claude-opus-9 where the catalog orders claude-opus-9, claude-opus-8-5\n",
-  });
-  expect(await catalog("opencode", "--check", "--pins", straddling)).toEqual({
-    code: 1,
-    stdout: "",
-    stderr:
-      "pins_catalog: the catalog of opencode differs from the pins' families: mixed straddles the routes anthropic, openai-responses\n",
   });
 });
 

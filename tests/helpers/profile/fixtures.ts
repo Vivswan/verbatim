@@ -39,7 +39,7 @@ export function fixtureProfile(harness: Harness, stem = "profile"): Profile {
 
   return {
     ...authored,
-    probe_digest: probeDigest(harness, authored.model),
+    probe_digest: probeDigest(harness, authored.model, authored.provider),
     rules_digest: rules,
   };
 }

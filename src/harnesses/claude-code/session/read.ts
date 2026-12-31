@@ -40,6 +40,7 @@ import type {
 import { sessionDocumentOf } from "../../contract/records/stream.ts";
 import { stopReasonOf } from "../harness/end-state.ts";
 import {
+  ANTHROPIC_PROVIDER,
   type ApiRequestShapeRow,
   type AssistantRow,
   type Attachment,
@@ -732,7 +733,9 @@ function trajectoryHeaderOf(source: Source, built: Built): Trajectory {
     agent: {
       name: HARNESS_NAME,
       version: source.version,
-      ...(built.model === undefined ? {} : { model: { name: built.model } }),
+      ...(built.model === undefined
+        ? {}
+        : { model: { name: built.model, provider: ANTHROPIC_PROVIDER } }),
       ...(built.shape === undefined
         ? {}
         : {

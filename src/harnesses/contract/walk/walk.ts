@@ -1444,7 +1444,22 @@ export function refusalOf(
   let current = document;
   let before = (keys: readonly FieldKey[]): FieldKey[] => [...keys];
   let passes = 0;
-  for (let found = walk(current); found.length > 0; found = walk(current)) {
+  // A refusal a later pass throws by path (a provider the pass resolves and cannot) is spelled on the document as
+  // given too, through what the earlier passes dropped.
+  const walked = (): UnsupportedField[] => {
+    try {
+      return walk(current);
+    } catch (error) {
+      if (!(error instanceof UnwritableDocumentError) || error.path === undefined || passes === 0) {
+        throw error;
+      }
+      throw new UnwritableDocumentError(error.why, {
+        harness: error.harness,
+        path: pathOfKeys(document, before(documentKeys(current, error.path))),
+      });
+    }
+  };
+  for (let found = walked(); found.length > 0; found = walked()) {
     const keyed = found.map((field) => documentKeys(current, field.path));
     const missing = found.find((_field, index) => !holds(current, keyed[index] as FieldKey[]));
     if (missing !== undefined) {

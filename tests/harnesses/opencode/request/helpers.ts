@@ -26,7 +26,10 @@ import type {
   SessionDocument,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
+import {
+  OWN_PROVIDER,
+  providerEntryOf,
+} from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
 import {
   agentBuilt,
@@ -34,13 +37,13 @@ import {
   replayOf,
   userBuilt,
 } from "../../../../src/harnesses/opencode/request/render.ts";
+import { languageModelOf } from "../../../../src/harnesses/opencode/request/wire.ts";
 import { admitted, exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
-import type { DialectName } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
@@ -136,7 +139,33 @@ export function derive(
     }),
     ...slots,
   };
-  return deriveRequest(document, ownProfile(profile), turn, placement, values);
+  return deriveRequest(
+    underProvider(document, profile),
+    ownProfile(profile),
+    turn,
+    placement,
+    values,
+  );
+}
+
+/** The document with its root agent under the profile's provider entry: the inverse of the CLI's profile pick, so a case written under one entry derives under that entry's profile. */
+function underProvider(document: SessionDocument, profile: Profile): SessionDocument {
+  const provider = profile.provider ?? OWN_PROVIDER;
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined || root.trajectory.agent.model?.provider === provider) return document;
+
+  const model = { ...(root.trajectory.agent.model ?? { name: "example-model" }), provider };
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [
+        { ...root, trajectory: { ...root.trajectory, agent: { ...root.trajectory.agent, model } } },
+        ...rest,
+      ],
+    },
+  };
 }
 
 export function wire(
@@ -180,9 +209,9 @@ export function shapes(messages: readonly JsonObject[]): string[] {
 // detail auto. Chat (protocols/openai-chat.ts) joins texts into one string: a user's and the model's with
 // nothing between, a result's with a newline. Each test here is one of those rules, on records the store holds
 // (the walk names nothing on them), so each case is one the writer writes as is.
-export const GPT_MODEL = { name: "gpt-6.3-astra", provider: "openai-responses" };
+export const RESPONSES_MODEL = { name: "example-responses-model", provider: "openai" };
 
-export const CHAT_MODEL = { name: "gemini-4-neon", provider: "openai-chat" };
+export const CHAT_MODEL = { name: "gemini-4-neon", provider: "github-copilot" };
 
 export const ROW_TIME = 1_736_935_300_000;
 
@@ -292,7 +321,7 @@ export function response(stepId: number, items: readonly Item[], more: Partial<S
   return {
     source: "agent",
     start_time: iso(ROW_TIME - 100 + stepId),
-    model: GPT_MODEL,
+    model: RESPONSES_MODEL,
     stop_reason: actions.length === 0 ? "completed" : "tools",
     metrics: { input_tokens: 100, output_tokens: 10 },
     content,
@@ -317,7 +346,7 @@ export function stored(document: SessionDocument): SessionDocument {
 export function responsesInput(
   document: SessionDocument,
   place: Roots,
-  model = "gpt-6.3-astra",
+  model = "example-responses-model",
 ): JsonObject[] {
   const request = derive(
     stored(document),
@@ -338,9 +367,9 @@ export function responsesInput(
 export async function reducedInput(
   document: SessionDocument,
   place: Roots,
-  model = "gpt-6.3-astra",
+  model = "example-responses-model",
 ): Promise<JsonObject[]> {
-  const target = { home: place.home, workspace: place.workspace };
+  const target = { home: place.home, userHome: place.userHome, workspace: place.workspace };
   const { document: reduced } = await reduceSession(
     harness,
     document,
@@ -466,16 +495,18 @@ export function bigImages(
   return withSteps(document, steps, blobs);
 }
 
-const PROFILES: Record<DialectName, Profile> = {
-  anthropic: PROFILE,
-  "openai-responses": RESPONSES_PROFILE,
-  "openai-chat": CHAT_PROFILE,
-};
+// The profile a case's model string names: the fixture built under that string, else the probe's.
+function profileOf(model: string): Profile {
+  return [RESPONSES_PROFILE, CHAT_PROFILE].find((profile) => profile.model === model) ?? PROFILE;
+}
 
 // The case's messages as the derive builds them equal @opencode/core's over the written rows, counted as core
 // counts them, for the document as given and as written and read back.
 export async function expectOracle(entry: OracleCase, workspace: string): Promise<void> {
-  const { dialect, provider } = wireOf(entry.model);
+  const provider = profileOf(entry.model).provider ?? OWN_PROVIDER;
+  const dialect = harness.dialect(entry.model, provider);
+  const resolved = providerEntryOf(provider, entry.model);
+  const takes = { input: resolved.input, api: languageModelOf(resolved).api.name };
   const key = ORACLE_KEYS[dialect] ?? dialect;
   const { rows, back } = await oracleRows(stored(entry.document), workspace);
   const exemplar = exemplarOf(PROFILE, "part.tool");
@@ -502,18 +533,18 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
             return step satisfies never;
         }
       }),
-      entry.model,
+      takes,
     );
   const theirs = coreBoundMedia(
     unsupportedParts(
       toLLMMessages(rows as never, { providerID: provider, id: entry.model } as never, key),
       {
         tools: true,
-        input: ["text", "image", ...(takesPdf(entry.model) ? ["pdf"] : [])],
+        input: [...takes.input],
         output: ["text"],
       } as never,
       provider,
-      dialect,
+      takes.api,
     ),
   );
   const counts = theirs.map((message) =>
@@ -539,9 +570,9 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
 // The derive runs the case under its dialect for a user turn and a compaction, so the layout's shape check holds
 // against the compiler on it.
 export function expectLaidOut(entry: OracleCase, place: Roots): void {
-  const { dialect } = wireOf(entry.model);
+  const profile = profileOf(entry.model);
   for (const turn of [{ type: "user", text: "More." }, { type: "compact" }] as const) {
-    const request = derive(entry.document, turn, place, { model: entry.model }, PROFILES[dialect]);
+    const request = derive(entry.document, turn, place, { model: entry.model }, profile);
     expect(request.messages?.length, `${entry.name} (${turn.type})`).toBeGreaterThan(0);
   }
 }

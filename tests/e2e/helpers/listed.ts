@@ -7,6 +7,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { underModel } from "../../../src/profile/probe/suite/util.ts";
@@ -67,7 +68,14 @@ async function memberVerdicts(input: ListedInput, profile: Profile): Promise<Ver
   const under = printKeyModel(key);
   mkdirSync(work, { recursive: true });
   const path = join(work, `${name}.atif.jsonl`);
-  await writeAtifFile(path, underModel(member.trajectory, key.model, key.provider));
+  await writeAtifFile(
+    path,
+    underModel(
+      member.trajectory,
+      key.model,
+      key.provider ?? harnessNamed(key.harness.name).ownProvider,
+    ),
+  );
 
   const to = await cli(
     "to",

@@ -351,6 +351,27 @@ export interface SessionStore {
   walk: SessionWalk;
 
   /**
+   * The document with its root under the provider the session runs under, read the way the plug-in's launcher would
+   * launch the session: the launcher decides. A name the launcher can launch with a measured shape derives under
+   * that shape; a name it cannot is refused by name; the contract substitutes nothing, each plug-in answers here.
+   * The store resolves every trajectory its walk would write as its writer resolves it under `target` (the agent's
+   * model, else each agent step's, where one names no provider), and where the root names no model at all gives it
+   * the request's `model` under the provider that model resolves to, so the write, the launch and the derive read
+   * one resolution; a model naming no provider that no entry lists is refused by its own path, as the write refuses
+   * it. `target.tree`, where the caller knows it, is the directory its workspace is laid in, so a project file the
+   * harness would load over the launch's pin is refused there. The api reads the provider off the root (the agent's
+   * model's, else the newest agent step's) and normalizes it for the profile key.
+   *
+   * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, or the root's provider is one
+   *   the launcher cannot launch under
+   */
+  underProviders?(
+    document: SessionDocument,
+    target: SessionTarget & { readonly tree?: string },
+    model?: string,
+  ): SessionDocument;
+
+  /**
    * Admits the document for `write` under `target` with the profile's exemplars, or throws what `write` throws
    * before it creates anything: its refusal, every field at once, or the document no drop makes writable. `write`
    * runs it first, and `reduceSession` runs it alone, so a derived request learns the document as written with
@@ -401,8 +422,8 @@ export interface Harness {
    */
   readonly repositoryMarkers: readonly RepositoryMarker[];
 
-  /** The wire the harness speaks under `model`: one name for most harnesses, the model's family's where the harness picks its provider by the model. */
-  dialect(model: string): DialectName;
+  /** The wire the harness speaks under `model` and `provider`, the launcher's own where none is named: one name for most harnesses, the provider entry's where the harness picks its wire by the entry. */
+  dialect(model: string, provider?: string): DialectName;
 
   /** The suites the binary is driven through under `model`: one list for most harnesses, the family's where a tool the suite calls follows the model. */
   probe(model: string): readonly ProbeSuite[];
@@ -420,6 +441,13 @@ export interface Harness {
    * live request under `request.members` by the member's name, for a derive that composes from it.
    */
   readonly suite?: SuiteMembers;
+
+  /**
+   * The identity the launcher's own entry goes by in a store that names a provider on every session: a run naming
+   * none is written and launched under it, and a trajectory naming it reads the profile under the model alone, as a
+   * command naming it does. Absent where the launcher's own needs no identity in the store.
+   */
+  readonly ownProvider?: string;
 
   /**
    * The slots this harness prints in a request: what the finder marks at the sites `slotSite` declares and a request

@@ -264,7 +264,9 @@ One trajectory file serves every harness: `trajectory.agent.model` is the record
 
 The switch from the recorded model is each harness's own: antigravity announces it, codex announces it in a `<model_switch>` developer item on an ordinary window and refuses by name where the announcement is unmeasured (their `model-switch` rows in GAPS.md), claude-code and opencode derive under the new string (claude-code's `prompt-snapshot` row).
 
-OpenCode's request follows the model string too, and the model's family picks the wire (GAPS `wire`): a `claude` id runs under Anthropic Messages, a `gpt-5` or later, `grok` or `mai` id under OpenAI Responses, a `gemini`, `gpt-3` or `gpt-4` id under Chat Completions, each with its own prompt file and tool list (GAPS `model-string`).
+OpenCode's request follows the model string too, and the wire follows the provider entry the session runs under (GAPS `wire`): the entry's package, from the user's configuration over the catalog the binary carries, picks Anthropic Messages, OpenAI Responses, or Chat Completions, and the prompt file and tool list follow the model id (GAPS `model-string`).
+
+A session under another entry than the launcher's own (`anthropic`) is refused by name at the request until the plug-in declares a profile under it (GAPS `wire`).
 
 The body itself is spelled by OpenCode's own request compiler (`@opencode/ai` 2.7.0, the package the binary ships), so the derive builds the harness's canonical message list and no table of provider spellings (GAPS `dialect-spelling`).
 

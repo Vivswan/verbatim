@@ -16,6 +16,7 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
+import { OWN_PROVIDER } from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { WORKSPACE } from "./foreign.ts";
@@ -111,7 +112,11 @@ export function endedDocument(between: readonly Step[]): AtifTrajectory {
         type: "trajectory",
         trajectory_id: "probe-ended",
         trajectory: {
-          agent: { name: "verbatim-probe", version: "0", model: { name: PROFILE.model } },
+          agent: {
+            name: "verbatim-probe",
+            version: "0",
+            model: { name: PROFILE.model, provider: OWN_PROVIDER },
+          },
         },
         steps: [
           {

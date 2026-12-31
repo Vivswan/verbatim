@@ -76,7 +76,13 @@ test("rows other versions wrote read, each trajectory carrying its row's, named 
   expect(versionNotice(harness, document.writtenBy)).toBe(
     `opencode session written by 2.6.5, 2.6.6; this plug-in is verified at ${OPENCODE_VERSION}`,
   );
-  expect(walk(document, { home: "/home/example", workspace: "/home/example/project" })).toEqual([]);
+  expect(
+    walk(document, {
+      home: "/home/example",
+      userHome: "/home/example",
+      workspace: "/home/example/project",
+    }),
+  ).toEqual([]);
 });
 
 test("a home without a store refuses with the path it looked at", () => {

@@ -25,7 +25,7 @@ import {
 } from "../src/harnesses/codex/launch/catalog.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
 import { type Binary, parseHarnessRef } from "../src/harnesses/contract/records/records.ts";
-import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
+import { OWN_PROVIDER } from "../src/harnesses/opencode/harness/provider.ts";
 import { fetchForFence, listingInput } from "../src/profile/build/build.ts";
 import { resolvedBinary } from "../src/profile/build/profiles.ts";
 import { cachedBinary } from "../src/profile/store/binaries.ts";
@@ -136,7 +136,7 @@ async function readCodex(reading: Reading): Promise<CatalogReading> {
 }
 
 // The union of the source harnesses' strings, newest first (the rule's order, not the pins file's family order),
-// under the plug-in's own wire rule.
+// each under the launcher's own entry, the one the release tier runs every string under (GAPS `model-catalog`).
 async function readOpencode(reading: Reading): Promise<CatalogReading> {
   const sources = reading.pins.filter((pin) => OPENCODE_SOURCES.includes(pin.plugin.name));
   const missing = differenceWith(
@@ -150,7 +150,7 @@ async function readOpencode(reading: Reading): Promise<CatalogReading> {
     );
   }
 
-  return opencodeStrings(sources.flatMap(pinnedModels), (model) => wireOf(model).provider);
+  return opencodeStrings(sources.flatMap(pinnedModels), () => OWN_PROVIDER);
 }
 
 // The launcher's turn arguments with the JSON output format gone, so the binary prints its start-up lines as text,

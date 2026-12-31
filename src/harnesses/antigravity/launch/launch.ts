@@ -269,7 +269,11 @@ async function printTurn(
 async function resume(input: ResumeInput): Promise<void> {
   const home = homeOf(input);
   if (!existsSync(locate(home, input.sessionId))) {
-    startConversation(input.sessionId, { home, workspace: input.workspace });
+    startConversation(input.sessionId, {
+      home,
+      userHome: input.userHome,
+      workspace: input.workspace,
+    });
   }
 
   await printTurn(input.binary, home, input.workspace, input.sessionId, input.text);

@@ -96,6 +96,98 @@ test("the b3 and traceparent headers decode to one sampled span, the b3 tail ano
   });
 });
 
+// The copilot plug-in's request hook reads two headers off the body (plugin/provider/github-copilot.ts requestMetadata
+// at v2.7.0): the initiator escalates to agent where the last message is not a plain user one (on Responses by the
+// last input item's role, on Chat also where a tool message precedes it, on Messages where the user message holds
+// tool results alone) and never back; the vision header is set where an image rides in any message, nested in a
+// tool result or not. Under another entry the head is left alone, an alias of github-copilot among them: the plug-in's
+// hooks filter on the provider id github-copilot itself (GithubCopilotPlugin registers them with that providerID).
+test("under github-copilot the head carries x-initiator by the body's last message and copilot-vision-request by its images, as the hook sets them", () => {
+  const ids = {
+    session: sessionId("ses_0000000000000000000000000a"),
+    affinity: sessionId("ses_0000000000000000000000000a"),
+  };
+  const live: Head = { query: "", headers: { "x-initiator": "user" } };
+  const under = (
+    api: string,
+    body: JsonObject,
+    provider = "github-copilot",
+    kind: "user" | "compact" = "user",
+  ) => headOf(live, ids, "project", { provider, api, body, kind }).headers;
+  const user = { role: "user", content: [{ type: "input_text", text: "hi" }] };
+  const image = { role: "user", content: [{ type: "input_image", image_url: "data:" }] };
+
+  expect(under("responses", { input: [user] })).toEqual({ "x-initiator": "user" });
+  expect(under("responses", { input: [user, { role: "assistant", content: [] }] })).toEqual({
+    "x-initiator": "agent",
+  });
+  expect(under("responses", { input: [image] })).toEqual({
+    "x-initiator": "user",
+    "copilot-vision-request": "true",
+  });
+  expect(
+    under("responses", {
+      input: [{ type: "function_call_output", output: [{ type: "input_image", image_url: "d" }] }],
+    }),
+  ).toEqual({ "x-initiator": "agent", "copilot-vision-request": "true" });
+  expect(
+    under("chat-completions", {
+      messages: [
+        { role: "tool", content: "ok" },
+        { role: "user", content: [{ type: "text", text: "x" }] },
+      ],
+    }),
+  ).toEqual({ "x-initiator": "agent" });
+  expect(
+    under("chat-completions", {
+      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "d" } }] }],
+    }),
+  ).toEqual({ "x-initiator": "user", "copilot-vision-request": "true" });
+  expect(
+    under("messages", {
+      messages: [
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [] }] },
+      ],
+    }),
+  ).toEqual({ "x-initiator": "agent" });
+  expect(
+    under("messages", {
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "tool_result", tool_use_id: "t", content: [{ type: "image", source: {} }] },
+            { type: "text", text: "and this" },
+          ],
+        },
+      ],
+    }),
+  ).toEqual({ "x-initiator": "user", "copilot-vision-request": "true" });
+  expect(
+    under("messages", { messages: [{ role: "assistant", content: [] }] }, "anthropic"),
+  ).toEqual({
+    "x-initiator": "user",
+  });
+  expect(
+    under("messages", { messages: [{ role: "assistant", content: [] }] }, "example-alias"),
+  ).toEqual({
+    "x-initiator": "user",
+  });
+  // A compaction turn is an interaction other than the agent loop, so the model.request hook sets agent whatever the
+  // body's last message says (interactionType "conversation-compaction").
+  expect(under("messages", { messages: [user] }, "github-copilot", "compact")).toEqual({
+    "x-initiator": "agent",
+  });
+  expect(
+    headOf({ query: "", headers: {} }, ids, "project", {
+      provider: "github-copilot",
+      api: "messages",
+      body: { messages: [] },
+      kind: "user",
+    }).headers,
+  ).toEqual({ "x-initiator": "agent" });
+});
+
 // A fork names itself in one header and its source in the three the provider's cache follows
 // (session/affinity.ts); the boundary column is JSON text decoded as session/info.ts decodes it: a JSON null is no
 // fork, and text that is no boundary refuses the record by path.
@@ -186,7 +278,7 @@ test("the Responses cache key is the session's affinity as 2.7.0 sends it: the f
         document,
         { type: "user", text: "More." },
         place,
-        { model: "gpt-6.3-astra" },
+        { model: "example-responses-model" },
         RESPONSES_PROFILE,
       ),
     ).prompt_cache_key;
@@ -235,7 +327,7 @@ test("a live option the compile sets differently is refused by name, nested valu
       place.document,
       { type: "user", text: "x" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       including,
     ),
   ).toThrow('["include"] differ in value');

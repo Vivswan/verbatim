@@ -160,6 +160,9 @@ const PART_HOLDERS = ["step.content", "action.output"];
 // The two links a sidechain's reader derives where the document names none (subagent; the step holding its parent
 // call): carried at that value and refused at another, which the census, by name, classes refused.
 const SIDECHAIN_FILLED = ["trajectory.parent_reason", "trajectory.parent_step_id"];
+// The provider the reader names on the agent's model: carried at that value and refused at another, classed refused
+// the same way.
+const READER_FILLED = ["trajectory.agent.model.provider"];
 // The fields the store fills where the document names none, as the expectations in edit-anything.ts take them from
 // the reading (withOwn, carriedHeaderWithOwn, and the media cases' blob sizes), record-scoped as the filled bullet
 // names them: carried fields, and the sidechain's two links.
@@ -178,6 +181,7 @@ const FILLED_FIELDS = [
   "step.part.type",
   "step.part.action_id",
   ...SIDECHAIN_FILLED,
+  ...READER_FILLED,
 ];
 
 // The GAPS bullet a field is refused under, and its name there: a part's leaf by its path past the holder, any
@@ -262,7 +266,12 @@ test("every ATIF field is carried by a case, refused in GAPS atif-fields, derive
     stale: [],
   });
   expect(
-    FILLED_FIELDS.filter((name) => !SIDECHAIN_FILLED.includes(name) && !carriedNames.has(name)),
+    FILLED_FIELDS.filter(
+      (name) =>
+        !SIDECHAIN_FILLED.includes(name) &&
+        !READER_FILLED.includes(name) &&
+        !carriedNames.has(name),
+    ),
   ).toEqual([]);
   expect(SIDECHAIN_FILLED.filter((name) => ATIF_FIELDS[name] !== "refused")).toEqual([]);
 });

@@ -13,7 +13,7 @@ import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
 import { Permission } from "@opencode/schema/permission";
 import { Option, Schema } from "effect";
-import { modelOf, stepIdAt } from "../../../atif/document/model.ts";
+import { modelOf, rootModelProvider, stepIdAt } from "../../../atif/document/model.ts";
 import type { Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import {
@@ -32,6 +32,7 @@ import type {
 } from "../../../profile/store/records.ts";
 import { DIALECTS } from "../../../request/dialects.ts";
 import {
+  type DialectName,
   type FunctionTool,
   type Message,
   type Request,
@@ -41,15 +42,26 @@ import { isMissing, isUnderFile } from "../../../shared/fs.ts";
 import { type FieldKey, fieldPath, isJsonObject } from "../../../shared/json.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import { rootIndex } from "../../contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import { type Discovered, discoveryOf, HOME_PATHS, type Skill } from "../discovery/discovery.ts";
+import {
+  builtEntry,
+  CONFIG_PATH,
+  type Configuration,
+  configurationOf,
+  OWN_PROVIDER,
+  type ProviderEntry,
+  providerFor,
+  refuseProjectOverrides,
+  withProvider,
+} from "../harness/provider.ts";
 import {
   CONTEXT_LIMIT,
   HARNESS_NAME,
   OUTPUT_LIMIT,
   refusal,
   tokensOf,
-  wireOf,
 } from "../harness/records.ts";
 import { probe } from "../launch/probe.ts";
 import type {
@@ -75,6 +87,7 @@ import {
   prepared,
   type RowDefaults,
   replayOf,
+  type Takes,
   textBuilt,
   userBuilt,
 } from "./render.ts";
@@ -82,7 +95,9 @@ import {
   type Cloned,
   cacheAffinityOf,
   compile,
+  dialectOf,
   headOf,
+  type LanguageModel,
   languageModelOf,
   metadataKeyOf,
   routeOf,
@@ -266,6 +281,7 @@ interface Entry {
 interface Regenerated {
   readonly discovered: Discovered;
   readonly model: string;
+  readonly dialect: DialectName;
   readonly policy: PermissionPolicy.Policy;
   readonly slots: SlotValues;
 }
@@ -518,10 +534,10 @@ function estimateEntries(entries: readonly Rendered[]): number {
 
 // The entries as the harness prepares them (prepared: the media the model takes, within its bound), each entry
 // keeping its step.
-function preparedEntries(entries: readonly Rendered[], model: string): Rendered[] {
+function preparedEntries(entries: readonly Rendered[], takes: Takes): Rendered[] {
   const made = prepared(
     entries.map((entry) => entry.built),
-    model,
+    takes,
   );
 
   return entries.map((entry, index) => ({ ...entry, built: made[index] ?? entry.built }));
@@ -759,12 +775,12 @@ function promptSize(
   rendered: readonly Rendered[],
   anchor: Anchor | undefined,
   frame: Frame,
-  model: string,
+  takes: Takes,
 ): PromptSize {
   if (anchor === undefined) {
     return {
       measured: 0,
-      estimated: estimateFrame(frame) + estimateEntries(preparedEntries(rendered, model)),
+      estimated: estimateFrame(frame) + estimateEntries(preparedEntries(rendered, takes)),
       matching: false,
     };
   }
@@ -773,7 +789,7 @@ function promptSize(
   // estimatePrompt), before the anchor's own reply is left out of the count.
   const since = preparedEntries(
     rendered.filter((entry) => entry.step >= anchor.index),
-    model,
+    takes,
   );
   const after = since.filter(
     (entry) => entry.step > anchor.index || (entry.step === anchor.index && entry.kind !== "reply"),
@@ -836,7 +852,7 @@ interface CompactionInput {
   readonly rows: StepRows;
   readonly from: number;
   readonly entries: readonly Entry[];
-  readonly model: string;
+  readonly takes: Takes;
   readonly size: PromptSize;
   readonly frame: Frame;
 }
@@ -858,11 +874,11 @@ interface CompactionPlan {
  * @throws {Error} the history before the tail estimates past the ceiling
  */
 function compactionHistory(input: CompactionInput, prompt: string): CompactionPlan {
-  const { rendered, rows, from, entries, size, frame, model } = input;
+  const { rendered, rows, from, entries, size, frame, takes } = input;
   const window = CONTEXT_LIMIT;
   const cap = ceilingOf(window);
   const overhead = estimateTokens(prompt) + estimateTokens(NUDGE);
-  const bounded = preparedEntries(rendered, model);
+  const bounded = preparedEntries(rendered, takes);
   const estimated = estimateFrame(frame) + estimateEntries(bounded);
   const whole = size.matching ? size.measured + size.estimated : estimated;
   if (whole <= Math.max(cap, summaryRoomOf(window, cap)) - overhead) {
@@ -984,7 +1000,7 @@ function cloneLive(
   site: Regenerated,
   harness: { readonly name: string; readonly version: string },
 ): Cloned {
-  const dialect = DIALECTS[wireOf(site.model).dialect];
+  const dialect = DIALECTS[site.dialect];
   const live = liveRequest(profiles.filled, kind);
   const parsed = dialect.parse(live.body, harness, live);
   // The tools the session's rules leave (keptTool); the compiler marks the last one for the cache itself.
@@ -1012,6 +1028,7 @@ function cloneLive(
     .map((message) => promptMessage(message, site));
 
   return {
+    kind,
     request,
     body: live.body,
     head: { query: live.query, headers: live.headers },
@@ -1034,6 +1051,67 @@ function frameOf(live: Cloned): Frame {
   };
 }
 
+/** The entry a request runs under: its provider, the entry itself, the model the compiler builds on it, and the dialect that model speaks. */
+interface EntryUnder {
+  readonly provider: string;
+  readonly entry: ProviderEntry;
+  readonly languageModel: LanguageModel;
+  readonly dialect: DialectName;
+}
+
+// The entry the request runs under: the document's provider, else the one `model` resolves to, held to the profile's
+// and to the catalog's package (builtEntry), never parsed with the profile's dialect under another.
+function entryUnder(
+  document: SessionDocument,
+  model: string,
+  profile: Profile,
+  configuration: Configuration | undefined,
+): EntryUnder {
+  const named = rootModelProvider(document.trajectory);
+  const provider =
+    named?.provider ?? providerFor(model, fieldPath("agent", "model"), configuration);
+  const under = profile.provider ?? OWN_PROVIDER;
+  if (provider !== under) {
+    throw refusal(
+      named?.path ?? "agent.model.provider",
+      `the session runs under ${provider} while the profile was built under ${under}; a profile is built under the provider the trajectory's agent names`,
+    );
+  }
+
+  const entry = builtEntry(provider, model, configuration);
+  const languageModel = languageModelOf(entry);
+
+  return { provider, entry, languageModel, dialect: dialectOf(languageModel) };
+}
+
+/** The document a request is derived from: its root resolved under the placement's configuration, that configuration, and the model the request is for. */
+interface RequestRoot {
+  readonly document: SessionDocument;
+  readonly configuration: Configuration | undefined;
+  readonly model: string;
+}
+
+// The root alone is resolved: the request is the root's; an unreachable trajectory, or a root naming a parent, is the
+// walk's to name (admitted).
+function requestRoot(given: SessionDocument, placement: Placement, slots: SlotValues): RequestRoot {
+  refuseProjectOverrides(placement.tree);
+  const configuration = configurationOf(placement.userHome);
+  const document = withProvider(
+    given,
+    configuration,
+    (index) => index === rootIndex(given.trajectory),
+  );
+  const model = slots.model ?? modelOf(document.trajectory);
+  if (model === undefined) {
+    throw refusal(
+      "agent.model.name",
+      "neither it nor any step names a model, and the request has to name one; the model slot stands in for it",
+    );
+  }
+
+  return { document, configuration, model };
+}
+
 /**
  * The request OpenCode would send for the next turn of a session document.
  * @param profiles - `own` as built, its slots marked; the derive fills it for the request
@@ -1048,21 +1126,16 @@ function frameOf(live: Cloned): Frame {
  * @throws {Error} no live request of the turn's kind
  */
 export function deriveRequest(
-  document: SessionDocument,
+  given: SessionDocument,
   { own: profile }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  // The walk admits the document first, as the writer does: the history is built from the root as admitted.
-  const { root } = admitted(document);
-  const model = slots.model ?? modelOf(document.trajectory);
-  if (model === undefined) {
-    throw refusal(
-      "agent.model.name",
-      "neither it nor any step names a model, and the request has to name one; the model slot stands in for it",
-    );
-  }
+  const { document, configuration, model } = requestRoot(given, placement, slots);
+  // The walk admits the document first, as the writer does: the history is built from the root as admitted, the
+  // providers resolved under the same configuration.
+  const { root } = admitted(document, configuration);
 
   // The discovery over the placement once for the request: its view, its refusal and its walks serve the skill
   // listing, the instruction block and the project.
@@ -1084,18 +1157,23 @@ export function deriveRequest(
   const profiles: FilledProfile = { marked: profile, filled };
   const harness = { name: HARNESS_NAME, version: filled.harness.version };
   const { steps } = root;
-  const { dialect, provider: pinned } = wireOf(model);
-  const languageModel = languageModelOf(dialect, model);
-  const defaults: RowDefaults = { agent: agentOf(filled), pinned };
+  const { provider, entry, languageModel, dialect } = entryUnder(
+    document,
+    model,
+    profile,
+    configuration,
+  );
+  const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
   const key = metadataKeyOf(languageModel);
   const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
-  const site: Regenerated = { discovered, model, policy, slots: values };
+  const site: Regenerated = { discovered, model, dialect, policy, slots: values };
+  const takes: Takes = { input: entry.input, api: languageModel.api.name };
   const live = cloneLive(profiles, turn.type, site, harness);
   const { chosen, history, maxTokens } = turnHistory({
     rendered,
     rows: { steps, profile: filled },
     boundary,
-    model,
+    takes,
     turn,
     live,
     compact: () => cloneLive(profiles, "compact", site, harness),
@@ -1104,12 +1182,22 @@ export function deriveRequest(
     slots: values,
   });
   const ids = sessionIdsOf(root.entry);
-  const head = headOf(chosen.head, ids, writtenProjectId(root.entry, project, placement.workspace));
   const body = compile(chosen, languageModel, history, cacheAffinityOf(ids.affinity), maxTokens);
+  const head = headOf(
+    chosen.head,
+    ids,
+    writtenProjectId(root.entry, project, placement.workspace),
+    {
+      provider,
+      api: languageModel.api.name,
+      body,
+      kind: chosen.kind,
+    },
+  );
   const parsed = DIALECTS[dialect].parse(body, harness, head);
 
   return withOrigins(
-    { ...parsed, model },
+    { ...parsed, model: entry.modelID },
     {
       system: (parsed.system ?? []).map(() => ({ from: "prompt" }) as const),
       messages: layoutOrigins(
@@ -1127,7 +1215,7 @@ interface TurnInput {
   readonly rendered: readonly Rendered[];
   readonly rows: StepRows;
   readonly boundary: Boundary | undefined;
-  readonly model: string;
+  readonly takes: Takes;
   readonly turn: Turn;
   readonly live: Cloned;
   readonly compact: () => Cloned;
@@ -1149,7 +1237,7 @@ interface TurnPlan {
 // harness's own compaction (runner/llm.ts runStep), as a compaction turn does, the limit fitted to the request it
 // sends with the summary's floor (compaction.ts fitOutput).
 function turnHistory(input: TurnInput): TurnPlan {
-  const { rendered, rows, boundary, model, turn, live, profiles, slots } = input;
+  const { rendered, rows, boundary, takes, turn, live, profiles, slots } = input;
   const from = boundary?.index ?? -1;
   // An empty turn text makes no canonical message, as an empty user row makes none (to-llm-message.ts userContent).
   const turnBuilt =
@@ -1159,7 +1247,7 @@ function turnHistory(input: TurnInput): TurnPlan {
       ? rendered
       : [...rendered, { step: rows.steps.length, built: turnBuilt, kind: "own" }];
   const anchor = input.anchor(from);
-  const size = promptSize(context, anchor, frameOf(live), model);
+  const size = promptSize(context, anchor, frameOf(live), takes);
   // A replayed window counts as nothing the provider measured, so a compaction waits for a response counted after
   // it (compaction.ts due).
   const countable = boundary?.native !== true || anchor !== undefined;
@@ -1169,7 +1257,7 @@ function turnHistory(input: TurnInput): TurnPlan {
       chosen: live,
       history: prepared(
         context.map((entry) => entry.built),
-        model,
+        takes,
       ),
       maxTokens:
         live.request.params.max_tokens === undefined
@@ -1183,7 +1271,7 @@ function turnHistory(input: TurnInput): TurnPlan {
   const chosen = turn.type === "user" ? input.compact() : live;
   const entries = entriesSince(rows, from, turnText);
   const plan = compactionMessages(
-    { rendered: context, rows, from, entries, model, size, frame: frameOf(chosen) },
+    { rendered: context, rows, from, entries, takes, size, frame: frameOf(chosen) },
     profiles,
     slots,
   );
@@ -1224,6 +1312,7 @@ function fitOutput(current: number | undefined, size: Estimate): number | undefi
 export function placementPaths(): readonly HomePath[] {
   return [
     ...HOME_PATHS.map((path): HomePath => ({ root: "userHome", path })),
+    { root: "userHome", path: CONFIG_PATH },
     ...GIT_CONFIGURATION_PATHS,
   ];
 }

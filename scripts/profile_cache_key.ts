@@ -103,7 +103,7 @@ async function printEntry(
     fence,
     printHarnessRef(key.harness),
     keyFileName(key),
-    probeDigest(pin.plugin, model),
+    probeDigest(pin.plugin, model, key.provider),
     await rulesDigest(pin.plugin.name),
   ].join("-");
   process.stdout.write(`key=${name}\npath=${path}\n`);

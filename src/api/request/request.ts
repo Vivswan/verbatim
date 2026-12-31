@@ -36,14 +36,15 @@ import {
 import type {
   Placement,
   SessionDocument,
+  SessionTarget,
   SlotInputs,
   Turn,
 } from "../../harnesses/contract/records/records.ts";
 import { printHarnessRef } from "../../harnesses/contract/records/records.ts";
 import type { Removed } from "../../harnesses/contract/walk/paths.ts";
-import { documentKeys, removalOf, stripFields } from "../../harnesses/contract/walk/paths.ts";
+import { documentKeys, removalOf } from "../../harnesses/contract/walk/paths.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
-import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
+import { UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
 import { fetchForFence } from "../../profile/build/build.ts";
 import {
   type Alignment,
@@ -92,11 +93,12 @@ import {
   bindHarness,
   harnessId,
   type Notice,
-  namedProvider,
   profileFor,
   profilesUnder,
   type ResolvedHarness,
+  reducedForProvider,
   SILENT,
+  sessionProvider,
 } from "../profile/harnesses.ts";
 import { sessionOf } from "../session/atif.ts";
 import { recordedCwd } from "../session/to.ts";
@@ -249,6 +251,10 @@ interface Prepared extends AsyncDisposable {
   readonly placement: Placement;
   readonly profile: Profile;
   readonly provider: string | undefined;
+  /** The provider identity the launch pins: the one the session resolves to where the plug-in resolves it, else the key's. */
+  readonly launchProvider: string | undefined;
+  /** The caller's homes and workspace, the configuration the session's provider was resolved under. */
+  readonly target: SessionTarget & { readonly tree: string };
   readonly settings: Settings;
   readonly fence: FenceChoice;
   readonly notice: Notice;
@@ -462,23 +468,6 @@ async function noticeRecordedCwd(settings: Settings, notice: Notice): Promise<vo
   );
 }
 
-// The provider the written session names, which the live run resumes under: the trajectory's own where the plug-in
-// declares it, read on the document less what the writer's refusal names where a drop removes it (a store with no
-// place for a provider loses `agent.model.provider`), so the derive and the live turn read one profile.
-function writtenProvider(plugin: Plugin, settings: Settings): string | undefined {
-  const trajectory = settings.session.trajectory;
-  const target = { home: settings.home ?? "", workspace: settings.workspace ?? "" };
-  const refusal = settings.drop
-    ? refusalOf(plugin.name, trajectory, (reduced) =>
-        plugin.session.walk({ ...settings.session, trajectory: reduced }, target),
-      )
-    : undefined;
-  const written =
-    refusal === undefined ? trajectory : stripFields(trajectory, refusal.paths).document;
-
-  return namedProvider(plugin, written);
-}
-
 /** What an operation runs as: live, the real binary (a check runs one too), which gives the resumed history alone; derived takes the date. */
 interface Mode {
   readonly live: boolean;
@@ -551,7 +540,20 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
         ? undefined
         : await freshDirectory(given.keep, "a kept session goes into an empty directory"),
   };
-  const provider = writtenProvider(harness.plugin, settings);
+  // The session's provider is read on the document as the store would write it, under the homes the derive reads
+  // (the placement's, the configuration under its user home) and the workspace the placement claims, the one the
+  // derive judges the document against, so the write, the launch and the derive read one resolution; a refusal on
+  // the reduction is named in the caller's coordinates, what the drop removed carried with it.
+  const target = {
+    home: placement.home,
+    userHome: placement.userHome,
+    workspace: placement.workspace,
+    tree: placement.tree,
+  };
+  const reduced = reducedForProvider(harness.plugin, settings.session, target, settings.drop);
+  const { resolved, provider } = underCaller(settings.session, reduced, () =>
+    sessionProvider(harness.plugin, reduced.document, target, settings.model),
+  );
   const asked = await profileFor(harness, settings.model, fence, notice, provider);
   const under = await underLabel(harness, asked, settings, fence, notice, provider);
 
@@ -562,6 +564,9 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     placement,
     ...under,
     provider,
+    // The launch goes under the entry the session resolves to where the plug-in resolves one, the key's otherwise.
+    launchProvider: harness.plugin.session.underProviders === undefined ? provider : resolved,
+    target,
     fence,
     notice,
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
@@ -933,6 +938,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       homeLayout: layoutOf(plugin, given),
       binary,
       model: settings.model,
+      ...(run.launchProvider === undefined ? {} : { provider: run.launchProvider }),
       files,
       configured,
       fence,
@@ -972,9 +978,36 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     live: { request: first.request, body: first.body },
     day: calendarDay(localDate(new Date(first.time))),
     placement,
-    reduced,
+    reduced: resolvedReduced(run, reduced),
     slots: outcome.run.slots,
   };
+}
+
+// The reduction with its document as the plug-in resolves it under the caller's configuration, the reading prepare
+// launched under, so the derive beside a live run resolves nothing anew off the pin the launch laid in the fence's
+// home; the drops and the removal map stay the reduction's, and a refusal is named in the caller's coordinates.
+function resolvedReduced(run: Prepared, reduced: Reduced): Reduced {
+  const hook = run.harness.plugin.session.underProviders;
+  if (hook === undefined) return reduced;
+
+  const document = underCaller(run.settings.session, reduced, () =>
+    hook(reduced.document, run.target, run.settings.model),
+  );
+
+  return { ...reduced, document };
+}
+
+// `work` on a reduction, its refusal read back to the caller's coordinates through the removal map, what the drop
+// removed carried with it.
+function underCaller<T>(given: SessionDocument, reduced: Reduced, work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    throw withDropped(
+      callerCoordinates(given.trajectory, reduced.document.trajectory, reduced.removed, error),
+      reduced.dropped,
+    );
+  }
 }
 
 // The run as a derive beside the capture takes it: under the live call's day, whatever this process's clock read
@@ -1006,12 +1039,15 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
   // under and renders for: the trajectory's recorded cwd, else the tree the derive reads (the directory given as
   // the kernel resolves it, else the empty temp one). `to` judges the same with a cwd recorded or a directory
   // given; with neither it claims the process's directory, which a derived request never claims.
-  const reduced = await reduceSession(
-    run.harness.plugin,
-    settings.session,
-    run.profile,
-    { home: placement.home, workspace: placement.workspace },
-    settings.drop,
+  const reduced = resolvedReduced(
+    run,
+    await reduceSession(
+      run.harness.plugin,
+      settings.session,
+      run.profile,
+      { home: placement.home, userHome: placement.userHome, workspace: placement.workspace },
+      settings.drop,
+    ),
   );
   const request = await afterDrop(reduced.dropped, async () => {
     const history = historyOf(run, reduced);
@@ -1040,7 +1076,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
   return {
     harness: harnessId(run.harness.resolved),
     request,
-    body: JSON.stringify(DIALECTS[run.harness.plugin.dialect(run.settings.model)].render(request)),
+    body: JSON.stringify(DIALECTS[request.dialect].render(request)),
     dropped: reduced.dropped,
   };
 }
@@ -1155,7 +1191,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       (resultOrders) => derive(checked, reduced, placement, values, "resumed", resultOrders),
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
-      DIALECTS[plugin.dialect(checked.settings.model)],
+      DIALECTS[plugin.dialect(checked.settings.model, run.provider)],
       { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
       (derived) =>
         callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),

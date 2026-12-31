@@ -83,7 +83,7 @@ test("a provider-run call whose text result encodes the provider's own item repl
     stored(withSteps(place.document, [USER_STEP, hosted])),
     { type: "user", text: "More." },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   const input = DIALECTS["openai-responses"].render(request).input as JsonObject[];
@@ -124,7 +124,7 @@ test(
         stored(withSteps(place.document, [USER_STEP, step])),
         { type: "user", text: "More." },
         place,
-        { model: "gpt-6.3-astra" },
+        { model: "example-responses-model" },
         RESPONSES_PROFILE,
       );
 

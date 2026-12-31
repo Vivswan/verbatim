@@ -146,6 +146,7 @@ function asThisStoreKeepsIt(document: AtifTrajectory): AtifTrajectory {
     ...agent,
     name: "claude-code",
     version: "2.1.358",
+    ...(agent.model === undefined ? {} : { model: { ...agent.model, provider: "anthropic" } }),
   }));
 }
 
@@ -2214,6 +2215,7 @@ test("the derive reads a turn's effort off the harness's own response row as the
     const launcher = lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
     const derive = mainFileRows(admitted(read, WORKSPACE), profile(), {
       home: join(home, "derive"),
+      userHome: join(home, "derive"),
       workspace: WORKSPACE,
     }).efforts.findLast((effort) => effort !== undefined);
     expect([launcher, derive]).toEqual(["xhigh", "xhigh"]);

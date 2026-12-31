@@ -33,6 +33,7 @@ import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../.
 import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   documentKeys,
+  pathUnder,
   rootIndex,
   trajectoryKeys,
   withoutFields,
@@ -64,6 +65,7 @@ import {
   withoutDescendants,
 } from "../../contract/walk/walk.ts";
 import { spellingOf, withCalls } from "../harness/end-state.ts";
+import { type Configuration, configurationOf, withProvider } from "../harness/provider.ts";
 import {
   absentAction,
   attachmentKindOf,
@@ -209,7 +211,7 @@ const NO_BLOB =
 const NO_MODEL_NAME =
   "the store spells a model by its name and provider; this one would have no name";
 const EMPTY_PROVIDER =
-  "the store spells a provider by a word; an empty one is none, so the agent's or the plug-in's stands";
+  "the store spells a provider by a word; an empty one is none, so the agent's stands";
 const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
 const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;
 const NO_RESULT_LEFT =
@@ -704,7 +706,7 @@ function knownMarkers(
 }
 
 // A model is spelled by its name and provider; one with no name, or nothing else carried, goes whole, and an
-// empty provider by its path, the agent's or the plug-in's standing for none.
+// empty provider by its path, the agent's standing for none.
 function knownModel(out: Out, model: ModelMetadata | undefined, at: FieldKey[]): void {
   if (model === undefined) return;
 
@@ -759,17 +761,22 @@ function knownMetrics(out: Out, step: Step, at: FieldKey[]): void {
   }
 }
 
+// Whether the pass has named a field at or under a path.
+function namedUnder(out: Out, at: FieldKey[]): boolean {
+  return out.some((field) => pathUnder(field.path, at));
+}
+
 // The name the message row would spell for a step's model, or the agent's where the step's is nameless or
 // absent, since a nameless model goes whole: a step left with neither has no row, which no path names, so the
-// writer's own error says so before anything is named.
+// writer's own error says so, once the pass names nothing under the step's model or the agent's (namedUnder): a
+// nameless agent model or an empty provider goes by its path first, and the pass after the drop resolves what is
+// left or says so.
 function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey[]): void {
   // A model the walk refuses whole (a name the store would give back changed) is as absent as none.
   const standing = (model: ModelMetadata | undefined): ModelMetadata | undefined =>
     (uncarriedValue(model?.name) ?? uncarriedValue(model?.provider)) ? undefined : model;
   const spelled = (model: ModelMetadata | undefined): string | undefined =>
     model?.name === undefined || model.name === "" ? undefined : model.name;
-  const provider = (model: ModelMetadata | undefined): string | undefined =>
-    model?.provider === "" ? undefined : model?.provider;
   const own = standing(step.model);
   const fallback = standing(agent);
   const name = spelled(own) ?? spelled(fallback);
@@ -779,6 +786,10 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
     own?.name === undefined && fallback?.name !== undefined
       ? fieldPath(...at.slice(0, -2), "agent")
       : fieldPath(...at);
+  // A provider comes from the step, else the agent's model, which the writer resolves where it names none; a step
+  // with neither has no row, so the spelling's own error says so (modelSpelling), the one refusal the writer shares.
+  const provider = (model: ModelMetadata | undefined): string | undefined =>
+    model?.provider === "" ? undefined : model?.provider;
   modelSpelling(name === undefined ? given : name, provider(own) ?? provider(fallback), holder);
 }
 
@@ -825,8 +836,13 @@ function knownAgentStep(
   blobs: Blobs,
   agent: ModelMetadata | undefined,
 ): void {
-  requireModel(step, agent, at);
   knownResponseFields(out, step, at);
+  if (
+    !namedUnder(out, [...at, "model"]) &&
+    !namedUnder(out, [...at.slice(0, -2), "agent", "model"])
+  ) {
+    requireModel(step, agent, at);
+  }
   const misordered = misorderedCalls(step);
   knownMarkers(out, step, at, blobs, misordered);
   const actions = step.actions ?? [];
@@ -973,12 +989,13 @@ function knownStep(
     }
 
     const { compaction: _refused, ...rest } = step;
-    const own: Out = [];
-    knownStep(own, rest, at, blobs, agent);
-    if (!own.some((field) => field.path === fieldPath(...at))) {
-      out.push({ path: kind.path, why: kind.detail });
+    // The one list stays shared, so a rule reading what the pass named (namedUnder) sees the header's fields; the
+    // compaction's refusal goes before the step's own, unless the step went whole, which took it along.
+    const before = out.length;
+    knownStep(out, rest, at, blobs, agent);
+    if (!out.slice(before).some((field) => field.path === fieldPath(...at))) {
+      out.splice(before, 0, { path: kind.path, why: kind.detail });
     }
-    out.push(...own);
     return;
   }
 
@@ -1100,7 +1117,7 @@ type Placed = readonly [index: number, entry: TrajectoryWithSteps];
 // The records the reader walks, by position: the root and every session under it through their parent ids, each
 // id once, since the store keys a session by it, and none under an id the store would not keep (the id column
 // gives a lone surrogate back replaced, and every child names its parent by it).
-function reachable(document: AtifTrajectory): Reach {
+export function reachable(document: AtifTrajectory): Reach {
   const root = rootIndex(document);
   const unspelled = unspelledIds(document, HARNESS_NAME, document.trajectories.keys());
   const spelled = [...document.trajectories.entries()].filter(([index]) => !unspelled.has(index));
@@ -1298,10 +1315,24 @@ function unwalkedWhy(
  * JSON would give back changed, by its path.
  *
  * @throws {UnwritableDocumentError} the document holds no trajectory (the shared error); an agent step names no
- *   model and the trajectory names none, an attachment's blob does not hash to its digest, or the root's id is not
- *   well formed: the writer's own errors, which no path names
+ *   model and the trajectory names none (once the pass names nothing under either model), an attachment's blob
+ *   does not hash to its digest, or the root's id is not well formed: the writer's own errors, which no path names
  */
-export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
+export function unsupportedFields(
+  given: AtifTrajectory,
+  blobs: Blobs,
+  configuration?: Configuration,
+): UnsupportedField[] {
+  return walkPass(given, blobs, configuration).fields;
+}
+
+/** One pass of the rules: the fields named, and the document as the pass resolved it (the providers the writer resolves), the one the admission reads where the pass names nothing. */
+interface WalkPass {
+  readonly fields: UnsupportedField[];
+  readonly resolved: AtifTrajectory;
+}
+
+function walkPass(given: AtifTrajectory, blobs: Blobs, configuration?: Configuration): WalkPass {
   const out: Out = [];
   const reach = reachable(given);
   const { root, walked } = reach;
@@ -1317,10 +1348,15 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   const places: Out = [];
   knownPartPlaces(places, shaped, walked);
   out.push(...places);
-  const document = withoutFields(
+  const named = withoutFields(
     shaped,
     places.map((field) => field.path),
   );
+  // The providers the writer resolves (withProvider), over the walked trajectories alone: a model no entry lists
+  // is the writer's own error before anything is named, as a nameless model is.
+  const document = withProvider({ trajectory: named, blobs }, configuration, (index) =>
+    walked.has(index),
+  ).trajectory;
   for (const [index, entry] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
     if (!walked.has(index)) {
@@ -1347,7 +1383,7 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
 
   // A field named under a record refused whole goes with it, its reason folded into the record's (the shared
   // fold), so the walk's one pass names each place once.
-  return withoutDescendants(document, out);
+  return { fields: withoutDescendants(document, out), resolved: document };
 }
 
 /** One pass of the walk: the fields it names, and the document as admitted (session/admitted.ts), settled by the contract's admit on the pass that names none (session/write.ts admitted). */
@@ -1561,13 +1597,18 @@ function admittedOf(document: AtifTrajectory, blobs: Blobs): AdmittedDocument {
  *
  * @throws as `unsupportedFields`; `settle` as the rows' own spelling (a session model the store holds no row for)
  */
-export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
-  return {
-    fields: unsupportedFields(document, blobs),
-    settle: () => admittedOf(document, blobs),
-  };
+export function admission(
+  document: AtifTrajectory,
+  blobs: Blobs,
+  configuration?: Configuration,
+): Admission {
+  const { fields, resolved } = walkPass(document, blobs, configuration);
+
+  // The rules' own resolution is the rows': the providers the writer resolves, read once, settled where the pass
+  // names nothing.
+  return { fields, settle: () => admittedOf(resolved, blobs) };
 }
 
-/** The store's walk: this plug-in's rules over the document and its blobs. */
-export const walk: SessionWalk = (document) =>
-  unsupportedFields(document.trajectory, document.blobs);
+/** The store's walk: this plug-in's rules over the document and its blobs, the providers resolved under the user home's configuration (the launch and the derive read the same). */
+export const walk: SessionWalk = (document, target) =>
+  unsupportedFields(document.trajectory, document.blobs, configurationOf(target.userHome));

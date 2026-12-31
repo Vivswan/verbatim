@@ -25,6 +25,9 @@ export const META_KIND = "meta";
 export const NOTICE_KIND = "notice";
 /** The model string of a response the harness made up itself: an API error's row, an interrupt's. */
 export const SYNTHETIC_MODEL = "<synthetic>";
+
+/** The provider the reader names on the agent's model: the Messages API every measured session went to; the store records none, so a session through another gateway reads the same. */
+export const ANTHROPIC_PROVIDER = "anthropic";
 /** The mark the reader gives the text of the harness's own response row, and that row's turn kind, which the writer restores as read. */
 export const SYNTHETIC_KIND = "synthetic";
 /** The side row the harness writes after each prompt, naming the row it stood at by `leafUuid` (store/chain.ts reads the file's last). */

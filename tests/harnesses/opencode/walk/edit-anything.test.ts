@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, pick } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { markedStep } from "../../../../src/atif/document/model.ts";
+import { markedStep, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -38,14 +38,14 @@ import {
   SESSION_DERIVED,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/walk/walk.ts";
+import { OWN_PROVIDER } from "../../../../src/harnesses/opencode/harness/provider.ts";
 import {
   HARNESS_NAME,
   isAttachment,
   SESSION_TITLE,
-  WIRES,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
+import { unsupportedFields, walk } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import {
   fieldKeys,
   fieldPath,
@@ -248,12 +248,17 @@ const OWNED: readonly Owned[] = [
 type Path = readonly (string | number)[];
 type TrajectoryRecord = TrajectoryWithSteps["trajectory"];
 
-/** One edited document and what the round trip must give back: the edit itself, a transform of it, or the paths of the typed refusal. */
+/**
+ * One edited document and what the round trip must give back: the edit itself, a transform of it, the paths of the
+ * typed refusal, or the path the writer refuses the whole document by; `unwritable` beside `refused` is the document
+ * less the refused paths refused whole, which the write's fixed-point admit reaches outright.
+ */
 interface Case {
   readonly name: string;
   readonly document: SessionDocument;
   readonly expected?: AtifTrajectory;
   readonly refused?: readonly string[];
+  readonly unwritable?: string;
 }
 
 /** Every scalar under `value`, with its path, skipping the keys the store owns. */
@@ -854,9 +859,24 @@ function agentDeleted(entry: TrajectoryWithSteps, key: (typeof AGENT_OPTIONAL)[n
         edited,
         back: { ...edited, agent: { ...agent, version: writtenVersion(entry.trajectory) } },
       };
-    case "model":
-      return { edited, back: edited };
+    case "model": {
+      const filled = filledAgentModel(entry.steps);
+
+      return {
+        edited,
+        back: {
+          ...edited,
+          agent: { ...agent, ...(filled === undefined ? {} : { model: filled }) },
+        },
+      };
+    }
   }
+}
+
+// The agent model the store gives back where the document names none: the newest agent step's, as a resume
+// takes it (GAPS `atif-fields`, the store's own on read back).
+function filledAgentModel(steps: readonly Step[]): Step["model"] {
+  return steps.findLast((step) => step.source === "agent" && step.model !== undefined)?.model;
 }
 
 function trajectoryCases(document: SessionDocument): Case[] {
@@ -1445,21 +1465,13 @@ function compoundCases(document: SessionDocument, shape: Shape): Case[] {
     ),
     named(
       `${agent} model nameless beside the agent's`,
-      edited(shape.agent, (step) => ({ ...step, model: { provider: WIRES.anthropic.provider } })),
+      edited(shape.agent, (step) => ({ ...step, model: { provider: OWN_PROVIDER } })),
       [`${agent}.model`],
     ),
     named(
       `${agent} model empty`,
       edited(shape.agent, (step) => ({ ...step, model: {} })),
       [`${agent}.model`],
-    ),
-    named(
-      "agent.model.provider empty",
-      header((trajectory) => ({
-        ...trajectory,
-        agent: { ...trajectory.agent, model: { ...trajectory.agent.model, provider: "" } },
-      })),
-      ["agent.model.provider"],
     ),
     named(
       "agent.model nameless beside the steps'",
@@ -1642,7 +1654,7 @@ function storeFilledStep(
       ? agentModel
       : {
           ...step.model,
-          provider: step.model.provider ?? agentModel?.provider ?? WIRES.anthropic.provider,
+          provider: step.model.provider ?? agentModel?.provider ?? OWN_PROVIDER,
         };
   const actions = step.actions?.map((action) =>
     action.error !== undefined && action.errored === undefined
@@ -1666,11 +1678,11 @@ function storeFilled(document: SessionDocument): AtifTrajectory {
   return {
     ...document.trajectory,
     trajectories: document.trajectory.trajectories.map((entry) => {
-      const agentModel = entry.trajectory.agent.model;
+      const agentModel = entry.trajectory.agent.model ?? filledAgentModel(entry.steps);
       const filledAgent =
         agentModel === undefined
           ? undefined
-          : { ...agentModel, provider: agentModel.provider ?? WIRES.anthropic.provider };
+          : { ...agentModel, provider: agentModel.provider ?? OWN_PROVIDER };
 
       return {
         ...entry,
@@ -1728,8 +1740,10 @@ async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
 }
 
 /**
- * A step model's provider deleted alone comes back as the agent's provider, and with the agent's model deleted too
- * as the plug-in's own, since every stored message names a provider.
+ * A step model's provider deleted alone comes back as the agent's provider; the agent's deleted comes back as
+ * the one its name resolves to, or leaves the document unwritable by that path where no entry lists the name; and
+ * the step's deleted with the agent's model leaves a step no provider reaches, unwritable by the step's path, since
+ * every stored message names a provider.
  */
 function providerCases(document: SessionDocument): Case[] {
   const cases: Case[] = [];
@@ -1746,7 +1760,7 @@ function providerCases(document: SessionDocument): Case[] {
       document: withStep(document, at, index, { ...step, model }),
       expected: withStep(document, at, index, {
         ...step,
-        model: { ...model, provider: agentProvider ?? WIRES.anthropic.provider },
+        model: { ...model, provider: agentProvider ?? OWN_PROVIDER },
       }).trajectory,
     });
 
@@ -1757,17 +1771,29 @@ function providerCases(document: SessionDocument): Case[] {
         ...entry.trajectory,
         agent: { ...entry.trajectory.agent, model: agentModelKept },
       };
-      const back = {
-        ...entry.trajectory,
-        agent: {
-          ...entry.trajectory.agent,
-          model: { ...agentModelKept, provider: WIRES.anthropic.provider },
-        },
-      };
+      // The fixtures' agents name `example-model`, which no provider entry lists, so the deleted provider resolves
+      // to none and the document is unwritable by that path (a name an entry lists would come back under it).
+      if (agentModelKept.name !== "example-model") {
+        throw new Error(`${label}: the fixture's agent names ${String(agentModelKept.name)}`);
+      }
+      const path = `${prefix(at)}agent.model.provider`;
       cases.push({
         name: `${entry.trajectory_id}: agent.model.provider deleted`,
         document: { blobs: document.blobs, trajectory: withTrajectory(document, at, edited) },
-        expected: withTrajectory(document, at, back),
+        unwritable: path,
+      });
+      // An empty provider is refused by its path; the document less it resolves as a deleted one does.
+      cases.push({
+        name: `${entry.trajectory_id}: agent.model.provider empty`,
+        document: {
+          blobs: document.blobs,
+          trajectory: withTrajectory(document, at, {
+            ...edited,
+            agent: { ...edited.agent, model: { ...agentModelKept, provider: "" } },
+          }),
+        },
+        refused: [path],
+        unwritable: path,
       });
     }
 
@@ -1779,14 +1805,7 @@ function providerCases(document: SessionDocument): Case[] {
         blobs: document.blobs,
         trajectory: withTrajectory(agentless, at, { ...entry.trajectory, agent }),
       },
-      expected: withTrajectory(
-        withStep(document, at, index, {
-          ...step,
-          model: { ...model, provider: WIRES.anthropic.provider },
-        }),
-        at,
-        { ...entry.trajectory, agent },
-      ),
+      unwritable: `${prefix(at)}steps[${index}].model.provider`,
     });
   });
 
@@ -1847,22 +1866,51 @@ test("the fixtures still yield the source-dependent classes", () => {
 // with none under another, and the document less them writes and reads back as given, the store's own fills aside.
 for (const entry of CASES) {
   test(`edit survives the store: ${entry.name}`, async () => {
+    if (entry.unwritable !== undefined && entry.refused === undefined) {
+      const thrown = await roundTrip(entry.document).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(thrown, entry.name).toBeInstanceOf(UnwritableDocumentError);
+      expect((thrown as UnwritableDocumentError).path).toBe(entry.unwritable);
+      expect(() =>
+        walk(entry.document, { home: WORKSPACE, userHome: WORKSPACE, workspace: WORKSPACE }),
+      ).toThrow(UnwritableDocumentError);
+      return;
+    }
     if (entry.refused !== undefined) {
       const error = await roundTrip(entry.document).then(
         () => undefined,
         (thrown: unknown) => thrown,
       );
-      expect(error, entry.name).toBeInstanceOf(UnsupportedFieldsError);
-      expect((error as UnsupportedFieldsError).paths.toSorted()).toEqual(
-        [...entry.refused].toSorted(),
-      );
+      // The admit runs the walk to its fixed point, so a document unwritable less the refused paths is refused
+      // whole by the write itself; the one-pass walk below still names the paths.
+      if (entry.unwritable === undefined) {
+        expect(error, entry.name).toBeInstanceOf(UnsupportedFieldsError);
+        expect((error as UnsupportedFieldsError).paths.toSorted()).toEqual(
+          [...entry.refused].toSorted(),
+        );
+      } else {
+        expect(error, entry.name).toBeInstanceOf(UnwritableDocumentError);
+        expect((error as UnwritableDocumentError).path).toBe(entry.unwritable);
+      }
       const { paths, reduced } = expectOnePass(
         (document) => unsupportedFields(document, entry.document.blobs),
         entry.document.trajectory,
         entry.name,
+        entry.unwritable,
       );
       expect([...new Set(paths)].toSorted()).toEqual([...entry.refused].toSorted());
       const less = { blobs: entry.document.blobs, trajectory: reduced };
+      if (entry.unwritable !== undefined) {
+        const thrown = await roundTrip(less).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(thrown, entry.name).toBeInstanceOf(UnwritableDocumentError);
+        expect((thrown as UnwritableDocumentError).path).toBe(entry.unwritable);
+        return;
+      }
       const back = await roundTrip(less);
       expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(storeFilled(less)));
       expect([...back.blobs.keys()].sort()).toEqual(referencedBlobs(less));

@@ -40,10 +40,10 @@ export const TABLES: readonly [string, string][] = [
 /** The profile the fixture store was built with, under the current digests so it reads as current. */
 export const PROFILE: Profile = fixtureProfile(harness);
 
-/** The same fixture's bodies in the Responses shape, as 2.7.0 sends them under a gpt id (one fenced build per family). */
+/** The same fixture's bodies in the Responses shape, as 2.7.0 sends them under the openai entry (one fenced build per route). */
 export const RESPONSES_PROFILE = fixture<Profile>("profile-responses.json");
 
-/** The same fixture's bodies in the Chat Completions shape, as 2.7.0 sends them under a gemini id. */
+/** The same fixture's bodies in the Chat Completions shape, as 2.7.0 sends them under the github-copilot entry's chat route. */
 export const CHAT_PROFILE = fixture<Profile>("profile-chat.json");
 
 // The fixture's message ids the tests edit by.

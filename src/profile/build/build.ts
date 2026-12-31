@@ -654,7 +654,7 @@ function valuesOf(turn: AnsweredTurn, where: string): SlotValues {
 // A plug-in that declares one dialect under the model while the harness speaks another is refused at the first
 // capture that shows it.
 function checkDialect(input: BuildInput, capture: ProbeCapture): void {
-  const declared = input.plugin.dialect(input.model);
+  const declared = input.plugin.dialect(input.model, input.provider);
   for (const turn of capture.turns) {
     const dialect = turn.first?.dialect;
     if (dialect !== undefined && dialect !== declared) {
@@ -1082,7 +1082,7 @@ export type Digested = Pick<
  * the histories the build measures (the continuous one where the plug-in derives it). A stored profile under another
  * digest is unproven and is rebuilt on first use.
  */
-export function probeDigest(plugin: Digested, model: string): string {
+export function probeDigest(plugin: Digested, model: string, provider?: string): string {
   const hash = createHash("sha256");
   const probe = plugin.probe(model).map((suite) => ({
     name: suite.name,
@@ -1096,7 +1096,8 @@ export function probeDigest(plugin: Digested, model: string): string {
   hash.update(
     JSON.stringify({
       probe,
-      dialect: plugin.dialect(model),
+      provider: provider ?? null,
+      dialect: plugin.dialect(model, provider),
       suite: SUITE_TRAJECTORIES,
       members: plugin.suite ?? {},
       slots: slotIdentity(plugin),
@@ -1122,7 +1123,10 @@ async function staleDigests(
   profile: Profile,
   plugin: Digested,
 ): Promise<ChangedDigests | undefined> {
-  const now = { probe: probeDigest(plugin, profile.model), rules: await rulesDigest(plugin.name) };
+  const now = {
+    probe: probeDigest(plugin, profile.model, profile.provider),
+    rules: await rulesDigest(plugin.name),
+  };
   const stored = { probe: profile.probe_digest, rules: profile.rules_digest };
   const [first, ...rest] = DIGEST_KINDS.filter((kind) => stored[kind] !== now[kind]);
 
@@ -1208,7 +1212,11 @@ async function reducedForDerive(
   profile: Profile,
   placement: Placement,
 ): Promise<SessionDocument> {
-  const target = { home: placement.home, workspace: placement.workspace };
+  const target = {
+    home: placement.home,
+    userHome: placement.userHome,
+    workspace: placement.workspace,
+  };
   try {
     return (await reduceSession(plugin, document, profile, target, true)).document;
   } catch (error) {
@@ -1260,7 +1268,7 @@ async function turnGaps(
         ),
       turn.first,
       fillPrompt(draft.prompt, values, render),
-      DIALECTS[input.plugin.dialect(input.model)],
+      DIALECTS[input.plugin.dialect(input.model, input.provider)],
       {
         unstable: { paths: draft.unstable_leaves, namer: input.plugin },
         owned: input.plugin.owned,
@@ -1496,8 +1504,9 @@ async function memberGaps(
   await using sandbox = await openBuildSandbox(input, picked);
   const placement = sandboxPlacement(sandbox);
   // The written session names the provider too, so the harness resumes it under the provider's own table.
+  const under = input.provider ?? input.plugin.ownProvider;
   const whole: SessionDocument = {
-    trajectory: underModel(entry.trajectory, input.model, input.provider),
+    trajectory: underModel(entry.trajectory, input.model, under),
     blobs: new Map(),
   };
   let member: DroppedWrite;
@@ -1767,7 +1776,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     binary: input.binary.path,
     os: first.base.os,
     built_at: new Date().toISOString(),
-    probe_digest: probeDigest(input.plugin, input.model),
+    probe_digest: probeDigest(input.plugin, input.model, input.provider),
     rules_digest: await rulesDigest(input.plugin.name),
     fence: first.base.fence,
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },

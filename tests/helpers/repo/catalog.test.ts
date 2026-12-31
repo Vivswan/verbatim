@@ -7,8 +7,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { listingOf } from "../../../src/harnesses/antigravity/launch/catalog.ts";
 
 import { codexCatalogOf } from "../../../src/harnesses/codex/launch/catalog.ts";
-
-import { wireOf } from "../../../src/harnesses/opencode/harness/records.ts";
+import { OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
 import {
   agyStrings,
   catalogDifference,
@@ -148,17 +147,17 @@ test("the slugs codex's picker offers are listed by priority, each by its route,
   });
 });
 
-test("opencode lists the source harnesses' strings once each, newest first, under the entry the plug-in's wire rule gives them", () => {
+test("opencode lists the source harnesses' strings once each, newest first, under the entry the release tier runs them under, the launcher's own", () => {
   expect(
     opencodeStrings(
       ["claude-opus-8-5", "gpt-9-astra", "gemini-9-argon", "claude-opus-9", "gpt-9-astra"],
-      (model) => wireOf(model).provider,
+      () => OWN_PROVIDER,
     ),
   ).toEqual({
     listed: [
       { model: "claude-opus-9", mark: "anthropic" },
-      { model: "gemini-9-argon", mark: "openai-chat" },
-      { model: "gpt-9-astra", mark: "openai-responses" },
+      { model: "gemini-9-argon", mark: "anthropic" },
+      { model: "gpt-9-astra", mark: "anthropic" },
       { model: "claude-opus-8-5", mark: "anthropic" },
     ],
     leftOut: [],

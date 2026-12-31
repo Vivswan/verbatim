@@ -19,6 +19,7 @@ import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts"
 import { type BuildInput, probeDigest } from "../../../src/profile/build/build.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
+import { underModel } from "../../../src/profile/probe/suite/util.ts";
 import type {
   Gap,
   Profile,
@@ -115,8 +116,16 @@ export function exampleProfile(
   settled: Gap[] = [],
   unstable: UnstableRow[] = [],
 ): Profile {
+  const fields = { ...EXAMPLE_FIELDS, ...overrides };
+  // The probe digest carries the provider the profile is built under, so a profile stood up under one stands; a
+  // digest given without a provider is the caller's own (a stale one, or the base's copied over).
+  const digest =
+    overrides.provider === undefined && overrides.probe_digest !== undefined
+      ? overrides.probe_digest
+      : probeDigest(example, fields.model, fields.provider);
+
   return profileOf(
-    { ...EXAMPLE_FIELDS, ...overrides },
+    { ...fields, probe_digest: digest },
     {
       slots: [{ kind: "cwd", note: "found" }],
       unstable,
@@ -165,12 +174,17 @@ export function buildInput(plugin: Harness, binary: Binary): BuildInput {
 }
 
 /** The suite's trajectories as ATIF files under `dir`, made as needed. */
-export async function suiteFiles(dir: string): Promise<SuiteFile[]> {
+export async function suiteFiles(dir: string, provider?: string): Promise<SuiteFile[]> {
   mkdirSync(dir, { recursive: true });
   const files: SuiteFile[] = [];
   for (const entry of SUITE_TRAJECTORIES) {
     const path = join(dir, `${entry.name}.atif.jsonl`);
-    await writeAtifFile(path, entry.trajectory);
+    await writeAtifFile(
+      path,
+      provider === undefined
+        ? entry.trajectory
+        : underModel(entry.trajectory, PROBE_MODEL, provider),
+    );
     files.push({ entry, path });
   }
 

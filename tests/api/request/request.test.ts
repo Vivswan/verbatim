@@ -437,10 +437,10 @@ test("a request asked under a label the profile's labels show an id under runs u
 test("a trajectory naming a declared provider reads the profile built under it; an undeclared one reads the launcher's own", async () => {
   using cache = cacheScope();
   await writeProfile(cache.root, exact);
-  await writeProfile(cache.root, {
-    ...exampleProfile(exact, ["system"]),
-    provider: "example-provider",
-  });
+  await writeProfile(
+    cache.root,
+    exampleProfile({ ...exact, provider: "example-provider" }, ["system"]),
+  );
 
   const document = (await readAtifFile(fx.atif("fresh"))).document;
   const naming = async (provider: string) => {
@@ -560,11 +560,14 @@ test("a profile whose derivation is inexact rejects a derived request with Inexa
 // harness unchanged (the registry's list less the example, so a new harness joins by itself), and `--model` names
 // the model under test. Every writer keeps the recorded model as its session's history (no `agent.model` path
 // among the dropped), and the derive renders the switch as its harness does (each harness's `model-switch` row).
-test("one trajectory naming its model on agent.model alone serves every planted harness profile under --model, the recorded model kept by every writer (the benchmark's bar in miniature)", async () => {
+// The trajectory names its provider too: opencode holds every model under one and resolves none for a name no
+// entry lists, and the one store with no home for it, antigravity, drops it under the flag.
+test("one trajectory naming its model and provider on agent.model alone serves every planted harness profile under --model, the recorded model kept by every writer (the benchmark's bar in miniature)", async () => {
   using cache = cacheScope();
   const recorded = underModel(
     document("one-model", [userStep("Say hello."), agentStep("Hello.")]),
     "recorded-model",
+    "anthropic",
   );
   const path = join(fx.work, "one-model.atif.jsonl");
   await writeFile(path, atifText(recorded));
@@ -600,7 +603,13 @@ test("one trajectory naming its model on agent.model alone serves every planted 
   expect(shipped.length).toBeGreaterThanOrEqual(4);
   expect(served).toEqual(
     Object.fromEntries(
-      shipped.map((plugin) => [plugin.name, { model: "probe-model", dropped: [] }]),
+      shipped.map((plugin) => [
+        plugin.name,
+        {
+          model: "probe-model",
+          dropped: plugin.name === "antigravity" ? ["agent.model.provider"] : [],
+        },
+      ]),
     ),
   );
 });
@@ -1276,6 +1285,38 @@ test("a derive refusal after a drop names the caller's path: opencode names the 
   });
 });
 
+// A root model naming no provider that no entry lists is refused by its own path on both paths, with the drop and
+// without; the provider a later response names is not read for it.
+test("a root model no entry lists is refused by its own path, not by a later response's provider, with the drop and without", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, OPENCODE_PROFILE);
+  const unresolved = setInUnsafe(
+    setInUnsafe(endedDocument([]), ["trajectories", 0, "trajectory", "agent", "model"], {
+      name: "example-model",
+    }),
+    ["trajectories", 0, "steps", 1, "model"],
+    { name: "gpt-6.3-astra", provider: "openai" },
+  );
+  const atif = join(fx.work, "unresolved-root.atif.jsonl");
+  await writeFile(atif, atifText(unresolved));
+  const refusal = async (dropUnsupported: boolean) => {
+    try {
+      await request({ harness: OPENCODE, atif, turn: TURN, dropUnsupported });
+    } catch (error) {
+      if (error instanceof UnwritableDocumentError) return { path: error.path, why: error.why };
+      throw error;
+    }
+    throw new Error("the request was not refused");
+  };
+
+  const expected = {
+    path: "agent.model.provider",
+    why: 'no provider entry lists "example-model"; name the provider the session runs under',
+  };
+  expect(await refusal(false)).toEqual(expected);
+  expect(await refusal(true)).toEqual(expected);
+});
+
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
 // drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped
 // (fresh, the control) it carries none.
@@ -1551,6 +1592,7 @@ test.each(["plain", "linked and `..`"] as const)(
     expect(admit).toHaveBeenCalledTimes(1);
     expect(admit.mock.calls[0]?.[2]).toEqual({
       home: expect.any(String),
+      userHome: expect.any(String),
       workspace: await realpath(physical),
     });
   },

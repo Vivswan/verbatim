@@ -91,7 +91,11 @@ async function derivation(
   refusal: string | undefined,
 ): Promise<Derived> {
   try {
-    const target = { home: PLACEMENT.home, workspace: PLACEMENT.workspace };
+    const target = {
+      home: PLACEMENT.home,
+      userHome: PLACEMENT.userHome,
+      workspace: PLACEMENT.workspace,
+    };
     const { document: reduced } = await reduceSession(harness, document, PROFILE, target, true);
     const request = deriveRequest(reduced, ownProfile(PROFILE), NEXT_TURN, PLACEMENT, RECORDED);
     const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;

@@ -238,7 +238,7 @@ path=${path}
     });
     expect(routed).toEqual({
       code: 0,
-      stdout: `key=${named}@${PROVIDER}-${probeDigest(example, MODEL)}-${rules}
+      stdout: `key=${named}@${PROVIDER}-${probeDigest(example, MODEL, PROVIDER)}-${rules}
 path=${profilePath(cacheRoot({ XDG_CACHE_HOME: cache }), { harness, model: MODEL, provider: PROVIDER })}
 `,
       stderr: "",

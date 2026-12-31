@@ -161,8 +161,9 @@ jobs:
 
       # The live request of the harness, rendered by verbatim's Anthropic dialect, at one output token, through the
       # shipped bundle under the node the package requires, as a user runs it, from the binary the tier resolved and
-      # through the job's fence, as the catalog step runs. The fixture carries no extension
-      # namespace and no field a store refuses, so every harness writes it as it is. The model is the request's own
+      # through the job's fence, as the catalog step runs. The fixture carries no extension namespace; its agent
+      # names its provider, which the stores holding every model under one take and antigravity, with no home for
+      # it, drops (--drop-unsupported), the rest written as it is. The model is the request's own
       # slot, since the provider serves none the fixture names: a string the provider serves, whose profile each
       # harness's own job builds on first use (claude-code's model-catalog row in gaps/claude-code.md names the string
       # the nightly posts under). The three sampling fields go, since the API version the step names rejects them
@@ -176,7 +177,8 @@ jobs:
         run: bun run build
       - name: The provider accepts one rendered request
         if: inputs.provider && matrix.model == 'probe-model' && steps.e2e.outputs[matrix.harness] != ''
-        # Named, so bash runs with pipefail and a refused request fails the step through the pipe.
+        # Named, so bash runs with pipefail and a refused request fails the step through the pipe. The fixture's agent
+        # names its provider for the stores that hold every model under one; a store with no home for it drops it.
         shell: bash
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -193,7 +195,7 @@ jobs:
           NODE=$(command -v node)
           export PATH="$BINARY_DIR:$PATH" XDG_CACHE_HOME="$VERBATIM_E2E_CACHE"
           "$NODE" dist/cli.js request "$HARNESS@$VERSION" --atif tests/fixtures/atif/say-hello.atif.jsonl \
-            --turn "Say hello." --live --as anthropic --model "$MODEL" --fence "$VERBATIM_E2E_FENCE" \
+            --turn "Say hello." --live --as anthropic --model "$MODEL" --fence "$VERBATIM_E2E_FENCE" --drop-unsupported \
             | jq 'del(.temperature, .top_p, .top_k) | .max_tokens = 1 | .stream = false' > "$RUNNER_TEMP/request.json"
           curl --fail-with-body --silent --show-error https://api.anthropic.com/v1/messages \
             -H "x-api-key: $ANTHROPIC_API_KEY" -H "anthropic-version: 2026-10-21" \

@@ -10,7 +10,7 @@
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
-import { modelOf } from "../../atif/document/model.ts";
+import { modelOf, rootModelProvider } from "../../atif/document/model.ts";
 import { droppedBefore, type Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   HomeOwned,
@@ -43,6 +43,7 @@ import {
   namedProvider,
   type ResolvedHarness,
   SILENT,
+  sessionProvider,
 } from "../profile/harnesses.ts";
 import { profileBuild } from "../profile/profile.ts";
 import { type RequestInputs, request, requestCheck } from "../request/request.ts";
@@ -282,6 +283,37 @@ async function layInto(
   }
 }
 
+/**
+ * The profile `to` and `request` read, made to exist first (the binary fetched where the version is not installed),
+ * so no step refuses for want of one: the model's, the probe profile where the session names none, under the
+ * provider the store writes the session under as request normalizes it (the plug-in's `underProviders` through
+ * namedProvider); a provider the launcher cannot launch under is this step's refusal. A built one is a no-op.
+ *
+ * @returns the provider the key carries, none for the launcher's own
+ */
+async function profileUnder(
+  run: {
+    readonly plugin: Harness;
+    readonly options: VerifyOptions;
+    readonly notice: Notice;
+    readonly layout: VerifyLayout;
+  },
+  document: SessionDocument,
+  recorded: string | undefined,
+  model: string | undefined,
+): Promise<string | undefined> {
+  const { plugin, options, notice, layout } = run;
+  const { provider } = sessionProvider(
+    plugin,
+    document,
+    { ...layout.target, workspace: options.workspace ?? "" },
+    model,
+  );
+  await ensureProfile(options, notice, recorded, provider);
+
+  return provider;
+}
+
 // The profile a step reads, under `name` and the provider the step's key carries, made to exist first, the binary
 // fetched when the version is not installed, so no step refuses for want of one; a model naming none reads the
 // probe profile. A built one is a no-op.
@@ -453,7 +485,6 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const override = options.model || undefined;
   let model = override;
   let launchModel: string | undefined;
-  let provider: string | undefined;
   await using stack = new AsyncDisposableStack();
   const rooted: Rooted =
     options.outDir === undefined
@@ -475,8 +506,10 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   let read: Verdict<"from">;
   // `to` writes under the trajectory's model; the request is derived for the caller's over it.
   let recorded: string | undefined;
+  let provider: string | undefined;
+  let document: SessionDocument;
   try {
-    const document = await sessionDocumentOf(
+    document = await sessionDocumentOf(
       await from({
         harness: { name: options.harness.name },
         home: layout.source.home,
@@ -485,7 +518,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     );
     await writeAtif({ session: document, path: layout.atif });
     recorded = modelOf(document.trajectory);
-    provider = namedProvider(plugin, document.trajectory);
+    provider = namedProvider(plugin, rootModelProvider(document.trajectory)?.provider);
     model = override ?? recorded;
     read = ok("from", countsOf(document));
   } catch (error) {
@@ -502,8 +535,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   };
   let wrote: ToVerdict;
   try {
-    // `to` reads the recorded model's profile under no provider, so that is the key made to exist.
-    await ensureProfile(options, notice, recorded, undefined);
+    provider = await profileUnder({ plugin, options, notice, layout }, document, recorded, model);
     const written = await to({ ...shared, home: layout.target.home });
     wrote = { ...ok("to", `${written.dropped.length} dropped`), written };
   } catch (error) {

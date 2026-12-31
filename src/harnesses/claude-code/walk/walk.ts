@@ -42,6 +42,7 @@ import {
   type WalkResult,
 } from "../../contract/walk/walk.ts";
 import {
+  ANTHROPIC_PROVIDER,
   type ApiRequestShapeRow,
   type Attachment,
   COMPACT_SUMMARY_KIND,
@@ -210,7 +211,11 @@ function checkDerivedHeader(
 
 function checkAgent(out: Out, agent: AgentMetadata, at: readonly FieldKey[]): void {
   knownRecord(out, agent, at, { kept: KEPT.agent, noField: NO_FIELD });
-  if (agent.model !== undefined) checkModel(out, agent.model, [...at, "model"]);
+  if (agent.model === undefined) return;
+
+  // The reader names the provider on the agent's model alone, so that value passes there; another goes by its path.
+  const { provider, ...named } = agent.model;
+  checkModel(out, provider === ANTHROPIC_PROVIDER ? named : agent.model, [...at, "model"]);
 }
 
 // Whether the writer gives the step's content as a bare string, the one form the reader folds as a summary: of the

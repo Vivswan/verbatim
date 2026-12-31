@@ -52,14 +52,16 @@ setDefaultTimeout(STORE_CAP);
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =
-  '{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z","cwd":"/home/example/project","cli_version":"0.180.0","model_provider":"verbatim","history_mode":"paginated"}}';
+  `{"timestamp":"2026-03-04T09:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"00000000-0000-4000-8000-000000000009","timestamp":"2026-03-04T09:00:00.000Z",` +
+  `"cwd":"/home/example/project","cli_version":"0.180.0","model_provider":"verbatim","history_mode":"paginated"}}`;
 // The same header under a legacy history mode, whose lines Codex numbers none of.
 const LEGACY_META_LINE = META_LINE.replace(
   '"history_mode":"paginated"',
   '"history_mode":"legacy"',
 ).replace('"ordinal":0,', "");
 const USER_LINE =
-  '{"timestamp":"2026-03-04T09:00:00.100Z","ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi."}]},"metadata":{"history_sequence":1,"sampled_through_sequence":0,"client_authored":false}}';
+  `{"timestamp":"2026-03-04T09:00:00.100Z","ordinal":1,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi."}]},` +
+  `"metadata":{"history_sequence":1,"sampled_through_sequence":0,"client_authored":false}}`;
 
 // A rollout of one call whose output is a one-text list carrying a non-zero exit line: the shape a retained
 // output keeps when the writer puts it back, which the flag must read from as it reads from a string.
@@ -518,7 +520,11 @@ test("a provider-run tool search output rides on the open response without closi
   // A provider-run output is a response item like any other of the model's: after a counted response it opens
   // the next, as the writer plans it.
   const usage =
-    '{"timestamp":"2026-03-04T09:00:02.500Z","ordinal":3,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-000000000009","turn_id":"t","session_id":"00000000-0000-4000-8000-000000000009","root_turn_id":"t","response_id":"resp_1","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}';
+    `{"timestamp":"2026-03-04T09:00:02.500Z","ordinal":3,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-000000000009","turn_id":"t",` +
+    `"session_id":"00000000-0000-4000-8000-000000000009","root_turn_id":"t","response_id":"resp_1","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,` +
+    `"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,` +
+    `"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,` +
+    `"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}`;
   const opened = await readLines([
     META_LINE,
     USER_LINE,
@@ -544,7 +550,9 @@ test("a provider-run tool search output rides on the open response without closi
 // happens to match, and a local shell call written with a null call_id is answered by nothing.
 test("a function output pairs by call id, never by an item id: one naming a null-call_id local shell call's item id is an output no call made", async () => {
   const call =
-    '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call","id":"call_1","call_id":null,"status":"completed","action":{"type":"exec","command":["ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
+    `{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call","id":"call_1","call_id":null,"status":"completed",` +
+    `"action":{"type":"exec","command":["ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,` +
+    `"sampled_through_sequence":1,"client_authored":false}}`;
   const output =
     '{"timestamp":"2026-03-04T09:00:02.000Z","ordinal":3,"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"x"},"metadata":{"history_sequence":3,"sampled_through_sequence":1,"client_authored":false}}';
 
@@ -592,7 +600,9 @@ test("the carried kinds read with no part or action: two bare system steps, then
 // an action with no output and no end; a call_id Codex wrote as null leaves the item's own id to name the action.
 test("a local shell call without an output is an action with no end; under a null call_id its item id names the action, and with neither it is refused by path", async () => {
   const call = (ids: string) =>
-    `{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call",${ids}"status":"completed","action":{"type":"exec","command":["bash","-lc","ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}`;
+    `{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"local_shell_call",${ids}"status":"completed","action":{"type":"exec",` +
+    `"command":["bash","-lc","ls"],"timeout_ms":null,"working_directory":null,"env":null,"user":null}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,` +
+    `"client_authored":false}}`;
   const actionsOf = async (ids: string) =>
     (await readLines([META_LINE, USER_LINE, call(ids)])).trajectory.trajectories[0]?.steps.at(-1)
       ?.actions;
@@ -625,7 +635,8 @@ test("a local shell call without an output is an action with no end; under a nul
 // the item's id alone names the action, so one without it meets the refusal a local shell call with no id meets.
 test("a web search call without an id is refused by name, as a local shell call with nothing naming its action is", async () => {
   const search =
-    '{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{"type":"search","query":"codex"}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}';
+    `{"timestamp":"2026-03-04T09:00:01.000Z","ordinal":2,"type":"response_item","payload":{"type":"web_search_call","status":"completed","action":{"type":"search",` +
+    `"query":"codex"}},"metadata":{"history_sequence":2,"sampled_through_sequence":1,"client_authored":false}}`;
 
   expect(await refusalOf([META_LINE, USER_LINE, search])).toMatch(
     /(?<![\w.])web_search_call\b.*nothing names its action/,
@@ -985,7 +996,9 @@ const REFUSALS: readonly {
     name: "a usage record whose usage is not an object",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":null,"turn_token_usage":{},"thread_token_usage":{}}}',
+      `{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1",` +
+        `"session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":null,` +
+        `"turn_token_usage":{},"thread_token_usage":{}}}`,
     ],
     why: "payload.usage must be object",
   },
@@ -993,7 +1006,10 @@ const REFUSALS: readonly {
     name: "a usage record without the thread's running total",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}',
+      `{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1",` +
+        `"session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":{"input_tokens":1,` +
+        `"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,` +
+        `"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}`,
     ],
     why: 'payload lacks "thread_token_usage"',
   },
@@ -1012,7 +1028,13 @@ const REFUSALS: readonly {
     name: "a compaction's latest usage record carrying a key too many, named as the record it is and not as a null",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"s","replacement_history":[],"compaction_response_id":"resp_c","window_id":"00000000-0000-4000-8000-0000000000c1","previous_window_id":"00000000-0000-4000-8000-0000000000c0","first_window_id":"00000000-0000-4000-8000-0000000000c0","window_number":1,"latest_token_usage_record":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"extra":1}}}',
+      '{"timestamp":"t","ordinal":1,"type":"compacted","payload":{"message":"s","replacement_history":[],"compaction_response_id":"resp_c",' +
+        '"window_id":"00000000-0000-4000-8000-0000000000c1","previous_window_id":"00000000-0000-4000-8000-0000000000c0","first_window_id":"00000000-0000-4000-8000-0000000000c0",' +
+        '"window_number":1,"latest_token_usage_record":{"thread_id":"00000000-0000-4000-8000-0000000000a1","turn_id":"00000000-0000-4000-8000-0000000000b1",' +
+        '"session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","usage":{"input_tokens":1,"cached_input_tokens":0,' +
+        '"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,' +
+        '"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,' +
+        '"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"extra":1}}}',
     ],
     why: "payload.latest_token_usage_record must NOT have additional properties",
   },
@@ -1020,7 +1042,11 @@ const REFUSALS: readonly {
     name: "a usage record without its thread id, which the pinned TokenUsageRecord requires",
     lines: [
       META_LINE,
-      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2","root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2}}}',
+      '{"timestamp":"t","ordinal":1,"type":"token_usage_record","payload":{"turn_id":"00000000-0000-4000-8000-0000000000b1","session_id":"00000000-0000-4000-8000-0000000000a2",' +
+        '"root_turn_id":"00000000-0000-4000-8000-0000000000b1","response_id":"r","model":"m","usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,' +
+        '"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":2},"turn_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,' +
+        '"reasoning_output_tokens":0,"total_tokens":2},"thread_token_usage":{"input_tokens":1,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":1,' +
+        '"reasoning_output_tokens":0,"total_tokens":2}}}',
     ],
     why: 'payload lacks "thread_id"',
   },
@@ -1190,7 +1216,13 @@ test("a rollout written by another version reads, carries that version, and is n
   expect(versionNotice(harness, document.writtenBy)).toMatch(
     withVersions(/^codex session/, "0.178.0"),
   );
-  expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
+  expect(
+    walk(document, {
+      home: "/home/example/.codex",
+      userHome: "/home/example",
+      workspace: WORKSPACE,
+    }),
+  ).toEqual([]);
 });
 
 // Codex numbers lines under a paginated history_mode alone and its decoder takes a line without an ordinal
@@ -1214,7 +1246,13 @@ test("a legacy-mode rollout with no ordinal on any line reads, each kept line pl
   expect(steps.map((step) => step.source)).toEqual(["user", "agent"]);
   expect(own?.items.map((kept) => kept.line.ordinal)).toEqual([4]);
   expect(own?.usage?.line.ordinal).toBe(5);
-  expect(walk(document, { home: "/home/example/.codex", workspace: WORKSPACE })).toEqual([]);
+  expect(
+    walk(document, {
+      home: "/home/example/.codex",
+      userHome: "/home/example",
+      workspace: WORKSPACE,
+    }),
+  ).toEqual([]);
 });
 
 test("a header out of shape names its own version, and a second header its own", async () => {

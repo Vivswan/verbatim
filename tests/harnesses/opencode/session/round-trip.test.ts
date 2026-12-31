@@ -23,7 +23,11 @@ import {
   type ProjectRoot,
   resolvedProject,
 } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
-import { SESSION_TITLE } from "../../../../src/harnesses/opencode/harness/records.ts";
+import {
+  HARNESS_NAME,
+  OPENCODE_VERSION,
+  SESSION_TITLE,
+} from "../../../../src/harnesses/opencode/harness/records.ts";
 import { hostProjectId } from "../../../../src/harnesses/opencode/launch/project.ts";
 import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
@@ -162,6 +166,43 @@ test("from(to(x)) is x plus verbatim's namespace, and the session title the harn
   const [session] = FRESH_TRAJECTORY.sessions;
   const [entry] = FRESH_TRAJECTORY.trajectories;
   if (session === undefined || entry === undefined) throw new Error("the fresh document is short");
+
+  // A document from elsewhere names its agent model on the session row's column, whatever its newest response
+  // names: a null column would let the harness select an agent's own model over it (GAPS `model-column`); only a
+  // session read back from the store whose record kept none is written null again (the fixture round trip above).
+  const agent = entry.trajectory.agent.model;
+  const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
+  expect(row?.model).toBe(JSON.stringify({ id: agent?.name, providerID: agent?.provider }));
+  // The harness's mark alone, with no record retained under it, is a document from elsewhere all the same.
+  using marked = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-marked-"));
+  const [first, ...rest] = FRESH_TRAJECTORY.trajectories;
+  if (first === undefined) throw new Error("the fresh document is short");
+  const markedFiles = await write(
+    {
+      ...FRESH,
+      trajectory: {
+        ...FRESH_TRAJECTORY,
+        trajectories: [
+          {
+            ...first,
+            trajectory: {
+              ...first.trajectory,
+              extensions: {
+                [VERBATIM_EXTENSION_NAMESPACE]: {
+                  harness: { name: HARNESS_NAME, version: OPENCODE_VERSION },
+                },
+              },
+            },
+          },
+          ...rest,
+        ],
+      },
+    },
+    PROFILE,
+    placedAt(marked.path, WORKSPACE),
+  );
+  const [markedRow] = tableRows(markedFiles.paths[0] ?? "", "session_v2", "id");
+  expect(markedRow?.model).toBe(row?.model);
 
   // The session record's declared start equals the file's derivation, so the writer passes it, and the reader
   // leaves it to the file: the record comes back with the title the row got and nothing else.

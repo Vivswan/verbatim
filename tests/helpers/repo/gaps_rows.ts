@@ -722,13 +722,13 @@ export function conformanceBullets(summary: ConformanceSummary): string[] {
         ? []
         : [`dropped fields on ${family}: ${renderCounted(entries)}`];
     }),
-    `refused whole: ${
-      reasons.size === 0
-        ? "none"
-        : [...reasons]
-            .map(([reason, entries]) => `${reason}: ${renderIds(entries.map(([id]) => id))}`)
-            .join("; ")
-    }`,
+    // One bullet per reason, so a store refusing many members keeps every line under the page's word cap.
+    ...(reasons.size === 0
+      ? ["refused whole: none"]
+      : [...reasons].map(
+          ([reason, entries]) =>
+            `refused whole, ${reason}: ${renderIds(entries.map(([id]) => id))}`,
+        )),
   ];
 }
 

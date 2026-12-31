@@ -53,21 +53,18 @@ export interface Binary {
 
 /**
  * Where a session sits: the harness home it is written under, laid out so the harness's own resume finds it (its
- * config directory, or the home its default store hangs from), and the workspace it claims as its cwd.
+ * config directory, or the home its default store hangs from), the user home the harness reads by `HOME` (its
+ * `~/...` paths, its configuration among them), and the workspace it claims as its cwd. A harness whose default
+ * store hangs from `HOME` has one directory under both homes; neither ever stands in for the other.
  */
 export interface SessionTarget {
   readonly home: string;
+  readonly userHome: string;
   readonly workspace: string;
 }
 
-/**
- * The three roots a run has: the session's home and workspace, and the user home the harness reads by `HOME` (its
- * `~/...` paths). A harness whose default store hangs from `HOME` has one directory under both names; neither ever
- * stands in for the other.
- */
-export interface Roots extends SessionTarget {
-  readonly userHome: string;
-}
+/** The three roots a run has, under the name a run's roots go by: the session target itself. */
+export type Roots = SessionTarget;
 
 /**
  * The roots, and `tree`, the directory on this host holding the workspace's files: the workspace itself, or the

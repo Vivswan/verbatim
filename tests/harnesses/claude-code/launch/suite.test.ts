@@ -23,7 +23,11 @@ import { admittedMain } from "../harness/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
 
-const PLACEMENT = { home: "/tmp/example-home", workspace: "/tmp/example-work" };
+const PLACEMENT = {
+  home: "/tmp/example-home",
+  userHome: "/tmp/example-home",
+  workspace: "/tmp/example-work",
+};
 
 // The attachment rows a member plants, in step order.
 function plantedRows(member: SuiteMembers[string]): Record<string, unknown>[] {

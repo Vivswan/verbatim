@@ -14,7 +14,7 @@ import {
   CHAT_MODEL,
   chatMessages,
   derive,
-  GPT_MODEL,
+  RESPONSES_MODEL,
   response,
   responsesInput,
   scratch,
@@ -77,7 +77,7 @@ test("a text repeated by the person, the model and the turn names each rendered 
     stored(withSteps(place.document, [same, reply])),
     { type: "user", text: "Read it." },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   const origins = (request.messages ?? []).map((message) => message.origin);
@@ -154,7 +154,7 @@ test("a document block, a redacted reasoning block and a provider-run call's err
     stored(withSteps(place.document, [USER_STEP, broken])),
     { type: "user", text: "x" },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   const origins = (errorRequest.messages ?? []).map((message) => message.origin);
@@ -182,7 +182,7 @@ test("a real result is named before any placeholder, so a later text equal to it
     stored(withSteps(place.document, [USER_STEP, read, echo])),
     { type: "user", text: "More." },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   expect(origins(same)).toEqual([
@@ -216,7 +216,7 @@ test("a real result is named before any placeholder, so a later text equal to it
     stored(withSteps(place.document, [USER_STEP, empties])),
     { type: "user", text: "More." },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   expect(origins(emptied)).toEqual([
@@ -240,14 +240,14 @@ test("a reasoning row the protocol drops names nothing, so a turn repeating its 
   expect(last(derive(stored(document), { type: "user", text: "More." }, place))).toEqual({
     from: "turn",
   });
-  const gpt = withSteps(place.document, [USER_STEP, { ...thinking, model: GPT_MODEL }]);
+  const gpt = withSteps(place.document, [USER_STEP, { ...thinking, model: RESPONSES_MODEL }]);
   expect(
     last(
       derive(
         stored(gpt),
         { type: "user", text: "More." },
         place,
-        { model: "gpt-6.3-astra" },
+        { model: "example-responses-model" },
         RESPONSES_PROFILE,
       ),
     ),
@@ -272,7 +272,7 @@ test("a reasoning row the protocol drops names nothing, so a turn repeating its 
     stored(withSteps(place.document, [USER_STEP, several])),
     { type: "user", text: "More." },
     place,
-    { model: "gpt-6.3-astra" },
+    { model: "example-responses-model" },
     RESPONSES_PROFILE,
   );
   expect(request.messages?.[2]?.origin).toEqual({ from: "action", step: 2, action: "call_t" });
@@ -307,7 +307,7 @@ test(
         stored(withSteps(place.document, [USER_STEP, step])),
         { type: "user", text: "More." },
         place,
-        { model: "gpt-6.3-astra" },
+        { model: "example-responses-model" },
         RESPONSES_PROFILE,
       );
 

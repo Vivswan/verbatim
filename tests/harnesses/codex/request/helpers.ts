@@ -156,7 +156,11 @@ async function reducedFor(
 ): Promise<{ readonly reduced: SessionDocument; readonly filled: SlotValues }> {
   const model = modelOf(document.trajectory);
   const filled = model === undefined ? slots : { model, ...slots };
-  const target = { home: placement.home, workspace: placement.workspace };
+  const target = {
+    home: placement.home,
+    userHome: placement.userHome,
+    workspace: placement.workspace,
+  };
   const { document: reduced } = await reduceSession(harness, document, profile, target, true);
 
   return { reduced, filled };

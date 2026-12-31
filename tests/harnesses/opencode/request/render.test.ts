@@ -2,6 +2,8 @@
 // reasoning items, the joins each dialect makes, attachments, and equality with @opencode/core's own builders.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
@@ -13,6 +15,7 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { CONFIG_PATH } from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
@@ -260,6 +263,61 @@ test(
     });
   },
 );
+
+// An audio or a video is judged by the entry's modalities, then by the API the entrypoint speaks (session/
+// model-request.ts AUDIO_APIS, each refusal in its own words): the Messages API carries no audio, so a configured
+// anthropic model listing it still refuses one by the API's word, while the openai entry's Responses API takes the
+// same audio once its model lists the modality.
+test("an audio is refused on the Messages API in the API's words whatever the entry lists, and taken on Responses where the configured model lists it", async () => {
+  using place = await scratch();
+  const bytes = new TextEncoder().encode("RIFF....WAVEfmt ");
+  const digest = sha256Urn(bytes);
+  const [root] = place.document.trajectory.trajectories;
+  const first = root?.steps[0];
+  if (root === undefined || first === undefined) throw new Error("the fixture is short");
+
+  writeFileSync(
+    join(place.userHome, CONFIG_PATH),
+    JSON.stringify({
+      providers: {
+        anthropic: { models: { "example-model": { capabilities: { input: ["text", "audio"] } } } },
+        openai: {
+          models: { "example-responses-model": { capabilities: { input: ["text", "audio"] } } },
+        },
+      },
+    }),
+  );
+  const media = withSteps(
+    place.document,
+    [
+      {
+        ...first,
+        content: [
+          ...(first.content ?? []),
+          { type: "audio", source: { media_type: "audio/wav", digest } },
+        ],
+      },
+    ],
+    new Map([...place.document.blobs, [digest, bytes]]),
+  );
+  const refused =
+    "ERROR: Cannot read audio (the messages API does not support audio input). Inform the user.";
+
+  const messages = wire(stored(media), { type: "user", text: "x" }, place).messages as JsonObject[];
+  expect(blocks(messages, 0).map((block) => block.text)).toContain(refused);
+
+  const responses = DIALECTS["openai-responses"].render(
+    derive(
+      stored(media),
+      { type: "user", text: "x" },
+      place,
+      { model: "example-responses-model" },
+      RESPONSES_PROFILE,
+    ),
+  );
+  expect(JSON.stringify(responses.input)).not.toContain(refused);
+  expect(JSON.stringify(responses.input)).toContain("input_audio");
+});
 
 test("a Responses item id rides only on a part the producing model wrote, still as read, and never on the last part of a cut response; another model gets none", async () => {
   using place = await scratch();
@@ -881,7 +939,7 @@ test(
           ]),
           response(4, [{ text: "  " }, { text: "Cut." }], { stop_reason: undefined }),
         ]),
-        model: "gpt-6.3-astra",
+        model: "example-responses-model",
       },
       {
         name: "a provider-run call, a hosted item, a failed call, an edited call",
@@ -913,7 +971,7 @@ test(
             { call: "call_m", path: "/m", output: ["r1", "r2"] },
           ]),
         ]),
-        model: "gpt-6.3-astra",
+        model: "example-responses-model",
       },
       {
         name: "skills and mentioned attachments",
@@ -1137,7 +1195,7 @@ test(
       stored(withSteps(place.document, [USER_STEP, streaming('{"path":"/w')])),
       { type: "user", text: "More." },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     );
     const input = DIALECTS["openai-responses"].render(partial).input as JsonObject[];
@@ -1330,12 +1388,12 @@ test(
       {
         name: "pending calls beside a completed one, finished",
         document: withSteps(place.document, [USER_STEP, pending({})]),
-        model: "gpt-6.3-astra",
+        model: "example-responses-model",
       },
       {
         name: "pending calls beside a completed one, cut",
         document: withSteps(place.document, [USER_STEP, pending({ stop_reason: undefined })]),
-        model: "gpt-6.3-astra",
+        model: "example-responses-model",
       },
       {
         name: "reasoning rows under Messages: signed, bare, redacted, interleaved",
@@ -1447,7 +1505,7 @@ test(
             { text: "Done." },
           ]),
         ]),
-        model: "gpt-6.3-astra",
+        model: "example-responses-model",
       },
       {
         name: "a kept tail starting at a step that renders no message",
@@ -1457,7 +1515,7 @@ test(
           { ...USER_STEP, start_time: iso(ROW_TIME - 97), content: [{ type: "text", text: "" }] },
           response(4, [{ text: "Later." }]),
         ]),
-        model: "gpt-6.3-astra",
+        model: "example-responses-model",
       },
       {
         name: "a server tool and a custom call under Messages",

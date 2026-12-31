@@ -291,7 +291,7 @@ test("a response row with no apiBlockIndex reads as one agent step, and one the 
       type: "text",
       text: "No response requested.",
     });
-    expect(main?.trajectory.agent.model).toEqual({ name: SESSION_MODEL });
+    expect(main?.trajectory.agent.model).toEqual({ name: SESSION_MODEL, provider: "anthropic" });
   });
 });
 

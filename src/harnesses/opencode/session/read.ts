@@ -473,6 +473,11 @@ function trajectoryOf(
   const { steps, leadingIdle } = stepsOf(store, row.id, blobs);
   const { id, parent_id, directory, title, version, model, time_created, ...rest } = row;
   const parsedModel = model === null ? undefined : (JSON.parse(model) as JsonObject);
+  // The agent's model is the row's, else the newest assistant message's, as a resume takes it (runner/model.ts).
+  const agentModel =
+    parsedModel === undefined
+      ? steps.findLast((step) => step.source === "agent" && step.model !== undefined)?.model
+      : { name: String(parsedModel.id), provider: String(parsedModel.providerID) };
   const sequence = store.sequence(id);
   // The row's model whole (its variant included, 2.7.0), so the writer can tell an agent model still the row's;
   // its usage columns as read, since a fork's are no sum of its steps (2.7.0 starts them at zero).
@@ -498,9 +503,7 @@ function trajectoryOf(
       agent: {
         name: HARNESS_NAME,
         version,
-        ...(parsedModel === undefined
-          ? {}
-          : { model: { name: String(parsedModel.id), provider: String(parsedModel.providerID) } }),
+        ...(agentModel === undefined ? {} : { model: agentModel }),
       },
       environments: [{ cwd: directory }],
       extensions: {

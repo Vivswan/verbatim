@@ -6,7 +6,7 @@
 import type { ModelStep, ProbeFile, ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { ancestorSkillRoots } from "../discovery/discovery.ts";
-import { type EditTool, wireOf } from "../harness/records.ts";
+import { type EditTool, editToolOf } from "../harness/records.ts";
 
 const NOTE = "probe note\n";
 // What git needs to see a repository at the workspace (setup.c, is_git_directory): a HEAD naming a ref, and the
@@ -263,5 +263,5 @@ const OTHER_PLACEMENT: ProbeSuite = {
  * harness serializes it. The edit step calls the tool the harness offers under the model.
  */
 export function probe(model: string): readonly ProbeSuite[] {
-  return [sessionSuite(EDIT_STEPS[wireOf(model).editTool]), OTHER_PLACEMENT];
+  return [sessionSuite(EDIT_STEPS[editToolOf(model)]), OTHER_PLACEMENT];
 }

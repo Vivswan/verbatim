@@ -311,6 +311,54 @@ test("a message type this plug-in has no step for is refused by name", async () 
   );
 });
 
+// A session row's model column is null for a session the harness creates through `run` (GAPS `model-column`); the
+// harness resumes such a session on the agent's preferred model where one is available, else on its newest assistant
+// message's (runner/model.ts, store.ts lastModel), so the reader names that message's model, provider included, on
+// the agent, and the launch and the derive run under the entry the store would resume under with no agent preferring
+// another. The responses run under two models here, so the newest row's is told from an earlier one's.
+test("a session row with no model reads the newest assistant message's model and provider as the agent's", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-null-model-"));
+
+  const rows = fixture<RowsFixture>("session.json");
+  const sessions = (rows.session_v2 ?? []).map((row) =>
+    row.id === ROOT ? { ...row, model: null } : row,
+  );
+  const responses = (rows.session_message ?? []).filter(
+    (row) => row.session_id === ROOT && row.type === "assistant",
+  );
+  const last = responses[responses.length - 1];
+  if (last === undefined) throw new Error("the fixture holds no response under the root");
+
+  const messages = (rows.session_message ?? []).map((row) => {
+    if (row.id !== last.id) return row;
+
+    const data = row.data as JsonObject;
+
+    return {
+      ...row,
+      data: { ...data, model: { ...(data.model as JsonObject), id: "example-model-2" } },
+    };
+  });
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_v2: sessions,
+    session_message: messages,
+  });
+  const document = await readStore(home.path);
+  const main = document.trajectory.trajectories.find((entry) => entry.trajectory_id === ROOT);
+  const models = (main?.steps ?? []).flatMap((step) =>
+    step.source === "agent" && step.model !== undefined ? [step.model] : [],
+  );
+
+  expect(models.length).toBeGreaterThan(1);
+  expect(models.at(-1)).toEqual({ name: "example-model-2", provider: "anthropic" });
+  expect(models.at(0)).toEqual({ name: "example-model", provider: "anthropic" });
+  expect(main?.trajectory.agent.model).toEqual({ name: "example-model-2", provider: "anthropic" });
+  expect(
+    verbatimExtension("trajectory", main?.trajectory ?? { agent: { name: "" } })?.record,
+  ).not.toHaveProperty("model");
+});
+
 test("a call result item of a kind this plug-in has no part for is refused by name", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-result-kind-"));
 

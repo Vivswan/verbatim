@@ -7,15 +7,17 @@ import { launch } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
+import { dialectOf, languageModelOf } from "../request/wire.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
-import { admit, mint, write } from "../session/write.ts";
+import { admit, mint, underProviders, write } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
-import { HARNESS_NAME, wireOf } from "./records.ts";
+import { OWN_PROVIDER, providerEntryOf } from "./provider.ts";
+import { HARNESS_NAME } from "./records.ts";
 
-/** OpenCode: the dialect its model's family speaks, one SQLite store under the home, headless through `run` and `serve`. */
+/** OpenCode: the dialect its provider entry's package speaks, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
   name: HARNESS_NAME,
   lines: line,
@@ -30,10 +32,15 @@ export const harness: Harness = {
     admit,
     write,
     exemplars,
+    underProviders,
   },
-  dialect: (model) => wireOf(model).dialect,
+  // What a fenced build runs: the catalog's entry, since a build lays no caller configuration.
+  dialect: (model, provider) =>
+    dialectOf(languageModelOf(providerEntryOf(provider ?? OWN_PROVIDER, model))),
   probe,
   repositoryMarkers: REPOSITORY_MARKERS,
+  // The launcher's own entry; no further identity is declared here (the pins' routes are the release tier's).
+  ownProvider: OWN_PROVIDER,
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,
   // The config's MCP servers and tool switches change the tool list; the skills listing and instruction sections

@@ -155,11 +155,32 @@ const HELLO: ScriptedTurn = {
   },
 };
 /**
- * The pairs the cross member pins as refusing, the subject then the source, each with the message `to` refuses
- * with, printed under its label; none today. A pinned pair that converts fails, as does a refusal of a pair not
- * pinned.
+ * The pairs the cross member pins as refusing at `to`, the subject then the source, each with the message `to`
+ * refuses with, printed under its label: antigravity's reader records no provider and the probe name is in no
+ * catalog row, which the opencode writer refuses by name. A pinned pair that converts fails, as does a refusal of a
+ * pair not pinned.
  */
-const PINNED_REFUSALS: ReadonlyMap<string, string> = new Map();
+const PINNED_REFUSALS: ReadonlyMap<string, string> = new Map([
+  [
+    "opencode from antigravity",
+    'opencode cannot write agent.model.provider: no provider entry lists "probe-model"; name the provider the session runs under',
+  ],
+]);
+
+/**
+ * The pairs the cross member pins as converting and then refusing at the request boundary, with the text the live
+ * request refuses with: codex's rollout names the recorder's own provider identity, which the opencode store writes
+ * as given (it spells any word) and no opencode entry carries, so the launcher cannot launch under it and `request
+ * --live` refuses it by name before any run (GAPS `wire`). A pinned pair whose request runs fails, as does a refusal
+ * of a pair not pinned.
+ */
+const PINNED_LIVE_REFUSALS: ReadonlyMap<string, string> = new Map([
+  [
+    "opencode from codex",
+    "opencode cannot launch under verbatim: neither the catalog OpenCode 2.7.0 carries nor the configuration under " +
+      "the user home names such an entry, so no package picks its wire",
+  ],
+]);
 
 /** A pin with the binary it runs. */
 interface Ready extends Pin {
@@ -673,6 +694,20 @@ async function crossSession(run: CrossRun, source: Ready, work: string): Promise
     "--live",
   );
   const printed = printedRequest(live);
+  const pinnedLive = PINNED_LIVE_REFUSALS.get(`${run.subject.plugin.name} from ${name}`);
+  if (pinnedLive !== undefined) {
+    const refused = live.code !== 0 && live.stderr.includes(pinnedLive);
+    verdicts.push(
+      verdict(
+        crossLabel(name, "request --live refuses as pinned, before any run"),
+        refused
+          ? undefined
+          : `expected the refusal ${JSON.stringify(pinnedLive)}; got exit ${live.code}: ${live.stderr.trim()}`,
+      ),
+    );
+
+    return verdicts;
+  }
   verdicts.push(
     verdict(
       crossLabel(
@@ -804,7 +839,8 @@ async function harnessRun(
     if (profile !== undefined) {
       profiles.push(profile);
       verdicts.push(profileCheckVerdict(ref, await rebuilt(subject, profile, timings)));
-      const files = await suiteFiles(join(work, "atif"));
+      // The launcher's own provider stands on the members where the plug-in has one, as the probe writes them.
+      const files = await suiteFiles(join(work, "atif"), subject.plugin.ownProvider);
       const own = ownFieldsOf(subject.plugin.name);
       const probe = await probeRoundTrips(cli, ref, own, files, join(work, "probe"));
       verdicts.push(...probe.verdicts);

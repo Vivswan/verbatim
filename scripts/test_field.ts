@@ -14,6 +14,7 @@
 // as given, and each plug-in derives its harness's own knob from it; a gateway serving both conventions off one
 // root takes that root for every harness. A field run passes env() no probe window, so the harness keeps its own
 // compaction limits.
+
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, Option } from "commander";
@@ -47,7 +48,7 @@ import { headerLines } from "../src/harnesses/contract/harness/launch.ts";
 import { harnessNamed } from "../src/harnesses/contract/harness/registry.ts";
 import type { Endpoint, Header, Roots } from "../src/harnesses/contract/records/records.ts";
 import { sessionDocumentOf } from "../src/harnesses/contract/records/stream.ts";
-import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
+import { pinnedModel } from "../src/harnesses/opencode/harness/provider.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
 import {
   type Dialect,
@@ -120,6 +121,14 @@ type FileRecord = VerifyResult | (VerifyResult & { readonly real: RealVerdicts }
 /** A refusal of the command line, before anything runs; the entry prints it and exits 2. */
 class UsageRefusal extends Error {}
 
+// The `<provider>/<model>` the opencode plug-in's env() pinned in the configuration file it names.
+function pinnedSpelling(env: Readonly<Record<string, string>>): string {
+  const file = env.OPENCODE_CONFIG;
+  if (file === undefined) throw new Error("the opencode plug-in's env() names no OPENCODE_CONFIG");
+
+  return pinnedModel(file).spelled;
+}
+
 const WIRINGS: Readonly<Record<string, Wiring>> = {
   "claude-code": {
     // The pin the fenced run takes, so the user's own settings files move neither the endpoint nor the key.
@@ -157,8 +166,9 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
     ],
   },
   opencode: {
-    // The pin names the model's family's provider entry, as the plug-in's env() writes it.
-    argv: ({ binary, model, sessionId, turn }) => [
+    // The pin the plug-in's env() wrote into the configuration it names, `<provider>/<model>`, as its own resume
+    // reads it.
+    argv: ({ binary, sessionId, turn }, env) => [
       binary,
       "run",
       "--standalone",
@@ -169,7 +179,7 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
       "--session",
       sessionId,
       "--model",
-      `${wireOf(model).provider}/${model}`,
+      pinnedSpelling(env),
       "--",
       turn,
     ],
@@ -483,13 +493,9 @@ function budgetOf(made: Request): number {
 // The derived request, its output budget cut to one reply, rendered through the plug-in's dialect and posted where
 // the harness would post it, under its own path, query, and headers, with the key under the header the harness
 // sends it under; the verdict is the status and, failed, the provider's error class.
-async function shapeVerdict(
-  endpoint: Endpoint,
-  plugin: Harness,
-  made: Request,
-): Promise<Verdict<"shape">> {
-  // The plug-in's dialect under the request's model, where a harness picks its wire by the model's family.
-  const dialect = plugin.dialect(made.model);
+async function shapeVerdict(endpoint: Endpoint, made: Request): Promise<Verdict<"shape">> {
+  // The request's own dialect, the one its provider entry's package speaks.
+  const dialect = made.dialect;
   const rendered = renderRequest({
     request: { ...made, params: { ...made.params, max_tokens: budgetOf(made) } },
     dialect,
@@ -602,7 +608,7 @@ async function realVerdicts(
       fence: flags.fence,
       live: false,
     });
-    shape = await shapeVerdict(endpoint, plugin, derived.request);
+    shape = await shapeVerdict(endpoint, derived.request);
   } catch (error) {
     shape = failedVerdict("shape", error);
   }

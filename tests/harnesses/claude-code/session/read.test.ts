@@ -438,7 +438,7 @@ test("an assistant row the harness wrote itself, flagged or by the synthetic mod
     "user",
     "system",
   ]);
-  expect(main?.trajectory.agent.model).toEqual({ name: "example-model" });
+  expect(main?.trajectory.agent.model).toEqual({ name: "example-model", provider: "anthropic" });
 
   const own = (index: number) => {
     const step = steps[index] as Step;

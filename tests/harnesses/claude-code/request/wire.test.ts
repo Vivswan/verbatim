@@ -2309,6 +2309,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
       control,
       efforts: mainFileRows(admitted(document, WORKSPACE), controlled, {
         home: PER_TURN_CONTROL_HOME,
+        userHome: PER_TURN_CONTROL_HOME,
         workspace: WORKSPACE,
       }).efforts,
       fallback: undefined,

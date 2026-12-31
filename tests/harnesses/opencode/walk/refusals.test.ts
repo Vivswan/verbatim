@@ -14,6 +14,7 @@ import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts"
 import {
   type AtifTrajectory,
   type ContentPart,
+  type ModelMetadata,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -189,30 +190,84 @@ test(
   STORE_CAP,
 );
 
-test("an agent step with no model name anywhere is the writer's own error before anything is created, and an empty provider is refused by its path, the plug-in's standing for it", async () => {
+test("an agent step with no model name anywhere is the writer's own error before anything is created, once nothing is named under the step's model or the agent's; an empty provider is refused by its path, the agent's standing for a step's", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-model-"));
 
   const [entry] = FRESH_TRAJECTORY.trajectories;
   if (entry === undefined) throw new Error("the fresh document is short");
 
   const agent = omit(entry.trajectory.agent, ["model"]);
-  const nameless: SessionDocument = {
+  // The fresh trajectory with the agent's model as given and each agent step's as given, none by default, the
+  // first agent step carrying `more`.
+  const firstAgent = entry.steps.findIndex((step) => step.source === "agent");
+  const modelled = (
+    agentModel: ModelMetadata | undefined,
+    stepModel?: ModelMetadata,
+    more: Partial<Step> = {},
+  ): SessionDocument => ({
     blobs: new Map(),
     trajectory: {
       ...FRESH_TRAJECTORY,
       trajectories: [
         {
           ...entry,
-          trajectory: { ...entry.trajectory, agent },
-          steps: entry.steps.map((step) => omit(step, ["model"])),
+          trajectory: {
+            ...entry.trajectory,
+            agent: agentModel === undefined ? agent : { ...agent, model: agentModel },
+          },
+          steps: entry.steps.map((step, index) => {
+            const carried = index === firstAgent ? { ...step, ...more } : step;
+
+            return stepModel === undefined || step.source !== "agent"
+              ? omit(carried, ["model"])
+              : { ...carried, model: stepModel };
+          }),
         },
       ],
     },
-  };
-  const unwritten = write(nameless, PROFILE, placedAt(home.path, WORKSPACE));
+  });
+  const named = (document: SessionDocument): string[] =>
+    unsupportedFields(document.trajectory, document.blobs).map((field) => field.path);
+  const unwritten = write(modelled(undefined), PROFILE, placedAt(home.path, WORKSPACE));
   await expect(unwritten).rejects.toBeInstanceOf(UnwritableDocumentError);
   await expect(unwritten).rejects.toMatchObject({ path: "steps[1]" });
   expect(existsSync(join(home.path, ".local"))).toBe(false);
+
+  // A nameless agent model beside a step naming a model one catalog row lists, and an empty provider on an agent
+  // model the steps inherit: the pass names the field by its path and throws nothing, since the pass after the drop
+  // resolves what is left, so the drop writes the model under the one row.
+  const copilotOnly = "mai-code-2";
+  const namelessAgent = modelled({ reasoning_effort: "high" }, { name: copilotOnly });
+  expect(named(namelessAgent)).toEqual(["agent.model"]);
+  const inherited = modelled({ name: copilotOnly, provider: "" });
+  expect(named(inherited)).toEqual(["agent.model.provider"]);
+  // A compaction on the agent step goes by itself and the step is judged by its own kind: the agent model named
+  // on the header is named all the same, so nothing is thrown here either.
+  const withCompaction = modelled(
+    { reasoning_effort: "high" },
+    { name: copilotOnly },
+    { compaction: { trigger: "auto", summary: "Earlier work" } },
+  );
+  expect(named(withCompaction)).toEqual(["agent.model", "steps[1].compaction"]);
+  for (const [document, at] of [
+    [namelessAgent, "steps[1].model"],
+    [inherited, "agent.model"],
+    [withCompaction, "steps[1].model"],
+  ] as const) {
+    using dropped = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-model-"));
+    const { written, dropped: refused } = await writeLessRefused(
+      harness,
+      document,
+      PROFILE,
+      placedAt(dropped.path, WORKSPACE),
+      async () => new Map(),
+    );
+    expect(refused.map((field) => field.path)).toEqual(named(document));
+    const back = await readStore(dropped.path, written.sessionId);
+    const [root] = back.trajectory.trajectories;
+    const model = at === "agent.model" ? root?.trajectory.agent.model : root?.steps[1]?.model;
+    expect(model).toEqual({ name: copilotOnly, provider: "github-copilot" });
+  }
 
   const emptyProvider: SessionDocument = {
     blobs: new Map(),
@@ -229,7 +284,12 @@ test("an agent step with no model name anywhere is the writer's own error before
       ],
     },
   };
-  expect(refusedPaths(await refusalOf(emptyProvider, home.path))).toEqual(["agent.model.provider"]);
+  // One pass names the empty provider by its path; the write's admit drops it and walks on, where the model is one
+  // no entry lists, so the write refuses the document whole by the same path before anything is created.
+  expect(named(emptyProvider)).toEqual(["agent.model.provider"]);
+  const whole = await refusalOf(emptyProvider, home.path);
+  expect(whole).toBeInstanceOf(UnwritableDocumentError);
+  expect((whole as UnwritableDocumentError).path).toBe("agent.model.provider");
   expect(existsSync(join(home.path, ".local"))).toBe(false);
 });
 

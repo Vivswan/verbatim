@@ -34,7 +34,6 @@ import { estimate as estimateTokens } from "@opencode/core/util/token";
 import type { ContentPart, Step } from "../../../atif/document/records.ts";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { takesPdf } from "../harness/records.ts";
 import type {
   AdmittedAgentStep,
   AdmittedCall,
@@ -211,15 +210,41 @@ interface SeenMedia {
 /** What the pass makes of a media: the harness's text in its place, the mime it sniffed, or nothing. */
 type MediaUpdate = string | { readonly mime: string } | undefined;
 
+/** What a request's media are judged by: the input modalities the model's entry takes, and the language API its entrypoint speaks (`model.api.name`). */
+export interface Takes {
+  readonly input: readonly string[];
+  readonly api: string;
+}
+
+// The APIs that carry an audio or a video at all (session/model-request.ts AUDIO_APIS, VIDEO_APIS); whether the
+// model takes one is its input modalities. Another API refuses the media even for a model that lists the modality.
+const MEDIA_APIS: Readonly<Record<string, ReadonlySet<string>>> = {
+  audio: new Set(["generate-content", "interactions", "responses"]),
+  video: new Set(["generate-content", "interactions"]),
+};
+
+// Why a media of `modality` is not taken, in the harness's two words (model-request.ts): the model's modalities
+// lack it, else the API the model is served through carries none of it; nothing where it is taken.
+function untaken(takes: Takes, modality: string): string | undefined {
+  if (!takes.input.some((item) => item.startsWith(modality))) {
+    return `this model does not support ${modality} input`;
+  }
+  const apis = MEDIA_APIS[modality];
+
+  return apis === undefined || apis.has(takes.api)
+    ? undefined
+    : `the ${takes.api} API does not support ${modality} input`;
+}
+
 /**
  * Whether the model takes a media, as the harness checks it (session/model-request.ts unsupportedMedia, the checks
  * the core package's own mime and pdf modules): an image's bytes are validated as base64 and sniffed, a sniffed
  * type standing in for the declared one and a type that is no image refused; a modality the model's input lacks
  * is refused; a pdf that needs a password is refused; each refusal is the harness's own error text, named by the
- * file where it has a name, else by the modality. A pdf is taken by the models the catalog gives it to (takesPdf);
- * no model here takes audio or video.
+ * file where it has a name, else by the modality. A media is taken when one of the entry's modalities opens with
+ * its own, and an audio or a video only on an API that carries it (MEDIA_APIS), whatever the entry lists.
  */
-function unsupportedMedia(media: SeenMedia, pdf: boolean): MediaUpdate {
+function unsupportedMedia(media: SeenMedia, takes: Takes): MediaUpdate {
   const declared = Mime.essence(media.mime);
   const modality = modalityOf(declared);
   if (modality === undefined) return undefined;
@@ -228,10 +253,8 @@ function unsupportedMedia(media: SeenMedia, pdf: boolean): MediaUpdate {
   const image = modality === "image" && media.inline !== undefined ? imageBytes(media.inline) : {};
   if ("error" in image) return `ERROR: Cannot read ${label} (${image.error}). Inform the user.`;
 
-  const inputs = ["text", "image", ...(pdf ? ["pdf"] : [])];
-  if (!inputs.some((input) => input.startsWith(modality))) {
-    return `ERROR: Cannot read ${label} (this model does not support ${modality} input). Inform the user.`;
-  }
+  const why = untaken(takes, modality);
+  if (why !== undefined) return `ERROR: Cannot read ${label} (${why}). Inform the user.`;
   const bytes = modality === "pdf" ? media.data() : undefined;
   if (bytes !== undefined && Pdf.needsPassword(bytes)) {
     return `ERROR: Cannot read ${media.name ? `"${media.name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`;
@@ -929,17 +952,18 @@ function replaceMedia(
 
 // Each media the model takes, or the harness's error text in its place (session/model-request.ts
 // unsupportedParts): the one check every message gets, a replayed window's as much as a step's.
-function unsupportedParts(history: readonly Built[], pdf: boolean): Built[] {
-  return replaceMedia(history, (media) => unsupportedMedia(media, pdf));
+function unsupportedParts(history: readonly Built[], takes: Takes): Built[] {
+  return replaceMedia(history, (media) => unsupportedMedia(media, takes));
 }
 
 /**
  * The built messages as the harness prepares every request's (session/model-request.ts prepare): each media
  * the model takes or the harness's error text in its place, then the media budgets; a step's message and a
- * replayed window's message alike.
+ * replayed window's message alike; `takes` is what the model's entry takes (providerEntryOf) and the API its
+ * entrypoint speaks.
  */
-export function prepared(history: readonly Built[], model: string): Built[] {
-  return boundMedia(unsupportedParts(history, takesPdf(model)));
+export function prepared(history: readonly Built[], takes: Takes): Built[] {
+  return boundMedia(unsupportedParts(history, takes));
 }
 
 // The built messages within the harness's media budgets (session/model-request.ts boundMedia): the images' base64

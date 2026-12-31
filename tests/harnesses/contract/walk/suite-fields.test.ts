@@ -15,6 +15,8 @@ import {
 import { HARNESSES } from "../../../../src/harnesses/contract/harness/registry.ts";
 import { profileSlots, rendererOf } from "../../../../src/profile/measure/slots.ts";
 import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajectories.ts";
+import { underModel } from "../../../../src/profile/probe/suite/util.ts";
+import { PROBE_MODEL } from "../../../../src/profile/store/records.ts";
 import { fixtureDocument } from "../../../helpers/atif/text.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
@@ -134,9 +136,10 @@ test.each(SHIPPED)(
     // One pass of the slot, folded and reduced as the writer's refusal is (expectOnePass), per member.
     const passes = SUITE_TRAJECTORIES.map((entry) => {
       const blobs = new Map();
+      // The build writes each suite under the model and the plug-in's own identity (underModel), so does the census.
       const pass = expectOnePass(
         (trajectory) => walk({ trajectory, blobs }, PLACEMENT),
-        asWritten(entry.trajectory),
+        asWritten(underModel(entry.trajectory, PROBE_MODEL, harness.ownProvider)),
         `${name} ${entry.name}`,
       );
 
@@ -160,20 +163,44 @@ test.each(SHIPPED)(
   },
 );
 
-// The nightly provider step feeds say-hello to `request --live` and posts what the harness sends, on the premise that
-// every store writes it as it is, so the request is made from the document whole. text-turn, the fixture it
-// replaced, is the control: its v1 migration namespace is foreign to the four stores' walks. The example's file keeps
-// every namespace, the v1 one included, so its own walk suite holds both fixtures.
+// The nightly provider step feeds say-hello to `request --live --drop-unsupported` and posts what the harness
+// sends, on the premise that every store writes it whole but for the agent's provider, which the stores holding
+// every model under one take and antigravity, with no home for it, drops alone, the request then made from the
+// document less that field. text-turn, the fixture it replaced, is the control: its v1 migration namespace is foreign to the
+// four stores' walks. The example's file keeps every namespace, the v1 one included, so its own walk suite holds
+// both fixtures.
 test.each(SHIPPED.filter(([name]) => name !== "example"))(
-  "%s takes the provider step's fixture whole; the one it replaced loses its v1 namespace",
-  (_name, harness) => {
+  "%s takes the provider step's fixture whole, antigravity less the agent's provider; the one it replaced loses its v1 namespace",
+  (name, harness) => {
     const paths = (document: AtifTrajectory) =>
       harness.session
         .walk({ trajectory: document, blobs: new Map() }, PLACEMENT)
         .map((field) => field.path);
-    const refused = paths(fixtureDocument("text-turn"));
+    // The control's agent names its provider as say-hello's does, since the opencode walk resolves one before it
+    // names anything; the fixture itself stays as the eight suites that pin its paths read it.
+    const control = fixtureDocument("text-turn");
+    const [first, ...rest] = control.trajectories;
+    if (first === undefined) throw new Error("text-turn has no trajectory");
+    const refused = paths({
+      ...control,
+      trajectories: [
+        {
+          ...first,
+          trajectory: {
+            ...first.trajectory,
+            agent: {
+              ...first.trajectory.agent,
+              model: { ...first.trajectory.agent.model, provider: "anthropic" },
+            },
+          },
+        },
+        ...rest,
+      ],
+    });
 
-    expect(paths(fixtureDocument("say-hello"))).toEqual([]);
+    expect(paths(fixtureDocument("say-hello"))).toEqual(
+      name === "antigravity" ? ["agent.model.provider"] : [],
+    );
     expect(refused.some((path) => path.includes(V1_EXTENSION_NAMESPACE))).toBe(true);
   },
 );

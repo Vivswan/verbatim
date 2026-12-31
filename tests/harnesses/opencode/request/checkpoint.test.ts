@@ -589,7 +589,7 @@ test("a window response's texts under Responses group by the item id the respons
     {},
     {
       native: { messages: window },
-      model: { id: "gpt-6.3-astra", providerID: "openai-responses" },
+      model: { id: "example-responses-model", providerID: "openai" },
     },
   );
   const items =
@@ -597,7 +597,7 @@ test("a window response's texts under Responses group by the item id the respons
       document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     ).messages ?? [];
   const texts = items.map(
@@ -615,7 +615,7 @@ test("a text update in a window under Responses is the developer item the dialec
     {},
     {
       native: { messages: windowWith(SYSTEM_TEXT) },
-      model: { id: "gpt-6.3-astra", providerID: "openai-responses" },
+      model: { id: "example-responses-model", providerID: "openai" },
     },
   );
   const items =
@@ -623,7 +623,7 @@ test("a text update in a window under Responses is the developer item the dialec
       responses.document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     ).messages ?? [];
   const texts = items.map(
@@ -637,7 +637,7 @@ test("a text update in a window under Responses is the developer item the dialec
     {},
     {
       native: { messages: windowWith(SYSTEM_TEXT) },
-      model: { id: "gpt-4o", providerID: "openai-chat" },
+      model: { id: "gemini-4-neon", providerID: "github-copilot" },
     },
   );
   const merged =
@@ -645,14 +645,14 @@ test("a text update in a window under Responses is the developer item the dialec
       chat.document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-4o" },
+      { model: "gemini-4-neon" },
       CHAT_PROFILE,
     ).messages ?? [];
   expect(merged[0]?.parts).toEqual([{ type: "text", text: `retained\n${WRAPPED}` }]);
 
   for (const [model, profile, provider] of [
-    ["gpt-6.3-astra", RESPONSES_PROFILE, "openai-responses"],
-    ["gpt-4o", CHAT_PROFILE, "openai-chat"],
+    ["example-responses-model", RESPONSES_PROFILE, "openai"],
+    ["gemini-4-neon", CHAT_PROFILE, "github-copilot"],
   ] as const) {
     const noted = laid(
       place.document,
@@ -871,7 +871,7 @@ test("under Chat a text update after a tool message is a user message of its own
     {},
     {
       native: { messages: windowAfterResult() },
-      model: { id: "gpt-4o", providerID: "openai-chat" },
+      model: { id: "gemini-4-neon", providerID: "github-copilot" },
     },
   );
   const separate =
@@ -879,7 +879,7 @@ test("under Chat a text update after a tool message is a user message of its own
       after.document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-4o" },
+      { model: "gemini-4-neon" },
       CHAT_PROFILE,
     ).messages ?? [];
   const at = separate.findIndex((item) => item.parts[0]?.type === "tool_result");
@@ -913,7 +913,7 @@ test("under Chat a text update after a tool message is a user message of its own
           { role: "assistant", content: [{ type: "text", text: "I see" }] },
         ],
       },
-      model: { id: "gpt-4o", providerID: "openai-chat" },
+      model: { id: "gemini-4-neon", providerID: "github-copilot" },
     },
   );
   const hoisted =
@@ -921,7 +921,7 @@ test("under Chat a text update after a tool message is a user message of its own
       shot.document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-4o" },
+      { model: "gemini-4-neon" },
       CHAT_PROFILE,
     ).messages ?? [];
   const result = hoisted.findIndex((item) => item.parts[0]?.type === "tool_result");
@@ -1127,7 +1127,7 @@ test("a provider-run result's files under Responses go as the assets they name: 
     {},
     {
       native: { messages: window },
-      model: { id: "gpt-6.3-astra", providerID: "openai-responses" },
+      model: { id: "example-responses-model", providerID: "openai" },
     },
   );
   const items =
@@ -1135,7 +1135,7 @@ test("a provider-run result's files under Responses go as the assets they name: 
       document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-6.3-astra" },
+      { model: "example-responses-model" },
       RESPONSES_PROFILE,
     ).messages ?? [];
 
@@ -1159,7 +1159,7 @@ test("Responses keeps an effort note for a gpt of version 6 or later when the en
           { role: "assistant", content: [{ type: "text", text: "ok" }] },
         ],
       },
-      model: { id: "gpt-6.3-astra", providerID: "openai-responses" },
+      model: { id: "gpt-6.3-astra", providerID: "openai" },
     },
   );
   const items =
@@ -1198,12 +1198,17 @@ test("Chat counts text parts, not their letters (openai-chat.ts lowerUserMessage
           { role: "assistant", content: [{ type: "text", text: "one file" }] },
         ],
       },
-      model: { id: "gpt-4o", providerID: "openai-chat" },
+      model: { id: "gemini-4-neon", providerID: "github-copilot" },
     },
   );
   const items =
-    derive(document, { type: "user", text: "And now?" }, place, { model: "gpt-4o" }, CHAT_PROFILE)
-      .messages ?? [];
+    derive(
+      document,
+      { type: "user", text: "And now?" },
+      place,
+      { model: "gemini-4-neon" },
+      CHAT_PROFILE,
+    ).messages ?? [];
 
   // Chat carries the prompt outside the messages, so the window's first message is the first item.
   expect(dialectShapes(items).slice(0, 4)).toEqual([
@@ -1319,7 +1324,7 @@ test("under Chat the files hoisted out of a tool result wait across a response t
           { role: "assistant", content: [{ type: "text", text: "I see" }] },
         ],
       },
-      model: { id: "gpt-4o", providerID: "openai-chat" },
+      model: { id: "gemini-4-neon", providerID: "github-copilot" },
     },
   );
   const later =
@@ -1327,7 +1332,7 @@ test("under Chat the files hoisted out of a tool result wait across a response t
       across.document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-4o" },
+      { model: "gemini-4-neon" },
       CHAT_PROFILE,
     ).messages ?? [];
   expect(dialectShapes(later).slice(0, 6)).toEqual([
@@ -1353,7 +1358,7 @@ test("under Chat the files hoisted out of a tool result wait across a response t
           { role: "assistant", content: [{ type: "text", text: "I see" }] },
         ],
       },
-      model: { id: "gpt-4o", providerID: "openai-chat" },
+      model: { id: "gemini-4-neon", providerID: "github-copilot" },
     },
   );
   const joined =
@@ -1361,7 +1366,7 @@ test("under Chat the files hoisted out of a tool result wait across a response t
       updated.document,
       { type: "user", text: "And now?" },
       place,
-      { model: "gpt-4o" },
+      { model: "gemini-4-neon" },
       CHAT_PROFILE,
     ).messages ?? [];
   expect(dialectShapes(joined).slice(0, 5)).toEqual([

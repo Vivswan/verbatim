@@ -173,7 +173,7 @@ async function drive(
 
   try {
     const env = await harness.launch.env({
-      endpoint: recorderEndpoint(recorder.url, harness.dialect(input.model)),
+      endpoint: recorderEndpoint(recorder.url, harness.dialect(input.model, input.provider)),
       window: harness.launch.probeWindow,
       home,
       userHome,

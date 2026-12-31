@@ -183,15 +183,15 @@ export function codexStrings(catalog: CodexCatalog): CatalogReading {
 
 /**
  * The strings the source harnesses (`OPENCODE_SOURCES`) pin, each once, newest first (the union has no catalog
- * order of its own) and marked by the provider entry `wire` places it under: opencode's list is their union and
- * nothing else, `wire` the plug-in's own rule for a string.
+ * order of its own), each marked by the provider entry `under` gives it, the one the release tier runs it under:
+ * opencode's list is their union and nothing else.
  */
 export function opencodeStrings(
   union: readonly string[],
-  wire: (model: string) => string,
+  under: (model: string) => string,
 ): CatalogReading {
   return {
-    listed: newestFirst(uniq(union).map((model) => ({ model, mark: wire(model) }))),
+    listed: newestFirst(uniq(union).map((model) => ({ model, mark: under(model) }))),
     leftOut: [],
   };
 }

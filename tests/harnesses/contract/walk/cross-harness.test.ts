@@ -114,9 +114,13 @@ const STORE_PAGES = STORES.map(
 
 /**
  * The pairs that cannot convert, the receiving store then the source, each with the exact message the write
- * throws; none today. A pair here that converts fails below, as does a refusal of a pair not here.
+ * throws: antigravity's reader records no provider and its fixture's model is in no catalog row, which the opencode
+ * writer refuses by name. A pair here that converts fails below, as does a refusal of a pair not here.
  */
-const PINNED_REFUSALS: Readonly<Record<string, string>> = {};
+const PINNED_REFUSALS: Readonly<Record<string, string>> = {
+  "opencode from antigravity":
+    'opencode cannot write agent.model.provider: no provider entry lists "probe-model"; name the provider the session runs under',
+};
 
 /**
  * What one conversion came to: the paths the receiving writer dropped and the read-back's defects, or the message
