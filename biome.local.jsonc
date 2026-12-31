@@ -87,6 +87,19 @@
       "includes": ["src/harnesses/contract/**"],
       "linter": { "rules": { "suspicious": { "noImportCycles": "error" } } }
     },
+    // The claude-code plug-in's import graph has no cycle: one would load, and hide which module owns the concept its
+    // two ends share, so the rule names a new one at both ends. Type-only edges count too, since a type import is a
+    // dependency a reader follows. The scope is one folder since biome calls the rule computationally expensive.
+    {
+      "includes": ["src/harnesses/claude-code/**"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noImportCycles": { "level": "error", "options": { "ignoreTypes": false } }
+          }
+        }
+      }
+    },
     // The library entry is the one file package.json's exports map names, so an importer outside the repository
     // cannot name the defining modules; it re-exports them by name, and nothing else is reached from it.
     {
