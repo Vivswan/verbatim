@@ -895,7 +895,7 @@ test("a claude-code session declaring MCP tools of a server the launch does not 
 // tool the script offers wins over the script's, and a bare declaration of that tool takes the script's fields;
 // nothing refuses. The check's live run offers the script's tools alone, so the declared tools it lacks, and the
 // declared definition over the script's own, are tools drift, every differing leaf by its path and nothing set aside.
-// The control declares the script's one tool by name alone, and a document declaring none derives the profile's list.
+// The control declares the script's two tools by name alone, and a document declaring none derives the profile's list.
 test(
   "a trajectory declaring tools derives with them as listed and recorded, the check counts the ones the live run lacks as tools drift, and one declaring none derives the profile's",
   async () => {
@@ -906,10 +906,14 @@ test(
     };
     const planted = await declaringTools(fx, "declared-more", [
       { name: "read_file", description: "Read a file by its own path.", input_schema: schema },
+      { name: "search_file" },
       { name: "run_shell" },
       { name: "spawn_subagent", input_schema: { type: "object", properties: {} } },
     ]);
-    const control = await declaringTools(fx, "declared-offered", [{ name: "read_file" }]);
+    const control = await declaringTools(fx, "declared-offered", [
+      { name: "read_file" },
+      { name: "search_file" },
+    ]);
     const offered = (await request({ harness: example, atif: fx.atif("fresh"), turn: TURN }))
       .request.tools;
 
@@ -918,16 +922,21 @@ test(
     const checked = await requestCheck({ harness: example, atif: planted, turn: TURN });
     const declaring = await request({ harness: example, atif: control, turn: TURN });
 
-    expect(toolNames(offered)).toEqual(["read_file"]);
-    expect(toolNames(derived.request.tools)).toEqual(["read_file", "run_shell", "spawn_subagent"]);
+    expect(toolNames(offered)).toEqual(["read_file", "search_file"]);
+    expect(toolNames(derived.request.tools)).toEqual([
+      "read_file",
+      "search_file",
+      "run_shell",
+      "spawn_subagent",
+    ]);
     expect(derived.request.tools?.[0]).toMatchObject({
       type: "function",
       name: "read_file",
       description: "Read a file by its own path.",
       parameters: schema,
     });
-    expect(derived.request.tools?.[1]).toEqual({ type: "opaque", body: { name: "run_shell" } });
-    expect(derived.request.tools?.[2]).toEqual({
+    expect(derived.request.tools?.[2]).toEqual({ type: "opaque", body: { name: "run_shell" } });
+    expect(derived.request.tools?.[3]).toEqual({
       type: "function",
       name: "spawn_subagent",
       parameters: { type: "object", properties: {} },
@@ -938,8 +947,8 @@ test(
       "body.tools[0].input_schema.properties.file_path",
       "body.tools[0].input_schema.properties.path",
       "body.tools[0].input_schema.required[0]",
-      "body.tools[1]",
       "body.tools[2]",
+      "body.tools[3]",
     ]);
     expect(checked.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
     expect(checked).toMatchObject({ launcherOwned: [], reordered: [] });
@@ -962,9 +971,14 @@ test(
       description: HOME_TOOL.description,
       input_schema: HOME_TOOL.parameters,
     };
-    const served = await declaringTools(fx, "declared-served", [{ name: "read_file" }, listFiles]);
+    const served = await declaringTools(fx, "declared-served", [
+      { name: "read_file" },
+      { name: "search_file" },
+      listFiles,
+    ]);
     const drifted = await declaringTools(fx, "declared-drifted", [
       { name: "read_file" },
+      { name: "search_file" },
       { ...listFiles, description: "List the workspace." },
     ]);
 
@@ -973,9 +987,9 @@ test(
 
     expect(exact).toMatchObject({ entries: [], gaps: [], launcherOwned: [], reordered: [] });
     expect(exact.report).toBe("");
-    expect(counted.entries.map((entry) => entry.path)).toEqual(["body.tools[1].description"]);
+    expect(counted.entries.map((entry) => entry.path)).toEqual(["body.tools[2].description"]);
     expect(counted.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
-    expect(counted.report).toContain("body.tools[1].description");
+    expect(counted.report).toContain("body.tools[2].description");
   },
   BUILD_CAP,
 );

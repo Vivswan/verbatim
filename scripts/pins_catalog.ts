@@ -58,7 +58,6 @@ const CLAUDE_ENV = { CLAUDE_CODE_MAX_RETRIES: "0" };
 const CLAUDE_RUN_MS = 20000;
 const CLAUDE_TEXT = "hi";
 const MODEL_FLAG = "--model";
-const OUTPUT_FORMAT_FLAG = "--output-format";
 const PROMPT_SEPARATOR = "--";
 // The model a sandbox is opened under where the command asks for none; it enters no variable the command reads.
 const MADE_UP_MODEL = "verbatim-made-up-model";
@@ -157,16 +156,13 @@ async function readOpencode(reading: Reading): Promise<CatalogReading> {
   );
 }
 
-// The launcher's turn arguments with the JSON output format gone, so the binary prints its start-up lines as text,
-// and the id given as the turn's `--model` before the prompt, since the binary warns of a retired or remapped pick
-// given that way alone.
-function textTurn(args: readonly string[], model: string): string[] {
-  const format = args.indexOf(OUTPUT_FORMAT_FLAG);
-  const text = format < 0 ? [...args] : args.toSpliced(format, 2);
-  const prompt = text.indexOf(PROMPT_SEPARATOR);
+// The launcher's text turn with the id given as the turn's `--model` before the prompt, since the binary warns of
+// a retired or remapped pick given that way alone.
+function withModel(args: readonly string[], model: string): string[] {
+  const prompt = args.indexOf(PROMPT_SEPARATOR);
   if (prompt < 0) throw new Error("the launcher's turn arguments carry no prompt separator");
 
-  return text.toSpliced(prompt, 0, MODEL_FLAG, model);
+  return args.toSpliced(prompt, 0, MODEL_FLAG, model);
 }
 
 // One offline turn per candidate in a sandbox of its own, through the launcher's own turn arguments (its
@@ -187,7 +183,7 @@ async function readClaude(reading: Reading): Promise<CatalogReading> {
       sessionId,
       text: CLAUDE_TEXT,
     };
-    const args = textTurn(await turnArgs(turn, own), model);
+    const args = withModel(await turnArgs(turn, own, "text"), model);
     const { code, stdout, stderr } = await sandbox.command({ args, own, timeout: CLAUDE_RUN_MS });
     runs.push({ model, code, output: `${stderr}\n${stdout}` });
   }

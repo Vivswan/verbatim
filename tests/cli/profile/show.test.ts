@@ -45,6 +45,7 @@ test("every section carries its data: header, prompt with slots, the two leaf li
   const leaves = {
     unstable_leaves: ["body.metadata.user_id", "body.input[*].id"],
     owned_leaves: ["body.metadata.user_id"],
+    settings: null,
   };
   // A turn request with a query, two headers, and a body of four keys: the line counts the body's keys apart from
   // the head.
@@ -66,6 +67,7 @@ test("every section carries its data: header, prompt with slots, the two leaf li
   expect(section("prompt")).toContain("You are example, working in {cwd}.\nModel: {model}.");
   expect(section("unstable_leaves")).toBe(" (2)\n  body.metadata.user_id\n  body.input[*].id");
   expect(section("owned_leaves")).toBe(" (1)\n  body.metadata.user_id");
+  expect(section("settings")).toMatch(/entries\s+none/);
   expect(section("tools")).toMatch(/read_file\s+Read a file\./);
   expect(section("wrapping")).toContain('"Summarize the conversation so far."');
   expect(section("wrapping")).toContain("\n  first_turn.blocks_before  1 block(s), 28 chars\n");

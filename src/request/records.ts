@@ -319,6 +319,11 @@ export interface PartOrigin {
   readonly origin: Origin;
 }
 
+/** Where a replayed settings effect removed or inserted an item of a wire list: the list's pointer into the request (`/body/messages/2/content`), the index, and which. */
+export type ListEdit =
+  | { readonly list: string; readonly index: number; readonly kind: "removed" | "inserted" }
+  | { readonly list: string; readonly kind: "replaced"; readonly length: number };
+
 /**
  * The origins a derive lays on a request after the round trip through its dialect, which carries none: one per
  * system block and one per message, in order, and the parts with an origin of their own.
@@ -384,6 +389,111 @@ function withPartOrigins(message: Message, index: number, origins: readonly Part
   });
 
   return { ...message, parts };
+}
+
+// The messages list after one edit at `index`: the message origins and the parts' message indices follow.
+function afterMessageEdit(
+  origins: Origins,
+  index: number,
+  kind: "removed" | "inserted",
+  inserted: Injected,
+): Origins {
+  const messages = [...origins.messages];
+  if (kind === "removed") messages.splice(index, 1);
+  else messages.splice(index, 0, inserted);
+  const step = kind === "removed" ? -1 : 1;
+  const parts = origins.parts
+    .filter((part) => kind === "inserted" || part.message !== index)
+    .map((part) =>
+      part.message > index || (kind === "inserted" && part.message === index)
+        ? { ...part, message: part.message + step }
+        : part,
+    );
+
+  return { ...origins, messages, parts };
+}
+
+// One message's content list after one edit at `index`: the part's origin goes or arrives, the parts after it shift.
+function afterPartEdit(
+  origins: Origins,
+  message: number,
+  index: number,
+  kind: "removed" | "inserted",
+  inserted: Injected,
+): Origins {
+  const step = kind === "removed" ? -1 : 1;
+  const parts = origins.parts
+    .filter((part) => kind === "inserted" || part.message !== message || part.part !== index)
+    .map((part) =>
+      part.message === message &&
+      (part.part > index || (kind === "inserted" && part.part === index))
+        ? { ...part, part: part.part + step }
+        : part,
+    );
+
+  return {
+    ...origins,
+    parts: kind === "inserted" ? [...parts, { message, part: index, origin: inserted }] : parts,
+  };
+}
+
+// `length` origins, each `inserted`: what a list replaced whole by a settings effect holds.
+function injectedList(length: number, inserted: Injected): Injected[] {
+  return Array.from({ length }, () => inserted);
+}
+
+// The system origins after one edit: an item removed or inserted at its index, or the list replaced whole.
+function editedSystem(
+  system: readonly SystemOrigin[],
+  edit: ListEdit,
+  inserted: Injected,
+): SystemOrigin[] {
+  if (edit.kind === "replaced") return injectedList(edit.length, inserted);
+
+  const edited = [...system];
+  if (edit.kind === "removed") edited.splice(edit.index, 1);
+  else edited.splice(edit.index, 0, inserted);
+
+  return edited;
+}
+
+/**
+ * `origins` after a settings replay's `edits` on the rendered wire, which the dialects lay out as `body.system`,
+ * `body.messages`, and each message's `content` list: an item removed from or inserted into a message's content
+ * drops or adds that part's origin and shifts the parts after it; one removed from or inserted into the messages
+ * list does the same to the message origins and to the parts' message indices; one in the system list to the
+ * system origins; a list replaced whole (a set or a remove at the list itself) carries `inserted` on every block
+ * or message it now holds and drops the part origins under it. An inserted part, message or block carries
+ * `inserted`. An edit in any other list is no part of the origins.
+ */
+export function originsAfterEdits(
+  origins: Origins,
+  edits: readonly ListEdit[],
+  inserted: Injected,
+): Origins {
+  return edits.reduce((current, edit) => afterEdit(current, edit, inserted), origins);
+}
+
+// `origins` after one edit: in the system list, the messages list, or one message's content list; as they were for
+// an edit in any other list.
+function afterEdit(origins: Origins, edit: ListEdit, inserted: Injected): Origins {
+  const [root, name, message, field, ...rest] = edit.list.split("/").slice(1);
+  if (root !== "body" || rest.length > 0) return origins;
+  if (name === "system" && message === undefined) {
+    return { ...origins, system: editedSystem(origins.system, edit, inserted) };
+  }
+  if (name === "messages" && message === undefined) {
+    return edit.kind === "replaced"
+      ? { ...origins, messages: injectedList(edit.length, inserted), parts: [] }
+      : afterMessageEdit(origins, edit.index, edit.kind, inserted);
+  }
+  if (name !== "messages" || message === undefined || field !== "content") return origins;
+
+  const at = Number(message);
+
+  return edit.kind === "replaced"
+    ? { ...origins, parts: origins.parts.filter((part) => part.message !== at) }
+    : afterPartEdit(origins, at, edit.index, edit.kind, inserted);
 }
 
 /**

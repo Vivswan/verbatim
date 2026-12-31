@@ -179,7 +179,15 @@ async function drive(
       await driveProcess(harness, input, run, recorder.log, turns);
     } else if (run.turn.type === "user") {
       const text = run.turn.text;
-      await harness.launch.resume({ binary, home, userHome, workspace, sessionId, text });
+      const turn = { binary, home, userHome, workspace, sessionId, text };
+      if (run.drive === "report") {
+        if (harness.settings === undefined) {
+          throw new Error(`${harness.name} declares no settings surface to report on`);
+        }
+        await harness.settings.report(turn);
+      } else {
+        await harness.launch.resume(turn);
+      }
     } else {
       await harness.launch.compact({ binary, home, userHome, workspace, sessionId });
     }

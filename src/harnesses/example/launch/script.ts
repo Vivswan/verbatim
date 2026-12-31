@@ -1,15 +1,16 @@
 // The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
 // call to the endpoint its environment names, with the key under the header it names and the extra headers it
-// names, offering its own tool and the home's tools file's and running the one it can (read_file; any other call
-// comes back as an errored result), appends what happened to the session, and exits. It renders the same assembly
-// the derivation uses, so the two agree by construction, but for two things under its home: the tools file, which
-// the script offers as a harness's plugins add tools and the derivation leaves to the live side (the harness
-// record's `owned`, under the home), and the hooks file, whose command the script starts as a harness starts its
-// hooks and the derivation refuses by name.
+// names, offering its own tools and the home's tools file's and running the ones it can (read_file and search_file;
+// any other call comes back as an errored result), appends what happened to the session, and exits. It renders the
+// same assembly the derivation uses, so the two agree by construction, but for three things under its home: the
+// tools file, which the script offers as a harness's plugins add tools and the derivation leaves to the live side
+// (the harness record's `owned`, under the home); the hooks file, whose command the script starts as a harness starts
+// its hooks and the derivation refuses by name; and its settings files, whose effects the build measures and the
+// derivation replays from the profile.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { parseArgs } from "node:util";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -39,6 +40,7 @@ import { checkKeyword, deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+import { isJsonObject, jsonFileOf } from "../../../shared/json.ts";
 import { lines } from "../../../shared/lines.ts";
 import type { Turn } from "../../contract/records/records.ts";
 import { realInside } from "../../contract/view/resolve.ts";
@@ -58,7 +60,11 @@ import {
   KEY_VAR,
   LOCAL_COMMAND_PREFIX,
   MODEL_VAR,
+  OUTPUT_MODES,
+  type OutputMode,
   READ_FILE_TOOL,
+  SEARCH_FILE_TOOL,
+  SETTINGS_NOT_LOADED,
   type SessionFile,
   TOOLS_FILE,
   TURNS_MODE,
@@ -71,7 +77,7 @@ import { renderSessionFile } from "../session/write.ts";
 const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
 const COMPACTION_BOUNDARY = "replace";
-const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact | --turns), or --version`;
+const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact | --turns) [--output=${OUTPUT_MODES.join("|")}], or --version`;
 // What the hook's command line runs under, as a harness runs its hooks.
 const SHELL = ["/bin/sh", "-c"];
 // The tools file's shape: the profile schema's own function tool, held to what the Anthropic API documents of a
@@ -166,7 +172,7 @@ const DRAFT_SCHEMA_IDS = [
     "content",
   ].map((vocabulary) => `https://json-schema.org/draft/2020-12/meta/${vocabulary}`),
 ];
-const profileAjv = new Ajv2020({ allErrors: false, discriminator: true })
+const profileAjv = addFormats(new Ajv2020({ allErrors: false, discriminator: true }))
   .addKeyword(answersTurn)
   .addSchema(profileSchema, PROFILE_SCHEMA_KEY);
 const validTools = profileAjv.compile<FunctionTool[]>(TOOLS_SCHEMA);
@@ -194,11 +200,36 @@ const validSchema = addFormats(
 )
   .addSchema(DRAFT_SCHEMAS)
   .compile({ $ref: META_SCHEMA });
+// The settings surface the script reads, spelled here in full and not imported: the build's byte scan reads this
+// file as it reads a real harness's binary, so every key name and the settings file's name must stand in it.
+//   greeting    -> the request's metadata.greeting
+//   hide_tools  -> each named tool leaves the request's tools
+//   verbose     -> nothing
+//   retries     -> nothing, unless under 1, when the whole file is not loaded (reported in text output mode)
+//   scratch_directory -> the request's metadata.scratch_directory, the directory's absolute path under the
+//                        workspace; the directory itself made after the prompt named the workspace's
+//                        directories, so the next run's prompt names it and this run's does not
+// A key the script does not know is passed over, as a harness passes over a key a later version adds.
+const SETTINGS_FILE = join(".example", "settings.json");
+const LOCAL_SETTINGS_FILE = join(".example", "settings.local.json");
+const LEAST_RETRIES = 1;
+const SETTINGS_SCHEMA = {
+  type: "object",
+  properties: {
+    greeting: { type: "string" },
+    hide_tools: { type: "array", items: { type: "string" } },
+    verbose: { type: "boolean" },
+    retries: { type: "integer" },
+    scratch_directory: { type: "string" },
+  },
+} as const;
+const validSettings = profileAjv.compile<Settings>(SETTINGS_SCHEMA);
 const FLAGS = {
   session: { type: "string" },
   text: { type: "string" },
   compact: { type: "boolean" },
   turns: { type: "boolean" },
+  output: { type: "string" },
   version: { type: "boolean" },
 } as const;
 // What `--turns` prints after each turn it took, the line a driver waits for.
@@ -211,10 +242,19 @@ const parseHeaderLines = new Ajv().compileParser<Record<string, string>>({
 
 type Flags = ReturnType<typeof parseArgs<{ options: typeof FLAGS }>>["values"];
 
+/** What the settings files set, merged: the keys the script reads, each optional. */
+interface Settings {
+  readonly greeting?: string;
+  readonly hide_tools?: readonly string[];
+  readonly verbose?: boolean;
+  readonly retries?: number;
+  readonly scratch_directory?: string;
+}
+
 /**
  * What one invocation does: which session, which turn, against which endpoint with which credential and which
- * extra headers, as which version, and the model its environment names, which every request asks for over the
- * session's own; none means the session's.
+ * extra headers, as which version, in which output mode, and the model its environment names, which every request
+ * asks for over the session's own; none means the session's.
  */
 export interface ScriptRun extends Credential {
   readonly session: string;
@@ -224,6 +264,7 @@ export interface ScriptRun extends Credential {
   readonly model: string | undefined;
   readonly workspace: string;
   readonly version: string;
+  readonly output: OutputMode;
 
   /** What every request of the run carries on the wire beyond the assembly: the turns mode's field, else nothing. */
   readonly wire: JsonObject;
@@ -268,6 +309,9 @@ interface Reply {
   readonly calls: readonly ToolUse[];
   readonly stop: string;
 }
+
+/** What running one tool call left: its output, flagged where the tool could not do what was asked. */
+type ToolOutcome = Pick<Action, "output" | "errored">;
 
 function readOptional(path: string): string | undefined {
   try {
@@ -349,13 +393,81 @@ function promptOf(home: string, workspace: string): string {
   return hooked === undefined ? prompt : `${prompt}\n\n${hooked}`;
 }
 
-function framingOf(home: string, workspace: string, version: string): Framing {
+// A settings file is the user's, so one that is not a JSON object, or sets a key the script knows to another type,
+// is refused by its path before any post.
+function settingsFile(file: string): Settings | undefined {
+  const parsed = jsonFileOf(file);
+  if (parsed === undefined || validSettings(parsed)) return parsed;
+
+  const fault = deepestError(validSettings.errors);
+
+  throw new Error(
+    `${file}: expected a settings object (${fault?.instancePath ?? ""} ${fault?.message ?? "is not one"})`,
+  );
+}
+
+// The one rule the script holds a file to itself: `retries` under the least leaves the whole file unloaded, said on
+// stderr in text output mode, and the run goes on without it, as a harness drops a file it refuses.
+function loadedSettings(file: string, output: OutputMode): Settings {
+  const settings = settingsFile(file) ?? {};
+  if (settings.retries === undefined || settings.retries >= LEAST_RETRIES) return settings;
+
+  if (output === "text") {
+    process.stderr.write(
+      `${SETTINGS_NOT_LOADED}\n  ${file} (retries): must be at least ${LEAST_RETRIES}\n`,
+    );
+  }
+
+  return {};
+}
+
+// The settings in force: the home's file, then the workspace's project and local files, a later file's keys over
+// an earlier one's.
+function settingsOf(home: string, workspace: string, output: OutputMode): Settings {
+  const files = [
+    join(home, SETTINGS_FILE),
+    join(workspace, SETTINGS_FILE),
+    join(workspace, LOCAL_SETTINGS_FILE),
+  ];
+  let merged: Settings = {};
+  for (const file of files) merged = { ...merged, ...loadedSettings(file, output) };
+
+  return merged;
+}
+
+function framingOf(
+  home: string,
+  workspace: string,
+  version: string,
+  hidden: readonly string[],
+): Framing {
+  const offered = [...EXAMPLE_TOOLS, ...homeTools(home)];
+
   return {
     harness: { name: EXAMPLE_NAME, version },
     prompt: promptOf(home, workspace),
-    tools: [...EXAMPLE_TOOLS, ...homeTools(home)],
+    tools: offered.filter((tool) => !(tool.type === "function" && hidden.includes(tool.name))),
     compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
   };
+}
+
+// The greeting rides in the request's metadata beside whatever the mode put there.
+function withGreeting(wire: JsonObject, greeting: string | undefined): JsonObject {
+  if (greeting === undefined) return wire;
+
+  const metadata = isJsonObject(wire.metadata) ? wire.metadata : {};
+
+  return { ...wire, metadata: { ...metadata, greeting } };
+}
+
+// The scratch directory's absolute path rides in the metadata too, as a harness tells the API where it keeps its
+// files: a path the build stores by its slot, never as the sandbox spelled it.
+function withScratch(wire: JsonObject, scratch: string | undefined, workspace: string): JsonObject {
+  if (scratch === undefined) return wire;
+
+  const metadata = isJsonObject(wire.metadata) ? wire.metadata : {};
+
+  return { ...wire, metadata: { ...metadata, scratch_directory: resolve(workspace, scratch) } };
 }
 
 function parseReply(body: unknown, answering: Turn["type"]): Reply {
@@ -408,30 +520,45 @@ async function post(run: ScriptRun, body: JsonObject, send: Send): Promise<Reply
   return parseReply(JSON.parse(answer.text), run.turn.type);
 }
 
-function runTool(call: ToolUse, workspace: string): Pick<Action, "output" | "errored"> {
-  if (call.name !== READ_FILE_TOOL.name || typeof call.input.path !== "string") {
-    return { output: [{ type: "text", text: `unknown tool ${call.name}` }], errored: true };
-  }
+function errored(text: string): ToolOutcome {
+  return { output: [{ type: "text", text }], errored: true };
+}
 
-  if (call.input.path.includes("\0")) {
-    return {
-      output: [{ type: "text", text: "a path with a NUL byte is not a path" }],
-      errored: true,
-    };
-  }
+// The text of the file a call names under the workspace, or the errored result that says why there is none.
+function workspaceText(path: string, workspace: string): string | ToolOutcome {
+  if (path.includes("\0")) return errored("a path with a NUL byte is not a path");
 
-  const target = realInside(workspace, call.input.path);
-  if (target === undefined) {
-    const text = `${call.input.path} is not a file under the workspace`;
-    return { output: [{ type: "text", text }], errored: true };
-  }
+  const target = realInside(workspace, path);
+  if (target === undefined) return errored(`${path} is not a file under the workspace`);
 
   const text = readOptional(target);
-  if (text === undefined) {
-    return { output: [{ type: "text", text: `cannot read ${call.input.path}` }], errored: true };
+  if (text === undefined) return errored(`cannot read ${path}`);
+
+  return text;
+}
+
+function runTool(call: ToolUse, workspace: string): ToolOutcome {
+  const { path, phrase } = call.input;
+  if (call.name === READ_FILE_TOOL.name && typeof path === "string") {
+    const text = workspaceText(path, workspace);
+
+    return typeof text === "string" ? { output: [{ type: "text", text }] } : text;
   }
 
-  return { output: [{ type: "text", text }] };
+  if (
+    call.name === SEARCH_FILE_TOOL.name &&
+    typeof path === "string" &&
+    typeof phrase === "string"
+  ) {
+    const text = workspaceText(path, workspace);
+    if (typeof text !== "string") return text;
+
+    const found = text.split("\n").filter((line) => line.includes(phrase));
+
+    return { output: [{ type: "text", text: found.join("\n") }] };
+  }
+
+  return errored(`unknown tool ${call.name}`);
 }
 
 function agentStep(reply: Reply, workspace: string): Step {
@@ -570,8 +697,18 @@ function headersOf(text: string | undefined): Record<string, string> {
   return lines;
 }
 
+// The output mode the flag names, `json` when it names none; any other word is refused as the usage.
+function outputModeOf(flag: string | undefined): OutputMode {
+  if (flag === undefined) return "json";
+
+  const mode = OUTPUT_MODES.find((one) => one === flag);
+  if (mode === undefined) throw new Error(USAGE);
+
+  return mode;
+}
+
 function parseRun(
-  { session, text, compact, turns }: Flags,
+  { session, text, compact, turns, output }: Flags,
   env: Readonly<Record<string, string | undefined>>,
   workspace: string,
   version: string,
@@ -607,6 +744,7 @@ function parseRun(
       model: model === "" ? undefined : model,
       workspace,
       version,
+      output: outputModeOf(output),
       wire: turn === "stdin" ? TURNS_WIRE : {},
     },
     turns: turn,
@@ -618,9 +756,9 @@ function parseRun(
  * session the home holds none of starts empty under the id its path names. A user text opening with `/` is a
  * command the script answers itself, as a harness answers its slash commands: no call, the session untouched.
  *
- * @throws {Error} the session is unreadable, neither it nor the environment names a model, the endpoint refused a
- *   request, or a reply is not one the turn can take: a block off its shape, a tool_use stop with no call, or a
- *   compaction answered with a call or no text
+ * @throws {Error} the session is unreadable, a settings file is not a settings object, neither the session nor the
+ *   environment names a model, the endpoint refused a request, or a reply is not one the turn can take: a block off
+ *   its shape, a tool_use stop with no call, or a compaction answered with a call or no text
  */
 export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Promise<void> {
   if (run.turn.type === "user" && run.turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {
@@ -628,24 +766,36 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
     return;
   }
 
-  // The placement is the session path's; the tools come from its home, the one the session is resumed in, which a
-  // laid file's own home note need not name.
+  // The placement is the session path's; the tools and the user settings come from its home, the one the session
+  // is resumed in, which a laid file's own home note need not name.
   const placed = placedAs(run.session);
   const file = loadSession(run.session, placed);
-  const framing = framingOf(placed.home, run.workspace, run.version);
+  const settings = settingsOf(placed.home, run.workspace, run.output);
+  const framing = framingOf(placed.home, run.workspace, run.version, settings.hide_tools ?? []);
+  // The scratch directory is made after the framing read the workspace, as a harness makes its own directories
+  // after it snapshots the tree: this run's prompt does not name it, and the next run's would, unless the stage
+  // puts the laid state back before it.
+  if (settings.scratch_directory !== undefined) {
+    mkdirSync(resolve(run.workspace, settings.scratch_directory), { recursive: true });
+  }
+  const wire = withScratch(
+    withGreeting(run.wire, settings.greeting),
+    settings.scratch_directory,
+    run.workspace,
+  );
   const model = modelFor(file.document.trajectory, run.model);
   let document = withModel(file.document.trajectory, model);
 
   let reply = await post(
     run,
-    anthropic.render(requestOf(document, framing, run.turn, model, run.wire)),
+    anthropic.render(requestOf(document, framing, run.turn, model, wire)),
     send,
   );
   document = withSteps(document, turnSteps(run.turn, reply, run.workspace));
   while (run.turn.type === "user" && reply.stop === TOOL_USE_STOP) {
     reply = await post(
       run,
-      anthropic.render(requestOf(document, framing, undefined, model, run.wire)),
+      anthropic.render(requestOf(document, framing, undefined, model, wire)),
       send,
     );
     document = withSteps(document, [agentStep(reply, run.workspace)]);
@@ -660,9 +810,10 @@ export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Prom
  * The script's entry: one invocation read off `argv`, `env`, and the working directory; `--version` prints the
  * version this program runs as, the shipped one by default, the fetched one when a launcher says so; `send` is
  * the transport, the script's own unless a test double passes another; `--turns` takes one user text per line of
- * stdin in one process, JSON-encoded, printing `done` after each, until the input ends.
+ * stdin in one process, JSON-encoded, printing `done` after each, until the input ends; `--output=text` prints
+ * the settings report on stderr, which `json`, the default, keeps off it, the request the same either way.
  *
- * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, or the endpoint, the key, or its header is unset, or the headers are not a JSON object of lines
+ * @throws {Error} the flags are not one session with one of a text, a compaction, or the turns, or `--version` beside them, the output mode is neither word, or the endpoint, the key, or its header is unset, or the headers are not a JSON object of lines
  */
 export async function main(
   argv: readonly string[],
@@ -677,7 +828,8 @@ export async function main(
       values.session !== undefined ||
       values.text !== undefined ||
       values.compact !== undefined ||
-      values.turns !== undefined
+      values.turns !== undefined ||
+      values.output !== undefined
     ) {
       throw new Error(USAGE);
     }

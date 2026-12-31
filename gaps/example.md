@@ -4,7 +4,7 @@ The template plug-in, a script in the package that the unit tier builds in place
 
 ### slots
 
-- `model` the model id the script asks for, the one slot its builds find
+- `model` the model id the script asks for, the one slot its prompt and request carry; the settings member's `/scratch_directory` operation carries `{cwd}`, the workspace the derive fills as a file applies it, an operation's marker and no slot row
 
 ### unverified
 
@@ -13,6 +13,7 @@ The template plug-in, a script in the package that the unit tier builds in place
 
 ### settled
 
+- `settings-files` the build reads the example's published schema against the script's bytes and probes each key in the files the script reads: `greeting` and `scratch_directory` set the request's metadata, `hide_tools` takes tools off the list, `retries` reads quiet and the script refuses it under 1, `verbose` reads quiet, `unknown_to_binary` is absent; the derive applies the measured ops, and a key the surface lacks, a value the build did not probe, or one the script refused refuses by name pointing at `--live` (tests/profile/build/build.test.ts holds each)
 - `declared-tools` the file carries `agent.tools`, so the derived request offers the declared tools as listed and as recorded, the script's definition filling what a declaration of its own tool lacks, the profile's list where the file declares none; the live script offers its own and the home's tools file's, so a check counts a declared tool the script lacks as tools drift; one the file offers compares exactly
   - tests/api/request/request.test.ts plants `run_shell`, which the script lacks, and `list_files`, which a tools file offers, once as declared and once with a drifted description, an entry under `body.tools`
 - `home-owned` `tools`: the one class the template declares: the tool definitions the home's tools file adds beside the script's own, which the derive clones from the profile, so a difference there is the home's; verify.test.ts plants the file and the check row counts it with exit 0, and a planted prompt change still fails as drift

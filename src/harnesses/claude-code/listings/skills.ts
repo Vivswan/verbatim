@@ -15,7 +15,6 @@ import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
-import { isSetWord } from "../request/settings.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 
 /** The personal skills directory under the config directory. */
@@ -104,12 +103,15 @@ function isConditional(paths: unknown): boolean {
   });
 }
 
+// The words that turn a switch on, in any casing: the env-vars page's list, which the page's string forms share.
+const ON_WORDS: ReadonlySet<string> = new Set(["1", "true", "yes", "on"]);
+
 // The page's boolean forms; YAML 1.2, which the parser speaks, reads only true and false as booleans, and the
 // string forms are the harness's on-words.
 function isSet(value: unknown): boolean {
   if (value === true || value === 1) return true;
 
-  return typeof value === "string" && isSetWord(value);
+  return typeof value === "string" && ON_WORDS.has(value.toLowerCase());
 }
 
 // The reserved name, bare or as a prefix, which the errors page says keeps a skill from loading under either the
@@ -284,25 +286,19 @@ export interface ListingParts {
 
 /**
  * The entries the skill listing holds for `placement`, in their two groups: the placement's skills as the harness
- * lists them, then the bundled entries the profile's `text` lists, the probe's own and those named in `hidden` left
- * out (the harness hides a bundled skill with the feature it documents). The bundled names are claimed before the
+ * lists them, then the bundled entries the profile's `text` lists, the probe's own left out (a bundled skill a
+ * settings file hides is a measured effect on the listing, applied on the wire). The bundled names are claimed before the
  * placement's, and a placement folder named as a bundled skill takes its place (2.1.358: `init` holding
  * `custom-init` listed as `init (custom-init)` with no bundled `init`, `other` holding `simplify` listed bare beside
  * the bundled one; the skills page gives the custom skill precedence); both empty where `text` carries no listing.
  */
-export function listingParts(
-  text: string,
-  placement: Placement,
-  hidden: readonly string[] = [],
-): ListingParts {
+export function listingParts(text: string, placement: Placement): ListingParts {
   const section = listingSectionOf(text);
   if (section === undefined) return { placed: [], bundled: [] };
 
-  const bundled = entriesOf(section.lines).filter((entry) => {
-    const name = nameOfEntry(entry);
-
-    return !PROBE_SKILL_NAMES.has(name) && !hidden.includes(name);
-  });
+  const bundled = entriesOf(section.lines).filter(
+    (entry) => !PROBE_SKILL_NAMES.has(nameOfEntry(entry)),
+  );
   const skills = placementSkills(placement);
   const folders = new Set(skills.map((skill) => skill.folder));
   const placed = labeled(skills, new Set(bundled.map(nameOfEntry))).map(entryOf);
@@ -311,8 +307,8 @@ export function listingParts(
 }
 
 // The listing's entries as one list, the placement's first (`listingParts`).
-function listingEntries(text: string, placement: Placement, hidden: readonly string[]): string[] {
-  const { placed, bundled } = listingParts(text, placement, hidden);
+function listingEntries(text: string, placement: Placement): string[] {
+  const { placed, bundled } = listingParts(text, placement);
 
   return [...placed, ...bundled];
 }
@@ -325,13 +321,12 @@ function listingEntries(text: string, placement: Placement, hidden: readonly str
 export function withSkillListing(
   text: string,
   placement: Placement,
-  hidden: readonly string[] = [],
   entries?: readonly string[],
 ): string {
   const section = listingSectionOf(text);
   if (section === undefined) return text;
 
-  const listed = entries ?? listingEntries(text, placement, hidden);
+  const listed = entries ?? listingEntries(text, placement);
   const before = text.slice(0, section.start).replace(/\n\n$/, "");
   const listing = listed.length === 0 ? "" : `${SKILLS_HEADER}${SECTION_GAP}${listed.join("\n")}`;
 

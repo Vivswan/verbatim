@@ -55,6 +55,7 @@ const FIELDS: ProfileFields = {
   model_labels: [],
   unstable_leaves: [],
   owned_leaves: [],
+  settings: null,
   sessions: { turn: "session-fixture", compact: null, members: {}, process: null },
 };
 const CLOSED: Gaps<readonly []> = {

@@ -37,6 +37,7 @@ import {
   KEY_HEADER_VAR,
   KEY_VAR,
   MODEL_VAR,
+  type OutputMode,
 } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 
@@ -156,9 +157,21 @@ async function runBinary(
   }
 }
 
-async function resume(input: ResumeInput): Promise<void> {
+/**
+ * One user turn on the session, the script run in `output` mode: `json`, as `resume` drives it, or `text`, where
+ * the script's settings report reaches stderr for the settings spec's `report`; the request is the same.
+ */
+export async function userTurn(input: ResumeInput, output: OutputMode): Promise<void> {
   const session = locate(input.home, input.sessionId);
-  await runBinary(input.binary, input.workspace, [`--session=${session}`, `--text=${input.text}`]);
+  await runBinary(input.binary, input.workspace, [
+    `--session=${session}`,
+    `--text=${input.text}`,
+    `--output=${output}`,
+  ]);
+}
+
+async function resume(input: ResumeInput): Promise<void> {
+  await userTurn(input, "json");
 }
 
 async function compact(input: CompactInput): Promise<void> {

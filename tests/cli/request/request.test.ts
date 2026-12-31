@@ -30,6 +30,7 @@ import {
   EXAMPLE_MAX_TOKENS,
   HOOKS_FILE,
   READ_FILE_TOOL,
+  SEARCH_FILE_TOOL,
   TURNS_MODE,
 } from "../../../src/harnesses/example/harness/records.ts";
 import { splitSessionFile } from "../../../src/harnesses/example/session/read.ts";
@@ -849,7 +850,7 @@ test(
     expect(dated.code).toBe(0);
     expect(names(dated)).toEqual(["read_file", "run_shell"]);
     expect(live.code).toBe(0);
-    expect(names(live)).toEqual(["read_file"]);
+    expect(names(live)).toEqual(["read_file", "search_file"]);
   },
   CLI_CAP,
 );
@@ -1256,16 +1257,12 @@ test(
     expect(body.max_completion_tokens).toBe(EXAMPLE_MAX_TOKENS);
     expect(body.messages[0]).toEqual({ role: "system", content: expect.any(String) });
     expect(body.messages.at(-1)).toEqual({ role: "user", content: "Next." });
-    expect(body.tools).toEqual([
-      {
+    expect(body.tools).toEqual(
+      [READ_FILE_TOOL, SEARCH_FILE_TOOL].map((tool) => ({
         type: "function",
-        function: {
-          name: READ_FILE_TOOL.name,
-          description: READ_FILE_TOOL.description,
-          parameters: READ_FILE_TOOL.parameters,
-        },
-      },
-    ]);
+        function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+      })),
+    );
   },
   liveTurnsCap(2),
 );

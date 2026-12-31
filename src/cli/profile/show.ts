@@ -10,6 +10,7 @@ import {
   printUnstableRow,
   profileShow,
   resolveHarness,
+  settingsEntryCounts,
   type TextPart,
   type Tool,
   type UnstableRow,
@@ -52,6 +53,23 @@ function section(label: string, lines: readonly string[]): string {
   if (lines.length === 0) return row(label, "-");
 
   return lines.map((line, index) => row(index === 0 ? label : "", line)).join("");
+}
+
+// The settings surface by entry kind: how many keys the build measured, left absent, or could not sample; none
+// where the plug-in declares no surface.
+function settingsRows(settings: Profile["settings"]): string[] {
+  if (settings === null) return [row("entries", "none")];
+
+  const counts = settingsEntryCounts(settings);
+  const total = Object.keys(settings.entries).length;
+
+  return [
+    row("sources", settings.sources.map((source) => source.url).join(", ")),
+    row(
+      "entries",
+      `${total}: ${counts.measured} measured, ${counts.absent} absent, ${counts.unsampled} unsampled`,
+    ),
+  ];
 }
 
 function gapRows(label: string, gaps: readonly UnverifiedGap[]): string {
@@ -118,6 +136,8 @@ export function renderProfile(profile: Profile): string {
     ...profile.side_calls.map((call) => row(call.method, call.path)),
     `\nmodel_labels (${profile.model_labels.length})\n`,
     ...profile.model_labels.map((entry) => row(entry.label, entry.id)),
+    "\nsettings\n",
+    ...settingsRows(profile.settings),
     "\ngaps\n",
     gapRows("slots", gaps.slots),
     unstableRows("unstable", gaps.unstable),

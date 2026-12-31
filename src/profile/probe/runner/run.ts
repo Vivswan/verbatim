@@ -23,12 +23,17 @@ import type { Metrics } from "../../../request/records.ts";
 import { toolResultText } from "../../../request/util.ts";
 import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../sandbox/process/home.ts";
-import type { LaidFile, SandboxRun, SlotReading } from "../../../sandbox/process/records.ts";
+import type {
+  LaidFile,
+  RunInput,
+  SandboxRun,
+  SlotReading,
+} from "../../../sandbox/process/records.ts";
 import { openPickedSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
 import type { SlotValues } from "../../measure/slots.ts";
-import type { Fence } from "../../store/records.ts";
+import type { Fence, LiveRequest } from "../../store/records.ts";
 import type { ModelStep, ProbeFile, ProbeSuite } from "./records.ts";
 import { materializeRepository } from "./repository.ts";
 import { beforeCompaction, type Segment, segmentsOf } from "./segments.ts";
@@ -100,6 +105,9 @@ export interface ProbeOptions {
 
   /** Where each run's requests.jsonl and session files are copied before the sandbox goes; absent keeps nothing. */
   readonly evidence?: string;
+
+  /** How a user turn is driven: as the launcher drives one, or, under `report`, through the plug-in's settings spec so the binary's settings report reaches stderr. */
+  readonly drive?: RunInput["drive"];
 }
 
 /** A call the recorder answered with a scripted turn: what the probe measures a turn by. */
@@ -129,6 +137,9 @@ export interface CapturedTurn {
 
   /** The turn's slot values as read where the harness ran, or the rule's refusal. */
   readonly slots: SlotReading;
+
+  /** What the harness and the inner program wrote to stderr during the turn: the binary's own settings report, where the run was driven for it. */
+  readonly stderr: string;
 }
 
 /** What one suite left: its turns, the calls nothing was scripted for, the session files, and where it ran, the sandbox's temp directory included. */
@@ -199,6 +210,29 @@ function scriptedTurn(
   };
 }
 
+/** The first user turn of `suite` as one run takes it in `placement`: the turn with the placement's marks filled, and the replies scripted for it. */
+export function openingTurn(
+  suite: ProbeSuite,
+  placement: Placement,
+): { readonly turn: Turn; readonly scripted: readonly ScriptedTurn[] } {
+  const [segment] = segmentsOf(suite);
+  if (segment === undefined) throw new Error(`${suite.name}: the suite has no steps`);
+
+  return {
+    turn: substituteTurn(segment.turn, placement),
+    scripted: scriptedTurns(segment, 0, undefined, placement),
+  };
+}
+
+/** The live request one answered call carried: its query, its headers, and its body parsed. */
+export function liveRequestOf(call: Answered): LiveRequest {
+  return {
+    query: call.request.query,
+    headers: call.request.headers,
+    body: JSON.parse(call.body) as JsonObject,
+  };
+}
+
 /** The recorder's answers for one segment: a reply per model step under its own counts, else the base; `beforeCompact` is the usage of the segment's last reply when a compact step follows, else absent; a segment with no reply gets the summary. */
 export function scriptedTurns(
   segment: Segment,
@@ -257,6 +291,7 @@ export function capturedTurn(
     first: scriptedCalls[0],
     scriptedCalls,
     slots: outcome.run.slots,
+    stderr: outcome.run.stderr,
   };
 }
 
@@ -376,14 +411,18 @@ export async function sessionSnapshot(
   return stream === undefined ? fallback : sessionDocumentOf(stream);
 }
 
-/** The harness's turn exited non-zero in the sandbox; `detail` is the failure without the run's label. */
+/** The harness's turn exited non-zero in the sandbox; `detail` is the failure without the run's label, `exitCode` and `stderr` the run's own. */
 export class TurnExitError extends Error {
   readonly detail: string;
+  readonly exitCode: number;
+  readonly stderr: string;
 
-  constructor(label: string, detail: string) {
+  constructor(label: string, detail: string, run: { exitCode: number; stderr: string }) {
     super(`${label}: ${detail}`);
     this.name = "TurnExitError";
     this.detail = detail;
+    this.exitCode = run.exitCode;
+    this.stderr = run.stderr;
   }
 }
 
@@ -399,12 +438,19 @@ export async function runTurn(
   sessionId: string,
   turns: readonly ScriptedTurn[],
   label: string,
+  drive?: RunInput["drive"],
 ): Promise<TurnOutcome> {
-  const run = await sandbox.run({ turn, sessionId, turns });
+  const run = await sandbox.run({
+    turn,
+    sessionId,
+    turns,
+    ...(drive === undefined ? {} : { drive }),
+  });
   if (run.exitCode !== 0) {
     throw new TurnExitError(
       label,
       `the ${turn.type} turn exited ${run.exitCode}: ${failureLine(run.stderr)}`,
+      run,
     );
   }
 
@@ -485,6 +531,7 @@ export async function runContinuousProbe(
     throw new TurnExitError(
       label,
       `the process exited ${run.exitCode}: ${failureLine(run.stderr)}`,
+      run,
     );
   }
   if (run.turns.length !== driven.length) {
@@ -605,7 +652,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
       nextIsCompact ? beforeCompact : undefined,
       placement,
     );
-    const outcome = await runTurn(sandbox, turn, sessionId, scripted, label);
+    const outcome = await runTurn(sandbox, turn, sessionId, scripted, label, options.drive);
     checkReplies(suite.name, index, segment, scripted, outcome.scriptedCalls);
     if (options.evidence !== undefined) {
       await keepEvidence(

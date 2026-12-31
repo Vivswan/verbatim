@@ -24,6 +24,7 @@ import { processZone, type SlotValues } from "../measure/slots.ts";
 import type { ProbeSuite } from "../probe/runner/records.ts";
 import {
   type CapturedTurn,
+  liveRequestOf,
   type ProbeCapture,
   runContinuousProbe,
   runProbe,
@@ -386,12 +387,7 @@ export function firstCompaction(captures: readonly ProbeCapture[]): CapturedComp
  * The derive's exactness reads the call itself.
  */
 export function liveOf(turn: AnsweredTurn, input: BuildInput, values: TurnValues): LiveRequest {
-  const { request, body } = turn.first;
-  const live: LiveRequest = {
-    query: request.query,
-    headers: request.headers,
-    body: JSON.parse(body) as JsonObject,
-  };
+  const live = liveRequestOf(turn.first);
   const under: CapturedUnder = {
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),

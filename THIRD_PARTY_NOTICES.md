@@ -350,6 +350,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | Package                                             | Version            | License           |
 | --------------------------------------------------- | ------------------ | ----------------- |
 | `@ai-sdk/provider`                                  | 3.0.19             | Apache-2.0        |
+| `@apidevtools/json-schema-ref-parser`               | 16.1.15            | MIT               |
 | `@aws-crypto/crc32`                                 | 5.2.0              | Apache-2.0        |
 | `@aws-crypto/util`                                  | 5.2.0              | Apache-2.0        |
 | `@aws-sdk/core`                                     | 3.982.5            | Apache-2.0        |
@@ -482,6 +483,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `decode-named-character-reference`                  | 1.3.0              | MIT               |
 | `define-data-property`                              | 1.1.4              | MIT               |
 | `detect-libc`                                       | 2.1.2              | Apache-2.0        |
+| `devlop`                                            | 1.1.0              | MIT               |
 | `diff`                                              | 10.0.1             | BSD-3-Clause      |
 | `diff`                                              | 8.0.4              | BSD-3-Clause      |
 | `diff3`                                             | 0.0.3              | MIT               |
@@ -557,6 +559,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `isomorphic-git`                                    | 1.47.3             | MIT               |
 | `js-jsonl`                                          | 1.1.1              | MIT               |
 | `js-yaml`                                           | 3.15.3             | MIT               |
+| `js-yaml`                                           | 5.7.0              | MIT               |
 | `json-bigint`                                       | 1.0.0              | MIT               |
 | `json-merge-patch`                                  | 1.0.2              | MIT               |
 | `json-parse-even-better-errors`                     | 5.0.0              | MIT               |
@@ -580,11 +583,13 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `make-fetch-happen`                                 | 15.0.6             | ISC               |
 | `math-intrinsics`                                   | 1.1.0              | MIT               |
 | `mdast-util-from-markdown`                          | 2.1.0              | MIT               |
+| `mdast-util-gfm-table`                              | 2.0.1              | MIT               |
 | `mdast-util-to-string`                              | 4.0.0              | MIT               |
 | `memfs`                                             | 4.80.1             | Apache-2.0        |
 | `memium`                                            | 1.2.0              | LGPL-3.0-or-later |
 | `micromark`                                         | 4.0.3              | MIT               |
 | `micromark-core-commonmark`                         | 2.0.4              | MIT               |
+| `micromark-extension-gfm-table`                     | 2.1.2              | MIT               |
 | `micromark-factory-destination`                     | 2.0.1              | MIT               |
 | `micromark-factory-label`                           | 2.0.1              | MIT               |
 | `micromark-factory-space`                           | 2.1.0              | MIT               |
@@ -738,6 +743,34 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+```
+
+### @apidevtools/json-schema-ref-parser 16.1.15
+
+`LICENSE`:
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015 James Messinger
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ```
 
 ### @aws-crypto/crc32 5.2.0
@@ -13913,6 +13946,35 @@ SOFTWARE.
    limitations under the License.
 ```
 
+### devlop 1.1.0
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) 2023 Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### diff 10.0.1
 
 `LICENSE`:
@@ -17041,6 +17103,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+### js-yaml 5.7.0
+
+`LICENSE`:
+
+```text
+(The MIT License)
+
+Copyright (C) 2011-2015 by Vitaly Puzrin
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ### json-bigint 1.0.0
 
 `LICENSE`:
@@ -17821,6 +17911,35 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### mdast-util-gfm-table 2.0.1
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### mdast-util-to-string 4.0.0
 
 `license`:
@@ -18252,6 +18371,35 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### micromark-core-commonmark 2.0.4
+
+`license`:
+
+```text
+(The MIT License)
+
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+'Software'), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### micromark-extension-gfm-table 2.1.2
 
 `license`:
 

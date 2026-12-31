@@ -96,7 +96,12 @@ const InsideInputSchema = Schema.Struct({
   paths: PathsSchema,
   logDirectory: Schema.String,
   run: Schema.Union([
-    Schema.Struct({ turn: TurnSchema, sessionId: Schema.String, turns: ScriptedTurnsSchema }),
+    Schema.Struct({
+      turn: TurnSchema,
+      sessionId: Schema.String,
+      turns: ScriptedTurnsSchema,
+      drive: Schema.optional(Schema.Literal("report")),
+    }),
     Schema.Struct({
       kind: Schema.Literal("process"),
       sessionId: Schema.String,
@@ -309,11 +314,12 @@ export interface RootOwner {
   readonly start: number | null;
 }
 
-/** One run inside an open sandbox: the turn to take, the session it continues, and what the recorder answers. */
+/** One run inside an open sandbox: the turn to take, the session it continues, what the recorder answers, and, for a user turn of a settings probe, `report`: the plug-in's settings spec drives it so the binary's own settings report reaches stderr. */
 export interface RunInput {
   readonly turn: Turn;
   readonly sessionId: string;
   readonly turns: readonly ScriptedTurn[];
+  readonly drive?: "report";
 }
 
 /** One user turn of a process run: the text typed, and what the recorder answers until the next. */

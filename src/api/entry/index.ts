@@ -224,6 +224,7 @@ export {
   profileBuild,
   profileCheck,
   profileShow,
+  settingsEntryCounts,
 } from "../profile/profile.ts";
 export {
   type CalendarDay,

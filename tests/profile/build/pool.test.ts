@@ -30,6 +30,8 @@ setDefaultTimeout(STORE_CAP);
 // How long the first sandboxes of the overlap test hold in their seed for the rest to be seeded: far over any
 // fence pick under load, so the hold expiring reads as the suites running one after another, never as load.
 const OVERLAP_HOLD_MS = 120_000;
+// The sandboxes the settings stage seeds after the probe stage: one per scope of the example's settings files.
+const SETTINGS_SANDBOXES = Object.keys(example.settings?.files ?? {}).length;
 
 let binary: Binary;
 
@@ -105,7 +107,7 @@ test(
 
     expect(profile.derived_exact).toBe(true);
     expect(counted.reading()).toEqual({
-      seeded: probeLeaves + SUITE_TRAJECTORIES.length,
+      seeded: probeLeaves + SUITE_TRAJECTORIES.length + SETTINGS_SANDBOXES,
       peak: together,
     });
   },
@@ -131,8 +133,12 @@ test(
 
     expect(profile.derived_exact).toBe(true);
     expect(counted.reading()).toEqual({
-      // The probe stage's leaves, the two resumed runs' and the continuous run's, then the writer's members.
-      seeded: (2 + 1) * example.probe(PROBE_MODEL).length + SUITE_TRAJECTORIES.length,
+      // The probe stage's leaves, the two resumed runs' and the continuous run's, then the writer's members, then
+      // the settings stage's scopes.
+      seeded:
+        (2 + 1) * example.probe(PROBE_MODEL).length +
+        SUITE_TRAJECTORIES.length +
+        SETTINGS_SANDBOXES,
       peak: 1,
     });
     await expect(

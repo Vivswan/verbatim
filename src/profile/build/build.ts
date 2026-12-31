@@ -12,8 +12,14 @@
 // by the grammar or not, comes back beside the profile for `profile check` to set aside, a message's blocks in
 // another order (two tool results of one turn landing as they finish) left out as the check's own reading; the
 // profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
+//
+// The settings stage runs last, after the draft is marked and held to the slots: its runs take hours, so a slot the
+// mark would refuse refuses before they start, and its readings are written to the evidence folder the moment the
+// stage ends, so a failure after it keeps them; the member joins the marked fields once it is measured.
 
+import { join } from "node:path";
 import { compact, isEqual, uniqWith } from "es-toolkit";
+import { outputFile } from "fs-extra/esm";
 import { rulesDigest } from "../../harnesses/contract/harness/rules.ts";
 import { type NamedSpan, systemText } from "../../request/records.ts";
 import { fetchImage } from "../../sandbox/fence/backends/container.ts";
@@ -46,6 +52,8 @@ import {
   wrappingOf,
 } from "../measure/wrapping.ts";
 import { compactsRemotely, type ProbeCapture } from "../probe/runner/run.ts";
+import { measureSurface } from "../settings/measure/surface.ts";
+import type { SettingsProfile } from "../settings/read/records.ts";
 import { probeDigest } from "../store/digest.ts";
 import {
   FIRST_TURN_KEYS,
@@ -89,13 +97,14 @@ import {
   withMembers,
   withMemberValues,
 } from "./gaps.ts";
-import { fenceFor } from "./pool.ts";
+import { type BuildFence, fenceFor, underPermit } from "./pool.ts";
 import {
   type FramingVariation,
   framingVariation,
   type LeafLists,
   leafLists,
   leafVariation,
+  type PairedTurn,
   pairedTurns,
   promptSpans,
   spanRows,
@@ -148,6 +157,9 @@ export async function fetchForFence(
   await fetchImage(notice);
 }
 
+/** Where a build that keeps its evidence writes the settings stage's readings, the member as the profile stores it, the moment the stage is done. */
+export const SETTINGS_EVIDENCE = "settings.json";
+
 // What a draft's fields are made of: the two runs, the compaction captured, the wrapping read, the paired turns'
 // leaf lists, the plug-in's slot renderer, and what the launch's listing read (the labels, the model's catalog entry).
 interface Measurement {
@@ -167,7 +179,8 @@ interface Measurement {
 // A draft's measured fields marked, with the prompt's named spans, what the two runs' first-turn framings varied
 // in, and the values each field was marked with.
 interface DraftFields {
-  readonly fields: ProfileFields;
+  /** The marked fields, less the settings member: the settings stage runs after the mark (the header says why). */
+  readonly fields: Omit<ProfileFields, "settings">;
   readonly promptNamed: readonly NamedSpan[];
   readonly framing: FramingVariation;
   readonly values: MarkingValues;
@@ -267,7 +280,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
   const { input, first, second, continuous, compaction, reading, lists, render, labels, catalog } =
     measured;
   const process = processOf(continuous, input);
-  const unmarked: ProfileFields = {
+  const unmarked: Omit<ProfileFields, "settings"> = {
     harness: { name: input.plugin.name, version: input.binary.version },
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),
@@ -344,6 +357,99 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
   return { fields: { ...marked, prompt }, promptNamed, framing, values };
 }
 
+// The slot rows of a marked profile: one per slot it marks, with the rule's note.
+function slotRowsOf(plugin: BuildInput["plugin"]): (marked: ProfileFields) => Gap[] {
+  const rules = rulesOf(plugin);
+
+  return (marked) => profileSlots(marked).map((name) => ({ kind: name, note: rules[name].note }));
+}
+
+/** What the known gaps are read from: the build's input and first run, the marked fields with the prompt's named spans, the framing's and wrapping's readings, and the paired turns. */
+interface KnownGapsInput {
+  readonly input: BuildInput;
+  readonly first: Run;
+  readonly fields: ProfileFields;
+  readonly promptNamed: readonly NamedSpan[];
+  readonly framing: FramingVariation;
+  readonly reading: WrappingReading;
+  readonly paired: readonly PairedTurn[];
+  readonly slotRows: (marked: ProfileFields) => Gap[];
+}
+
+// What the build knows of the gaps before the members and the undeclared sites are read: the slot rows, the
+// unstable rows of the prompt, the framing and the wire leaves, and the unverified rows the readings carry.
+function knownGapsOf({
+  input,
+  first,
+  fields,
+  promptNamed,
+  framing,
+  reading,
+  paired,
+  slotRows,
+}: KnownGapsInput): Gaps {
+  return {
+    slots: slotRows(fields),
+    unstable: [
+      ...spanRows(fields.prompt.text, promptNamed, "prompt"),
+      ...framing.rows,
+      ...leafVariation(paired),
+    ],
+    open: [],
+    unverified: [
+      ...reading.unverified,
+      ...framing.unverified,
+      ...compactionGaps(
+        first.captures,
+        input.plugin.probe(input.model),
+        compactsRemotely(input.plugin, input.provider),
+      ),
+    ],
+    settled: [],
+  };
+}
+
+// The text at `url`, as the settings surface's sources are fetched at the build.
+async function fetchedText(url: string): Promise<string> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+
+  return await response.text();
+}
+
+// The settings surface where the plug-in declares one, measured under the build's fence beside the probe runs.
+async function settingsOf(
+  input: BuildInput,
+  fenced: BuildFence,
+  sandboxes: AsyncDisposableStack,
+  unstable: readonly string[],
+): Promise<SettingsProfile | null> {
+  const spec = input.plugin.settings;
+  if (spec === undefined) return null;
+
+  const settings = await measureSurface({
+    plugin: input.plugin,
+    spec,
+    binary: input.binary,
+    model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
+    fence: fenced.picked,
+    sandboxes,
+    permit: (leaf) => underPermit(fenced.pool, leaf),
+    unstable,
+    fetchText: fetchedText,
+    notice: input.notice,
+  });
+  if (input.evidence !== undefined) {
+    await outputFile(
+      join(input.evidence, SETTINGS_EVIDENCE),
+      `${JSON.stringify(settings, null, 2)}\n`,
+    );
+  }
+
+  return settings;
+}
+
 /**
  * Build the profile of the plug-in's binary, with the wire leaves its two runs disagreed in: under the model string
  * asked, or the id the plug-in's listing shows it as a label of, which the profile's `model` names (`modelUnder`).
@@ -372,7 +478,7 @@ export async function measureProfile(asked: BuildInput): Promise<Measured> {
   });
   const paired = pairedTurns(input, first, second);
   const lists = leafLists(paired.flatMap((turn) => turn.leaves));
-  const { fields, promptNamed, framing, values } = await draftFields({
+  const drafted = await draftFields({
     input,
     first,
     second,
@@ -384,26 +490,23 @@ export async function measureProfile(asked: BuildInput): Promise<Measured> {
     labels,
     catalog,
   });
-  const rules = rulesOf(input.plugin);
-  const slotRows = (marked: ProfileFields): Gap[] =>
-    profileSlots(marked).map((name) => ({ kind: name, note: rules[name].note }));
-  // The route's one reading for both suites: the probe's compact steps and the writer's compact turns alike.
+  // The settings stage after the mark (the header says why); a leaf the build's own runs varied or found unstable
+  // is no setting's effect, so the stage sets both aside.
+  const settings = await settingsOf(input, fenced, sandboxes, [...lists.unstable, ...lists.varied]);
+  const fields: ProfileFields = { ...drafted.fields, settings };
+  const { promptNamed, framing, values } = drafted;
+  const slotRows = slotRowsOf(input.plugin);
+  const known = knownGapsOf({
+    input,
+    first,
+    fields,
+    promptNamed,
+    framing,
+    reading,
+    paired,
+    slotRows,
+  });
   const remote = compactsRemotely(input.plugin, input.provider);
-  const known: Gaps = {
-    slots: slotRows(fields),
-    unstable: [
-      ...spanRows(fields.prompt.text, promptNamed, "prompt"),
-      ...framing.rows,
-      ...leafVariation(paired),
-    ],
-    open: [],
-    unverified: [
-      ...reading.unverified,
-      ...framing.unverified,
-      ...compactionGaps(first.captures, input.plugin.probe(input.model), remote),
-    ],
-    settled: [],
-  };
   const draft = profileOf(fields, known);
   const members = await suiteGaps(input, draft, fenced, remote);
   // The undeclared-site census reads the members' live requests too, each under its own values and session.

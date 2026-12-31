@@ -8,7 +8,7 @@
 // varying is that build's own reading of it. The build time, the binary path, the kernel the build ran under, and
 // the sessions are each build's own and expected; every other difference is drift.
 
-import { difference, differenceBy } from "es-toolkit";
+import { difference, differenceBy, omit } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { atOrUnder } from "../../harnesses/contract/walk/paths.ts";
@@ -71,6 +71,20 @@ const PROMPT_TEXT = "prompt.text";
 
 // The exemplars, each held to its shape.
 const EXEMPLARS = "exemplars" as const satisfies keyof Profile;
+
+// The profile with each settings source's fetch stamp taken out: a source's kind, url and digest are its identity,
+// which a rebuild must agree on; when it was fetched is the build's own.
+function unstamped(profile: Profile): unknown {
+  if (profile.settings === null) return profile;
+
+  return {
+    ...profile,
+    settings: {
+      ...profile.settings,
+      sources: profile.settings.sources.map((source) => omit(source, ["fetched_at"])),
+    },
+  };
+}
 
 /** What a check found: the drift entries, and the report that prints them; both empty when the profile holds. */
 export interface Drift {
@@ -455,7 +469,7 @@ export function profileDrift(
     return placed;
   };
   const entries = [
-    ...structuralDiff(sides.stored, sides.rebuilt, SET_ASIDE)
+    ...structuralDiff(unstamped(sides.stored), unstamped(sides.rebuilt), SET_ASIDE)
       .filter((entry) => !measured(entry))
       .map(original),
     ...rowDrift(stored.gaps.unstable, rebuilt.gaps.unstable, new Set(namer.unstableSpan.kinds)),

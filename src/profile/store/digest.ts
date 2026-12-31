@@ -44,6 +44,7 @@ type Digested = Pick<
   | "providers"
   | "suite"
   | "continuousHistory"
+  | "settings"
 > &
   SlotDeclaration;
 
@@ -83,6 +84,10 @@ export function probeDigest(plugin: Digested, model: string, provider?: string):
         grammar: String(message.pattern),
         history: message.history,
       })),
+      settings:
+        plugin.settings === undefined
+          ? null
+          : { files: plugin.settings.files, marker: plugin.settings.marker },
       launcher: plugin.owned.flatMap((entry) =>
         entry.owner === "launcher"
           ? [{ kind: entry.kind, paths: entry.paths, grammar: String(entry.pattern) }]

@@ -4,3 +4,8 @@
 [type.story]
 extend-glob = ["session.json", "read.test.ts", "derive.test.ts", "render.test.ts"]
 extend-words = { teh = "teh" }
+
+# The generated notices list every bundled package by name; `devlop` (a dependency of mdast-util-from-markdown) is one, and no other file may spell it.
+[type.notices]
+extend-glob = ["THIRD_PARTY_NOTICES.md"]
+extend-words = { devlop = "devlop" }

@@ -3,7 +3,7 @@
 // it and only when a profile is to be built; the models' profiles are built at once and written, and the fetched
 // binary stays in the cache for the next build or live run, the one copy of it; `--keep` keeps the probe's evidence
 // of each build that ran under the cache's kept folder, under the model's key, and asks for no build itself.
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "es-toolkit";
 import {
@@ -138,24 +138,41 @@ async function buildAndKeep(
   options: BuildProfilesOptions,
 ): Promise<Built> {
   await using evidence = options.keep ? tempRoot("verbatim-evidence-") : undefined;
-  const profile = await buildProfile({
-    plugin,
-    binary: source.binary,
-    model: asked.model,
-    ...(asked.provider === undefined ? {} : { provider: asked.provider }),
-    fence: options.fence,
-    notice: options.notice,
-    ...(evidence === undefined ? {} : { evidence: evidence.path }),
-    concurrency: options.concurrency,
-    rule: options.rule,
-  });
+  const kept = evidence === undefined ? undefined : keptDir(options.root, asked);
+  let profile: Profile;
+  try {
+    profile = await buildProfile({
+      plugin,
+      binary: source.binary,
+      model: asked.model,
+      ...(asked.provider === undefined ? {} : { provider: asked.provider }),
+      fence: options.fence,
+      notice: options.notice,
+      ...(evidence === undefined ? {} : { evidence: evidence.path }),
+      concurrency: options.concurrency,
+      rule: options.rule,
+    });
+  } catch (error) {
+    // A build that fails after its stages ran keeps what they read all the same, since the settings stage runs for
+    // hours (build.ts's header); the failure names the folder, under the key asked. One that fails before any stage
+    // wrote (a label the listing shows several ids under, refused as asked and typed, `outcomeOf` reads the type)
+    // keeps nothing, and an earlier build's evidence under the key stands.
+    if (evidence === undefined || kept === undefined) throw error;
+    if ((await readdir(evidence.path)).length === 0) throw error;
+
+    await keepUnder(kept, evidence.path);
+    if (error instanceof AmbiguousLabelError) throw error;
+    throw new Error(`${messageOf(error)}; the build's evidence is kept under ${kept}`, {
+      cause: error,
+    });
+  }
   await writeProfile(options.root, profile);
-  if (evidence === undefined) return { profile, kept: undefined };
+  if (evidence === undefined || kept === undefined) return { profile, kept: undefined };
 
-  const kept = keptDir(options.root, profileKeyOf(profile));
-  await keepUnder(kept, evidence.path);
+  const keptAt = keptDir(options.root, profileKeyOf(profile));
+  await keepUnder(keptAt, evidence.path);
 
-  return { profile, kept };
+  return { profile, kept: keptAt };
 }
 
 // The stored profile of a model when it stands: a file the current build reads as the profile, built under the

@@ -34,6 +34,7 @@ import {
   ownValue,
   stringLeaves,
 } from "../../shared/json.ts";
+import type { OpsFill } from "../settings/read/reader.ts";
 import {
   type LiveRequest,
   memberNameOf,
@@ -198,6 +199,9 @@ const FIELD_KINDS = {
   unstable_leaves: "identity",
   owned_leaves: "identity",
   sessions: "identity",
+  // Measured by its own stage after the draft is marked, which marks its readings itself; a derive fills the ops
+  // a user's file applies through `fillSettings`.
+  settings: "identity",
 } as const satisfies Record<keyof ProfileFields, "measured" | "identity">;
 const MEASURED_KEYS = Object.keys(FIELD_KINDS).filter(
   (key) => FIELD_KINDS[key as keyof ProfileFields] === "measured",
@@ -1230,4 +1234,22 @@ export function fillProfile<T extends MeasuredFields>(
   const prompt = fillPrompt({ ...profile.prompt, slots }, values, render, rules);
 
   return { ...profile, ...filled, prompt: { ...prompt, slots: [] } };
+}
+
+/**
+ * How a derive fills a measured effect's ops for its own request, as a measured field is filled: the stage stored
+ * each sandbox path as its slot, and the reader writes this placement's in as a file applies the op, so the member
+ * as stored (its reports, sources and probed values among it) is never filled whole, and a slot an op marks with no
+ * value here refuses by its name then alone.
+ *
+ * @throws {Error} an op a file applies marks a slot with no value here
+ */
+export function opsFill(
+  values: SlotValues,
+  render: SlotRenderer = sameText,
+  rules: SlotRules = SLOT_RULES,
+): OpsFill {
+  const fill = (text: string): string => fillText(text, values, render, rules);
+
+  return (ops) => mapStrings(ops as unknown as JsonValue, fill) as unknown as typeof ops;
 }

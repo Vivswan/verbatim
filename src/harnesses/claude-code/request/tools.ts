@@ -4,8 +4,9 @@
 // dropped), the ToolSearch-loaded tools, an own tool the row lacks deferred and named for the derive's
 // announcement, and a tool the shape row declares beyond those (GAPS `prompt-snapshot`, `tool-order`,
 // `mcp-row-tool`, `declared-tools`, `tool-reference-result`); `resumeTools` holds the placement rules, and
-// `toolSetOf` the set a stored tool reference is held to. The deny rules whose effect no capture measured refuse
-// here by file. A row without ToolSearch turns tool search off, and the list goes inline (`inlineTools`).
+// `toolSetOf` the set a stored tool reference is held to; a settings file's effect on the list is a measured op the
+// reader applies on the wire (GAPS `settings-files`). A row without ToolSearch turns tool search off, and the list
+// goes inline (`inlineTools`).
 
 import type { SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -21,15 +22,7 @@ import type { Turn } from "../../contract/records/records.ts";
 import { compareListedNames, INLINE_TOOLS_MEMBER } from "../harness/records.ts";
 import type { AdmittedStep, AdmittedTrajectory } from "../session/admitted.ts";
 import { faultText, reportedFault } from "../store/schema.ts";
-import {
-  isMcpName,
-  type McpName,
-  type McpServers,
-  mcpToolServerOf,
-  type RequestSettings,
-  refusedBy,
-  type Setting,
-} from "./settings.ts";
+import { isMcpName, type McpName, type McpServers, mcpToolServerOf } from "./settings.ts";
 import { attachmentsOf, inRowOrder, type Layout, sinceCompaction, TOOL_REFERENCE } from "./wire.ts";
 
 /** The attachment kind of the row a prompt writes with the system prompt's sections and the tool definitions it sent. */
@@ -86,23 +79,6 @@ const snapshotValidators = memoize(() => {
     entry: ajv.compile<RowEntryShape>(ROW_ENTRY),
   };
 });
-
-// The tools whose bare deny rule does more or less than remove the tool, so the derive refuses them (GAPS
-// `settings-files`): Read took the CLAUDE.md reminder with it in the one capture; ToolSearch's removal loads the MCP
-// tools upfront by the MCP page, the built-in listing unmeasured; EndConversation's deny is exempt while another
-// tool remains by the permissions page, unmeasured.
-const DENIED_UNMEASURED: Readonly<Record<string, string>> = {
-  Read: "which took the instruction reminder with it in the one capture",
-  ToolSearch: "whose removal loads the MCP tools upfront, the built-in listing unmeasured",
-  EndConversation: "whose deny the permissions page exempts while another tool remains, unmeasured",
-};
-
-/** The profile's deferred-tools listing and what the settings make of it: the names the profile lists, the task tools a switch adds, and the listing as it goes out (the added joined in name order, a bare deny rule's tool gone). */
-export interface DeferredListing {
-  readonly names: readonly string[];
-  readonly added: readonly string[];
-  readonly listing: readonly string[];
-}
 
 /** What the latest prompt_snapshot row replays on resume (`mcpToolsOf` parts the MCP tools off). */
 export interface Snapshot {
@@ -319,63 +295,6 @@ export function snapshotOf(
   return { prompt, prefix, ...mcpToolsOf(read, servers) };
 }
 
-/**
- * An MCP deny rule removed nothing where no MCP tool stood; beside one, inline or deferred (a profile's or a stored
- * shape's), it is unmeasured and refuses by file.
- */
-export function mcpRuleRefusal(rule: Setting): Error {
-  return new Error(
-    `${refusedBy(rule)} with ${JSON.stringify(rule.value)}, an MCP rule beside a request carrying an MCP tool, unmeasured (GAPS settings-files); run with --live`,
-  );
-}
-
-/**
- * The deny rules whose effect at this turn no capture measured refuse by file. Measured: a bare rule's tool leaves
- * the tools and the listing at an opening's user turn. Unmeasured: a later turn, where the stored listing stands
- * (the harness adds a withdrawal note to it, seen under auto alone), and a compaction's request; a denied Read,
- * ToolSearch, or EndConversation (`DENIED_UNMEASURED`); a rule naming a tool the task switch adds; and rules that
- * would empty the listing, whose heading alone no capture shows.
- */
-export function refuseDenyUnmeasured(
-  settings: RequestSettings,
-  later: boolean,
-  deferred: DeferredListing,
-): void {
-  const [mcpRule] = settings.denied.mcp;
-  if (mcpRule !== undefined && deferred.names.some(isMcpName)) throw mcpRuleRefusal(mcpRule);
-
-  const [denied] = settings.denied.rules;
-  if (denied === undefined) return;
-
-  if (later) {
-    throw new Error(
-      `${refusedBy(denied)} with a tool's name, unmeasured under bypass on a turn after the opening (the stored listing's withdrawal note) and on a compaction (GAPS settings-files); run with --live`,
-    );
-  }
-
-  for (const [tool, effect] of Object.entries(DENIED_UNMEASURED)) {
-    const rule = settings.denied.rules.find((setting) => setting.value === tool);
-    if (rule !== undefined) {
-      throw new Error(
-        `${refusedBy(rule)} with ${tool}, ${effect} (GAPS settings-files); run with --live`,
-      );
-    }
-  }
-
-  const addedRule = settings.denied.rules.find((rule) => deferred.added.includes(rule.value));
-  if (addedRule !== undefined) {
-    throw new Error(
-      `${refusedBy(addedRule)} with a tool the task switch adds, a pair no capture measured (GAPS settings-files); run with --live`,
-    );
-  }
-
-  if (deferred.names.length > 0 && deferred.listing.length === 0) {
-    throw new Error(
-      `${refusedBy(denied)} and the rules beside it remove every deferred tool, a listing of its heading alone no capture shows (GAPS settings-files); run with --live`,
-    );
-  }
-}
-
 // The tool a ToolSearch result's part references, where it is one.
 function referencedName(part: OutputContentPart): string | undefined {
   if (part.type !== "data" || part.data.type !== TOOL_REFERENCE) return undefined;
@@ -383,9 +302,8 @@ function referencedName(part: OutputContentPart): string | undefined {
   return typeof part.data.tool_name === "string" ? part.data.tool_name : undefined;
 }
 
-// The names the session's ToolSearch results reference, each at its first reference block, the results in the
-// order their rows stand in the file (the plans the walk admitted), as the messages carry them.
-function referencedNames(steps: readonly AdmittedStep[]): string[] {
+/** The tools the session's ToolSearch results reference, each name once at its first reference, the results in the order their rows stand in the file (the plans the walk admitted): what a stored reference stands for. */
+export function referencedNames(steps: readonly AdmittedStep[]): string[] {
   const parts = steps.flatMap((step) =>
     step.kind === "response" ? inRowOrder(step.plan).flatMap((action) => action.output ?? []) : [],
   );
@@ -809,7 +727,7 @@ export function toolListOf(
   tools: JsonValue | undefined,
   session: SessionTools,
   inline: InlineResume | undefined,
-  deferred: DeferredListing,
+  deferred: readonly string[],
   members: LiveRequests["members"],
 ): ResumeTools {
   // The shape row's declaration of a dropped entry records the request that carried it, and rides no more than
@@ -821,12 +739,12 @@ export function toolListOf(
     (tool) => !dropped.has(tool.name) || loaded.has(tool.name),
   );
   if (inline !== undefined) {
-    const list = inlineTools(inline, deferred.listing, memberToolsOf(members), declared);
+    const list = inlineTools(inline, deferred, memberToolsOf(members), declared);
 
     return { tools: list, added: [] };
   }
 
-  return resumeTools(tools, { ...session, declared }, new Set(deferred.names));
+  return resumeTools(tools, { ...session, declared }, new Set(deferred));
 }
 
 /**
@@ -856,11 +774,11 @@ export function refuseAdditionUnmeasured(
 /**
  * The tools the harness has under the string and the settings, which a stored tool reference is held to (GAPS
  * `tool-reference-result`): the body's own as they go out, the deferred-tool placeholder among them being no
- * tool, and the deferred listing as the settings leave it.
+ * tool, and the deferred listing the profile names.
  */
 export function toolSetOf(
   tools: JsonValue | undefined,
-  deferred: DeferredListing,
+  deferred: readonly string[],
 ): ReadonlySet<string> {
   const inline = Array.isArray(tools)
     ? tools.flatMap((tool) =>
@@ -872,5 +790,5 @@ export function toolSetOf(
       )
     : [];
 
-  return new Set([...inline, ...deferred.listing]);
+  return new Set([...inline, ...deferred]);
 }

@@ -59,12 +59,10 @@ import {
   answeredForeign,
   attachmentStep,
   beforeCompaction,
-  COMPACT_CONTROL,
   COMPACTION_PROMPT,
   COMPACTION_PROMPT_AFTER_SUMMARY,
   COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
   CONTEXT_PIECES,
-  CONTROL,
   conversation,
   DEFERRED_ATTACHMENT,
   derive,
@@ -87,7 +85,6 @@ import {
   SESSION_ID,
   SESSION_MODEL,
   SEVERAL_BLOCK_SESSION_ID,
-  settingsLab,
   stepsOf,
   suiteDocument,
   systemTexts,
@@ -1412,25 +1409,6 @@ test("a response's reasoning parts go out as stored under its row's own model st
     // The writer gives a response naming no model the agent's (the suite document's is the probe name).
     expect(reasoning(nameless, under(PROBE_MODEL))).toEqual([1]);
     expect(reasoning(nameless, under("other-model"))).toEqual([0]);
-  });
-});
-
-// Measured under `sonnet`: a file's sonnet target drew the target model's whole body, which no profile of the alias
-// serves, so the derive refuses the pair by file under the profile's model string.
-test("the derive refuses a file's alias target under a profile whose model string is that alias, and passes it under a full model id", async () => {
-  const foreign = unplaced(foreignDocument());
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, at, placement } = lab;
-    set(files.user, { env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5" } });
-    expect(() => at(foreign)).not.toThrow();
-
-    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
-    const aliased: Profile = { ...base, model: "sonnet" };
-    const turn = { type: "user", text: "Next." } as const;
-    expect(() => deriveUnder(foreign, aliased, turn, placement)).toThrow(
-      "the alias sonnet resolves to",
-    );
   });
 });
 

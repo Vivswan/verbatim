@@ -23,9 +23,11 @@ import {
   HOOK_EVENT,
   HOOKS_FILE,
   SESSION_SUFFIX,
+  SETTINGS_FILES,
   TOOLS_FILE,
 } from "../../../../src/harnesses/example/harness/records.ts";
 import { renderSessionFile } from "../../../../src/harnesses/example/session/write.ts";
+import type { Scope } from "../../../../src/profile/settings/read/records.ts";
 import { probeDigest } from "../../../../src/profile/store/digest.ts";
 import {
   type LiveRequests,
@@ -114,8 +116,16 @@ function writeHomeFile(home: string, under: string, text: string): string {
   return file;
 }
 
+/** Write `text` as the settings file of `scope` under `root` (a home for the user scope, a workspace otherwise), where the script and a live run's laying find it; the file's path. */
+export function writeSettingsFile(root: string, scope: Scope, text: string): string {
+  const file = join(root, SETTINGS_FILES[scope].path);
+  outputFileSync(file, text);
+
+  return file;
+}
+
 /** The usage every scripted turn reports; the example's tests do not look at it. */
-const USAGE: Metrics = {
+export const USAGE: Metrics = {
   input_tokens: 10,
   output_tokens: 2,
   cache_read_tokens: 0,
@@ -123,7 +133,7 @@ const USAGE: Metrics = {
   reasoning_tokens: 0,
 };
 
-// The wire the script puts its one tool on, written by hand from the Anthropic Messages tool shape; the live
+// The wire the script puts its two tools on, written by hand from the Anthropic Messages tool shape; the live
 // comparison in the sandbox tests is what proves it is what the script sends.
 const LIVE_TOOLS: readonly JsonObject[] = [
   {
@@ -133,6 +143,15 @@ const LIVE_TOOLS: readonly JsonObject[] = [
       type: "object",
       properties: { path: { type: "string" } },
       required: ["path"],
+    },
+  },
+  {
+    name: "search_file",
+    description: "Find the lines of a text file under the workspace that contain a phrase.",
+    input_schema: {
+      type: "object",
+      properties: { path: { type: "string" }, phrase: { type: "string" } },
+      required: ["path", "phrase"],
     },
   },
 ];
@@ -206,6 +225,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       model_labels: [],
       unstable_leaves: [],
       owned_leaves: [],
+      settings: null,
       sessions: {
         turn: "session-fixture",
         compact: request.compact === null ? null : "session-fixture-compaction",

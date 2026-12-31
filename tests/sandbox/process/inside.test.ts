@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { runInside } from "../../../src/sandbox/process/inside.ts";
+import { type InsideInput, insideInputFile } from "../../../src/sandbox/process/records.ts";
 import { MODEL, textTurn } from "../../harnesses/example/harness/fixtures.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 
@@ -16,11 +17,11 @@ setDefaultTimeout(SANDBOX_CAP);
 // A zone no machine of the tests sits in, so the harness's TZ is seen to come from the input, never the machine.
 const ZONE = "Pacific/Kiritimati";
 
-test("an unknown harness comes back as a failure result with its reason, never a throw", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-inside-test-"));
-  const home = join(scratch.path, "home");
+// One user turn of a harness no plug-in declares, laid out under `root`.
+function unknownHarnessAt(root: string): InsideInput {
+  const home = join(root, "home");
 
-  const result = await runInside({
+  return {
     harness: "no-such-harness",
     binary: { path: "/nowhere", version: "0" },
     model: MODEL,
@@ -29,18 +30,24 @@ test("an unknown harness comes back as a failure result with its reason, never a
     zone: ZONE,
     user: "example-user",
     paths: {
-      root: scratch.path,
+      root,
       userHome: home,
       home,
       configDir: join(home, ".config"),
-      tempDir: join(scratch.path, "tmp"),
-      runtimeDir: join(scratch.path, "run"),
-      workspace: join(scratch.path, "workspace"),
-      tree: join(scratch.path, "workspace"),
+      tempDir: join(root, "tmp"),
+      runtimeDir: join(root, "run"),
+      workspace: join(root, "workspace"),
+      tree: join(root, "workspace"),
     },
-    logDirectory: join(scratch.path, "recorder"),
+    logDirectory: join(root, "recorder"),
     run: { turn: { type: "user", text: "hi" }, sessionId: "s", turns: [] },
-  });
+  };
+}
+
+test("an unknown harness comes back as a failure result with its reason, never a throw", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-inside-test-"));
+
+  const result = await runInside(unknownHarnessAt(scratch.path));
 
   expect(result).toEqual({
     outcome: "refused",
@@ -48,6 +55,16 @@ test("an unknown harness comes back as a failure result with its reason, never a
     failure: 'unknown harness "no-such-harness"; `verbatim harnesses` lists them',
   });
   expect(result.os).not.toBe("");
+});
+
+// The settings stage's report drive crosses the process boundary inside the input file: a codec that dropped it had
+// the inner program drive the plain turn, and every value the binary refuses read as quiet.
+test("the input file carries a run's report drive through its codec, and a run without one reads back without", () => {
+  const input = unknownHarnessAt("/scratch");
+  const driven = { ...input, run: { ...input.run, drive: "report" as const } };
+
+  expect(insideInputFile.read(insideInputFile.write(driven))?.run).toEqual(driven.run);
+  expect(insideInputFile.read(insideInputFile.write(input))?.run).toEqual(input.run);
 });
 
 // The launchers spawn the harness with process.env, so after an in-process run that object is the environment the

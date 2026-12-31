@@ -53,6 +53,7 @@
     "descriptor:antigravity": "bun scripts/build_antigravity_descriptor.ts"
   },
   "devDependencies": {
+    "@apidevtools/json-schema-ref-parser": "16.1.15",
     "@biomejs/biome": "2.6.12",
     "@biomejs/runtime": "2.6.12",
     "@commander-js/extra-typings": "15.1.0",

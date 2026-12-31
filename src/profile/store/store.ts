@@ -9,6 +9,7 @@ import type { Dirent } from "node:fs";
 import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
+import addFormats from "ajv-formats";
 import { Option, Order, String as Str } from "effect";
 import { deepFreeze, isEqual, uniqWith, xor } from "es-toolkit";
 import { compare, parse, type SemVer } from "semver";
@@ -65,7 +66,9 @@ const ANY_KEY: ProfileKey = { harness: { name: "any", version: "0" }, model: "an
 const PROFILE_SUFFIX = ".json";
 
 // The tool union is told apart by its tag, so a refusal names the fault inside the branch the value meant.
-const validateShape = new Ajv2020({ allErrors: false, discriminator: true }).compile(profileSchema);
+const validateShape = addFormats(new Ajv2020({ allErrors: false, discriminator: true })).compile(
+  profileSchema,
+);
 
 // The parsed profiles by path with the stat each was read under; es-toolkit's memoize has no validity hook for one.
 const PARSED = new Map<string, ParsedProfile>();

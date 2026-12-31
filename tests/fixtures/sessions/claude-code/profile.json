@@ -10,6 +10,109 @@
   "probe_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "rules_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "fence": "unshare",
+  "settings": {
+    "sources": [
+      {
+        "kind": "schema",
+        "url": "https://example.com/claude-code-settings.json",
+        "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "fetched_at": "2026-03-04T08:00:00Z"
+      }
+    ],
+    "coverage": {
+      "situations": ["opening"],
+      "scopes": ["user", "project", "local"],
+      "placement": []
+    },
+    "entries": {
+      "/permissions/additionalDirectories": {
+        "kind": "measured",
+        "unit": "element",
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "scopes": ["user", "project", "local"],
+        "reading": {
+          "kind": "parametric",
+          "ops": [
+            {
+              "kind": "edit_text",
+              "site": {
+                "kind": "item",
+                "site": {
+                  "list": "/body/messages",
+                  "item": {
+                    "kind": "text",
+                    "leaf": "/content/0/text",
+                    "line": "# Environment"
+                  }
+                },
+                "leaf": "/content/0/text"
+              },
+              "edits": [
+                {
+                  "anchor": [" - Is a git repository: false"],
+                  "remove": [],
+                  "insert": [
+                    {
+                      "kind": "literal",
+                      "text": " - Additional working directories:"
+                    },
+                    {
+                      "kind": "input",
+                      "at": "",
+                      "prefix": "  - ",
+                      "suffix": ""
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "verified": ["/home/example/other", "/home/example/more"],
+          "except": []
+        }
+      },
+      "/permissions/deny": {
+        "kind": "measured",
+        "unit": "element",
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "scopes": ["user", "project", "local"],
+        "reading": {
+          "kind": "parametric",
+          "ops": [
+            {
+              "kind": "remove_item",
+              "site": {
+                "list": "/body/tools",
+                "item": {
+                  "kind": "field",
+                  "key": "name",
+                  "equals": {
+                    "kind": "input",
+                    "at": ""
+                  }
+                }
+              }
+            }
+          ],
+          "verified": ["Bash", "Read"],
+          "except": []
+        }
+      }
+    }
+  },
   "derived_exact": true,
   "prompt": {
     "text": "x-anthropic-billing-header: cc_version=2.1.358.e1f; cc_entrypoint=sdk-cli;\n\nYou are a Claude agent, built on Anthropic's Claude Agent SDK.\n\n\nYou are an agent working with the user toward their goals.\n\n# Tools\nUse Read to read files and Bash to run commands.",

@@ -23,6 +23,7 @@
     "unstable_leaves",
     "owned_leaves",
     "sessions",
+    "settings",
     "derived_exact",
     "gaps"
   ],
@@ -244,6 +245,16 @@
           }
         }
       }
+    },
+    "settings": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/settingsProfile"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "derived_exact": {
       "type": "boolean"
@@ -527,6 +538,654 @@
         "else": {
           "not": {
             "required": ["wire"]
+          }
+        }
+      }
+    },
+    "pointer": {
+      "type": "string",
+      "format": "json-pointer"
+    },
+    "opValue": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": {
+              "const": "literal"
+            },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at"],
+          "properties": {
+            "kind": {
+              "const": "input"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            }
+          }
+        }
+      ]
+    },
+    "textLine": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "text"],
+          "properties": {
+            "kind": {
+              "const": "literal"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at", "prefix", "suffix"],
+          "properties": {
+            "kind": {
+              "const": "input"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "suffix": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "textEdit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["anchor", "remove", "insert"],
+      "properties": {
+        "anchor": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remove": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "insert": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/textLine"
+          }
+        }
+      }
+    },
+    "itemAnchor": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "key", "equals"],
+          "properties": {
+            "kind": {
+              "const": "field"
+            },
+            "key": {
+              "type": "string"
+            },
+            "equals": {
+              "$ref": "#/$defs/opValue"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "leaf", "line"],
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "leaf": {
+              "$ref": "#/$defs/pointer"
+            },
+            "line": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "itemSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["list", "item"],
+      "properties": {
+        "list": {
+          "$ref": "#/$defs/pointer"
+        },
+        "item": {
+          "$ref": "#/$defs/itemAnchor"
+        }
+      }
+    },
+    "textSite": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at"],
+          "properties": {
+            "kind": {
+              "const": "fixed"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "site", "leaf"],
+          "properties": {
+            "kind": {
+              "const": "item"
+            },
+            "site": {
+              "$ref": "#/$defs/itemSite"
+            },
+            "leaf": {
+              "$ref": "#/$defs/pointer"
+            }
+          }
+        }
+      ]
+    },
+    "itemOp": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at", "value"],
+          "properties": {
+            "kind": {
+              "const": "set"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            },
+            "value": {
+              "$ref": "#/$defs/opValue"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at"],
+          "properties": {
+            "kind": {
+              "const": "remove"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            }
+          }
+        }
+      ]
+    },
+    "wireOp": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at", "value"],
+          "properties": {
+            "kind": {
+              "const": "set"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            },
+            "value": {
+              "$ref": "#/$defs/opValue"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "at"],
+          "properties": {
+            "kind": {
+              "const": "remove"
+            },
+            "at": {
+              "$ref": "#/$defs/pointer"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "site"],
+          "properties": {
+            "kind": {
+              "const": "remove_item"
+            },
+            "site": {
+              "$ref": "#/$defs/itemSite"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "list", "after", "item"],
+          "properties": {
+            "kind": {
+              "const": "insert_item"
+            },
+            "list": {
+              "$ref": "#/$defs/pointer"
+            },
+            "after": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/itemAnchor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "item": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "site", "ops"],
+          "properties": {
+            "kind": {
+              "const": "patch_item"
+            },
+            "site": {
+              "$ref": "#/$defs/itemSite"
+            },
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/itemOp"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "site", "edits"],
+          "properties": {
+            "kind": {
+              "const": "edit_text"
+            },
+            "site": {
+              "$ref": "#/$defs/textSite"
+            },
+            "edits": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/textEdit"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "valueCase": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value"],
+          "properties": {
+            "kind": {
+              "const": "quiet"
+            },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value", "ops"],
+          "properties": {
+            "kind": {
+              "const": "effect"
+            },
+            "value": {},
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/wireOp"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value", "leaves"],
+          "properties": {
+            "kind": {
+              "const": "unrenderable"
+            },
+            "value": {},
+            "leaves": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value", "leaves"],
+          "properties": {
+            "kind": {
+              "const": "unstable"
+            },
+            "value": {},
+            "leaves": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value", "report"],
+          "properties": {
+            "kind": {
+              "const": "rejected"
+            },
+            "value": {},
+            "report": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "value", "report"],
+          "properties": {
+            "kind": {
+              "const": "skipped"
+            },
+            "value": {},
+            "report": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "entryReading": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "probed"],
+          "properties": {
+            "kind": {
+              "const": "quiet"
+            },
+            "probed": {
+              "type": "array",
+              "minItems": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "cases"],
+          "properties": {
+            "kind": {
+              "const": "by_value"
+            },
+            "cases": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/valueCase"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "ops", "verified", "except"],
+          "properties": {
+            "kind": {
+              "const": "parametric"
+            },
+            "ops": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/wireOp"
+              }
+            },
+            "verified": {
+              "type": "array",
+              "minItems": 2
+            },
+            "except": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/valueCase"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "scope": {
+      "type": "string",
+      "enum": ["user", "project", "local"]
+    },
+    "settingEntry": {
+      "type": "object",
+      "discriminator": {
+        "propertyName": "kind"
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "const": "absent"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "why", "schema"],
+          "properties": {
+            "kind": {
+              "const": "unsampled"
+            },
+            "why": {
+              "type": "string"
+            },
+            "schema": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "unit", "schema", "scopes", "reading"],
+          "properties": {
+            "kind": {
+              "const": "measured"
+            },
+            "unit": {
+              "type": "string",
+              "enum": ["value", "element"]
+            },
+            "schema": {
+              "type": "object"
+            },
+            "scopes": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/scope"
+              }
+            },
+            "reading": {
+              "$ref": "#/$defs/entryReading"
+            }
+          }
+        }
+      ]
+    },
+    "settingsSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "url", "digest", "fetched_at"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["schema", "page"]
+        },
+        "url": {
+          "type": "string"
+        },
+        "digest": {
+          "type": "string"
+        },
+        "fetched_at": {
+          "type": "string"
+        }
+      }
+    },
+    "settingsCoverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["situations", "scopes", "placement"],
+      "properties": {
+        "situations": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["opening", "continuing", "compaction"]
+          }
+        },
+        "scopes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/scope"
+          }
+        },
+        "placement": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "settingsProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources", "coverage", "entries"],
+      "properties": {
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/settingsSource"
+          }
+        },
+        "coverage": {
+          "$ref": "#/$defs/settingsCoverage"
+        },
+        "entries": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^/"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/settingEntry"
           }
         }
       }

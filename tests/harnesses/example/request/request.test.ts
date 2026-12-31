@@ -14,6 +14,8 @@ import { ExternalRunError } from "../../../../src/harnesses/contract/harness/har
 import type { Placement, Turn } from "../../../../src/harnesses/contract/records/records.ts";
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
+import { pointerOf } from "../../../../src/profile/settings/read/records.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
@@ -371,4 +373,51 @@ test("a home whose hooks file names a command refuses the derive as ExternalRunE
 
   rmSync(file);
   expect(derive().messages).toEqual([userMessage("Thanks.", TURN)]);
+});
+
+// The member's ops are filled as a file applies them, not whole: a request with no settings file derives whatever
+// marker an entry no file sets carries (the scratch directory's `{cwd}`, with no workspace value given here).
+test("a profile whose unused settings entry carries a slot marker derives with no settings file", () => {
+  const marked: Profile = {
+    ...exampleProfile(),
+    settings: {
+      sources: [
+        {
+          kind: "schema",
+          url: "https://example.com/settings.json",
+          digest: "sha256:0",
+          fetched_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+      coverage: { situations: ["opening"], scopes: ["user", "project", "local"], placement: [] },
+      entries: {
+        "/scratch_directory": {
+          kind: "measured",
+          unit: "value",
+          schema: { type: "string" },
+          scopes: ["user", "project", "local"],
+          reading: {
+            kind: "by_value",
+            cases: [
+              {
+                value: "tmp",
+                kind: "effect",
+                ops: [
+                  {
+                    kind: "set",
+                    at: pointerOf("/body/metadata/scratch_directory"),
+                    value: { kind: "literal", value: "{cwd}/tmp" },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    },
+  };
+
+  expect(
+    deriveRequest(sessionWith([]), ownProfile(marked), THANKS, BARE, {}).messages,
+  ).toBeDefined();
 });

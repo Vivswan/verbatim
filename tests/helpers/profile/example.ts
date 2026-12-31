@@ -105,6 +105,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   model_labels: [],
   unstable_leaves: [],
   owned_leaves: [],
+  settings: null,
   sessions: { turn: "session-example", compact: null, members: {}, process: null },
 };
 

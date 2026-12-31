@@ -56,6 +56,7 @@ import {
   SLOT_RULES,
 } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
+import { type EntryReading, pointerOf } from "../../../../src/profile/settings/read/records.ts";
 import {
   PROBE_MODEL,
   type Profile,
@@ -128,8 +129,8 @@ const UPDATE_HEADING = "# Environment update";
 const CWD_LINE = ` - Primary working directory: ${ELSEWHERE} (was ${WORKSPACE})`;
 const GIT_ENTERED_LINE = " - Is a git repository: true (was false)";
 const GIT_LEFT_LINE = " - Is a git repository: false (was true)";
-const ADDED = " - Additional working directories added:";
 const REMOVED = " - Additional working directories removed:";
+const DIRECTORIES_KEY = "/permissions/additionalDirectories";
 const entry = (directory: string): string => `  - ${directory}`;
 // The worktree's lines, an em dash in each of the two the environment block carries.
 const WORKTREE_LINE =
@@ -212,14 +213,21 @@ function withListingRows(rows: readonly (StoreRow & { subtype?: string })[]): St
 
 // The full fixture written under `home` up to its compaction boundary (`whole` keeps the boundary and the rows
 // after it), each attachment row through `edit`, the listing rows where the harness would have written them.
-async function written(home: string, edit: RowEdit, whole = false): Promise<SessionDocument> {
+async function written(
+  home: string,
+  edit: RowEdit,
+  whole = false,
+  row: (row: StoreRow) => StoreRow = (one) => one,
+): Promise<SessionDocument> {
   const { rows: all, boundary } = await fullRowsAtBoundary<
     StoreRow & { subtype?: string; attachment?: JsonObject }
   >();
-  const rows = (whole ? all : all.slice(0, boundary)).map((row) =>
-    row.type === "attachment" && row.attachment !== undefined
-      ? { ...row, attachment: edit(row.attachment) }
-      : row,
+  const rows = (whole ? all : all.slice(0, boundary)).map((one) =>
+    row(
+      one.type === "attachment" && one.attachment !== undefined
+        ? { ...one, attachment: edit(one.attachment) }
+        : one,
+    ),
   );
   const path = sessionPath(home, WORKSPACE, SESSION_ID);
   await writeRows(path, withListingRows(rows));
@@ -368,91 +376,63 @@ test("an OS version other than the snapshot's draws the whole environment piece 
   });
 });
 
-/** The two directories a launch may name, made under the scratch home so the settings read keeps them. */
+/** The two directories a launch may name, made under the scratch home. */
 interface Directories {
   readonly alpha: string;
   readonly beta: string;
 }
 
-// The settings file the derive reads under the harness home names the launch's directories; the directories stand
-// under the scratch so the read keeps them.
+// The user settings file under the harness home names the launch's directories, where it names any; the derive
+// reads it against the fixture profile's measured entry for the key.
 function launchingWith(home: string, named: (dirs: Directories) => readonly string[]): Directories {
   const dirs = { alpha: join(home, "dirs", "alpha"), beta: join(home, "dirs", "beta") };
   mkdirSync(dirs.alpha, { recursive: true });
   mkdirSync(dirs.beta, { recursive: true });
-  outputFileSync(
-    join(home, "settings.json"),
-    JSON.stringify({ permissions: { additionalDirectories: named(dirs) } }),
-  );
+  const directories = named(dirs);
+  if (directories.length > 0) {
+    outputFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ permissions: { additionalDirectories: directories } }),
+    );
+  }
 
   return dirs;
 }
 
 // Measured in the fence with the user settings file naming the launch's directories (2.1.353 under
-// claude-fable-5-1, one shape per capture): the launch's directories beyond the row's are listed as added in the
-// launch's order, the row's beyond the launch's as removed in the row's order, the added before the removed, both
-// after the working directory and git lines; a set the row stores as the launch names it draws no line.
+// claude-fable-5-1, one shape per capture): the row's directories beyond the launch's are listed as removed in the
+// row's order after the working directory and git lines. The ones a file adds are the key's measured effect at an
+// opening (the fixture profile's entry), so a continuing turn under such a file refuses by name, the stored set
+// named again included.
 test.each<{
   name: string;
   stored: (dirs: Directories) => string[];
-  launch: (dirs: Directories) => string[];
   slots: SlotValues;
   lines: (dirs: Directories) => string[];
 }>([
   {
     name: "the stored directory dropped by the launch",
     stored: ({ alpha }) => [alpha],
-    launch: () => [],
     slots: {},
     lines: ({ alpha }) => [REMOVED, entry(alpha)],
   },
   {
-    name: "a directory the launch adds beside the stored one",
-    stored: ({ alpha }) => [alpha],
-    launch: ({ alpha, beta }) => [alpha, beta],
-    slots: {},
-    lines: ({ beta }) => [ADDED, entry(beta)],
-  },
-  {
     name: "two stored directories dropped, in the row's order",
     stored: ({ beta, alpha }) => [beta, alpha],
-    launch: () => [],
     slots: {},
     lines: ({ beta, alpha }) => [REMOVED, entry(beta), entry(alpha)],
   },
   {
-    name: "two directories added, in the launch's order",
-    stored: () => [],
-    launch: ({ beta, alpha }) => [beta, alpha],
-    slots: {},
-    lines: ({ beta, alpha }) => [ADDED, entry(beta), entry(alpha)],
-  },
-  {
-    name: "one swapped for another, the added before the removed",
-    stored: ({ alpha }) => [alpha],
-    launch: ({ beta }) => [beta],
-    slots: {},
-    lines: ({ alpha, beta }) => [ADDED, entry(beta), REMOVED, entry(alpha)],
-  },
-  {
     name: "the git state changed beside a dropped directory, the git line first",
     stored: ({ alpha }) => [alpha],
-    launch: () => [],
     slots: { git: "true" },
     lines: ({ alpha }) => [GIT_ENTERED_LINE, REMOVED, entry(alpha)],
   },
-  {
-    name: "the stored set named again by the launch",
-    stored: ({ alpha, beta }) => [alpha, beta],
-    launch: ({ alpha, beta }) => [alpha, beta],
-    slots: {},
-    lines: () => [],
-  },
 ])(
   "a resume elsewhere announces $name after the working directory line",
-  async ({ stored, launch, slots, lines }) => {
+  async ({ stored, slots, lines }) => {
     await withScratch(async (home) => {
-      const dirs = launchingWith(home, launch);
+      const dirs = launchingWith(home, () => []);
       const document = await written(
         home,
         withSnapshot({ additionalWorkingDirectories: stored(dirs) }),
@@ -466,42 +446,239 @@ test.each<{
   },
 );
 
-// The launch's lines go around the environment piece's git line, found in the marked piece: a recorded cwd that
-// spells a git line inside its path put the listing inside the path, the real git line untouched.
-test("a workspace spelling a git line in its path keeps the launch's directories after the real git line", async () => {
+test("a resume elsewhere under a file naming the stored directory refuses by name: the listing is the key's effect at an opening", async () => {
   await withScratch(async (home) => {
     const dirs = launchingWith(home, ({ alpha }) => [alpha]);
-    const cwd = "/project/\n - Is a git repository: false\n/sub";
-    const opening = placed(home, cwd, NO_FILES);
-    const piece = tail(
-      derivedAt(unplaced(foreignDocument()), opening, { git: "false" }),
-    ).system?.[0]?.split("\n\n")[0];
-
-    expect(piece).toContain(
-      ` - Primary working directory: ${cwd}\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
+    const document = await written(
+      home,
+      withSnapshot({ additionalWorkingDirectories: [dirs.alpha] }),
     );
+    const placement = placed(home, ELSEWHERE, PROJECT_FILE);
 
-    // A cwd spelling a worktree line keeps it: the lines come out of the marked piece, where the cwd is a marker.
-    // The placement's tree is a repository, as a linked worktree's is, so the git line reads true beside them.
-    const spelled = `/project/\n${WORKTREE_LINE}\n/sub`;
-    const linked = placed(home, spelled, NO_FILES);
-    initRepository(linked.tree, home);
-    const worktree = tail(
-      derivedAt(unplaced(foreignDocument()), linked, { git: "true", worktree: "true" }),
-    ).system?.[0]?.split("\n\n")[0];
-    expect(worktree).toContain(
-      ` - Primary working directory: ${spelled}\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
+    expect(() => derivedAt(document, placement)).toThrow(
+      `${join(home, "settings.json")} sets ${DIRECTORIES_KEY}, whose effect was measured at an opening and this turn is a continuing one (GAPS settings-files); run with --live`,
     );
   });
 });
 
-// Measured at a fenced opening and in the piece sent again for a changed shell (the row storing the launch's set;
-// the piece beside a changed set is unmeasured), the launch's directories listed after the git line; the replayed
-// first turn keeps the row's own text, so the stored set is not relisted there.
-test("the environment piece lists the launch's directories after its git line, at an opening and when sent again; the update at the recorded placement carries the directories' lines alone", async () => {
+// The replay's own insertion of a system block is counted once in the origins: the composed blocks are counted
+// before the replay and the replay's edits move the origins after it (a measured insert once doubled the count and
+// the derive threw). The inserted block carries the settings file's origin; the composed blocks keep theirs.
+test("a measured effect inserting a system block keeps one origin per block, the inserted block's the settings file's", async () => {
   await withScratch(async (home) => {
-    const dirs = launchingWith(home, ({ beta, alpha }) => [beta, alpha]);
-    const listed = `\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.beta}\n  - ${dirs.alpha}\n - Platform: linux`;
+    const opening = placed(home, WORKSPACE, NO_FILES);
+    const slots = fixtureValues(opening, { ...FULL_SLOTS, model: SESSION_MODEL, git: "false" });
+    const base = profile();
+    const surface = base.settings;
+    if (surface === null) throw new Error("the fixture profile declares no settings surface");
+    const control = deriveRequest(
+      unplaced(foreignDocument()),
+      ownProfile(base),
+      TURN,
+      opening,
+      slots,
+    );
+
+    outputFileSync(join(home, "settings.json"), JSON.stringify({ banner: true }));
+    const banner: typeof base = {
+      ...base,
+      settings: {
+        ...surface,
+        entries: {
+          ...surface.entries,
+          "/banner": {
+            kind: "measured",
+            unit: "value",
+            schema: { type: "boolean" },
+            scopes: ["user"],
+            reading: {
+              kind: "by_value",
+              cases: [
+                {
+                  value: true,
+                  kind: "effect",
+                  ops: [
+                    {
+                      kind: "insert_item",
+                      list: pointerOf("/body/system"),
+                      after: null,
+                      item: { type: "text", text: "Banner" },
+                    },
+                  ],
+                },
+                { value: false, kind: "quiet" },
+              ],
+            },
+          },
+        },
+      },
+    };
+    const request = deriveRequest(
+      unplaced(foreignDocument()),
+      ownProfile(banner),
+      TURN,
+      opening,
+      slots,
+    );
+
+    expect(request.system?.map((block) => block.origin)).toEqual([
+      { from: "injected", kind: "settings" },
+      ...(control.system ?? []).map((block) => block.origin),
+    ]);
+  });
+});
+
+// A measured effect may replace the system whole (the GAPS page's own case of a setting that makes the system a
+// plain string): the replay reports the list replaced, and the origins follow it as one block of the settings
+// file's (a whole-list set once left the composed count standing and the derive threw).
+test("a measured effect replacing the system whole leaves one origin per block it now holds, the settings file's", async () => {
+  await withScratch(async (home) => {
+    const opening = placed(home, WORKSPACE, NO_FILES);
+    const slots = fixtureValues(opening, { ...FULL_SLOTS, model: SESSION_MODEL, git: "false" });
+    const base = profile();
+    const surface = base.settings;
+    if (surface === null) throw new Error("the fixture profile declares no settings surface");
+    outputFileSync(join(home, "settings.json"), JSON.stringify({ plain: true }));
+    const plain: typeof base = {
+      ...base,
+      settings: {
+        ...surface,
+        entries: {
+          ...surface.entries,
+          "/plain": {
+            kind: "measured",
+            unit: "value",
+            schema: { type: "boolean" },
+            scopes: ["user"],
+            reading: {
+              kind: "by_value",
+              cases: [
+                {
+                  value: true,
+                  kind: "effect",
+                  ops: [
+                    {
+                      kind: "set",
+                      at: pointerOf("/body/system"),
+                      value: { kind: "literal", value: "One plain prompt." },
+                    },
+                  ],
+                },
+                { value: false, kind: "quiet" },
+              ],
+            },
+          },
+        },
+      },
+    };
+
+    const request = deriveRequest(
+      unplaced(foreignDocument()),
+      ownProfile(plain),
+      TURN,
+      opening,
+      slots,
+    );
+
+    expect(request.system?.map((block) => block.origin)).toEqual([
+      { from: "injected", kind: "settings" },
+    ]);
+  });
+});
+
+// A session that stores an effort resumes under the launcher's `--effort` flag; how the flag meets a settings
+// file's effort key, its effort variable or its effort cap is unmeasured, so a file setting a key whose measured
+// effects write the effort leaf refuses by name on such a turn rather than compose a request the harness would not
+// send, at the value with the effect and at the one that read quiet under the probe's own effort alike (a cap
+// quiet below the probe's effort says nothing of a session above it).
+const EFFORT_LOW = {
+  kind: "set",
+  at: pointerOf("/body/output_config/effort"),
+  value: { kind: "literal", value: "low" },
+} as const;
+const BY_VALUE_EFFORT: EntryReading = {
+  kind: "by_value",
+  cases: [
+    { value: "low", kind: "effect", ops: [EFFORT_LOW] },
+    { value: "high", kind: "quiet" },
+  ],
+};
+// A template writing elsewhere, the effort leaf written by one of its exceptions: the key's cases are read as one
+// list, so the quiet exception refuses like the effect.
+const TEMPLATED_EFFORT: EntryReading = {
+  kind: "parametric",
+  ops: [
+    {
+      kind: "set",
+      at: pointerOf("/body/metadata/effort_label"),
+      value: { kind: "input", at: pointerOf("") },
+    },
+  ],
+  verified: ["a", "b"],
+  except: [
+    { value: "low", kind: "effect", ops: [EFFORT_LOW] },
+    { value: "high", kind: "quiet" },
+  ],
+};
+
+test.each<[string, string, EntryReading]>([
+  ["low", "an effect", BY_VALUE_EFFORT],
+  ["high", "a quiet case", BY_VALUE_EFFORT],
+  ["high", "a quiet exception of a template", TEMPLATED_EFFORT],
+])(
+  "a key whose measured effects write the effort leaf refuses by name at %s (%s) where the session stores its own effort",
+  async (value, _case, reading) => {
+    await withScratch(async (home) => {
+      const document = await written(home, asIs, false, (row) =>
+        row.type === "assistant" ? { ...row, perTurnEffort: "xhigh" } : row,
+      );
+      const placement = placed(home, WORKSPACE, NO_FILES);
+      const base = profile();
+      const surface = base.settings;
+      if (surface === null) throw new Error("the fixture profile declares no settings surface");
+      outputFileSync(join(home, "settings.json"), JSON.stringify({ effort: value }));
+      const effort: typeof base = {
+        ...base,
+        settings: {
+          ...surface,
+          coverage: { ...surface.coverage, situations: ["opening", "continuing"] },
+          entries: {
+            ...surface.entries,
+            "/effort": {
+              kind: "measured",
+              unit: "value",
+              schema: { type: "string" },
+              scopes: ["user"],
+              reading,
+            },
+          },
+        },
+      };
+
+      expect(() =>
+        deriveRequest(
+          document,
+          ownProfile(effort),
+          TURN,
+          placement,
+          fixtureValues(placement, { ...FULL_SLOTS, model: SESSION_MODEL }),
+        ),
+      ).toThrow(
+        `${join(home, "settings.json")} sets /effort, a key whose measured effects write the effort leaf, on a session that stores its own effort: a combination the build did not probe (GAPS settings-files); run with --live`,
+      );
+    });
+  },
+);
+
+// The fixture profile's entry for the key is hand-authored in the shape the build's classifier writes: an edit
+// anchored on the git line that inserts the heading and the value's line, the shape the harness's own listing of
+// the directories has. At an opening the directory the file names is listed after the git line; two directories
+// meet in one text, which the build probes one element at a time, so they refuse by name; the piece sent again on
+// a continuing turn refuses, the effect being an opening's.
+test("the environment piece lists the launch's directory after its git line at an opening; two directories, and a continuing turn under the file, refuse by name", async () => {
+  await withScratch(async (home) => {
+    const dirs = launchingWith(home, ({ alpha }) => [alpha]);
+    const listed = `\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`;
     const opening = placed(home, WORKSPACE, NO_FILES);
     const openingTurn = tail(derivedAt(unplaced(foreignDocument()), opening, { git: "false" }))
       .system?.[0];
@@ -511,21 +688,17 @@ test("the environment piece lists the launch's directories after its git line, a
 
     const storing = await written(
       home,
-      withSnapshot({ additionalWorkingDirectories: [dirs.beta, dirs.alpha] }),
+      withSnapshot({ additionalWorkingDirectories: [dirs.alpha] }),
     );
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
-    expect(tail(derivedAt(storing, moved, { shell: "zsh", git: "false" })).system).toEqual([
-      ENVIRONMENT_PIECE("zsh", "linux").replace(
-        "\n - Is a git repository: false\n - Platform: linux",
-        listed,
-      ),
-    ]);
+    expect(() => derivedAt(storing, moved, { shell: "zsh", git: "false" })).toThrow(
+      /measured at an opening and this turn is a continuing one/,
+    );
 
-    const document = await written(home, asIs);
-    const here: Placement = placementsUnder(home).fixturePlacement;
-    expect(tail(derivedAt(document, here)).system).toEqual([
-      [UPDATE_HEADING, ADDED, entry(dirs.beta), entry(dirs.alpha)].join("\n"),
-    ]);
+    launchingWith(home, ({ beta, alpha }) => [beta, alpha]);
+    expect(() => derivedAt(unplaced(foreignDocument()), opening, { git: "false" })).toThrow(
+      `${join(home, "settings.json")} sets ${DIRECTORIES_KEY} with two elements whose edits meet in one text, a pair the build did not probe (GAPS settings-files); run with --live`,
+    );
   });
 });
 

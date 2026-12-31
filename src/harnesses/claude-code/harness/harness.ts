@@ -18,6 +18,7 @@ import {
   tokensBeforeCompact,
 } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
+import { settings } from "../launch/settings.ts";
 import { suite } from "../launch/suite.ts";
 import {
   DECLARED_SLOTS,
@@ -76,6 +77,7 @@ export const harness: Harness = {
   probe: () => PROBE,
   repositoryMarkers: [GIT_MARKER],
   suite,
+  settings,
   slots: DECLARED_SLOTS,
   slotRules: OWN_SLOT_RULES,
   slotProse,

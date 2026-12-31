@@ -10,7 +10,7 @@ import { isAbsolute, join } from "node:path";
 import { identity, pick } from "es-toolkit";
 import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
-import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
+import { isFile, isFileSync, isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, jsonFileOf, loadedJson } from "../../../shared/json.ts";
 import type {
   CompactInput,
@@ -30,7 +30,6 @@ import {
 import type { Endpoint, Placement, Rebind, Roots } from "../../contract/records/records.ts";
 import { isDefaultLayout } from "../../contract/records/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, SETTINGS_FILE } from "../harness/records.ts";
-import { underAutomount } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
 import { firstChainRow, lastRowEffort, readRows } from "../store/rows.ts";
 
@@ -78,9 +77,14 @@ const CONNECTION_VARIABLES = [
   CUSTOM_HEADERS_VARIABLE,
 ];
 const SETTINGS_FLAG = "--settings";
+// The automount root under which the errors page says the harness refuses a working directory without looking it
+// up (`/net/<host>`), a link reaching one included, but for one under the same host's automount it was launched
+// from; the walk halts on every path under it.
+const AUTOMOUNT_ROOT = "/net";
 
-/** The pinned variables whose values are the run's own, not fixed words: what the derive's reader accepts at any string, since the pin keeps a settings file's value from the run. */
-export const PINNED_AT_ANY_STRING = [...CONNECTION_VARIABLES, TEMP_VARIABLE] as const;
+// The pinned variables whose values are the run's own, not fixed words: the launch pins them on every turn, so a
+// settings file's value for one never reaches the run.
+const PINNED_TO_THE_RUN = [...CONNECTION_VARIABLES, TEMP_VARIABLE] as const;
 
 /** The binary appends `/v1/messages` to its base URL, the Anthropic convention, so the knob takes the base itself. */
 export const providerBase: Launch["providerBase"] = identity;
@@ -88,7 +92,7 @@ export const providerBase: Launch["providerBase"] = identity;
 const PINNED_VARIABLES = [
   ...Object.keys(QUIET_VARIABLES),
   ...Object.keys(SANDBOX_MARKER),
-  ...PINNED_AT_ANY_STRING,
+  ...PINNED_TO_THE_RUN,
 ];
 
 const MANAGED_SETTINGS_FILE = "managed-settings.json";
@@ -112,7 +116,12 @@ const PERMISSION_ARGS = [
   "--permission-prompts",
   "none",
 ];
-const HEADLESS_ARGS = [...PERMISSION_ARGS, "--output-format", "json"];
+// What each output mode adds to the permission args: json prints the result as one object; text leaves the pair
+// out, so the binary prints its reply and its own report of a laid settings file reaches stderr, which json keeps.
+const OUTPUT_ARGS: Readonly<Record<HeadlessOutput, readonly string[]>> = {
+  json: ["--output-format", "json"],
+  text: [],
+};
 // One headless process fed every turn: a user message per line of stream-json in, stream-json events out (which
 // --verbose unlocks), the turn done at its `result` event.
 const STREAM_ARGS = [
@@ -144,6 +153,9 @@ const PLATFORM_SUFFIXES: ReadonlySet<string> = new Set([
   "win32-x64",
   "win32-arm64",
 ]);
+
+/** How a headless turn prints: `json`, the result as one object; `text`, the reply as the binary spells it, its settings report on stderr. */
+export type HeadlessOutput = "json" | "text";
 
 // The platform package holds the binary somewhere under its top, found by name: only linux-x64's layout was seen.
 function platformPackage(): { name: string } {
@@ -280,13 +292,18 @@ function skippableSettings(file: string): JsonObject | undefined {
   return loadedJson(file, file, () => true);
 }
 
+// Whether a path lies under the automount root, where no name is looked up: the walk halts there and the launch
+// binds nothing, as the harness refuses such a working directory without looking it up (the errors page).
+function underAutomount(path: string): boolean {
+  return within(AUTOMOUNT_ROOT, path);
+}
+
 /**
  * The additional working directories the user settings file names by absolute path, each as the harness lists it
- * (GAPS `settings-files`): the one field a fenced run must see where the derive read it, read with no schema over
- * the rest of the file. Each is walked as the settings reader walks it, never under the automount root; its
- * normalized spelling, a `..` collapsed before any link is followed, is what the gaps row holds unverified. A
- * relative entry, a value that is no string, a file at the path (which the derive refuses by name, unmeasured), a
- * missing path, and a file the harness's own run skips are none.
+ * (GAPS `settings-files`): the one field a fenced run must see as the file names it, read with no schema over the
+ * rest of the file, and laid in the fence where the harness would read them, never under the automount root. A
+ * relative entry, a value that is no string, a file at the path, a missing path, and a file the harness's own run
+ * skips are none.
  */
 export function configuredPaths(placement: Placement): readonly Rebind[] {
   const permissions = skippableSettings(join(placement.home, SETTINGS_FILE))?.permissions;
@@ -375,17 +392,19 @@ export function settingsPin(environment: NodeJS.ProcessEnv): [flag: string, sett
   return [SETTINGS_FLAG, JSON.stringify({ env: pick(environment, PINNED_VARIABLES) })];
 }
 
-/** The arguments of one headless turn spawned in `environment`: the fence's variables pinned, then a resume at the session's own effort when the session exists, or a start under the id when it does not. */
+/** The arguments of one headless turn spawned in `environment`, printing as `output` says: the fence's variables pinned, then a resume at the session's own effort when the session exists, or a start under the id when it does not. */
 export async function turnArgs(
   turn: Pick<ResumeInput, "home" | "workspace" | "sessionId" | "text">,
   environment: NodeJS.ProcessEnv,
+  output: HeadlessOutput,
 ): Promise<string[]> {
   const path = sessionPath(turn.home, turn.workspace, turn.sessionId);
   const exists = await isFile(path);
   const effort = exists ? await storedEffort(path) : undefined;
 
   return [
-    ...HEADLESS_ARGS,
+    ...PERMISSION_ARGS,
+    ...OUTPUT_ARGS[output],
     ...settingsPin(environment),
     ...(effort === undefined ? [] : [EFFORT_FLAG, effort]),
     exists ? RESUME_FLAG : SESSION_ID_FLAG,
@@ -395,27 +414,55 @@ export async function turnArgs(
   ];
 }
 
-async function headless(input: ResumeInput): Promise<void> {
+/** A headless turn as the spawn collected it: the exit code, what the binary wrote to stderr, and its stderr then its stdout trimmed and joined, which an exit is reported with. */
+export interface CollectedTurn {
+  readonly code: number;
+  readonly stderr: string;
+  readonly written: string;
+}
+
+/**
+ * One more user turn on the session, headless, no permission prompts, printing as `output` says, collected whole;
+ * a missing session starts under its id. The spawn collects the binary's stderr, so a caller that needs it on this
+ * process's stderr (the settings report) writes it on.
+ */
+export async function collectedTurn(
+  input: ResumeInput,
+  output: HeadlessOutput,
+): Promise<CollectedTurn> {
   const environment = binaryEnvironment(input);
-  const args = await turnArgs(input, environment);
+  const args = await turnArgs(input, environment, output);
   const { code, stdout, stderr } = await runCollected([input.binary.path, ...args], {
     cwd: input.workspace,
     env: environment,
   });
+  const written = [stderr.trim(), stdout.trim()].filter((text) => text !== "").join("\n");
+
+  return { code, stderr, written };
+}
+
+/**
+ * The collected turn's stderr once it exited zero.
+ *
+ * @throws {Error} the binary exited non-zero, with what it wrote
+ */
+async function headlessTurn(input: ResumeInput, output: HeadlessOutput): Promise<string> {
+  const { code, stderr, written } = await collectedTurn(input, output);
   if (code !== 0) {
-    const output = [stderr.trim(), stdout.trim()].filter((text) => text !== "").join("\n");
-    throw new Error(`${HARNESS_NAME}: exit ${code} on session ${input.sessionId}: ${output}`);
+    throw new Error(`${HARNESS_NAME}: exit ${code} on session ${input.sessionId}: ${written}`);
   }
+
+  return stderr;
 }
 
 /** One more user turn on the session, headless, no permission prompts; a missing session starts under its id. */
 export async function resume(input: ResumeInput): Promise<void> {
-  await headless(input);
+  await headlessTurn(input, "json");
 }
 
 /** The harness's own compaction over the session: the slash command through a headless turn. */
 export async function compact(input: CompactInput): Promise<void> {
-  await headless({ ...input, text: COMPACT_COMMAND });
+  await headlessTurn({ ...input, text: COMPACT_COMMAND }, "json");
 }
 
 // A stream-json event of the result kind, which closes a turn, read off a line; nothing for any other line (an

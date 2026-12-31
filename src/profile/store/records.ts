@@ -22,6 +22,7 @@ import type {
   Tool,
 } from "../../request/records.ts";
 import type { JsonKeys, JsonObject } from "../../shared/json.ts";
+import type { SettingsProfile } from "../settings/read/records.ts";
 
 const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
@@ -456,6 +457,9 @@ export interface ProfileFields extends ProfileKey {
 
   /** The session each live body continued: what the build masked where it measured the bodies, and `profile check` masks in each. */
   readonly sessions: RequestSessions;
+
+  /** The harness's settings surface as the build measured it under this string, each key's effect on the request; null for a harness whose plug-in declares no settings surface. */
+  readonly settings: SettingsProfile | null;
 }
 
 /** A profile whose derived request matched the live one byte for byte after slots; `open` is empty by type. */

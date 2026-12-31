@@ -66,13 +66,6 @@ import {
   reminder,
   unwrapped,
 } from "./blocks.ts";
-import {
-  cappedEffort,
-  exceedsCap,
-  isMaxEffort,
-  type RequestSettings,
-  refusedBy,
-} from "./settings.ts";
 
 const TEXT = "text";
 const TOOL_RESULT = "tool_result";
@@ -1880,44 +1873,14 @@ export function headerEntrypoint(system: JsonValue | undefined): string | undefi
   return BILLING_ENTRYPOINT.exec(text)?.[2];
 }
 
-// The effort of the new turn: the settings' variable over the session's own (rows at xhigh beside a `low` variable
-// drew low on the body and the new turn, xhigh on the first turn's own control), the body's own where neither names
-// one; `maxEffortLevel` caps it, the default included (a cap of low alone drew low), and a stored turn above the
-// cap is refused, its control under a cap being unmeasured, as is `max`, the level no capture sent as given.
+// The effort of the new turn: the session's own (a resume carries it forward) on the body and the control, else
+// the body as measured with the control's own as the fallback; a settings file's effort is a measured effect the
+// profile applies after composition.
 export function effectiveEffort(
-  settings: RequestSettings,
-  efforts: StepEfforts,
   session: string | undefined,
-  body: JsonObject,
   control: JsonObject | undefined,
 ): TurnEffort {
-  const requested = settings.effort?.value ?? session;
-  const { cap } = settings;
-  if (cap === undefined) {
-    if (settings.effort !== undefined && isMaxEffort(settings.effort.value)) {
-      throw new Error(
-        `${refusedBy(settings.effort)} to ${settings.effort.value}, the level no capture sent as given (GAPS settings-files); run with --live`,
-      );
-    }
-
-    return { body: requested, fallback: requested ?? control?.effort };
-  }
-
-  const above = efforts.find((stored) => stored !== undefined && exceedsCap(stored, cap));
-  if (above !== undefined) {
-    throw new Error(
-      `${refusedBy(cap)} to ${cap.value} under a stored turn at ${above}, whose control under a cap is unmeasured (GAPS settings-files); run with --live`,
-    );
-  }
-
-  const own = isJsonObject(body[CONTROL_KEY]) ? body[CONTROL_KEY].effort : undefined;
-  const bodyEffort = requested ?? (typeof own === "string" ? own : undefined);
-  const fallback = requested ?? (typeof control?.effort === "string" ? control.effort : undefined);
-
-  return {
-    body: bodyEffort === undefined ? undefined : cappedEffort(bodyEffort, cap),
-    fallback: fallback === undefined ? undefined : cappedEffort(fallback, cap),
-  };
+  return { body: session, fallback: session ?? control?.effort };
 }
 
 /** The attachments of the harness's rows of `kind` under `steps`, in step order. */

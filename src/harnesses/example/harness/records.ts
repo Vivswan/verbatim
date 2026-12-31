@@ -4,9 +4,10 @@
 
 import { join } from "node:path";
 import type { AtifTrajectory, Step } from "../../../atif/document/records.ts";
+import type { Scope } from "../../../profile/settings/read/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import type { FunctionTool, HarnessId, Head, Tool } from "../../../request/records.ts";
-import type { SessionDocument } from "../../contract/records/records.ts";
+import type { PlacementPath, SessionDocument } from "../../contract/records/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The CLI's name for the harness and its folder. */
@@ -51,6 +52,22 @@ export const HOOKS_FILE = join(".example", "hooks.json");
 /** The hooks file's one member, the event the command runs at: the start of a turn, before the first post; the key the derive's refusal names. */
 export const HOOK_EVENT = "SessionStart";
 
+/** The settings files the script reads by scope, in the order their keys merge (a later file's over an earlier one's): the user's under the home, the project's and the user's own for the project under the workspace. */
+export const SETTINGS_FILES: Readonly<Record<Scope, PlacementPath>> = {
+  user: { root: "home", path: join(".example", "settings.json") },
+  project: { root: "workspace", path: join(".example", "settings.json") },
+  local: { root: "workspace", path: join(".example", "settings.local.json") },
+};
+
+/** The heading the script's settings report opens with on stderr in text output mode, each file it did not load on an indented line under it. */
+export const SETTINGS_NOT_LOADED = "Settings not loaded:";
+
+/** The script's output modes: `json` prints its answers alone, `text` prints its settings report on stderr beside them; the request is the same. */
+export type OutputMode = "json" | "text";
+
+/** Every output mode, as the `--output` flag names them. */
+export const OUTPUT_MODES: readonly OutputMode[] = ["json", "text"];
+
 /** What a user text the script answers itself opens with, as a harness answers its slash commands: no model call, the session untouched. */
 export const LOCAL_COMMAND_PREFIX = "/";
 
@@ -60,6 +77,9 @@ export const AGENTS_FILE = "AGENTS.md";
 /** The prompt every request opens with. */
 export const EXAMPLE_PROMPT =
   "You are the example harness. Answer in one short sentence; read a file with read_file when asked about one.";
+
+/** The label of the line under the prompt naming the workspace's directories, as a harness's context names its working tree's state; absent where the workspace holds none. */
+export const EXAMPLE_DIRECTORIES_LABEL = "Directories: ";
 
 /** The label of the day line a dated example prints under its prompt (the unit tier's dated script); the shipped script prints no day, so the label is the site the declaration names. */
 export const EXAMPLE_DAY_LABEL = "Today: ";
@@ -81,7 +101,7 @@ export const EXAMPLE_HEAD: Head = {
   headers: { "content-type": anthropic.contentType, "anthropic-version": "2023-06-01" },
 };
 
-/** The one tool the script offers and runs. */
+/** The tool the script offers and runs first: a file's text. */
 export const READ_FILE_TOOL: FunctionTool = {
   type: "function",
   name: "read_file",
@@ -93,8 +113,20 @@ export const READ_FILE_TOOL: FunctionTool = {
   },
 };
 
+/** The second tool the script offers and runs: the lines of a file that hold a phrase. */
+export const SEARCH_FILE_TOOL: FunctionTool = {
+  type: "function",
+  name: "search_file",
+  description: "Find the lines of a text file under the workspace that contain a phrase.",
+  parameters: {
+    type: "object",
+    properties: { path: { type: "string" }, phrase: { type: "string" } },
+    required: ["path", "phrase"],
+  },
+};
+
 /** The tools the script offers on its own, before the home's tools file adds to them. */
-export const EXAMPLE_TOOLS: readonly Tool[] = [READ_FILE_TOOL];
+export const EXAMPLE_TOOLS: readonly Tool[] = [READ_FILE_TOOL, SEARCH_FILE_TOOL];
 
 /** One session as the store keeps it: the home it was written under, and the document with its blobs. */
 export interface SessionFile {

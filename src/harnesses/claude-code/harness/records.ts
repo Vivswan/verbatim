@@ -4,9 +4,15 @@
 // bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
 
 import { join } from "node:path";
+import type { Scope } from "../../../profile/settings/read/records.ts";
 import { memberNameOf } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records/records.ts";
+import {
+  type HomePath,
+  isDefaultLayout,
+  type Placement,
+  type PlacementPath,
+} from "../../contract/records/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
 
 /** The harness's name in the CLI and the registry. */
@@ -48,6 +54,22 @@ const CONFIG_FILE = ".claude.json";
 
 /** The user settings file under the config directory, the one settings file a request reads outside the workspace. */
 export const SETTINGS_FILE = "settings.json";
+
+/** The directory under the workspace holding the project and local settings files. */
+const WORKSPACE_SETTINGS_DIR = ".claude";
+
+/** The local settings file beside the project's under the workspace's settings directory: one project, the user alone. */
+const LOCAL_SETTINGS_FILE = "settings.local.json";
+
+/** The key a settings file keeps the harness's environment variables under (the settings reference's `env`). */
+export const ENV_KEY = "env";
+
+/** The settings file of each scope under a placement root: the user's under the config directory, the project's and the local one under the workspace's settings directory. */
+export const SETTINGS_FILES: Readonly<Record<Scope, PlacementPath>> = {
+  user: { root: "home", path: SETTINGS_FILE },
+  project: { root: "workspace", path: join(WORKSPACE_SETTINGS_DIR, SETTINGS_FILE) },
+  local: { root: "workspace", path: join(WORKSPACE_SETTINGS_DIR, LOCAL_SETTINGS_FILE) },
+};
 
 /** The directory under the config dir that holds one folder per workspace. */
 export const PROJECTS_DIR = "projects";

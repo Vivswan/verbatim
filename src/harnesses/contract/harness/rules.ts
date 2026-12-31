@@ -4,8 +4,9 @@
 //
 // The sources are the entries and what they import, transitively: the plug-in's harness.ts (the plug-in as it runs,
 // its launch included, since the profile was measured under that launch) and every module under profile/build,
-// profile/measure and profile/probe. The build decides what a profile holds and whether it is exact, so a moved
-// judgment rebuilds a stored profile as a moved rule does.
+// profile/measure, profile/probe and profile/settings/measure. The build decides what a profile holds and whether it
+// is exact, so a moved judgment rebuilds a stored profile as a moved rule does; the settings stage's reading of the
+// binary is what the stored settings member follows, so a changed classifier, bisection or report moves the digest too.
 //
 // A .ts file's edges are the module specifiers its parse tree collects (an import, a re-export, an `import()` of a
 // literal), a type-only form passed over. A relative specifier resolves as written (every one here carries its
@@ -50,16 +51,21 @@ import { isFileSync, pathsUnder, within } from "../../../shared/fs.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = dirname(dirname(dirname(HERE)));
-// The modules every derive runs beside its plug-in's, and the build that judges its profile: the build, the
-// measurement that fills a profile's slots, and the probe.
-const SHARED_FOLDERS = ["profile/build", "profile/measure", "profile/probe"];
+// The modules every derive runs beside its plug-in's, and the ones that judge or read what it runs on: the build,
+// the measurement that fills a profile's slots, the probe, and the settings stage.
+const SHARED_FOLDERS = [
+  "profile/build",
+  "profile/measure",
+  "profile/probe",
+  "profile/settings/measure",
+];
 const MODULE_EXTENSION = ".ts";
 // The files TypeScript's parser reads, hashed as their parse tree; any other file is hashed as its bytes.
 const PARSED_EXTENSIONS = [MODULE_EXTENSION, ".json"];
 
 /**
  * The entries under `src` plug-in `name`'s derive runs from, by path under src/: its harness.ts, then every module
- * under profile/build, profile/measure and profile/probe.
+ * under profile/build, profile/measure, profile/probe and profile/settings/measure.
  *
  * @throws {Error} the plug-in has no harness.ts under src/harnesses, or a shared folder is not there
  */

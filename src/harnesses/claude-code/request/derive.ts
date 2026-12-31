@@ -24,8 +24,8 @@
 // where due, and the turn one more turn of it. Every message names the step it renders, the turn, or the
 // block the harness puts in; the
 // reminders the derive regenerates name their kind, as the reader names the attachment rows they stand for. The
-// placement's settings files move the request where a capture measured them (the effort variable and its cap, the
-// task switches, the bare deny rules), and a setting whose effect no capture or profile holds refuses by file; a
+// placement's settings files move the request where the profile's measured settings surface says (each key's
+// effect replayed on the wire, `profile.settings`), and a setting the surface does not cover refuses by name; a
 // session whose rows record auto mode is refused by name, since its requests carry the server review's `safeguards`
 // context while that review is on, which the derive cannot reproduce.
 
@@ -36,7 +36,24 @@ import { markedContent, rootTrajectory, stepIdAt } from "../../../atif/document/
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { userGitPaths } from "../../../git/config.ts";
 import { repositoryAt } from "../../../git/repository.ts";
-import { fillProfile, fillSpliced, fillText, rulesOf } from "../../../profile/measure/slots.ts";
+import {
+  fillProfile,
+  fillSpliced,
+  fillText,
+  opsFill,
+  rulesOf,
+} from "../../../profile/measure/slots.ts";
+import {
+  type Applied,
+  appliedUnder,
+  applyApplied,
+  leavesWriting,
+} from "../../../profile/settings/read/reader.ts";
+import {
+  type Pointer,
+  pointerOf,
+  type Situation as SettingsSituation,
+} from "../../../profile/settings/read/records.ts";
 import type {
   LiveRequest,
   LiveRequests,
@@ -51,6 +68,7 @@ import {
   type History,
   type Injected,
   type Origin,
+  originsAfterEdits,
   type PartOrigin,
   type Request,
   type ResultOrders,
@@ -90,8 +108,6 @@ import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/re
 import { firstChainRow, lastRowEffort } from "../store/rows.ts";
 import { strings } from "../store/tasks.ts";
 import {
-  AGENT_TOOL,
-  ATTRIBUTION_WITHDRAWN,
   type AttributionAnnouncement,
   type AttributionState,
   attributionAnnouncement,
@@ -122,7 +138,6 @@ import {
   unwrapped,
   unwrappedRun,
   type Values,
-  withAttribution,
 } from "./blocks.ts";
 import {
   answersCalls,
@@ -130,7 +145,6 @@ import {
   exemplarsOf,
   type Opened,
   refuseCompactedHistory,
-  refuseTaskWithoutText,
   returnedBlockOf,
   returnedResultOf,
   rowsAfterResponse,
@@ -145,18 +159,15 @@ import {
   type McpServers,
   mcpServerSegmentOf,
   type RequestSettings,
-  refusedBy,
   requestSettings,
 } from "./settings.ts";
 import {
-  type DeferredListing,
   declaredToolsOf,
   inlineResumeOf,
   loadedToolsOf,
   loadedToolsUnder,
-  mcpRuleRefusal,
+  referencedNames,
   refuseAdditionUnmeasured,
-  refuseDenyUnmeasured,
   retractedNamesOf,
   SNAPSHOT_KIND,
   type Snapshot,
@@ -305,10 +316,6 @@ const TASK_REMINDER_ROWS = 10;
 // a batch of results that budget less the context's growth since the turn's prompt (GAPS `token-budget`).
 const BUDGET_VALUE = /^(<total_tokens>)(\d+)( tokens left<\/total_tokens>)/;
 
-// The task tools the harness lists among the deferred tools once a settings file turns them on under a model that
-// has them off: the four names join the list in code-unit order (measured once under claude-fable-5-1).
-const TASK_TOOL_NAMES = ["TaskCreate", "TaskGet", "TaskList", "TaskUpdate"];
-
 // The marks of a session in auto mode (GAPS `permission-mode`): a user row's mode, and the note row's flag off.
 const AUTO_MODE = "auto";
 
@@ -369,18 +376,6 @@ const REMOVED_SERVER_LINE = "- MCP server removed from the configuration: ";
 
 const AMBIENT_NOTE =
   "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
-
-// The parameter the Agent tool's schema loses under the effort variable.
-const EFFORT_PARAMETER = "effort";
-
-// What `enableWorkflows` false takes out (GAPS `settings-files`): the Workflow tool where the harness opens or
-// reopens a session (a continued one keeps it), and the bundled skill documenting it from every listing sent.
-const WORKFLOW_TOOL = "Workflow";
-
-const WORKFLOW_SKILL = "workflow-authoring";
-
-// The one tool the todo switch lists when the tasks variable is off, in place of the four Task tools.
-const TODO_TOOL_NAMES = ["TodoWrite"];
 
 // The sentence the compaction prompt's sixth item ends with when the history as sent ends in a response and holds
 // two responses or more (GAPS `compaction-prompt`): the probe's compaction held more, so the clone carries it.
@@ -517,7 +512,7 @@ interface TurnInputs {
 
   /** The opening's pieces that body carries under its layout, and the deferred listing the settings leave. */
   readonly pieces: readonly SystemPiece[];
-  readonly deferred: DeferredListing;
+  readonly deferred: readonly string[];
 
   /** The names the removal notice lists: the row's and the loaded MCP tools of a server the config file does not name, by name. */
   readonly retracted: readonly string[];
@@ -606,11 +601,9 @@ interface TurnPieces {
   /** The project root the memory file is keyed by: the `project` slot's value. */
   readonly project: string;
 
-  /** The opening's user-side reminders as the settings leave them: the attribution reminder with the file's strings, or without it where both are empty. */
+  /** The opening's user-side reminders as the profile carries them; a settings file's attribution strings are a measured effect applied after composition. */
   readonly reminders: readonly Block[];
 
-  /** The bundled skills the settings hide from any skills listing a turn sends, the Workflow tool's under the switch off (measured at an opening and on a continuing turn announcing the listing, where the tool itself stays). */
-  readonly hiddenSkills: readonly string[];
   /** The git status row the turn carries, decided by the situation and the rows since a boundary (`gitStatusAt`); none for a turn that sends none. */
   readonly gitStatus: readonly TurnAttachment[];
 
@@ -742,11 +735,6 @@ function withdrawnToolsOf(gone: readonly string[], servers: McpServers): Withdra
   return { mcp: mcp.sort(), builtIn: builtIn.sort() };
 }
 
-// The bundled skills a settings file hides from every listing sent (GAPS `settings-files`).
-function hiddenSkillsOf(settings: RequestSettings): string[] {
-  return settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL];
-}
-
 // Whether the session's steps hold a compaction boundary, which the steps since it then fall short of.
 function compactedOf({ since, trajectory }: Pick<TurnInputs, "since" | "trajectory">): boolean {
   return since.length < trajectory.steps.length;
@@ -787,7 +775,7 @@ function skillsAnnouncementOf(
     return { kind: "whole" };
   }
 
-  const { pieces, placement, settings } = inputs;
+  const { pieces, placement } = inputs;
   const piece = pieces.find((candidate) => candidate.kind === "skills");
   if (piece === undefined) return undefined;
 
@@ -800,7 +788,7 @@ function skillsAnnouncementOf(
     }
     for (const entry of entriesOf(row.content.split("\n"))) stored.set(nameOfEntry(entry), entry);
   }
-  const { placed, bundled } = listingParts(piece.text, placement, hiddenSkillsOf(settings));
+  const { placed, bundled } = listingParts(piece.text, placement);
   if (opening === "rows") {
     const unnamed = bundled.filter((entry) => !stored.has(nameOfEntry(entry)));
     if (unnamed.length > 0) {
@@ -886,7 +874,7 @@ function announcedOf(
   attribution: AttributionState,
 ): Announced {
   const { deferred, settings, retracted, since, switched } = inputs;
-  const { listing } = deferred;
+  const listing = deferred;
   const servers = settings.mcpServers;
   const rows = since.flatMap((step) => {
     const attachment = attachmentOf(step);
@@ -970,7 +958,7 @@ function projectRootOf(slots: SlotValues, placement: Placement): string {
 // written file never heard back from, the agents' one row first (fenced resumes under fable on hand-authored
 // sessions, one and two agents, the fixture's reopening too; a fenced live resume at 2.1.358 for a shell command).
 function resumedOf(inputs: TurnInputs): Resumed {
-  const { trajectory, written, situation, placement, slots, settings, since, switched } = inputs;
+  const { trajectory, written, situation, placement, slots, since, switched } = inputs;
   if (situation === "opening") return NOTHING_RESUMED;
 
   const { steps } = trajectory;
@@ -984,7 +972,7 @@ function resumedOf(inputs: TurnInputs): Resumed {
 
   const snapshot = attachmentsOf(steps, ENVIRONMENT_ROW_KIND).at(-1)?.snapshot;
   const change = isJsonObject(snapshot)
-    ? environmentChange(snapshot, placement.workspace, slots, settings.directories)
+    ? environmentChange(snapshot, placement.workspace, slots)
     : undefined;
   const environment = compacted && switched ? WHOLE_ENVIRONMENT : change;
 
@@ -1300,22 +1288,6 @@ function withListedTools(piece: SystemPiece, listing: readonly string[]): System
   return { ...piece, text: [heading, ...listing].join("\n") };
 }
 
-// The deferred listing as the settings leave it, computed once per turn: the task tools a switch turns on join the
-// profile's names (then every name in code-unit order), and a bare deny rule's tool leaves.
-function deferredListingOf(
-  pieces: readonly SystemPiece[],
-  settings: RequestSettings,
-): DeferredListing {
-  const names = deferredNames(pieces);
-  let added: readonly string[] = [];
-  if (settings.todoTools !== undefined) {
-    added = settings.tasksOff === undefined ? TASK_TOOL_NAMES : TODO_TOOL_NAMES;
-  }
-  const merged = added.length === 0 ? names : union(names, added).sort();
-
-  return { names, added, listing: difference(merged, [...settings.denied.names]) };
-}
-
 // The agents listing recomputed for the placement from the profile's agents piece, once per user turn; an empty
 // one with no types where the profile has no such piece.
 function placementAgentListing(pieces: readonly SystemPiece[], placement: Placement): AgentListing {
@@ -1493,7 +1465,7 @@ function withdrawalsOf({
 function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { listing, agents, announced, hiddenSkills, written, compacted }: TurnPieces,
+  { listing, agents, announced, written, compacted }: TurnPieces,
 ): SystemPiece[] {
   // The entrypoint gate, read where any listing row is made, whatever the history mode: a turn sending the
   // listings whole (none announced) has no row to send them from under the rows opening, so it refuses as a
@@ -1507,7 +1479,7 @@ function contextPieces(
     if (piece.kind === "skills") {
       const added = announced?.skills?.kind === "added" ? announced.skills.entries : undefined;
 
-      return { ...piece, text: withSkillListing(piece.text, placement, hiddenSkills, added) };
+      return { ...piece, text: withSkillListing(piece.text, placement, added) };
     }
     if (piece.kind === "agents") return { ...piece, text: agents.text };
 
@@ -1587,15 +1559,10 @@ function openingAttachments(
   ];
   if (situation !== "opening") {
     const attribution = attributionReminder(reminders);
-    const attributionRows = (): TurnAttachment[] => {
-      if (announced?.attribution === "withdrawal") {
-        return rowsOn("prompt", [{ type: TEXT, text: ATTRIBUTION_WITHDRAWN }], REMINDER_KIND);
-      }
-
-      return announced?.attribution === "reminder" && attribution !== undefined
+    const attributionRows = (): TurnAttachment[] =>
+      announced?.attribution === "reminder" && attribution !== undefined
         ? rowsOn("prompt", [attribution], REMINDER_KIND)
         : [];
-    };
     // After a boundary the file reminders and the date go out whole where no row of theirs stands since it, the
     // git status with them, as the opening lays them.
     const files =
@@ -1651,96 +1618,11 @@ function deferredNames(pieces: readonly SystemPiece[]): readonly string[] {
   return piece === undefined ? [] : piece.text.split("\n").slice(1);
 }
 
-// The settings refuse before anything is composed: the first hook or MCP server the files name that the harness
-// would start outside the process (the derive starts none, and the documents beside it stay read), else the first
-// setting whose measured effect no profile renders, or whose pair no capture measured, by file, naming its reason.
+// The settings refuse before anything is composed: the first hook, plug-in, or MCP server the files name that the
+// harness would start outside the process (the derive starts none, and the documents beside it stay read).
 function refuseSettings(settings: RequestSettings): void {
   const [run] = settings.externalRuns;
   if (run !== undefined) throw new ExternalRunError(run);
-
-  const [unrenderable] = settings.unrenderable;
-  if (unrenderable === undefined) return;
-
-  throw new Error(
-    `${refusedBy(unrenderable)}, ${unrenderable.effect} (GAPS settings-files); run with --live`,
-  );
-}
-
-// The switches and efforts whose effect at this turn no capture measured refuse by file. Measured: the task
-// switch's tools join the listing at an opening's user turn; the effort variable and its cap move a user turn's
-// body and control; the tasks variable off changes nothing under a string whose listing names no Task tool.
-// Unmeasured: the task switch on a later turn or a compaction, the variable or the cap on a compaction's request,
-// and the tasks variable off under a listing that names the family.
-function refuseSwitchesUnmeasured(
-  settings: RequestSettings,
-  later: boolean,
-  turn: Turn,
-  deferred: DeferredListing,
-): void {
-  if (settings.todoTools !== undefined && later) {
-    throw new Error(
-      `${refusedBy(settings.todoTools)}, unmeasured on a turn after the opening (whether the stored listing gains the tools) and on a compaction (GAPS settings-files); run with --live`,
-    );
-  }
-
-  const effort = settings.effort ?? settings.cap;
-  if (effort !== undefined && turn.type === "compact") {
-    throw new Error(
-      `${refusedBy(effort)}, unmeasured on a compaction's request (GAPS settings-files); run with --live`,
-    );
-  }
-
-  const listedTasks = deferred.names.some((name) => TASK_TOOL_NAMES.includes(name));
-  if (settings.tasksOff !== undefined && listedTasks) {
-    throw new Error(
-      `${refusedBy(settings.tasksOff)} under a profile whose listing names the Task tools, which the switch would replace in a way no capture measured (GAPS settings-files); run with --live`,
-    );
-  }
-}
-
-// Whether the switch takes the Workflow tool out at this turn: where the harness opens or reopens the session.
-function hidesWorkflows(settings: RequestSettings, situation: Situation, turn: Turn): boolean {
-  return (
-    settings.workflowsOff !== undefined && situation !== "continuing" && turn.type !== "compact"
-  );
-}
-
-// The workflows switch where no capture measured it refuses by file: a compaction's request for a session the
-// harness opens or reopens, and a profile listing the tool among the deferred tools where the switch would remove it.
-function refuseWorkflowsUnmeasured(
-  settings: RequestSettings,
-  situation: Situation,
-  turn: Turn,
-  deferred: DeferredListing,
-): void {
-  const { workflowsOff } = settings;
-  if (workflowsOff === undefined) return;
-
-  if (situation !== "continuing" && turn.type === "compact") {
-    throw new Error(
-      `${refusedBy(workflowsOff)}, unmeasured on a compaction's request for a session the harness opens or reopens (GAPS settings-files); run with --live`,
-    );
-  }
-  if (hidesWorkflows(settings, situation, turn) && deferred.names.includes(WORKFLOW_TOOL)) {
-    throw new Error(
-      `${refusedBy(workflowsOff)} under a profile listing the ${WORKFLOW_TOOL} tool among the deferred tools, where its removal is unmeasured (GAPS settings-files); run with --live`,
-    );
-  }
-}
-
-// The settings whose effect at this turn no capture measured refuse by file before anything is composed. One
-// process opened at the first step opened under these settings, so its later turn is judged as an opening.
-function refuseUnmeasured(
-  settings: RequestSettings,
-  situation: Situation,
-  opened: Opened,
-  turn: Turn,
-  deferred: DeferredListing,
-): void {
-  const later = (situation !== "opening" && opened !== "first-step") || turn.type === "compact";
-  refuseDenyUnmeasured(settings, later, deferred);
-  refuseSwitchesUnmeasured(settings, later, turn, deferred);
-  refuseWorkflowsUnmeasured(settings, situation, turn, deferred);
 }
 
 // A withdrawal on the turn after the harness's own compaction is unmeasured (the harness's own rows since the
@@ -1776,10 +1658,10 @@ function turnAnnouncement(
   reminders: readonly Block[],
   agentTypes: readonly string[],
 ): Announced | undefined {
-  const { situation, settings } = inputs;
+  const { situation } = inputs;
   if (situation === "opening") return undefined;
 
-  const announced = announcedOf(inputs, agentTypes, attributionStateUnder(settings, reminders));
+  const announced = announcedOf(inputs, agentTypes, attributionStateUnder(reminders));
   if (situation === "reopening") refuseReopeningWithdrawal(announced);
 
   return announced;
@@ -1835,9 +1717,7 @@ function gitStatusAt(inputs: TurnInputs): TurnAttachment[] {
 // listings recomputed for the placement; a compaction's prompt with the pieces its history calls for.
 function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
   const { turn, situation, trajectory, exemplars, messages, placement, opened } = inputs;
-  const { settings, pieces, deferred, fires } = inputs;
-
-  refuseUnmeasured(settings, situation, opened, turn, deferred);
+  const { pieces, deferred, fires } = inputs;
 
   if (turn.type === "compact") {
     refuseUnansweredCompaction(history);
@@ -1849,18 +1729,15 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
     };
   }
 
-  // The count is taken where the probe drew a task reminder, and where a settings file turns the task tools on. In
-  // the second case the reminder fires with a text this profile never drew, so a due one is refused by that file.
+  // The count is taken where the probe drew a task reminder.
   const text = taskReminderText(messages);
-  const todo = settings.todoTools;
-  const due = (text !== undefined || todo !== undefined) && fires.turn;
-  if (due && text === undefined && todo !== undefined) refuseTaskWithoutText(todo, "at this turn");
-
   const task =
-    due && text !== undefined ? taskTextAt(trajectory, text, trajectory.steps.length) : undefined;
+    text !== undefined && fires.turn
+      ? taskTextAt(trajectory, text, trajectory.steps.length)
+      : undefined;
   const agents = placementAgentListing(pieces, placement);
-  // The opening's user-side reminders as the settings leave them, read once for the announcement and the rows.
-  const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
+  // The opening's user-side reminders, read once for the announcement and the rows.
+  const reminders = otherReminders(messages[0]);
   // One process opened at the first step announces nothing at a later turn: it listed everything there, and its
   // placement never moved.
   const announced =
@@ -1879,14 +1756,13 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
     queued: resumed.tasks,
     attachments: openingAttachments(situation, pieces, placement, {
       task,
-      listing: deferred.listing,
+      listing: deferred,
       agents,
       added: inputs.added,
       announced,
       resumed,
       project: projectRootOf(inputs.slots, placement),
       reminders,
-      hiddenSkills: hiddenSkillsOf(settings),
       written: inputs.written,
       compacted: compactedOf(inputs),
       // The row is read only where the turn sends one, so no git runs for a turn that sends none.
@@ -1940,12 +1816,12 @@ function resultRowsAt(
 // reminder where due and the budget less the context's growth since the turn's prompt, each where the string
 // draws it.
 function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachment[] {
-  const { trajectory, messages, pieces, deferred, placement, fires, settings } = inputs;
+  const { trajectory, messages, pieces, deferred, placement, fires } = inputs;
   const first = trajectory.steps.findIndex(isPersonsTurn);
   const text = taskReminderText(messages);
   const budget = pieces.find((piece) => piece.kind === "budget");
   const agents = placementAgentListing(pieces, placement);
-  const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
+  const reminders = otherReminders(messages[0]);
   // The status row as the turn at that place would carry it, by the one rule the resumed turn reads (`gitStatusAt`):
   // the first person's turn opens, so it reads the start; a later one continues, so none.
   const turnPieces = (
@@ -1954,34 +1830,21 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     situation: Situation,
   ): TurnPieces => ({
     task,
-    listing: deferred.listing,
+    listing: deferred,
     agents,
     announced,
     resumed: NOTHING_RESUMED,
     project: projectRootOf(inputs.slots, placement),
     reminders,
-    hiddenSkills: hiddenSkillsOf(settings),
     written: inputs.written,
     compacted: compactedOf(inputs),
     added: inputs.added,
     gitStatus: gitStatusAt({ ...inputs, situation }),
   });
-  // The reminder's text where it fired at the place, with the tasks on file there (GAPS `task-list`); a fire the
-  // profile has no text for under a settings file's switch refuses, as at the turn.
+  // The reminder's text where it fired at the place, with the tasks on file there (GAPS `task-list`).
   const taskAt = ({ index, at }: HistoryPlace): string | undefined => {
     const fired = at === "turn" ? fires.turns.has(index) : fires.results.has(index);
-    if (!fired) return undefined;
-    if (text === undefined) {
-      if (settings.todoTools !== undefined) {
-        const stepId = stepIdAt(trajectory, index);
-        refuseTaskWithoutText(
-          settings.todoTools,
-          at === "turn" ? `at step ${stepId}'s turn` : `after step ${stepId}'s results`,
-        );
-      }
-
-      return undefined;
-    }
+    if (!fired || text === undefined) return undefined;
 
     return taskTextAt(trajectory, text, at === "turn" ? index : index + 1);
   };
@@ -2110,6 +1973,18 @@ function withTurnBreakpoint(composed: readonly ComposedMessage[], turn: Turn): C
   return withBreakpoint(composed, at);
 }
 
+// The origin of a part a settings file's measured effect put in.
+const SETTINGS_KIND = "settings";
+// The wire leaf the session's own effort writes, which a settings effect may not meet.
+const EFFORT_LEAF = pointerOf(`/body/${CONTROL_KEY}/effort`);
+
+// How many system blocks the composed `system` holds: the list's length, one for a string prompt, none for none.
+function systemBlocksOf(system: JsonValue | undefined): number {
+  if (Array.isArray(system)) return system.length;
+
+  return system === undefined ? 0 : 1;
+}
+
 // The origins the composed messages name, in the shape the parsed request takes them back in: every system block
 // is the profile's prompt (its header included) but the trailing `replayed` a snapshot stood in, each message its
 // own, each block with one of its own by index.
@@ -2133,50 +2008,6 @@ function composedOrigins(
       ),
     ),
   };
-}
-
-// The tools as the harness sends them under the settings: a bare deny rule's tool gone (measured on an inline
-// tool), the Workflow tool gone where the switch hides it at this turn (`hidesWorkflows`), and the Agent tool's
-// `effort` parameter gone under the effort variable (every capture with the variable set lacked it, every one
-// without had it; nothing else in the tools moved).
-function toolsOf(
-  tools: JsonValue | undefined,
-  { settings, situation, turn }: TurnInputs,
-): JsonValue | undefined {
-  if (!Array.isArray(tools)) return tools;
-
-  const hidden = hidesWorkflows(settings, situation, turn) ? [WORKFLOW_TOOL] : [];
-
-  const [mcpRule] = settings.denied.mcp;
-  const mcpTool = tools.find(
-    (tool) => isJsonObject(tool) && typeof tool.name === "string" && isMcpName(tool.name),
-  );
-  if (mcpRule !== undefined && mcpTool !== undefined) throw mcpRuleRefusal(mcpRule);
-
-  return tools.flatMap((tool) => {
-    if (!isJsonObject(tool)) return [tool];
-    if (
-      typeof tool.name === "string" &&
-      (settings.denied.names.has(tool.name) || hidden.includes(tool.name))
-    ) {
-      return [];
-    }
-    if (
-      settings.effort === undefined ||
-      tool.name !== AGENT_TOOL ||
-      !isJsonObject(tool.input_schema)
-    ) {
-      return [tool];
-    }
-
-    const { [EFFORT_PARAMETER]: _effort, ...properties } = isJsonObject(
-      tool.input_schema.properties,
-    )
-      ? tool.input_schema.properties
-      : {};
-
-    return [{ ...tool, input_schema: { ...tool.input_schema, properties } }];
-  });
 }
 
 function metadataOf(values: Values, sessionId: string, deviceId: string): JsonObject {
@@ -2254,14 +2085,10 @@ interface ShapedBody {
 
 // The body's own per-turn control follows the new turn's effort (a session at xhigh under the fence's high drew
 // xhigh there); the clone's stands where neither the session nor a settings file names one.
-function withOwnControl(
-  body: JsonObject,
-  written: FileRows,
-  settings: RequestSettings,
-): ShapedBody {
+function withOwnControl(body: JsonObject, written: FileRows): ShapedBody {
   const control = turnControlOf(body);
   const { efforts } = written;
-  const effort = effectiveEffort(settings, efforts, lastRowEffort(written.rows), body, control);
+  const effort = effectiveEffort(lastRowEffort(written.rows), control);
   const controls =
     control === undefined ? undefined : { control, efforts, fallback: effort.fallback };
   const own = body[CONTROL_KEY];
@@ -2357,17 +2184,82 @@ interface StagedTurn {
   readonly tools: JsonValue | undefined;
   readonly snapshot: Snapshot | undefined;
   readonly answers: ReadonlyMap<string, Block>;
+
+  /** The settings files' measured effects at this turn, applied to the composed wire before it is parsed. */
+  readonly applied: readonly Applied[];
+}
+
+// The request the settings' ops were measured on and are applied to, head and body, which the reader resolves the
+// ops' anchors against: the live exemplar of the turn's kind.
+function controlOf(live: LiveRequest): JsonObject {
+  return { query: live.query, headers: live.headers, body: live.body };
+}
+
+// The user's settings files read against the profile's surface, the surface's ops filled for this request as the
+// measured fields are, and what no laid file can stand for refused first.
+function settingsFor(profile: Profile, placement: Placement, slots: SlotValues): RequestSettings {
+  const settings = requestSettings(placement, profile.settings, opsFill(slots, slotSite, RULES));
+  refuseSettings(settings);
+
+  return settings;
+}
+
+// The wire leaf the deferred-tools piece's text stands at in the live body under its layout, where the body has
+// the piece: a block of the first message under the reminders layout, of the system turn under the two system
+// layouts (openingPieces reads the pieces from the same places), the block whose text carries the heading line.
+function deferredTextAt(
+  body: JsonObject,
+  pieces: readonly SystemPiece[],
+  layout: Layout,
+): Pointer | undefined {
+  const piece = pieces.find((candidate) => candidate.kind === "deferred");
+  const [heading] = piece?.text.split("\n") ?? [];
+  if (heading === undefined) return undefined;
+
+  const messages = bodyMessages(body);
+  const message =
+    layout === "reminders" ? 0 : messages.findIndex((one) => one.role === SYSTEM_ROLE);
+  const block = (messages[message]?.content ?? []).findIndex(
+    (one) => typeof one.text === "string" && one.text.includes(heading),
+  );
+
+  return message === -1 || block === -1
+    ? undefined
+    : pointerOf(`/body/messages/${message}/content/${block}/text`);
+}
+
+// A session whose rows hold a stored tool reference (a ToolSearch result's) under a settings file setting a key
+// whose measured effects move the tools or the deferred listing: what the reference would stand for after the
+// effect is unmeasured, so the pair refuses by name rather than serve the reference as the profile has it.
+function refuseMovedReferences(
+  inputs: TurnInputs,
+  live: LiveRequest,
+  settings: RequestSettings,
+): void {
+  const { surface } = settings;
+  if (surface === null || referencedNames(inputs.admitted.steps).length === 0) return;
+
+  const at = deferredTextAt(live.body, inputs.pieces, inputs.layout);
+  const places = [pointerOf("/body/tools"), ...(at === undefined ? [] : [at])];
+  const [mover] = places.flatMap((place) =>
+    leavesWriting(settings.files, surface, place, controlOf(live), settings.fill),
+  );
+  if (mover === undefined) return;
+
+  throw new Error(
+    `${mover.file} sets ${mover.at}, a key whose measured effects move the tools or the deferred listing, on a session whose rows hold a stored tool reference: a pair the build did not probe (GAPS tool-reference-result); run with --live`,
+  );
 }
 
 function requestOf(staged: StagedTurn, profile: Profile): Request {
-  const { inputs, live, file, snapshot, answers } = staged;
+  const { inputs, live, file, snapshot, answers, applied } = staged;
   const { turn, model, placement, settings, deferred, layout } = inputs;
   const main = inputs.trajectory;
   const { body } = live;
   const values = metadataValuesOf(file.rows, body, placement);
 
-  const { shaped, controls } = withOwnControl(body, file, settings);
-  const tools = toolsOf(staged.tools, inputs);
+  const { shaped, controls } = withOwnControl(body, file);
+  const tools = staged.tools;
   const available = toolSetOf(tools, deferred);
 
   const composition = composeMessages(withOwnThinking(inputs.admitted, model), layout, available, {
@@ -2396,13 +2288,41 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
     metadata: metadataOf(values, sessionId, settings.deviceId),
     messages: messages.map(asSent),
   };
-  const parsed = anthropic.parse(
-    wire,
-    profile.harness,
-    headOf(live, values, sessionId, !inputs.inline),
-  );
+  // A session that stores an effort resumes with it, and the harness combines a file's effort keys with the
+  // session's own in ways the build did not probe (the settings reference: `--effort` over `effortLevel`,
+  // `CLAUDE_CODE_EFFORT_LEVEL` over both, `maxEffortLevel` a cap on either), while a value quiet under the probe's
+  // own effort says nothing of a session above it; so a file setting a key whose measured effects write the effort
+  // leaf refuses at any value.
+  const [writer] =
+    lastRowEffort(file.rows) === undefined || settings.surface === null
+      ? []
+      : leavesWriting(
+          settings.files,
+          settings.surface,
+          EFFORT_LEAF,
+          controlOf(live),
+          settings.fill,
+        );
+  if (writer !== undefined) {
+    throw new Error(
+      `${writer.file} sets ${writer.at}, a key whose measured effects write the effort leaf, on a session that stores its own effort: a combination the build did not probe (GAPS settings-files); run with --live`,
+    );
+  }
+  refuseMovedReferences(inputs, live, settings);
+  // The settings files' measured effects land on the wire as the harness would send it: its head and body as the
+  // probe captured them, so an op's anchor finds the same leaves it was measured on.
+  const head = headOf(live, values, sessionId, !inputs.inline);
+  const sent = applyApplied({ query: head.query, headers: head.headers, body: wire }, applied);
+  const parsed = anthropic.parse(sent.request.body, profile.harness, {
+    ...head,
+    query: String(sent.request.query),
+    headers: sent.request.headers as Head["headers"],
+  });
+  // The origins follow the blocks as composed, before the replay: the replay's own insertions and removals are
+  // applied to them once, from its edits.
+  const origins = composedOrigins(messages, systemBlocksOf(system), replayed);
 
-  return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
+  return withOrigins(parsed, originsAfterEdits(origins, sent.edits, injected(SETTINGS_KIND)));
 }
 
 /** What a derive is asked beyond its inputs: the history to compose under, and the result order the live request showed each response in. */
@@ -2419,6 +2339,14 @@ function openingOf(document: SessionDocument): AdmittedDocument | undefined {
   if (root.trajectory.parent_trajectory_id !== undefined) return undefined;
 
   return { main: { entry: root, steps: [] }, sidechains: [] };
+}
+
+// The turn's situation in the settings surface's words: a compaction's request, a continuing turn, or an opening
+// (the harness opening or reopening the session, where every effect was measured).
+function settingsSituationOf(turn: Turn, situation: Situation): SettingsSituation {
+  if (turn.type === "compact") return "compaction";
+
+  return situation === "continuing" ? "continuing" : "opening";
 }
 
 function composeRequest(
@@ -2441,8 +2369,7 @@ function composeRequest(
   const answers = firstAnswers(written.rows);
   const opened = openedAt(main, history);
 
-  const settings = requestSettings(placement, filled.model);
-  refuseSettings(settings);
+  const settings = settingsFor(profile, placement, slots);
 
   const since = sinceCompaction(main.steps);
   const snapshot = snapshotOf(main, settings.mcpServers);
@@ -2459,13 +2386,10 @@ function composeRequest(
   const turnMessages = bodyMessages(exemplars.turn.body);
   const layout: Layout = layoutOf(turnMessages);
   // The probe's turn body is read once here for every reader: the opening's pieces under its layout, cut in the
-  // marked body, and the deferred listing as the settings leave it.
-  const launch: LaunchEnvironment = {
-    worktree: slots.worktree === "true",
-    directories: settings.directories,
-  };
+  // marked body, and the deferred listing the profile names.
+  const launch: LaunchEnvironment = { worktree: slots.worktree === "true" };
   const pieces = markedPieces(exemplarsOf(profile, opened, turn).turn, layout, slots, launch);
-  const deferred = deferredListingOf(pieces, settings);
+  const deferred = deferredNames(pieces);
   // The tools the session loaded through ToolSearch, and the tools the resume sends under the row, the
   // inline-tools member supplying the binary's own definitions with tool search off.
   const loaded = loadedToolsUnder(loadedToolsOf(walked.main), settings.mcpServers);
@@ -2505,6 +2429,13 @@ function composeRequest(
       tools: resume.tools,
       snapshot,
       answers,
+      applied: appliedUnder(
+        settings.files,
+        settings.surface,
+        settingsSituationOf(turn, inputs.situation),
+        controlOf(live),
+        settings.fill,
+      ),
     },
     filled,
   );

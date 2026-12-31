@@ -4,7 +4,7 @@
 // that read the cache.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from "node:fs";
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { withTimeout } from "es-toolkit";
@@ -15,6 +15,7 @@ import { INSTALLED, printHarnessRef } from "../../../src/harnesses/contract/reco
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
+import { SETTINGS_EVIDENCE } from "../../../src/profile/build/build.ts";
 import {
   type BuildProfilesOptions,
   buildProfiles,
@@ -204,7 +205,12 @@ test.concurrent(
     expect(outcome).toMatchObject({ built: true, fetched: folder, kept });
     // The evidence alone: the fetched binary is the cache's one copy, under its binaries folder.
     expect((await readdir(kept)).sort()).toEqual(["evidence"]);
-    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["process", "run-1", "run-2"]);
+    expect((await readdir(join(kept, "evidence"))).sort()).toEqual([
+      "process",
+      "run-1",
+      "run-2",
+      SETTINGS_EVIDENCE,
+    ]);
     expect(
       existsSync(
         join(
@@ -217,6 +223,10 @@ test.concurrent(
         ),
       ),
     ).toBe(true);
+    // The settings stage's readings, written as the stage ended, are the member the profile stores.
+    expect(JSON.parse(await readFile(join(kept, "evidence", SETTINGS_EVIDENCE), "utf8"))).toEqual(
+      outcome.profile.settings,
+    );
 
     // The profile stands, so keep alone builds nothing and keeps nothing; the first build's evidence stays.
     await writeFile(join(kept, "evidence", "stale"), "");
@@ -231,6 +241,54 @@ test.concurrent(
     expect((await readdir(kept)).sort()).toEqual(["evidence"]);
   },
   3 * BUILD_CAP,
+);
+
+// The settings stage runs for hours on a real harness, so what the stages read before a later failure is kept where
+// --keep asked for it, under the key asked for, and the failure names the folder; without --keep nothing is kept.
+test.concurrent(
+  "a build that fails after its probe stage keeps the evidence read so far under the key asked for when --keep is on, names the folder in the failure, and keeps nothing without it; one that fails before any stage wrote leaves the earlier evidence standing",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
+    const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const ref = { name: "example", version: "9.9.8" };
+    const spec = example.settings;
+    if (spec === undefined) throw new Error("the example declares no settings surface");
+    const failing: Harness = {
+      ...example,
+      settings: {
+        ...spec,
+        published: async () => {
+          throw new Error("the schema host is down");
+        },
+      },
+    };
+    const kept = keptDir(root, { harness: ref, model: PROBE_MODEL });
+
+    await expect(buildProfiles(failing, ref, options(root))).rejects.toThrow(
+      "the schema host is down",
+    );
+    expect(existsSync(kept)).toBe(false);
+
+    await expect(buildProfiles(failing, ref, options(root, { keep: true }))).rejects.toThrow(
+      `the schema host is down; the build's evidence is kept under ${kept}`,
+    );
+    expect((await readdir(kept)).sort()).toEqual(["evidence"]);
+    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["process", "run-1", "run-2"]);
+
+    // A build that fails before any stage wrote (its suites asked for here) keeps nothing, and the earlier
+    // evidence under the key stands; the failure names no folder.
+    const suiteless: Harness = {
+      ...example,
+      probe: () => {
+        throw new Error("no suites today");
+      },
+    };
+    const failure = buildProfiles(suiteless, ref, options(root, { keep: true }));
+    await expect(failure).rejects.toThrow("no suites today");
+    await expect(failure).rejects.not.toThrow("kept under");
+    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["process", "run-1", "run-2"]);
+  },
+  2 * BUILD_CAP,
 );
 
 test.concurrent(
@@ -258,7 +316,12 @@ test.concurrent(
 
     expect(outcome).toMatchObject({ built: true, fetched: undefined, kept });
     expect(existsSync(join(kept, "binary"))).toBe(false);
-    expect((await readdir(join(kept, "evidence"))).sort()).toEqual(["process", "run-1", "run-2"]);
+    expect((await readdir(join(kept, "evidence"))).sort()).toEqual([
+      "process",
+      "run-1",
+      "run-2",
+      SETTINGS_EVIDENCE,
+    ]);
   },
   2 * BUILD_CAP,
 );
@@ -416,6 +479,7 @@ test.concurrent(
         "process",
         "run-1",
         "run-2",
+        SETTINGS_EVIDENCE,
       ]);
     }
   },

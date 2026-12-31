@@ -11,7 +11,6 @@ import type { Block } from "../harness/records.ts";
 import type { AdmittedResponse } from "../session/admitted.ts";
 import { BUILT_KEYS } from "../store/parts.ts";
 import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
-import { type RequestSettings, refusedBy } from "./settings.ts";
 import { isPersonsTurn, type WireMessage } from "./wire.ts";
 
 // The part kind a response block is read as, whose built keys (BUILT_KEYS) are the block's own; what the API puts
@@ -186,17 +185,6 @@ export function budgetGrowthOf(trajectory: TrajectoryWithSteps, index: number): 
   }
 
   return peak;
-}
-
-// A settings file turned the task tools on under a string whose profile never drew the reminder, and it is due at
-// `where`: this turn, or a place of the history the one process met before it.
-export function refuseTaskWithoutText(
-  todo: NonNullable<RequestSettings["todoTools"]>,
-  where: string,
-): never {
-  throw new Error(
-    `${refusedBy(todo)}, and the task reminder is due ${where} with a text the profile never drew (GAPS task-reminder); run with --live`,
-  );
 }
 
 // The task reminder's text with the list of the tasks on file at a point of the history: the replay of the task

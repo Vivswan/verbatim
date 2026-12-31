@@ -4,7 +4,7 @@
 // what comes back carries the spelling the wire will have (a lone text as a bare string, a listed one with its
 // type marker) and equals what the recorder keeps of the live call.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import Ajv from "ajv/dist/jtd.js";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
@@ -15,8 +15,14 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { textOf } from "../../../atif/document/util.ts";
-import { fillProfile } from "../../../profile/measure/slots.ts";
+import { fillProfile, opsFill } from "../../../profile/measure/slots.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
+import {
+  appliedUnder,
+  applyApplied,
+  scopedFilesOf,
+} from "../../../profile/settings/read/reader.ts";
+import type { Situation } from "../../../profile/settings/read/records.ts";
 import {
   type ClonedRequests,
   type LiveRequest,
@@ -28,9 +34,11 @@ import {
 import { anthropic } from "../../../request/anthropic.ts";
 import {
   callsOrigin,
+  type Head,
   type History,
   type Message,
   type Origin,
+  originsAfterEdits,
   originsOf,
   type Part,
   type Request,
@@ -38,8 +46,8 @@ import {
   type ToolResultPart,
   withOrigins,
 } from "../../../request/records.ts";
-import { isPresent } from "../../../shared/fs.ts";
-import { type JsonObject, textFileOf } from "../../../shared/json.ts";
+import { directoryStandsAt, isPresent } from "../../../shared/fs.ts";
+import { byUtf8Bytes, type JsonObject, textFileOf } from "../../../shared/json.ts";
 import {
   type ExternalRun,
   ExternalRunError,
@@ -49,12 +57,14 @@ import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/
 import {
   AGENTS_FILE,
   EXAMPLE_DAY_LABEL,
+  EXAMPLE_DIRECTORIES_LABEL,
   EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   type Framing,
   HOOK_EVENT,
   HOOKS_FILE,
   LOCAL_COMMAND_PREFIX,
+  SETTINGS_FILES,
   TOOLS_FILE,
 } from "../harness/records.ts";
 
@@ -62,6 +72,9 @@ import {
 const parseHooksFile = new Ajv().compileParser<Record<typeof HOOK_EVENT, string>>({
   properties: { [HOOK_EVENT]: { type: "string" } },
 });
+
+// The origin of a part a settings file's measured effect put in.
+const SETTINGS_KIND = "settings";
 
 // The GAPS row the hook's refusal cites.
 const HOOK_ROW = "external-runs";
@@ -77,14 +90,16 @@ export interface Hook {
 
 /**
  * What the example reads under its home: the tools file, which a live run lays and the script offers beside its own
- * tool; the derive clones the profile's tools instead, so the file's are the home's own (`owned`). The hooks file,
- * `.example/hooks.json`, whose command a live run's script starts, its output ending the live prompt, and the
- * derive refuses by name, since no derived prompt carries it. The prompt takes the workspace's AGENTS.md alone.
+ * tools (the derive clones the profile's tools instead, so the file's are the home's own, `owned`); the hooks file,
+ * `.example/hooks.json`, whose command a live run's script starts, its output ending the live prompt, and the derive
+ * refuses by name, since no derived prompt carries it; and the user settings file, whose effects the derive replays
+ * from the profile's measured surface. The prompt names the workspace's directories and takes its AGENTS.md.
  */
 export function placementPaths(): readonly HomePath[] {
   return [
     { root: "home", path: TOOLS_FILE },
     { root: "home", path: HOOKS_FILE },
+    { root: "home", path: SETTINGS_FILES.user.path },
   ];
 }
 
@@ -132,11 +147,23 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return [{ before: "", text: value }];
 }
 
-/** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */
+/** The prompt for a workspace: the base, then a line naming the workspace's directories when it holds any, then its AGENTS.md when it has one, each after a blank line. */
 export function promptFor(base: string, workspace: string): string {
+  // A workspace that is no directory holds none, as it holds no AGENTS.md: a placement a derive names need not
+  // stand on disk.
+  const directories = directoryStandsAt(workspace)
+    ? readdirSync(workspace, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort(byUtf8Bytes)
+    : [];
   const agents = resolve(workspace, AGENTS_FILE);
 
-  return isPresent(agents) ? `${base}\n\n${readFileSync(agents, "utf8")}` : base;
+  return [
+    base,
+    ...(directories.length === 0 ? [] : [`${EXAMPLE_DIRECTORIES_LABEL}${directories.join(", ")}`]),
+    ...(isPresent(agents) ? [readFileSync(agents, "utf8")] : []),
+  ].join("\n\n");
 }
 
 // An empty user text is refused here, where it is named, rather than posted as a message with no content.
@@ -316,16 +343,30 @@ export function requestOf(
   return anthropic.parse(anthropic.render(assembled), framing.harness, EXAMPLE_HEAD);
 }
 
+// The turn's situation in the settings surface's words: a resumed turn opens a process that reads its settings
+// afresh, a later turn of one process continues it, and a compaction is its own.
+function situationOf(document: SessionDocument, turn: Turn, history: History): Situation {
+  if (turn.type === "compact") return "compaction";
+  if (history === "continuous" && rootTrajectory(document.trajectory).steps.length > 0) {
+    return "continuing";
+  }
+
+  return "opening";
+}
+
 /**
  * The request the example would send next: the profile's live request for that kind of turn, filled, its head as
  * measured, with the model (the caller's when fixed, else the trajectory's), the prompt for the placement, and the
- * messages recomputed, each naming the step it renders. The example's prompt carries no other slot, and its
- * document carries no media, so nothing else of `slots` or the blobs is read.
+ * messages recomputed, each naming the step it renders, and the placement's settings files' measured effects
+ * replayed on the wire. The example's prompt carries no other slot, and its document carries no media, so nothing
+ * else of `slots` or the blobs is read.
  *
  * @throws {ExternalRunError} the home's hooks file names a command, which the script would start outside the
  *   process and the derive never does
  * @throws {Error} the trajectory has no trajectory record, no model is named by the slots or the trajectory, the
- *   profile holds no compaction request to clone for a compaction turn, or the hooks file is not one (`hookOf`)
+ *   profile holds no compaction request to clone for a compaction turn, the hooks file is not one (`hookOf`), or a
+ *   settings file sets what the profile's surface does not cover at this turn (src/profile/settings/read/reader.ts names
+ *   each refusal)
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -347,6 +388,13 @@ export function deriveRequest(
   const model = slots.model ?? namedModel(document.trajectory);
   const filled = fillProfile(profile, { ...slots, model }, slotSite);
   const live = bodyOf(filled, turn, history);
+  const applied = appliedUnder(
+    scopedFilesOf(SETTINGS_FILES, placement),
+    profile.settings,
+    situationOf(document, turn, history),
+    { query: live.query, headers: live.headers, body: live.body },
+    opsFill({ ...slots, model }, slotSite),
+  );
 
   const parsed = anthropic.parse(live.body, filled.harness, live);
   const tools = declaredToolsOf(document.trajectory, parsed.tools);
@@ -357,11 +405,21 @@ export function deriveRequest(
     ...(tools === undefined ? {} : { tools }),
     messages: messagesFor(document.trajectory, turn, filled.wrapping.compaction_prompt),
   };
-
-  return withOrigins(
-    anthropic.parse(anthropic.render(cloned), filled.harness, cloned),
-    originsOf(cloned),
+  // The effects land on the wire as the script sends it, so an op's anchor finds the leaves it was measured on.
+  const sent = applyApplied(
+    { query: cloned.query, headers: cloned.headers, body: anthropic.render(cloned) },
+    applied,
   );
+  const head: Head = {
+    query: String(sent.request.query),
+    headers: sent.request.headers as Head["headers"],
+  };
+  const origins = originsAfterEdits(originsOf(cloned), sent.edits, {
+    from: "injected",
+    kind: SETTINGS_KIND,
+  });
+
+  return withOrigins(anthropic.parse(sent.request.body, filled.harness, head), origins);
 }
 
 /**

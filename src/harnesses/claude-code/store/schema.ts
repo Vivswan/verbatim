@@ -43,7 +43,7 @@ function saidOf(error: ErrorObject): string {
 }
 
 /** The fault `error` reports on `value`: the field it names and what is said of it. */
-export function errorFault(error: ErrorObject, value: unknown): Fault {
+function errorFault(error: ErrorObject, value: unknown): Fault {
   return { field: spelledField(error, value), said: saidOf(error) };
 }
 

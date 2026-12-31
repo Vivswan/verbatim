@@ -3,6 +3,7 @@
 // rows) counted as drift would fail every healthy check of such a harness, and a changed prompt not counted would
 // let the harness move unseen.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
@@ -49,6 +50,7 @@ import {
   exampleBinary,
   exampleProfile,
 } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -203,6 +205,7 @@ function reminded(file: string, row: boolean): Profile {
       request: { turn: live(body), compact: live(body), members: {}, process: null },
       unstable_leaves: leaves,
       owned_leaves: leaves,
+      settings: null,
       sessions: { turn: "session-example", compact: "session-example", members: {}, process: null },
     },
     [],
@@ -277,6 +280,7 @@ function marked(leaf: string, id: string, owned: boolean, prefix = "req="): Prof
     request: { turn: identified(leaf, id, prefix), compact: null, members: {}, process: null },
     unstable_leaves: [leaf],
     owned_leaves: owned ? [leaf] : [],
+    settings: null,
   });
 }
 
@@ -1072,6 +1076,28 @@ test("a stored profile built under other derive rules shows rules_digest as drif
   expect(drift.report).toContain("--- rules_digest\tstored\n+++ rules_digest\trebuilt\n");
   expect(drift.report).toContain("\n-sha256:0\n");
   expect(drift.report).toContain(`\n+${await rulesDigest(example.name)}\n`);
+});
+
+// A settings source is the profile's record of what it was measured against: a changed url or digest is drift
+// (the rebuild read another schema), while the fetch stamp is the build's own and never drift.
+test("a settings source's changed digest is drift at its path, its fetch stamp alone is not", () => {
+  const stored = fixtureProfile(claudeCode);
+  const surface = stored.settings;
+  if (surface === null) throw new Error("the fixture profile declares no settings surface");
+  const [source, ...rest] = surface.sources;
+  const rebuilt = (changes: Partial<typeof source>): Profile => ({
+    ...stored,
+    settings: { ...surface, sources: [{ ...source, ...changes }, ...rest] },
+  });
+
+  expect(
+    profileDrift(stored, rebuilt({ fetched_at: "2027-01-02T00:00:00.000Z" }), claudeCode),
+  ).toEqual({ entries: [], report: "" });
+  expect(
+    profileDrift(stored, rebuilt({ digest: "sha256:1" }), claudeCode).entries.map(
+      (entry) => entry.path,
+    ),
+  ).toEqual(["settings.sources[0].digest"]);
 });
 
 test("a rebuild that differs only in built_at, binary and os is no drift", () => {

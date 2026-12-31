@@ -10,6 +10,8 @@ import {
 } from "../../../atif/document/model.ts";
 import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
+import type { FetchText, PageCandidate } from "../../../profile/settings/measure/schema.ts";
+import type { Scope, SettingsSource } from "../../../profile/settings/read/records.ts";
 import type {
   Exemplars,
   Gap,
@@ -42,6 +44,7 @@ import {
   LATEST,
   type Owned,
   type Placement,
+  type PlacementPath,
   printHarnessRef,
   type Rebind,
   type Roots,
@@ -487,6 +490,46 @@ export interface CapturedUnder {
 export type RequestModel =
   | { readonly source: "given"; readonly name: string }
   | ({ readonly source: "document" } & RootModel);
+/** The vendor's published settings surface as the build read it: the sources with their digests, the schema document with every `$ref` dereferenced, and the keys the vendor's pages name beside it, each with a sub-schema drawn from the page. */
+export interface PublishedSettings {
+  readonly sources: readonly [SettingsSource, ...SettingsSource[]];
+  readonly schema: JsonObject;
+  readonly pages: readonly PageCandidate[];
+}
+
+/** The binary's own word on a laid settings file, read off a run's stderr: whether the file did not load or an entry was skipped, and the line saying so; the run laid one candidate, so the line is that candidate's whatever key it names. */
+export interface SettingsRejection {
+  readonly kind: "rejected" | "skipped";
+  readonly report: string;
+}
+
+/**
+ * How a harness's settings surface is measured and read: where the vendor publishes it, where the harness reads
+ * its files, how a settings object is written, how the binary's own report is read, and how a probe turn is driven
+ * so that report reaches stderr. Nothing here names a key or a value: the build measures them.
+ */
+export interface SettingsSpec {
+  /** The published surface, fetched through `fetchText`. */
+  published(fetchText: FetchText): Promise<PublishedSettings>;
+
+  /** The settings file of each scope, under a placement root. */
+  readonly files: Readonly<Record<Scope, PlacementPath>>;
+
+  /** A settings object as the file's text. */
+  encode(settings: JsonObject): string;
+
+  /** The keys the binary reports on a run's stderr as not loaded or skipped; none for an empty report. */
+  rejections(stderr: string): readonly SettingsRejection[];
+
+  /** A name the binary's bytes carry whatever the version (its own settings file's name): the positive control of the byte scan, which refuses when it is absent. */
+  readonly marker: string;
+
+  /** The file whose bytes the scan reads for `binary`: a plug-in whose launcher runs a program beside it names the program; absent, the binary's own path. */
+  scanned?(binary: Binary): string;
+
+  /** One more user turn on the session, driven so the harness's own settings report reaches stderr (a text output mode where a json one keeps it); the request it sends is the same. */
+  report(input: ResumeInput): Promise<void>;
+}
 
 /**
  * Where the root's provider came from, which every refusal of it takes its class and its coordinates from
@@ -717,6 +760,9 @@ export interface Harness {
 
   /** How this plug-in meets the continuous history; a plug-in that derives it alone is ever asked for it. */
   readonly continuousHistory: ContinuousHistory;
+
+  /** This harness's settings surface, where the profile carries one: how the build measures it and the derive reads a user's files against it. Absent for a harness whose settings no profile measures. */
+  readonly settings?: SettingsSpec;
 
   /**
    * The model strings, beside the one the request is derived under, whose profiles `deriveRequest` composes from

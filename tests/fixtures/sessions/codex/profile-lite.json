@@ -788,6 +788,7 @@
   },
   "side_calls": [],
   "model_labels": [],
+  "settings": null,
   "derived_exact": true,
   "gaps": {
     "slots": [],

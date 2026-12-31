@@ -243,7 +243,7 @@ test("a turn resumes a session the home holds and starts one under the id when i
   await withScratch(async (home) => {
     const workspace = "/tmp/example-work";
     const id = "44444444-4444-4444-8444-444444444444";
-    const fresh = await turnArgs({ home, workspace, sessionId: id, text: "hello" }, {});
+    const fresh = await turnArgs({ home, workspace, sessionId: id, text: "hello" }, {}, "json");
     expect(fresh).toEqual([
       "-p",
       "--permission-mode",
@@ -263,7 +263,7 @@ test("a turn resumes a session the home holds and starts one under the id when i
     const path = sessionPath(home, workspace, id);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, "");
-    const resumed = await turnArgs({ home, workspace, sessionId: id, text: "hello" }, {});
+    const resumed = await turnArgs({ home, workspace, sessionId: id, text: "hello" }, {}, "json");
     expect(resumed.slice(-4)).toEqual(["--resume", id, "--", "hello"]);
   });
 });
@@ -298,7 +298,11 @@ test("every turn, fresh, resumed, or the continuous process's, pins the endpoint
     const homes = ["HOME", "CLAUDE_CONFIG_DIR"];
     const environment = { ...variables, PATH: "/usr/bin", USER_OWN: "kept out" };
     const pinnedBy = async (): Promise<{ env: Record<string, string> }> => {
-      const args = await turnArgs({ home, workspace, sessionId, text: "hello" }, environment);
+      const args = await turnArgs(
+        { home, workspace, sessionId, text: "hello" },
+        environment,
+        "json",
+      );
 
       return JSON.parse(args[args.indexOf("--settings") + 1] ?? "");
     };
@@ -441,6 +445,7 @@ test("the prompt follows the end of options, so a text that opens with a dash is
     const args = await turnArgs(
       { home, workspace: WORKSPACE, sessionId: "44444444-4444-4444-8444-444444444444", text: "-v" },
       {},
+      "json",
     );
     expect(args.slice(-2)).toEqual(["--", "-v"]);
   });
@@ -550,7 +555,7 @@ test("a resume passes the session's last recorded effort as --effort: a row's pe
     const argsOf = async (shape: readonly StoreRow[]): Promise<string[]> => {
       await writeRows(path, shape);
 
-      return turnArgs({ home, workspace: WORKSPACE, sessionId: id, text: "hello" }, {});
+      return turnArgs({ home, workspace: WORKSPACE, sessionId: id, text: "hello" }, {}, "json");
     };
     const resumed = ["--resume", id, "--", "hello"];
     const withEffort = (level: string): string[] => ["--effort", level, ...resumed];

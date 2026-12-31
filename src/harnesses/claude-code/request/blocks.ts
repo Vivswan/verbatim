@@ -37,7 +37,6 @@ import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
 import { FRONTMATTER } from "../listings/frontmatter.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
 import { faultText, reportedFault } from "../store/schema.ts";
-import { type AttributionStrings, type RequestSettings, refusedBy } from "./settings.ts";
 
 /** The line a system-reminder opens with. */
 export const REMINDER_OPEN = "<system-reminder>\n";
@@ -82,24 +81,16 @@ const DATE_CHANGED = (date: string): string =>
 const ENVIRONMENT_UPDATE_HEADING = "# Environment update";
 
 // The attribution reminder among the user-side reminders the harness sends where it opens or reopens a session, and
-// the headings its two lines follow, which the attribution row records as `commit` and `pr` and a settings file's
-// `attribution` strings replace (GAPS `settings-files`): a string stands in for the line after its heading, an
-// empty one takes the heading with it, and both empty take the block.
+// the headings its two lines follow, which the attribution row records as `commit` and `pr`.
 const ATTRIBUTION_OPENING = `${REMINDER_OPEN}Attribution for git commits`;
 const COMMIT_LINE_HEADING = "- End git commit messages with:";
 const PR_LINE_HEADING = "- End pull request descriptions with:";
 
-/** The reminder a continuing turn sends where a settings file emptied both attribution strings over a session whose attribution row shows a reminder went out (two fenced resumes at 2.1.353 under fable, byte for byte; GAPS `listings`). */
-export const ATTRIBUTION_WITHDRAWN = `${REMINDER_OPEN}${[
-  "From here on, do not add attribution lines to git commit messages or pull request descriptions",
-  "(this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a CLAUDE.md or memory rule asks for attribution lines).",
-].join(" ")}${REMINDER_CLOSE}`;
 const UPDATED_LINE = (label: string, now: string, was: string): string =>
   ` - ${label}: ${now} (was ${was})`;
-// The additional working directories, listed one per indented line under their heading: in the environment
-// block after its git line, and in the update as the directories the launch added and those it dropped.
-const DIRECTORIES_HEADING = " - Additional working directories:";
-const DIRECTORIES_ADDED_HEADING = " - Additional working directories added:";
+// The additional working directories the environment row stored, listed one per indented line under their heading
+// in the update as the directories this run no longer has; the ones a settings file adds are a measured effect the
+// profile applies after composition.
 const DIRECTORIES_REMOVED_HEADING = " - Additional working directories removed:";
 const DIRECTORY_LINE = (directory: string): string => `  - ${directory}`;
 const GIT_LINE = /^ - Is a git repository: .*$/m;
@@ -272,8 +263,8 @@ const UNAVAILABLE_FILTER_NAME = "=";
 /** The user-level CLAUDE.md under the config directory, which the harness quotes before the workspace's. */
 export const USER_FILE = "CLAUDE.md";
 
-/** The tool a background launch is a call of; the derive also trims its schema under the effort variable. */
-export const AGENT_TOOL = "Agent";
+/** The tool a background launch is a call of. */
+const AGENT_TOOL = "Agent";
 
 /** The `origin.kind` of the user row the harness stores for a delivered task notification: its text goes out inside the system-notification reminder (GAPS `result-reminders`), and its `<task-id>` settles a launch (GAPS `resume-announcements`). */
 const TASK_NOTIFICATION_ORIGIN = "task-notification";
@@ -342,66 +333,17 @@ function attributionLinesOf(reminder: Block | undefined): AttributionLines | und
   return commit === undefined || pr === undefined ? undefined : { commit, pr };
 }
 
-// The attribution reminder's lines as a settings file's strings leave them: each string in place of the line after
-// its heading, an empty string taking the heading with it; a reminder without a heading is refused, since the
-// strings have no line to replace (the 2.1.353 reminder carries both). Both headings are found in the reminder as
-// captured before either pair changes, so a string that reads like a heading is never taken for one.
-function withAttributionLines(text: string, strings: AttributionStrings): string {
-  const lines = text.split("\n");
-  const pairs = new Map<number, readonly string[]>();
-  for (const [heading, line] of [
-    [COMMIT_LINE_HEADING, strings.commit],
-    [PR_LINE_HEADING, strings.pr],
-  ] as const) {
-    const at = lines.indexOf(heading);
-    if (at === -1) {
-      throw new Error(
-        `${refusedBy(strings)}, and the profile's attribution reminder carries no ${JSON.stringify(heading)} line to replace (GAPS settings-files); run with --live`,
-      );
-    }
-
-    pairs.set(at, line === "" ? [] : [heading, line]);
-  }
-
-  return lines
-    .flatMap((line, index) => pairs.get(index) ?? (pairs.has(index - 1) ? [] : [line]))
-    .join("\n");
-}
-
-/**
- * The opening's user-side reminders with the attribution reminder as the settings leave it: its lines replaced by
- * the strings, or the block gone with both empty (measured: the seam newline then goes on the block before it, as
- * the composer puts it).
- */
-export function withAttribution(
-  reminders: readonly Block[],
-  strings: AttributionStrings | undefined,
-): Block[] {
-  if (strings === undefined) return [...reminders];
-
-  return reminders.flatMap((block) => {
-    if (typeof block.text !== "string" || !block.text.startsWith(ATTRIBUTION_OPENING))
-      return [block];
-    if (strings.commit === "" && strings.pr === "") return [];
-
-    return [{ ...block, text: withAttributionLines(block.text, strings) }];
-  });
-}
-
-/** The attribution a turn carries, resolved once from the settings and the profile: the two lines the row is held against, both strings emptied by a settings file, or no reminder at all. */
+/** The attribution a turn carries, resolved once from the profile: the two lines the row is held against, or no reminder at all. */
 export type AttributionState =
-  | { readonly kind: "lines"; readonly lines: AttributionLines }
-  | { readonly kind: "emptied" }
-  | { readonly kind: "absent" };
+  { readonly kind: "lines"; readonly lines: AttributionLines } | { readonly kind: "absent" };
 
-/** What a continuing turn sends of the attribution: the string's reminder again, the withdrawal where a settings file emptied both strings over a row, or nothing (`attributionAnnouncement`). */
-export type AttributionAnnouncement = "reminder" | "withdrawal" | "none";
+/** What a continuing turn sends of the attribution: the string's reminder again, or nothing (`attributionAnnouncement`). */
+export type AttributionAnnouncement = "reminder" | "none";
 
 /**
  * What a continuing turn sends of the attribution (GAPS `listings`): the string's reminder where no attribution row
- * stands, or the latest lacks `sendUserFileHint` false or holds other lines; the withdrawal where a settings file
- * emptied both strings and a row stands (measured over a row holding the model's own lines; nothing with no row);
- * nothing where neither the string nor the settings give a reminder, or the row holds the lines behind the field.
+ * stands, or the latest lacks `sendUserFileHint` false or holds other lines; nothing where the string gives no
+ * reminder, or the row holds the lines behind the field.
  */
 export function attributionAnnouncement(
   state: AttributionState,
@@ -417,30 +359,16 @@ export function attributionAnnouncement(
 
       return held ? "none" : "reminder";
     }
-    case "emptied":
-      return row === undefined ? "none" : "withdrawal";
     case "absent":
       return "none";
   }
 }
 
-/**
- * The attribution the turn carries: a settings file's strings as given (a multiline string or one read like a
- * heading stays whole), both of them empty, else the profile's reminder's lines, or none where it carries none.
- */
-export function attributionStateUnder(
-  settings: RequestSettings,
-  reminders: readonly Block[],
-): AttributionState {
-  const strings = settings.attribution;
-  if (strings === undefined) {
-    const lines = attributionLinesOf(attributionReminder(reminders));
+/** The attribution the turn carries: the profile's reminder's lines, or none where it carries none; a settings file's strings are a measured effect the profile applies after composition. */
+export function attributionStateUnder(reminders: readonly Block[]): AttributionState {
+  const lines = attributionLinesOf(attributionReminder(reminders));
 
-    return lines === undefined ? { kind: "absent" } : { kind: "lines", lines };
-  }
-  if (strings.commit === "" && strings.pr === "") return { kind: "emptied" };
-
-  return { kind: "lines", lines: { commit: strings.commit, pr: strings.pr } };
+  return lines === undefined ? { kind: "absent" } : { kind: "lines", lines };
 }
 
 /** The start of a wrapped block whose text opens with `text`, which a captured block is matched by. */
@@ -1244,7 +1172,6 @@ export type EnvironmentChange =
 /** What the launch's placement adds to the environment block beyond the printed slots: whether the tree sits in a linked git worktree (the `worktree` slot's value), and the additional working directories the user settings file lists. */
 export interface LaunchEnvironment {
   readonly worktree: boolean;
-  readonly directories: readonly string[];
 }
 
 /** The environment snapshot's launch fields as the shape read has them (`LAUNCH_FIELDS`). */
@@ -1278,25 +1205,18 @@ export interface LaunchSplices {
  */
 export function launchSplices(piece: string, launch: LaunchEnvironment): LaunchSplices {
   const bare = difference(piece.split("\n"), WORKTREE_LINES).join("\n");
-  const before = launch.worktree ? WORKTREE_LINES : [];
-  const after =
-    launch.directories.length === 0
-      ? []
-      : [DIRECTORIES_HEADING, ...launch.directories.map(DIRECTORY_LINE)];
-  if (before.length === 0 && after.length === 0) return { bare, splices: [] };
+  if (!launch.worktree) return { bare, splices: [] };
   const line = GIT_LINE.exec(bare);
   if (line === null) {
     throw new Error(
-      "the profile's environment piece has no git line to place the worktree lines before or the additional working directories after",
+      "the profile's environment piece has no git line to place the worktree lines before",
     );
   }
-  const start = line.index;
-  const stop = start + line[0].length;
-  const splices: Splice[] = [];
-  if (before.length > 0) splices.push({ from: start, to: start, text: `${before.join("\n")}\n` });
-  if (after.length > 0) splices.push({ from: stop, to: stop, text: `\n${after.join("\n")}` });
 
-  return { bare, splices };
+  return {
+    bare,
+    splices: [{ from: line.index, to: line.index, text: `${WORKTREE_LINES.join("\n")}\n` }],
+  };
 }
 
 /**
@@ -1304,12 +1224,11 @@ export function launchSplices(piece: string, launch: LaunchEnvironment): LaunchS
  * run's values differ from it (fenced captures of 2.1.353, each field varied alone): the working directory and
  * the git state draw `# Environment update` with one `label: now (was then)` line each, in the block's order, the
  * worktree's lines between them (the block's two where the tree is a linked worktree now, the one saying it is
- * gone where it was), then the additional working directories the launch added and those it dropped, each list
- * under its heading one per line (the added in the launch's order, the dropped in the row's); the platform, the
- * shell, or the OS version draws the whole environment piece in its place. `workspace` is the cwd the harness
- * runs at, `slots` the run's values (the `worktree` slot among them), and `directories` the launch's additional
- * working directories; nothing where every field the snapshot holds matches, and a field the run has no value for
- * is not compared.
+ * gone where it was), then the additional working directories the row stored and this run no longer has, under
+ * their heading one per line in the row's order (the ones a settings file adds are a measured effect applied after
+ * composition); the platform, the shell, or the OS version draws the whole environment piece in its place.
+ * `workspace` is the cwd the harness runs at and `slots` the run's values (the `worktree` slot among them); nothing
+ * where every field the snapshot holds matches, and a field the run has no value for is not compared.
  *
  * @throws {Error} the snapshot stores the directories as no list of strings, or the worktree flag as no boolean
  */
@@ -1317,7 +1236,6 @@ export function environmentChange(
   snapshot: JsonObject,
   workspace: string,
   slots: SlotValues,
-  directories: readonly string[],
 ): EnvironmentChange | undefined {
   const { launch } = rowValidators();
   const value: unknown = snapshot;
@@ -1355,10 +1273,7 @@ export function environmentChange(
     lines.push(...(slots.worktree === "true" ? WORKTREE_LINES : [WORKTREE_GONE_LINE]));
   }
   lines.push(...updated(GIT_UPDATE));
-  const added = difference(directories, stored);
-  const removed = difference(stored, directories);
-  if (added.length > 0) lines.push(DIRECTORIES_ADDED_HEADING, ...added.map(DIRECTORY_LINE));
-  if (removed.length > 0) lines.push(DIRECTORIES_REMOVED_HEADING, ...removed.map(DIRECTORY_LINE));
+  if (stored.length > 0) lines.push(DIRECTORIES_REMOVED_HEADING, ...stored.map(DIRECTORY_LINE));
   if (lines.length === 0) return undefined;
 
   return { kind: "update", text: [ENVIRONMENT_UPDATE_HEADING, ...lines].join("\n") };

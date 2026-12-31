@@ -7,7 +7,9 @@
 // The home's tools file is the one piece the derivation leaves to the live side: a file not offered, or a malformed
 // one posted, would hide the home's tools from a check. The home's hooks file is the one thing the script starts
 // outside the process: a command not run, run elsewhere than the workspace, or its output left out of the prompt
-// would make --live agree with a derive that refuses it.
+// would make --live agree with a derive that refuses it. Its settings files are the build's instrument: a merge in
+// another order, a report printed in json mode, or a malformed file passed on would read as a wrong entry in every
+// profile built from the script.
 import { expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   existsSync,
@@ -20,10 +22,14 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  EXAMPLE_DIRECTORIES_LABEL,
   EXAMPLE_NAME,
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
+  type OutputMode,
+  READ_FILE_TOOL,
+  SETTINGS_NOT_LOADED,
 } from "../../../../src/harnesses/example/harness/records.ts";
 import {
   main,
@@ -55,7 +61,9 @@ import {
   scriptedRequests,
   sessionWith,
   textTurn,
+  USAGE,
   writeHooksFile,
+  writeSettingsFile,
   writeToolsFile,
 } from "../harness/fixtures.ts";
 
@@ -117,6 +125,7 @@ async function resumed(
   workspace: string,
   log: string,
   turns: readonly ScriptedTurn[],
+  output: OutputMode = "json",
 ): Promise<string> {
   await using recorder = await startRecorder({
     directory: log,
@@ -135,6 +144,7 @@ async function resumed(
     model: "env-model",
     workspace,
     version: EXAMPLE_VERSION,
+    output,
   });
 
   return join(log, "requests.jsonl");
@@ -145,12 +155,29 @@ async function takeTurn(
   files: Readonly<Record<string, string>>,
   turns: readonly ScriptedTurn[],
   model: string | null = MODEL,
+  output: OutputMode = "json",
 ): Promise<{ readonly session: string; readonly log: string }> {
   const { home, workspace, log } = layout(root, files);
   const written = await write(sessionWith([], model), exampleProfile(), placedAt(home, workspace));
   const session = written.paths[0] ?? "";
 
-  return { session, log: await resumed(session, workspace, log, turns) };
+  return { session, log: await resumed(session, workspace, log, turns, output) };
+}
+
+// What the script wrote to stderr while `run` ran, the write stubbed so nothing reaches the test's own.
+async function stderrOf(run: () => Promise<void>): Promise<string> {
+  const chunks: string[] = [];
+  const write = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    chunks.push(String(chunk));
+    return true;
+  });
+  try {
+    await run();
+  } finally {
+    write.mockRestore();
+  }
+
+  return chunks.join("");
 }
 
 // A session written under a fresh layout and its bytes, for a turn that must leave the file as it was.
@@ -183,6 +210,7 @@ function runThrough(
       model: "env-model",
       workspace,
       version: EXAMPLE_VERSION,
+      output: "json",
     },
     send,
   );
@@ -206,7 +234,7 @@ test("the prompt folds the workspace's AGENTS.md in, and the tool's result opens
   expect((await read(session)).trajectory.trajectories[0]?.steps).toHaveLength(3);
 });
 
-test("the home's tools file is offered after the script's own tool, in file order, and a home without one offers the script's alone", async () => {
+test("the home's tools file is offered after the script's own tools, in file order, and a home without one offers the script's alone", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   writeToolsFile(join(scratch.path, "home"), JSON.stringify([HOME_TOOL, REF_TOOL, DATA_TOOL]));
   using bare = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
@@ -216,9 +244,9 @@ test("the home's tools file is offered after the script's own tool, in file orde
 
   const [first] = await scriptedRequests(log);
   const [bareFirst] = await scriptedRequests(bareLog);
-  expect(first?.tools).toHaveLength(4);
+  expect(first?.tools).toHaveLength(5);
   expect(first?.tools).toMatchObject([...EXAMPLE_TOOLS, HOME_TOOL, REF_TOOL, DATA_TOOL]);
-  expect(bareFirst?.tools).toHaveLength(1);
+  expect(bareFirst?.tools).toHaveLength(2);
   expect(bareFirst?.tools).toMatchObject(EXAMPLE_TOOLS);
 });
 
@@ -237,7 +265,7 @@ test("a session laid into another home offers that home's tools file, not the on
   ]);
 
   const [first] = await scriptedRequests(requests);
-  expect(first?.tools).toHaveLength(2);
+  expect(first?.tools).toHaveLength(3);
   expect(first?.tools).toMatchObject([...EXAMPLE_TOOLS, HOME_TOOL]);
 });
 
@@ -364,62 +392,226 @@ const REFUSED_TOOLS_FILES: readonly [name: string, text: string, tail: string][]
   ],
 ];
 
-/** A home file the script refuses by its path before any post: how it is planted under a home, and what follows the path in the refusal. */
-type RefusedHomeFile = readonly [name: string, plant: (home: string) => string, tail: string];
+// A home file the script refuses before any post: `lay` writes the file under the home, the turn is refused naming
+// the file with `tail` after it, and the session file is left as it was.
+async function refusedBeforePost(
+  root: string,
+  lay: (home: string) => string,
+  tail: string,
+): Promise<void> {
+  const { home, workspace } = layout(root, {});
+  const file = lay(home);
+  const written = await write(sessionWith([]), exampleProfile(), {
+    home,
+    userHome: home,
+    workspace,
+    tree: workspace,
+  });
+  const session = written.paths[0] ?? "";
+  const before = readFileSync(session, "utf8");
 
-// The two files the script reads under its home: the tools file through the script's own reader, the hooks file
-// through `hookOf`, which the derive shares; the hook that exits otherwise than 0 is the script's alone, since the
-// derive starts none.
-const REFUSED_HOME_FILES: readonly RefusedHomeFile[] = [
-  ...REFUSED_TOOLS_FILES.map(
-    ([name, text, tail]): RefusedHomeFile => [
-      `a tools file holding ${name}`,
-      (home) => writeToolsFile(home, text),
-      tail,
-    ],
-  ),
-  ...REFUSED_HOOKS_FILES.map(
-    ([name, text, tail]): RefusedHomeFile => [
-      `a hooks file holding ${name}`,
-      (home) => writeHooksFile(home, text),
-      tail,
-    ],
-  ),
-  [
-    "a hooks file whose command exits otherwise than 0",
+  await expect(
+    runScript({
+      session,
+      wire: {},
+      turn: ASK,
+      endpoint: ENV.EXAMPLE_ENDPOINT,
+      key: ENV.EXAMPLE_KEY,
+      keyHeader: "authorization",
+      headers: {},
+      model: "env-model",
+      workspace,
+      version: EXAMPLE_VERSION,
+      output: "json",
+    }),
+  ).rejects.toThrow(`${file}${tail}`);
+
+  expect(readFileSync(session, "utf8")).toBe(before);
+}
+
+test.each(REFUSED_TOOLS_FILES)(
+  "a tools file holding %s is refused naming the file before any post, the session left as it was",
+  async (_name, text, tail) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+
+    await refusedBeforePost(scratch.path, (home) => writeToolsFile(home, text), tail);
+  },
+);
+
+// The hooks file through `hookOf`, which the derive shares; the hook that exits otherwise than 0 is the script's
+// alone, since the derive starts none.
+test.each(REFUSED_HOOKS_FILES)(
+  "a hooks file holding %s is refused naming the file before any post, the session left as it was",
+  async (_name, text, tail) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+
+    await refusedBeforePost(scratch.path, (home) => writeHooksFile(home, text), tail);
+  },
+);
+
+test("a hooks file whose command exits otherwise than 0 is refused naming the file before any post, the session left as it was", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+
+  await refusedBeforePost(
+    scratch.path,
     (home) => writeHooksFile(home, hooksText(FAILING_COMMAND)),
     FAILING_TAIL,
+  );
+});
+
+// A settings file is the user's: the shape faults are refused by the file's path, where the stage's probes, which
+// lay values the schema admits, never reach them.
+const REFUSED_SETTINGS_FILES: readonly [name: string, text: string, tail: string][] = [
+  ["text that is not JSON", "{", " is not JSON: "],
+  ["a JSON list", "[]", " is not a JSON object"],
+  [
+    "a greeting that is no string",
+    '{"greeting": 5}',
+    ": expected a settings object (/greeting must be string)",
+  ],
+  [
+    "hidden tools that are no list",
+    '{"hide_tools": "read_file"}',
+    ": expected a settings object (/hide_tools must be array)",
+  ],
+  [
+    "retries that are no integer",
+    '{"retries": 1.5}',
+    ": expected a settings object (/retries must be integer)",
   ],
 ];
 
-test.each(REFUSED_HOME_FILES)(
-  "%s is refused naming the file before any post, the session left as it was",
-  async (_name, plant, tail) => {
+test.each(REFUSED_SETTINGS_FILES)(
+  "a settings file holding %s is refused naming the file before any post, the session left as it was",
+  async (_name, text, tail) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
-    const { home, workspace } = layout(scratch.path, {});
-    const file = plant(home);
-    const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
-    const session = written.paths[0] ?? "";
-    const before = readFileSync(session, "utf8");
 
-    await expect(
-      runScript({
-        session,
-        wire: {},
-        turn: ASK,
-        endpoint: ENV.EXAMPLE_ENDPOINT,
-        key: ENV.EXAMPLE_KEY,
-        keyHeader: "authorization",
-        headers: {},
-        model: "env-model",
-        workspace,
-        version: EXAMPLE_VERSION,
-      }),
-    ).rejects.toThrow(`${file}${tail}`);
-
-    expect(readFileSync(session, "utf8")).toBe(before);
+    await refusedBeforePost(scratch.path, (home) => writeSettingsFile(home, "user", text), tail);
   },
 );
+
+// The three settings files are the ones the build lays and the derive reads back against the profile: a merge in
+// another order, a tool hidden by another field, a greeting carried elsewhere, or an unknown key refused would each
+// read as a wrong entry in every profile built from the script.
+// The scratch directory is the instrument the settings stage's control relies on: the run names its path in the
+// metadata and makes it under the workspace only after the prompt read the workspace's directories, so this run's
+// prompt does not name it and the next run's does, as a harness that snapshots its tree before making its own
+// directories behaves.
+test("a scratch directory is named in the metadata by its path and made after the prompt is framed: the run's own prompt does not name it, the next run's does", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  const home = join(scratch.path, "home");
+  const workspace = join(scratch.path, "workspace");
+  writeSettingsFile(home, "user", JSON.stringify({ scratch_directory: "scratch" }));
+
+  const { log } = await takeTurn(scratch.path, {}, [textTurn("Hi.")]);
+  const [first] = await scriptedRequests(log);
+  expect(first?.params.extras).toEqual({
+    metadata: { scratch_directory: join(workspace, "scratch") },
+  });
+  expect(first?.system).toEqual([{ text: EXAMPLE_PROMPT }]);
+  expect(existsSync(join(workspace, "scratch"))).toBe(true);
+
+  // The recorder log is the root's, so the second run's request is its last.
+  const again = await takeTurn(scratch.path, {}, [textTurn("Hi.")]);
+  const second = (await scriptedRequests(again.log)).at(-1);
+  expect(second?.system).toEqual([
+    { text: `${EXAMPLE_PROMPT}\n\n${EXAMPLE_DIRECTORIES_LABEL}scratch` },
+  ]);
+});
+
+test("the settings files merge user, project, then local, a later file's keys over an earlier one's: the greeting reaches the request's metadata, each hidden tool leaves the list, and a key the script does not know changes nothing", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  const home = join(scratch.path, "home");
+  const workspace = join(scratch.path, "workspace");
+  writeSettingsFile(
+    home,
+    "user",
+    JSON.stringify({ greeting: "hi", hide_tools: ["read_file"], verbose: true, color: "blue" }),
+  );
+  writeSettingsFile(workspace, "project", JSON.stringify({ greeting: "hey", retries: 5 }));
+  writeSettingsFile(workspace, "local", JSON.stringify({ hide_tools: ["search_file"] }));
+
+  const { log } = await takeTurn(scratch.path, {}, [textTurn("Hi.")]);
+
+  const [first] = await scriptedRequests(log);
+  expect(first?.tools).toHaveLength(1);
+  expect(first?.tools).toMatchObject([READ_FILE_TOOL]);
+  expect(first?.params.extras).toEqual({ metadata: { greeting: "hey" } });
+});
+
+// The report is what the build's settings stage reads a refused file by, through the plug-in's `rejections`, and
+// the text mode is the one the stage drives: a report in json mode would reach a resume's stderr, and a file
+// loaded despite the rule would read as quiet.
+test("a file asking for fewer retries than one is not loaded, said on stderr in text output mode alone, and the turn goes on as if the file were absent", async () => {
+  using told = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  using quiet = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  const settings = JSON.stringify({ greeting: "hi", hide_tools: ["read_file"], retries: 0 });
+  const toldFile = writeSettingsFile(join(told.path, "home"), "user", settings);
+  writeSettingsFile(join(quiet.path, "home"), "user", settings);
+  let toldLog = "";
+  let quietLog = "";
+
+  const toldStderr = await stderrOf(async () => {
+    toldLog = (await takeTurn(told.path, {}, [textTurn("Hi.")], MODEL, "text")).log;
+  });
+  const quietStderr = await stderrOf(async () => {
+    quietLog = (await takeTurn(quiet.path, {}, [textTurn("Hi.")], MODEL, "json")).log;
+  });
+
+  expect(toldStderr).toBe(`${SETTINGS_NOT_LOADED}\n  ${toldFile} (retries): must be at least 1\n`);
+  expect(quietStderr).toBe("");
+  for (const log of [toldLog, quietLog]) {
+    const [first] = await scriptedRequests(log);
+    expect(first?.tools).toHaveLength(2);
+    expect(first?.params.extras).toBeUndefined();
+  }
+});
+
+// The second tool is what gives `hide_tools` two of the script's own names to probe; a search that read another
+// file, kept lines without the phrase, or reached outside the workspace would make the probe's result lines lie.
+test("search_file answers with the lines of the file that hold the phrase, and refuses a path outside the workspace as read_file does", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  writeFileSync(join(scratch.path, "secret.txt"), "not for the model\n");
+  const search = (id: string, path: string, phrase: string): ScriptedTurn => ({
+    text: "Searching.",
+    tool_calls: [{ id, name: "search_file", arguments: { path, phrase } }],
+    stop: "tool_use",
+    usage: USAGE,
+  });
+
+  const { log } = await takeTurn(
+    scratch.path,
+    { "notes.txt": "Milk.\nEggs, two.\nBread, two.\n" },
+    [
+      search("call_1", "notes.txt", "two"),
+      search("call_2", "../secret.txt", "model"),
+      textTurn("Two each."),
+    ],
+  );
+
+  const [, second, third] = await scriptedRequests(log);
+  expect(second?.messages?.at(-1)).toEqual({
+    role: "user",
+    parts: [
+      {
+        type: "tool_result",
+        call_id: "call_1",
+        parts: [{ type: "text", text: "Eggs, two.\nBread, two." }],
+      },
+    ],
+  });
+  expect(third?.messages?.at(-1)).toEqual({
+    role: "user",
+    parts: [
+      {
+        type: "tool_result",
+        call_id: "call_2",
+        parts: [{ type: "text", text: "../secret.txt is not a file under the workspace" }],
+        is_error: true,
+      },
+    ],
+  });
+});
 
 test("the environment's model is what every request asks for, over the session's own, which the session keeps", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
@@ -678,6 +870,13 @@ const EMPTY_VALUES: readonly [
   ["an empty --session=", ["--session=", "--text=hi"], ENV, "usage:"],
   ["an empty --text=", ["--session=/none.json", "--text="], ENV, "usage:"],
   ["--version beside a session", ["--version", "--session=/none.json"], ENV, "usage:"],
+  ["--version beside an output mode", ["--version", "--output=text"], ENV, "usage:"],
+  [
+    "an --output naming neither mode",
+    ["--session=/none.json", "--text=hi", "--output=yaml"],
+    ENV,
+    "usage:",
+  ],
   [
     "an empty EXAMPLE_ENDPOINT",
     ["--session=/none.json", "--text=hi"],

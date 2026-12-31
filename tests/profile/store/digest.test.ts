@@ -167,6 +167,7 @@ const TOY_SOURCES: Readonly<Record<string, string>> = {
   "profile/build/gaps.ts": "export const gaps = 1;\n",
   "profile/measure/slots.ts": "export const fill = 1;\n",
   "profile/probe/suite/fresh.ts": "export const fresh = 1;\n",
+  "profile/settings/measure/classify.ts": "export const classify = 1;\n",
   "request/anthropic.ts": "export const render = 1;\n",
   "cli/app/program.ts": "export const program = 1;\n",
 };
@@ -331,6 +332,7 @@ test("the derive digest moves with a token, a statement-ending line break or a r
     "profile/build/gaps.ts",
     "profile/measure/slots.ts",
     "profile/probe/suite/fresh.ts",
+    "profile/settings/measure/classify.ts",
     "request/anthropic.ts",
   ]);
   let before = await rulesDigest("toy", src);

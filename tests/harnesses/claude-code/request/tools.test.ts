@@ -34,8 +34,8 @@ import type {
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
+import { pointerOf } from "../../../../src/profile/settings/read/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Part, Request, SystemOrigin } from "../../../../src/request/records.ts";
 import {
   type FieldKey,
@@ -51,15 +51,13 @@ import {
   attachmentStep,
   beforeCompaction,
   boundaryStep,
-  COMPACT_CONTROL,
   CONTEXT_PIECES,
-  CONTROL,
   configureMcpServers,
-  conversation,
   DEFERRED_ATTACHMENT,
   DEFERRED_HEADING,
   DEFERRED_NAMES,
   derive,
+  deriveUnder,
   FULL_SESSION,
   FULL_TREE,
   fixtureValues,
@@ -1066,38 +1064,115 @@ test("a derived ToolSearch result keeps the references to the profile's inline a
   });
 });
 
-// The tool set a stored reference is held to follows the settings as the tools and the listing do: a bare deny rule
-// on an inline tool (Bash) and on a deferred one (WebFetch) drops their references and keeps WebSearch's.
-test("a bare deny rule drops a stored reference to its tool, inline or deferred, and an undenied deferred tool's reference stays with the loaded text", async () => {
+// A stored reference's fate under a settings effect on the tools is unmeasured: a file setting a key whose measured
+// effects move the tools (the fixture's deny entry) beside a session holding a ToolSearch result's references
+// refuses by name rather than serve the reference as the profile has it; the same session under no such file
+// derives with its references.
+test("a settings key whose measured effects move the tools refuses by name beside a stored tool reference", async () => {
   const document = suiteDocument("search-deny-doc", [
     userStep("Load it."),
-    agentStep("Searching.", [
-      search("s1", [reference("Bash"), reference("WebFetch"), reference("WebSearch")]),
-    ]),
+    agentStep("Searching.", [search("s1", [reference("Bash"), reference("WebSearch")])]),
     agentStep("Done."),
   ]);
-  const referenced = (request: Request): JsonObject[] => {
-    const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
-    const [result] = results?.parts ?? [];
-
-    return (
-      (result?.type === "tool_result" ? result.parts : [])?.flatMap((part) =>
-        part.type === "opaque" ? [part.body] : [],
-      ) ?? []
+  await withScratch(async (scratch) => {
+    const lab = await settingsLab(scratch);
+    const derived = lab.at(document);
+    expect(derived.messages?.some((message) => message.parts[0]?.type === "tool_result")).toBe(
+      true,
     );
+
+    lab.set(lab.files.project, { permissions: { deny: ["Bash"] } });
+    expect(() => lab.at(document)).toThrow(
+      `${lab.files.project} sets /permissions/deny, a key whose measured effects move the tools or the deferred listing, on a session whose rows hold a stored tool reference: a pair the build did not probe (GAPS tool-reference-result); run with --live`,
+    );
+  });
+});
+
+// The deferred listing sits in the body's messages under every layout (the first message's wrapped block under
+// the reminders layout, the system turn's block under the two system layouts), so a key whose measured effect
+// edits the listing alone is found there beside a stored reference; a lookup in `body.system` found none and
+// served the reference over a listing that had lost its tool (round 7).
+test("a settings key whose measured effects edit the deferred listing refuses by name beside a stored tool reference under each layout", async () => {
+  const document = suiteDocument("search-listing-doc", [
+    userStep("Load it."),
+    agentStep("Searching.", [search("s1", [reference("WebFetch")])]),
+    agentStep("Done."),
+  ]);
+  const turn = { type: "user", text: "Next." } as const;
+  // `base` with an entry whose one measured effect takes WebFetch off the listing in the block at `leaf` of the
+  // message the heading line anchors.
+  const editing = (base: Profile, leaf: string): Profile => {
+    const surface = base.settings;
+    if (surface === null) throw new Error("the fixture profile carries no settings surface");
+
+    return {
+      ...base,
+      settings: {
+        ...surface,
+        entries: {
+          ...surface.entries,
+          "/listing_edit": {
+            kind: "measured",
+            unit: "value",
+            schema: { type: "string" },
+            scopes: ["user", "project", "local"],
+            reading: {
+              kind: "by_value",
+              cases: [
+                {
+                  value: "WebFetch",
+                  kind: "effect",
+                  ops: [
+                    {
+                      kind: "edit_text",
+                      site: {
+                        kind: "item",
+                        site: {
+                          list: pointerOf("/body/messages"),
+                          item: { kind: "text", leaf: pointerOf(leaf), line: DEFERRED_HEADING },
+                        },
+                        leaf: pointerOf(leaf),
+                      },
+                      edits: [{ anchor: [DEFERRED_HEADING], remove: ["WebFetch"], insert: [] }],
+                    },
+                  ],
+                },
+              ],
+            },
+          },
+        },
+      },
+    };
   };
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
-    expect(referenced(lab.at(document))).toEqual(
-      ["Bash", "WebFetch", "WebSearch"].map(referenceBlock),
-    );
+    const layouts: [string, Profile, string][] = [
+      ["system-turns", lab.profile, "/content/0/text"],
+      [
+        "wrapped-system-turns",
+        systemTurnsProfile([...CONTEXT_PIECES, PIECES.date].map(wrapped)),
+        "/content/0/text",
+      ],
+      [
+        "reminders",
+        remindersProfile(SESSION_MODEL),
+        `/content/${CONTEXT_PIECES.indexOf(PIECES.deferred)}/text`,
+      ],
+    ];
+    for (const [layout, base, leaf] of layouts) {
+      const variant = editing(base, leaf);
+      lab.set(lab.files.project, undefined);
+      const derived = deriveUnder(document, variant, turn, lab.placement);
+      expect([
+        layout,
+        derived.messages?.some((message) => message.parts[0]?.type === "tool_result"),
+      ]).toEqual([layout, true]);
 
-    lab.set(lab.files.project, { permissions: { deny: ["WebFetch", "Bash"] } });
-    const denied = lab.at(document);
-    expect(referenced(denied)).toEqual([referenceBlock("WebSearch")]);
-    expect(
-      texts(denied.messages?.find((message) => message.parts[0]?.type === "tool_result")),
-    ).toEqual([TOOL_LOADED]);
+      lab.set(lab.files.project, { listing_edit: "WebFetch" });
+      expect(() => deriveUnder(document, variant, turn, lab.placement)).toThrow(
+        `${lab.files.project} sets /listing_edit, a key whose measured effects move the tools or the deferred listing, on a session whose rows hold a stored tool reference: a pair the build did not probe (GAPS tool-reference-result); run with --live`,
+      );
+    }
   });
 });
 
@@ -2246,196 +2321,34 @@ test("a tool the shape row declares after a ToolSearch-loaded one follows it in 
   });
 });
 
-// Measured under claude-fable-5-1, whose listing names no Task tool, at an opening: the todo switch listed the four
-// in name order, TodoWrite alone beside the tasks variable off, nothing for the tasks variable alone; the reminder's
-// text, a listing already naming the family, and the switch on a later turn or a compaction (whether the stored
-// listing gains the tools) are unmeasured and refuse.
-test("the todo switch lists the four Task tools in name order, or TodoWrite beside the tasks variable off, at an opening; a due reminder, a listing already naming the family, a later turn, and a compaction refuse by file", async () => {
+// The fixture profile's deny entry is hand-authored as the build's classifier writes one: a parametric remove_item
+// anchored by the tool's name, verified on Bash. An element naming an inline tool takes it out of the tools; one
+// naming no tool of the request (WebFetch stands in the deferred listing alone) finds no item, so the derive
+// refuses by name; a continuing turn under the file refuses, the effect being an opening's.
+test("a deny element takes its tool out of the tools through the profile's measured entry; one naming no inline tool, and a continuing turn, refuse by name", async () => {
   const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
-    const { files, set, env, at, heading } = lab;
-
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
-    expect(lab.listing(at(foreign))).toContain(
-      `${heading}\nTaskCreate\nTaskGet\nTaskList\nTaskUpdate\nWebFetch`,
-    );
-    expect(() => at(conversation(9))).toThrow(/task reminder/);
-    set(files.fixtureUser, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
-    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(/stored listing gains the tools/);
-    expect(() =>
-      deriveRequest(
-        foreign,
-        ownProfile(lab.profile),
-        { type: "compact" },
-        lab.fixturePlacement,
-        fixtureValues(lab.fixturePlacement, {}),
-      ),
-    ).toThrow(/on a compaction/);
-    set(files.fixtureUser, undefined);
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" }));
-    expect(lab.listing(at(foreign))).toContain(`${heading}\nTodoWrite\nWebFetch`);
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
-    expect(lab.listing(at(foreign))).toContain(`${heading}\nWebFetch\n`);
-    set(files.user, undefined);
-    expect(() => at(conversation(9))).not.toThrow();
-
-    // A profile whose listing already names the family: the tasks variable off refuses.
-    const listed = systemTurnsProfile(
-      [PIECES.environment, `${heading}\nTaskCreate\nTaskUpdate\nWebFetch`, PIECES.date],
-      CONTROL,
-    );
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TASKS: "0" }));
-    expect(() =>
-      deriveRequest(
-        foreign,
-        ownProfile(listed),
-        { type: "user", text: "Next." },
-        lab.placement,
-        fixtureValues(lab.placement, {}),
-      ),
-    ).toThrow(files.user);
-  });
-});
-
-// Measured: a bare deny rule removed an inline tool from the tools (Read, which also took the CLAUDE.md reminder with
-// it, so that one refuses) and a deferred one from the listing (WebFetch), a command-specific pattern removed nothing;
-// the whole-tool forms, a denied ToolSearch (the MCP page: it loads the MCP tools upfront), a denied EndConversation
-// (the permissions page: exempt while another tool remains), a later turn, the compaction's request on one, an
-// effort setting on a compaction, and an emptied listing are unmeasured and refuse by file.
-test("a bare deny rule removes its tool from the tools and the listing, a command pattern leaves it; whole-tool forms, Read, ToolSearch, EndConversation, a later turn, a compaction, and an emptied listing refuse", async () => {
-  const foreign = unplaced(foreignDocument());
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, env, at } = lab;
+    const { files, set, at } = lab;
     const control = at(foreign);
     expect(lab.toolNames(control)).toContain("Bash");
-    expect(lab.listed(control)).toBe("WebFetch\nWebSearch");
 
-    set(files.project, { permissions: { deny: ["WebFetch", "Bash", "Bash(rm -rf *)"] } });
-    const denied = at(foreign);
-    expect(lab.toolNames(denied)).toEqual(lab.toolNames(control).filter((name) => name !== "Bash"));
-    expect(lab.listed(denied)).toBe("WebSearch");
-
-    for (const rule of ["Bash(*)", "Web*"]) {
-      set(files.project, { permissions: { deny: [rule] } });
-      expect(() => at(foreign)).toThrow(files.project);
-    }
-    set(files.project, { permissions: { deny: ["Read"] } });
-    expect(() => at(foreign)).toThrow(/Read, which took the instruction reminder/);
-    set(files.project, { permissions: { deny: ["ToolSearch"] } });
-    expect(() => at(foreign)).toThrow(/ToolSearch, whose removal loads the MCP tools upfront/);
-    set(files.project, { permissions: { deny: ["EndConversation"] } });
-    expect(() => at(foreign)).toThrow(/EndConversation, whose deny the permissions page exempts/);
-    set(files.project, undefined);
-    set(files.fixtureUser, { permissions: { deny: ["WebFetch"] } });
-    expect(() => at(lab.stored(), lab.fixturePlacement)).toThrow(files.fixtureUser);
-    for (const document of [lab.stored(), foreign]) {
-      expect(() =>
-        deriveRequest(
-          document,
-          ownProfile(lab.profile),
-          { type: "compact" },
-          lab.fixturePlacement,
-          fixtureValues(lab.fixturePlacement, {}),
-        ),
-      ).toThrow(files.fixtureUser);
-    }
-
-    // Unmeasured too: the effort variable or its cap on a compaction's request, and rules that remove every deferred
-    // tool, judged after the task switch adds its tools (the profile's two denied leave the four, while a rule naming
-    // one of the four refuses).
-    for (const settings of [env({ CLAUDE_CODE_EFFORT_LEVEL: "low" }), { maxEffortLevel: "low" }]) {
-      set(files.fixtureUser, settings);
-      expect(() =>
-        deriveRequest(
-          foreign,
-          ownProfile(lab.profile),
-          { type: "compact" },
-          lab.fixturePlacement,
-          fixtureValues(lab.fixturePlacement, {}),
-        ),
-      ).toThrow(/unmeasured on a compaction's request/);
-    }
-    set(files.fixtureUser, undefined);
-    set(files.project, { permissions: { deny: ["WebSearch", "WebFetch"] } });
-    expect(() => at(foreign)).toThrow(/remove every deferred tool/);
-    set(files.project, { permissions: { deny: ["WebSearch"] } });
-    expect(lab.listed(at(foreign))).toBe("WebFetch");
-    set(files.user, env({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" }));
-    set(files.project, { permissions: { deny: ["WebSearch", "WebFetch"] } });
-    expect(lab.listed(at(foreign))).toBe("TaskCreate\nTaskGet\nTaskList\nTaskUpdate");
-    set(files.project, { permissions: { deny: ["TaskCreate"] } });
-    expect(() => at(foreign)).toThrow(/a tool the task switch adds/);
-  });
-});
-
-// Measured: an MCP deny rule removed nothing from a request carrying no MCP tool. Beside one, inline or in the
-// deferred listing (a profile's or a stored shape's), the pair is unmeasured, so the derive refuses by file rather
-// than keeping or removing the tool.
-test("an MCP deny rule passes a request carrying no MCP tool and refuses by file one that carries an MCP tool, inline or deferred", async () => {
-  const foreign = unplaced(foreignDocument());
-  await withScratch(async (scratch) => {
-    const lab = await settingsLab(scratch);
-    const { files, set, at, placement } = lab;
-    const control = anthropic.render(at(foreign));
-    set(files.user, { permissions: { deny: ["mcp__server__tool"] } });
-    expect(anthropic.render(at(foreign))).toEqual(control);
-
-    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date], CONTROL, COMPACT_CONTROL);
-    const mcpTool: JsonObject = {
-      name: "mcp__server__tool",
-      description: "A server's tool.",
-      input_schema: { type: "object", properties: {} },
-    };
-    const withMcp: Profile = {
-      ...base,
-      request: {
-        ...base.request,
-        turn: {
-          ...base.request.turn,
-          body: {
-            ...base.request.turn.body,
-            tools: [...(base.request.turn.body.tools as JsonObject[]), mcpTool],
-          },
-        },
-      },
-    };
-    const turn = { type: "user", text: "Next." } as const;
-    expect(() =>
-      deriveRequest(foreign, ownProfile(withMcp), turn, placement, fixtureValues(placement, {})),
-    ).toThrow("an MCP rule beside a request carrying an MCP tool");
-    const deferredMcp = systemTurnsProfile(
-      [
-        ...CONTEXT_PIECES.map((piece) =>
-          piece === PIECES.deferred ? `${piece}\nmcp__server__tool` : piece,
-        ),
-        PIECES.date,
-      ],
-      CONTROL,
-      COMPACT_CONTROL,
+    set(files.project, { permissions: { deny: ["Bash"] } });
+    expect(lab.toolNames(at(foreign))).toEqual(
+      lab.toolNames(control).filter((name) => name !== "Bash"),
     );
-    expect(() =>
-      deriveRequest(
-        foreign,
-        ownProfile(deferredMcp),
-        turn,
-        placement,
-        fixtureValues(placement, {}),
-      ),
-    ).toThrow("an MCP rule beside a request carrying an MCP tool");
-    set(files.user, undefined);
-    expect(() =>
-      deriveRequest(foreign, ownProfile(withMcp), turn, placement, fixtureValues(placement, {})),
-    ).not.toThrow();
-    expect(() =>
-      deriveRequest(
-        foreign,
-        ownProfile(deferredMcp),
-        turn,
-        placement,
-        fixtureValues(placement, {}),
-      ),
-    ).not.toThrow();
+
+    set(files.project, { permissions: { deny: ["WebFetch"] } });
+    expect(() => at(foreign)).toThrow(
+      `${files.project} sets /permissions/deny, whose measured effect finds no place in this request (/body/tools: no item has name equal to the setting's value) (GAPS settings-files); run with --live`,
+    );
+
+    // The stored fixture before its compaction boundary continues; its next turn is no opening.
+    set(files.project, undefined);
+    set(files.fixtureUser, { permissions: { deny: ["Bash"] } });
+    const continuing = await readSession(await beforeCompaction(scratch));
+    expect(() => at(continuing, lab.fixturePlacement)).toThrow(
+      /measured at an opening and this turn is a continuing one/,
+    );
   });
 });

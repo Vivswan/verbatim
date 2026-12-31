@@ -1,5 +1,6 @@
 // The profiles of one harness version, one per model string, the only thing the conversions read: made to exist by
 // `profileBuild`, read by `profileShow`, and rebuilt and diffed against the stored one by `profileCheck`.
+import { frequencies } from "@thi.ng/transducers";
 import { uniq } from "es-toolkit";
 import type { Harness } from "../../harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
@@ -11,6 +12,7 @@ import {
   type ProfileBuildOutcome,
   type ProfileBuildOutcomes,
 } from "../../profile/build/profiles.ts";
+import type { SettingEntry, SettingsProfile } from "../../profile/settings/read/records.ts";
 import {
   cacheRoot,
   type LabelRule,
@@ -205,4 +207,17 @@ export async function profileShow(options: ProfileShowOptions): Promise<Profile>
     ),
     ...provider,
   });
+}
+
+/** How many entries of a measured settings surface are of each kind: measured, absent, or unsampled; zero where none. */
+export function settingsEntryCounts(
+  settings: SettingsProfile,
+): Readonly<Record<SettingEntry["kind"], number>> {
+  const counts = frequencies(Object.values(settings.entries).map((entry) => entry.kind));
+
+  return {
+    measured: counts.get("measured") ?? 0,
+    absent: counts.get("absent") ?? 0,
+    unsampled: counts.get("unsampled") ?? 0,
+  };
 }

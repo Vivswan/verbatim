@@ -5,7 +5,8 @@
 // member's gap, and a writer's typed refusal by path would open the member instead of settling the paths dropped
 // from it.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { countBy, omit, sortBy, takeWhile } from "es-toolkit";
@@ -28,8 +29,11 @@ import {
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
   MODEL_VAR,
+  READ_FILE_TOOL,
+  SEARCH_FILE_TOOL,
   TURNS_MODE,
 } from "../../../src/harnesses/example/harness/records.ts";
+import { SETTINGS_SCHEMA_TEXT } from "../../../src/harnesses/example/launch/settings.ts";
 import { buildProfile, markedDraft, measureProfile } from "../../../src/profile/build/build.ts";
 import type { BuildInput } from "../../../src/profile/build/capture.ts";
 import {
@@ -52,6 +56,12 @@ import {
   document,
   userStep,
 } from "../../../src/profile/probe/suite/util.ts";
+import { SENTINEL_VALUES } from "../../../src/profile/settings/measure/schema.ts";
+import {
+  pointerOf,
+  type SettingEntry,
+  type ValueCase,
+} from "../../../src/profile/settings/read/records.ts";
 import { probeDigest } from "../../../src/profile/store/digest.ts";
 import {
   memberNameOf,
@@ -63,6 +73,8 @@ import {
 } from "../../../src/profile/store/records.ts";
 import type { History } from "../../../src/request/records.ts";
 import { EXECUTABLE_MODE } from "../../../src/shared/fs.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
+import { sessionWith, writeSettingsFile } from "../../harnesses/example/harness/fixtures.ts";
 import {
   ANNOUNCED_KIND,
   ANNOUNCED_TEXT,
@@ -457,6 +469,167 @@ test.concurrent(
         ok: true,
       },
     ]);
+  },
+  BUILD_CAP,
+);
+
+// The settings stage's whole pipeline against a harness whose every effect is known by construction: the published
+// schema's candidates filtered by the script's bytes, the sentinel words probed at a string with no given value, an
+// element key probed per name, a quiet key, and the script's own report read off stderr through the report drive,
+// each held in the three scopes' own sandboxes; then the derive replaying the surface for a user's values and
+// refusing what it does not cover. A stage reading one of these wrong would put that entry in every profile built,
+// with nothing else to notice.
+test.concurrent(
+  "the example's settings member: one source digested from its schema text, the opening turn in three scopes, " +
+    "every key as the script makes it (a templated set, a remove by name, quiet, the script's refusal by value, " +
+    "a directory made under the workspace with the next key quiet all the same, absent), and the derive " +
+    "replaying a user's values and refusing a key outside the surface or a value the script refused",
+  async () => {
+    const profile = await exactBuild();
+    const scopes = ["user", "project", "local"] as const;
+    const measured = (
+      unit: "value" | "element",
+      schema: JsonObject,
+      reading: Extract<SettingEntry, { kind: "measured" }>["reading"],
+    ): SettingEntry => ({ kind: "measured", unit, schema, scopes: [...scopes], reading });
+    const input = { kind: "input", at: pointerOf("") } as const;
+    const scratchAt = (value: string): ValueCase => ({
+      value,
+      kind: "effect",
+      ops: [
+        {
+          kind: "set",
+          at: pointerOf("/body/metadata/scratch_directory"),
+          value: { kind: "literal", value: `{cwd}/${value}` },
+        },
+      ],
+    });
+
+    expect(profile.settings).toEqual({
+      sources: [
+        {
+          kind: "schema",
+          url: "example://settings.schema.json",
+          digest: `sha256:${createHash("sha256").update(SETTINGS_SCHEMA_TEXT, "utf8").digest("hex")}`,
+          fetched_at: "1970-01-01T00:00:00.000Z",
+        },
+      ],
+      coverage: { situations: ["opening"], scopes: [...scopes], placement: [] },
+      entries: {
+        "/greeting": measured(
+          "value",
+          { type: "string" },
+          {
+            kind: "parametric",
+            ops: [{ kind: "set", at: pointerOf("/body/metadata/greeting"), value: input }],
+            verified: [...SENTINEL_VALUES],
+            except: [],
+          },
+        ),
+        "/hide_tools": measured(
+          "element",
+          { type: "array", items: { type: "string" } },
+          {
+            kind: "parametric",
+            ops: [
+              {
+                kind: "remove_item",
+                site: {
+                  list: pointerOf("/body/tools"),
+                  item: { kind: "field", key: "name", equals: input },
+                },
+              },
+            ],
+            verified: [READ_FILE_TOOL.name, SEARCH_FILE_TOOL.name],
+            // The sentinel words are probed beside the schema's two example names; no tool carries them, so
+            // each reads quiet and stands as its own case.
+            except: SENTINEL_VALUES.map((value) => ({ value, kind: "quiet" as const })),
+          },
+        ),
+        "/retries": measured(
+          "value",
+          { type: "integer", default: 3 },
+          {
+            kind: "by_value",
+            cases: [
+              { value: 3, kind: "quiet" },
+              {
+                value: 0,
+                kind: "rejected",
+                report: "{home}/.example/settings.json (retries): must be at least 1",
+              },
+              { value: 5, kind: "quiet" },
+            ],
+          },
+        ),
+        // The request names the directory by its absolute path, which the stage stores by the workspace's slot,
+        // so two builds store one text and a derive fills its own workspace in; the directory itself is made after
+        // the prompt named the workspace's directories, so the run's own prompt is the control's.
+        "/scratch_directory": measured(
+          "value",
+          { type: "string" },
+          {
+            kind: "by_value",
+            cases: [scratchAt(SENTINEL_VALUES[0]), scratchAt(SENTINEL_VALUES[1])],
+          },
+        ),
+        "/unknown_to_binary": { kind: "absent" },
+        // The key after the one that made a directory under the workspace reads quiet all the same: every run
+        // starts from the laid state, so the directory is no later candidate's effect (the regression the red
+        // control reproduces with the restore off).
+        "/verbose": measured(
+          "value",
+          { type: "boolean" },
+          { kind: "quiet", probed: [true, false] },
+        ),
+      },
+    });
+    // The census: no laid path of the build's own stands in the stored member, the sandbox's root included.
+    expect(JSON.stringify(profile.settings)).not.toMatch(/verbatim-sandbox-|verbatim-laid-/);
+
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-settings-derive-"));
+    const home = join(scratch.path, "home");
+    const workspace = join(scratch.path, "workspace");
+    mkdirSync(workspace, { recursive: true });
+    const placement = { home, userHome: home, workspace, tree: workspace };
+    const turn = { type: "user", text: "Say hello." } as const;
+    // The member marks the workspace's slot (the scratch directory's path), which a derive fills when a file
+    // applies that op: the value is the placement's.
+    const derive = () =>
+      example.deriveRequest(
+        sessionWith([]),
+        { own: profile, named: new Map() },
+        turn,
+        placement,
+        { model: PROBE_MODEL, cwd: workspace },
+        "resumed",
+      );
+    const laid = (settings: JsonObject): string =>
+      writeSettingsFile(home, "user", JSON.stringify(settings));
+
+    laid({ greeting: "hi", hide_tools: [SEARCH_FILE_TOOL.name], verbose: false, retries: 5 });
+    const derived = derive();
+    expect(derived.params.extras).toEqual({ metadata: { greeting: "hi" } });
+
+    // The stored path is the slot; the derived one is this workspace's.
+    laid({ scratch_directory: SENTINEL_VALUES[0] });
+    expect(derive().params.extras).toEqual({
+      metadata: { scratch_directory: join(workspace, SENTINEL_VALUES[0]) },
+    });
+    expect(derived.tools?.flatMap((tool) => (tool.type === "function" ? [tool.name] : []))).toEqual(
+      [READ_FILE_TOOL.name],
+    );
+
+    const uncovered = laid({ color: "blue" });
+    expect(derive).toThrow(
+      `${uncovered} sets /color, which the profile's settings surface does not cover (GAPS settings-files); run with --live`,
+    );
+
+    const refused = laid({ retries: 0 });
+    expect(derive).toThrow(`${refused} sets /retries, which the binary refused: `);
+    expect(derive).toThrow(
+      / \(retries\): must be at least 1 \(GAPS settings-files\); run with --live$/,
+    );
   },
   BUILD_CAP,
 );
@@ -1049,6 +1222,39 @@ test(
     expect(written.length).toBeGreaterThanOrEqual(SUITE_TRAJECTORIES.length);
     expect(written.flat()).toEqual(written.flat().map(() => "other-model"));
     expect(written.some((names) => names.length > 1)).toBe(true);
+  },
+  BUILD_CAP,
+);
+
+// The settings stage runs after the draft is marked and held to the slots (build.ts's header): a slot refusal is
+// cheap and the stage is the build's longest by hours, so a build the mark refuses never starts it. The variant
+// declares the shared shell slot, which has no value with SHELL empty, and counts the stage's first read.
+test(
+  "a build the mark refuses, a printed slot with no value on this host, never starts the settings stage",
+  async () => {
+    const spec = example.settings;
+    if (spec === undefined) throw new Error("the example declares no settings surface");
+    let published = 0;
+    const plugin: Harness = {
+      ...example,
+      slots: [...example.slots, "shell"],
+      // A word slot is declared after a label, as a real harness prints it; the example prints no such line, and
+      // the mark refuses on the missing value before it would look for one.
+      slotSite: (name, value) =>
+        name === "shell" ? [{ before: "Shell: ", text: value }] : example.slotSite(name, value),
+      settings: {
+        ...spec,
+        published: async (...args: Parameters<typeof spec.published>) => {
+          published += 1;
+          return await spec.published(...args);
+        },
+      },
+    };
+
+    await expect(withVariable("SHELL", "", () => buildProfile(input(plugin)))).rejects.toThrow(
+      "example prints the shell slot, which has no value on this host",
+    );
+    expect(published).toBe(0);
   },
   BUILD_CAP,
 );

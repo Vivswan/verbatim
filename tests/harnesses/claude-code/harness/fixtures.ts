@@ -93,7 +93,7 @@ export const PROFILE_ATTRIBUTION_LINES = {
 } as const;
 
 /** The fields the harness writes on its own attribution row beside the lines; `sendUserFileHint` false is what holds the reminder back on resume (GAPS `listings`). */
-export const ATTRIBUTION_ROW_FIELDS = {
+const ATTRIBUTION_ROW_FIELDS = {
   sendUserFileHint: false,
   managedCommit: false,
   managedPr: false,
@@ -1318,7 +1318,7 @@ export const CONTROL = { effort: "medium" };
 export const COMPACT_CONTROL = { effort: "low" };
 
 /** The lab's skills piece: the fixture's bundled entry and the one the workflows switch hides with its tool. */
-export const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
+const LAB_SKILLS = `${PIECES.skills}\n- workflow-authoring: Reference for writing a Workflow tool script.`;
 
 // The sentence on the summarization request itself, which the harness adds when the history as sent ends in a
 // response and holds two or more, and the passage and lead it adds when the history holds an earlier summary.

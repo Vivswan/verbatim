@@ -5,6 +5,7 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
+import { settings } from "../launch/settings.ts";
 import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
@@ -33,6 +34,7 @@ export const harness: Harness = {
   },
   probe: () => PROBE,
   repositoryMarkers: [GIT_MARKER],
+  settings,
   // The example sends one shape under either identity; the declaration shows the field, and the profile commands
   // and `request` have a declared provider to run under in the unit tier.
   providers: [{ id: "example-provider", compaction: "local" }],

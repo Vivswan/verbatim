@@ -189,10 +189,11 @@ test("a bare override finds nothing through an empty PATH entry, and the tree's 
   });
 });
 
-// The default shell with no zsh: the container fence's image, which has none, drew bash with SHELL unset and under a
-// fish login shell at 2.1.358, a zsh on the settings file's env.PATH changing nothing. The test names a zsh path that
-// is not there, since the machine's own /bin/zsh cannot be removed.
-test("with no variable naming a shell the line reads bash where no zsh stands at the harness's path, zsh where one does", async () => {
+// The shell with no zsh: the container fence's image, which has none, drew bash with SHELL unset, `bash (login
+// shell: zsh)` under SHELL=/usr/bin/zsh, and `bash (login shell: fish)` under a fish login shell at 2.1.358, a zsh
+// on the settings file's env.PATH changing nothing. The test names a zsh path that is not there, since the
+// machine's own /bin/zsh cannot be removed.
+test("where no zsh stands at the harness's path the line reads bash, a zsh or fish login shell noted after it, and zsh where one does", async () => {
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     const bin = binWith(placement.tree, "zsh");
@@ -204,7 +205,9 @@ test("with no variable naming a shell the line reads bash where no zsh stands at
     expect(line({ SHELL: "/usr/bin/fish" }, join(bin, "nonexistent", "zsh"))).toBe(
       "bash (login shell: fish)",
     );
-    expect(line({ SHELL: "/bin/zsh" }, join(bin, "nonexistent", "zsh"))).toBe("zsh");
+    expect(line({ SHELL: "/usr/bin/zsh" }, join(bin, "nonexistent", "zsh"))).toBe(
+      "bash (login shell: zsh)",
+    );
     set(files.user, { env: { PATH: bin } });
     expect(line({ SHELL: "/usr/bin/fish" }, join(bin, "nonexistent", "zsh"))).toBe(
       "bash (login shell: fish)",
