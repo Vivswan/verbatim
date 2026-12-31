@@ -44,7 +44,7 @@ Across harnesses, a path reaches the kernel as spelled: the staged sibling and t
 
 Across harnesses, a version that is not installed is fetched once into the cache's `binaries/<harness>@<version>/` folder (src/profile/store/binaries.ts), written as a sibling renamed into place, so a failed fetch leaves nothing there; every later build and live run reuses it, and nothing under it enters a profile or the package.
 
-Across harnesses, a workspace inside a repository (a `.git` above it, none at it) is refused by name in every `request` mode: the fence lays the tree alone, so a fenced run has no repository where a derive finds one above (opencode's project id, codex's and antigravity's instruction walks); carrying the parent is unbuilt, as is git in the container's image, which measures no repository workspace.
+Across harnesses, a workspace inside a repository (a `.git` above it, none at it) is refused by name in every `request` mode: the fence lays the tree alone, so a fenced run has no repository where a derive finds one above (opencode's project id, codex's and antigravity's instruction walks); carrying the parent is unbuilt; the container's image carries git, and the gate's repository placement rows run under it.
 
 Across harnesses, a live run lays the claimed workspace and each listed home path by a walk that copies nothing until every tree is walked, at most the entries per tree src/sandbox/process/placement.ts declares; a tree past that count, a link out of it leading back to a directory above, an entry gone when read, or a name outside UTF-8 is refused; binding the real tree read-only is unbuilt.
 

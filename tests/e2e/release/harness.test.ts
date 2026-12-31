@@ -53,7 +53,6 @@ import {
 } from "../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
-import { BINDINGS } from "../../../src/sandbox/fence/select/records.ts";
 import { RUNTIME_PREFIX, runtimeParent } from "../../../src/sandbox/process/home.ts";
 import { openSandbox } from "../../../src/sandbox/process/run.ts";
 import { type Collected, firstLine } from "../../../src/sandbox/process/util.ts";
@@ -443,9 +442,7 @@ async function requestRuns(
 // The placement rows, on one member's user turn: a workspace inside a repository, which every mode refuses before
 // a profile is acquired or a fence picked; `request --check` with an user home whose git configuration rewrites the
 // repository names, exact under the profile's own exactness; and, for a harness whose request carries the origin's
-// digest, `request --live` with that placement, the header pinned to the rewritten origin's digest. A fence binding
-// into an image of its own has no git there (`node:24-slim` ships none), so the two fenced rows are one line saying
-// so under it, never a measurement of a repository the live run cannot see.
+// digest, `request --live` with that placement, the header pinned to the rewritten origin's digest.
 async function placementRuns(
   cli: Run,
   ref: string,
@@ -474,15 +471,6 @@ async function placementRuns(
         : `exit ${refused.code}:\n${refused.stderr}`,
     ),
   ];
-  if (BINDINGS[profile.fence] === "image") {
-    verdicts.push(
-      verdict(
-        `request --check and --live ${placed}: not measured, the ${profile.fence} fence's image carries no git, so the live run sees no repository`,
-      ),
-    );
-
-    return verdicts;
-  }
 
   const fenced = [
     ...flags,
