@@ -6,7 +6,7 @@
 // `request` writes by too.
 import { modelOf, rootTrajectory } from "../atif/document/model.ts";
 import type { AtifTrajectory } from "../atif/document/records.ts";
-import { type Harness, type SessionDocument, writeSession } from "../harnesses/contract/records.ts";
+import { type SessionDocument, writeSession } from "../harnesses/contract/records.ts";
 import type { UnsupportedField } from "../harnesses/contract/walk.ts";
 import { PROBE_MODEL } from "../profile/store/records.ts";
 import type { HarnessId } from "../request/records.ts";
@@ -14,9 +14,10 @@ import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import { claimedDirectory, madeDirectory, unmade } from "../shared/fs.ts";
 import { sessionOf } from "./atif.ts";
 import {
+  type BoundHarness,
+  bindHarness,
   harnessId,
   type Notice,
-  pluginOf,
   profileFor,
   profilesUnder,
   type ResolvedHarness,
@@ -77,15 +78,15 @@ export function workspaceOf(given: string | undefined, document: AtifTrajectory)
 // never blocked by a fallback the kernel refuses.
 async function written(
   options: ToOptions,
-  plugin: Harness,
+  harness: BoundHarness,
   session: SessionDocument,
   home: string,
   notice: Notice,
 ): Promise<ToResult> {
   const fence = options.fence ?? "auto";
   const model = modelOf(session.trajectory) ?? PROBE_MODEL;
-  const profile = await profileFor(plugin, options.harness, model, fence, notice);
-  const under = profilesUnder(plugin, options.harness, profile, fence, notice);
+  const profile = await profileFor(harness, model, fence, notice);
+  const under = profilesUnder(harness, profile, fence, notice);
   const chosen = workspaceOf(options.workspace, session.trajectory);
   const workspace =
     chosen.source === "given"
@@ -96,7 +97,7 @@ async function written(
       : chosen;
   const placement = { home, userHome: home, workspace: workspace.path, tree: workspace.path };
   const { written: files, dropped } = await writeSession(
-    plugin,
+    harness.plugin,
     session,
     profile,
     placement,
@@ -126,7 +127,7 @@ async function written(
  */
 export async function to(options: ToOptions): Promise<ToResult> {
   const notice = options.notice ?? SILENT;
-  const plugin = pluginOf(options.harness);
+  const harness = bindHarness(options.harness);
   // The document and its root come before the profile, so a document with no trajectory is the unwritable error
   // on every path, a missing profile notwithstanding.
   const session = await sessionOf(options.atif);
@@ -136,7 +137,7 @@ export async function to(options: ToOptions): Promise<ToResult> {
   // no home where none stood.
   const home = madeDirectory(options.home, "name a home whose resolved path is UTF-8");
   try {
-    return await written(options, plugin, session, home.real, notice);
+    return await written(options, harness, session, home.real, notice);
   } catch (error) {
     unmade(home.made);
     throw error;

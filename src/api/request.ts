@@ -87,11 +87,12 @@ import type { JsonObject } from "../shared/json.ts";
 import { osTempDir } from "../shared/temp.ts";
 import { sessionOf } from "./atif.ts";
 import {
+  type BoundHarness,
   binaryFor,
+  bindHarness,
   harnessId,
   type Notice,
   namedProvider,
-  pluginOf,
   profileFor,
   profilesUnder,
   type ResolvedHarness,
@@ -225,8 +226,7 @@ interface Settings {
 
 /** What both paths run with, settled before either runs: the harness and its plug-in, the placement, the profile, the inputs; disposed, the placement's scratch roots go. */
 interface Prepared extends AsyncDisposable {
-  readonly resolved: ResolvedHarness;
-  readonly plugin: Plugin;
+  readonly harness: BoundHarness;
   readonly placement: Placement;
   readonly profile: Profile;
   readonly provider: string | undefined;
@@ -450,15 +450,14 @@ async function prepare(
   keep?: string,
 ): Promise<Prepared> {
   const notice = options.notice ?? SILENT;
-  const resolved = options.harness;
-  const plugin = pluginOf(resolved);
+  const harness = bindHarness(options.harness);
   const fence = options.fence ?? "auto";
   const given = await settingsOf(options, date, keep);
   await noticeRecordedCwd(given, notice);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
     await placementOf(
-      plugin,
+      harness.plugin,
       { home: given.home, userHome: given.userHome, workspace: given.workspace },
       claimOf(given),
     ),
@@ -473,14 +472,13 @@ async function prepare(
         ? undefined
         : await freshDirectory(given.keep, "a kept session goes into an empty directory"),
   };
-  const provider = writtenProvider(plugin, settings);
-  const profile = await profileFor(plugin, resolved, settings.model, fence, notice, provider);
+  const provider = writtenProvider(harness.plugin, settings);
+  const profile = await profileFor(harness, settings.model, fence, notice, provider);
 
   const kept = stack.move();
 
   return {
-    resolved,
-    plugin,
+    harness,
     placement,
     profile,
     provider,
@@ -506,7 +504,7 @@ function valuesIn(run: Prepared, placement: Placement, environment: SlotInputs["
       date: settings.date,
       env: environment,
     },
-    rulesOf(run.plugin),
+    rulesOf(run.harness.plugin),
   );
 }
 
@@ -632,10 +630,11 @@ function derive(
   placement: Placement,
   values: SlotValues,
 ): Request {
-  const filled = fillProfile(run.profile, values, rendererOf(run.plugin), rulesOf(run.plugin));
+  const { plugin } = run.harness;
+  const filled = fillProfile(run.profile, values, rendererOf(plugin), rulesOf(plugin));
   const { document, removed } = reduced;
   try {
-    return run.plugin.deriveRequest(document, filled, run.settings.turn, placement, values);
+    return plugin.deriveRequest(document, filled, run.settings.turn, placement, values);
   } catch (error) {
     throw callerRefusal(run.settings.session.trajectory, document.trajectory, removed, error);
   }
@@ -645,8 +644,8 @@ function refuseInexact(run: Prepared): void {
   if (run.profile.derived_exact) return;
 
   throw new InexactProfileError(
-    harnessId(run.resolved),
-    run.plugin.verifiedVersion,
+    harnessId(run.harness.resolved),
+    run.harness.plugin.verifiedVersion,
     run.profile.gaps.open,
   );
 }
@@ -664,7 +663,12 @@ function refuseMissingTools(run: Prepared, document: AtifTrajectory, request: Re
 
   const clone = xor(toolNames(request.tools), toolNames(run.profile.tools)).length === 0;
   const source = clone ? "profile" : "derive";
-  throw new MissingToolsError(printHarnessRef(run.resolved), run.profile.model, missing, source);
+  throw new MissingToolsError(
+    printHarnessRef(run.harness.resolved),
+    run.profile.model,
+    missing,
+    source,
+  );
 }
 
 // Work after a write that dropped fields: a failure in it carries the drop, as the write's own failure would, so a
@@ -713,12 +717,13 @@ async function keepSessionFiles(
 // the caller has it, so a file under the user home's default tree never lands on one of its files. A cwd the
 // trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
-  const { resolved, plugin, settings, fence, notice, profile, placement: given } = run;
+  const { harness, settings, fence, notice, profile, placement: given } = run;
+  const { plugin } = harness;
   // The live run writes the session, whose store reads a profile under every string its request index records; the
   // derive composes no index and reads none.
-  const under = profilesUnder(plugin, resolved, profile, fence, notice, run.provider);
+  const under = profilesUnder(harness, profile, fence, notice, run.provider);
   await fetchForFence(fence, notice);
-  const binary = await binaryFor(plugin, resolved, notice);
+  const binary = await binaryFor(harness, notice);
   const claim = claimOf(settings);
   const files = await placementLayout(plugin, given);
   // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
@@ -787,7 +792,7 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
   // The recorder's log is JSON, which a negative zero or a number no double holds does not survive; the body is
   // the bytes the harness sent, so the request is read off it again.
   return {
-    harness: harnessId(run.resolved),
+    harness: harnessId(run.harness.resolved),
     request: reparsed(live.request, live.body),
     body: live.body,
     dropped: reduced.dropped,
@@ -804,7 +809,7 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
   // alike; the derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
   const judged = workspaceOf(settings.workspace, settings.session.trajectory).path;
   const reduced = await reduceSession(
-    run.plugin,
+    run.harness.plugin,
     settings.session,
     run.profile,
     { home: placement.home, workspace: judged },
@@ -828,9 +833,9 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
   const request = withCallerOrigins(written, callerOf(run.settings.session.trajectory, reduced));
 
   return {
-    harness: harnessId(run.resolved),
+    harness: harnessId(run.harness.resolved),
     request,
-    body: JSON.stringify(DIALECTS[run.plugin.dialect(run.settings.model)].render(request)),
+    body: JSON.stringify(DIALECTS[run.harness.plugin.dialect(run.settings.model)].render(request)),
     dropped: reduced.dropped,
   };
 }
@@ -904,7 +909,7 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
   );
 
   return {
-    harness: harnessId(run.resolved),
+    harness: harnessId(run.harness.resolved),
     alignment,
     report: printMap(alignment),
     dropped: mapped.reduced.dropped,
@@ -920,6 +925,7 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
  */
 export async function requestCheck(options: RequestCheckOptions): Promise<RequestCheckResult> {
   await using run = await prepare(options);
+  const { plugin } = run.harness;
 
   await using stack = new AsyncDisposableStack();
   const captured = await captureLive(run, stack);
@@ -932,14 +938,14 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
     return compareRequests(
       derived,
       live,
-      fillPrompt(run.profile.prompt, values, rendererOf(run.plugin), rulesOf(run.plugin)),
-      DIALECTS[run.plugin.dialect(checked.settings.model)],
-      { paths: run.profile.unstable_leaves, namer: run.plugin },
+      fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
+      DIALECTS[plugin.dialect(checked.settings.model)],
+      { paths: run.profile.unstable_leaves, namer: plugin },
       callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
     );
   });
 
-  return { harness: harnessId(run.resolved), ...remainder, dropped: reduced.dropped };
+  return { harness: harnessId(run.harness.resolved), ...remainder, dropped: reduced.dropped };
 }
 
 /**

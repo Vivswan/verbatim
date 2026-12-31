@@ -14,7 +14,7 @@ import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, InvalidArgumentError } from "commander";
 import { stringify as stringifyToml } from "smol-toml";
-import { binaryFor, type ResolvedHarness, SILENT } from "../src/api/harnesses.ts";
+import { type BoundHarness, binaryFor, bindHarness, SILENT } from "../src/api/harnesses.ts";
 import {
   parseHarnessRef,
   type Request,
@@ -39,7 +39,6 @@ import {
 } from "../src/cli/commands/verify.ts";
 import { sessionMetaOf } from "../src/harnesses/codex/session/locate.ts";
 import type { Harness } from "../src/harnesses/contract/records.ts";
-import { harnessNamed } from "../src/harnesses/contract/registry.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
 import { firstLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
@@ -638,12 +637,12 @@ async function shapeVerdict(
 // The two real-provider verdicts after the five: both wait on `to` (the session), the shape on `derived` too, a
 // `to` itself skipped naming the step it waited on; a failure in either is its own row, never the end of the batch.
 async function realVerdicts(
-  harness: ResolvedHarness,
-  plugin: Harness,
+  harness: BoundHarness,
   endpoint: Endpoint,
   flags: Flags,
   result: VerifyResult,
 ): Promise<RealVerdicts> {
+  const { plugin } = harness;
   const wiring = WIRINGS[plugin.name];
   if (wiring === undefined) {
     const absent = new Error(`no field wiring for ${plugin.name}`);
@@ -673,7 +672,7 @@ async function realVerdicts(
 
   let resume: Verdict<"resume">;
   try {
-    const binary = await binaryFor(plugin, harness, SILENT);
+    const binary = await binaryFor(harness, SILENT);
     resume = await resumeVerdict(plugin, wiring, {
       binary: binary.path,
       endpoint,
@@ -694,7 +693,7 @@ async function realVerdicts(
   let shape: Verdict<"shape">;
   try {
     const derived = await request({
-      harness,
+      harness: harness.resolved,
       atif: result.layout.atif,
       turn: { type: "user", text: flags.turn },
       model,
@@ -718,8 +717,9 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
   if (broken !== undefined) usage(broken);
 
   const harness = await resolveHarness({ harness: parseHarnessRef(text) });
-  const plugin = harnessNamed(harness.name);
-  const refused = endpoint === undefined ? undefined : WIRINGS[plugin.name]?.turnRule?.(flags.turn);
+  const bound = bindHarness(harness);
+  const refused =
+    endpoint === undefined ? undefined : WIRINGS[bound.plugin.name]?.turnRule?.(flags.turn);
   if (refused !== undefined) usage(refused);
   await using scratch = tempRoot("verbatim-field-");
   const records: FileRecord[] = [];
@@ -743,7 +743,7 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
     const rows: VerdictRow[] = rowsOf(result);
     let record: FileRecord = result;
     if (endpoint !== undefined) {
-      const real = await realVerdicts(harness, plugin, endpoint, flags, result);
+      const real = await realVerdicts(bound, endpoint, flags, result);
       rows.push(rowOf(real.resume), rowOf(real.shape));
       record = { ...result, real };
     }

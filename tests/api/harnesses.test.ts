@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { pluginOf, profileFor } from "../../src/api/harnesses.ts";
+import { bindHarness, profileFor } from "../../src/api/harnesses.ts";
 import {
   harnesses,
   inventory,
@@ -211,7 +211,7 @@ test.each(STALE)(
       binary: undefined,
     };
 
-    const refusal = profileFor(pluginOf(settled), settled, PROBE_MODEL, "auto", () => {});
+    const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {});
 
     await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
     await expect(refusal).rejects.toMatchObject({ changed });
@@ -235,9 +235,9 @@ test(
       notices.push(line);
     };
 
-    const rebuilt = await profileFor(pluginOf(example), example, PROBE_MODEL, "auto", hear);
+    const rebuilt = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
     const heard = notices.length;
-    const again = await profileFor(pluginOf(example), example, PROBE_MODEL, "auto", hear);
+    const again = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
 
     expect(notices[0]).toBe(
       "the probe suites, slot rules or declared leaves and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",

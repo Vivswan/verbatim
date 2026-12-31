@@ -29,7 +29,7 @@ import { freshDirectory } from "../shared/fs.ts";
 import { tempRoot } from "../shared/temp.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
-import { harnessId, type Notice, pluginOf, type ResolvedHarness, SILENT } from "./harnesses.ts";
+import { bindHarness, harnessId, type Notice, type ResolvedHarness, SILENT } from "./harnesses.ts";
 import { profileBuild } from "./profile.ts";
 import { request, requestCheck } from "./request.ts";
 import { type ToResult, to } from "./to.ts";
@@ -358,7 +358,7 @@ function countsOf(document: SessionDocument): string {
  */
 export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const notice = options.notice ?? SILENT;
-  const plugin = pluginOf(options.harness);
+  const { plugin } = bindHarness(options.harness);
   const classes = coveredClasses(plugin.homeOwned);
   // An empty `model` is none, as `request` takes it; the trajectory's stands in once `from` has read it.
   const override = options.model || undefined;

@@ -78,6 +78,12 @@ export interface ResolvedHarness extends HarnessId {
   readonly binary: Binary | undefined;
 }
 
+/** A settled harness bound to the plug-in it names, made once at an operation's entry and passed to every helper that reads both. */
+export interface BoundHarness {
+  readonly resolved: ResolvedHarness;
+  readonly plugin: Plugin;
+}
+
 /** A settled record that names a binary of another version than its own, which no settle produces. */
 export class MismatchedHarnessError extends Error {
   readonly harness: HarnessId;
@@ -99,18 +105,18 @@ export function harnessId(resolved: ResolvedHarness): HarnessId {
 }
 
 /**
- * The plug-in a settled harness names, the boundary every operation taking one passes: the binary it carries, if
- * any, is of its version.
+ * The settled harness bound to the plug-in it names, the boundary every operation passes once at its entry: the
+ * binary it carries, if any, is of its version.
  *
  * @throws {Error} no plug-in has the name
  * @throws {MismatchedHarnessError} the binary is of another version
  */
-export function pluginOf(resolved: ResolvedHarness): Plugin {
+export function bindHarness(resolved: ResolvedHarness): BoundHarness {
   if (resolved.binary !== undefined && resolved.binary.version !== resolved.version) {
     throw new MismatchedHarnessError(harnessId(resolved), resolved.binary);
   }
 
-  return harnessNamed(resolved.name);
+  return { resolved, plugin: harnessNamed(resolved.name) };
 }
 
 /**
@@ -143,14 +149,10 @@ export async function resolveHarness(options: ResolveHarnessOptions): Promise<Re
  * The installed binary of the settled version, or the cache's fetched one, fetched there on the first call that
  * needs it.
  *
- * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws {Error} the fetch failed
  */
-export async function binaryFor(
-  plugin: Plugin,
-  resolved: ResolvedHarness,
-  notice: Notice,
-): Promise<Binary> {
+export async function binaryFor(harness: BoundHarness, notice: Notice): Promise<Binary> {
+  const { resolved, plugin } = harness;
   if (resolved.binary !== undefined) return resolved.binary;
 
   return cachedBinary(plugin, resolved.version, cacheRoot(process.env), notice);
@@ -194,19 +196,18 @@ export function declaredProvider(
  * The stored profile of the version under `model` and `provider`, built under them on first use when the binary is
  * installed; one built under other probe suites, slot rules, declared leaves, or derive rules is unproven and rebuilt the same way.
  *
- * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
  * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, declared leaves, or derive rules
  *   and no binary of that version is installed
  */
 export async function profileFor(
-  plugin: Plugin,
-  resolved: ResolvedHarness,
+  harness: BoundHarness,
   model: string,
   fence: FenceChoice,
   notice: Notice,
   provider?: string,
 ): Promise<Profile> {
+  const { resolved, plugin } = harness;
   const root = cacheRoot(process.env);
   const key: ProfileKey = {
     harness: harnessId(resolved),
@@ -248,12 +249,10 @@ export async function profileFor(
  * harness: `own`, the document's own profile, stands for its string, and every other is read or built as
  * `profileFor` does under the same provider.
  *
- * @param plugin - the plug-in the settled harness names, as pluginOf gave it to the caller
  * @throws as `profileFor` throws, at the first string with no profile stored and no binary to build one
  */
 export function profilesUnder(
-  plugin: Plugin,
-  resolved: ResolvedHarness,
+  harness: BoundHarness,
   own: Profile,
   fence: FenceChoice,
   notice: Notice,
@@ -263,9 +262,7 @@ export function profilesUnder(
     const recorded = new Map<string, Profile>();
     for (const model of models) {
       const profile =
-        model === own.model
-          ? own
-          : await profileFor(plugin, resolved, model, fence, notice, provider);
+        model === own.model ? own : await profileFor(harness, model, fence, notice, provider);
       recorded.set(model, profile);
     }
 

@@ -15,10 +15,10 @@ import { readProfile } from "../profile/store/store.ts";
 import type { FenceChoice } from "../sandbox/fence/select/records.ts";
 import {
   binaryFor,
+  bindHarness,
   declaredProvider,
   harnessId,
   type Notice,
-  pluginOf,
   type ResolvedHarness,
   SILENT,
 } from "./harnesses.ts";
@@ -136,16 +136,16 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
   // Checked before the binary is held, where a fetch would run first for a version not installed.
   const concurrency =
     options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency);
-  const plugin = pluginOf(options.harness);
+  const harness = bindHarness(options.harness);
   const key: ProfileKey = {
     harness: harnessId(options.harness),
     model: keyModel(options.model),
-    ...keyProvider(plugin, options.provider),
+    ...keyProvider(harness.plugin, options.provider),
   };
   const stored = await readProfile(cacheRoot(process.env), key);
-  const binary = await binaryFor(plugin, options.harness, notice);
+  const binary = await binaryFor(harness, notice);
   const drift = await checkProfile({
-    plugin,
+    plugin: harness.plugin,
     binary,
     stored,
     fence: options.fence ?? "auto",
@@ -164,7 +164,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
  * @throws {Error} the harness names no plug-in
  */
 export async function profileShow(options: ProfileShowOptions): Promise<Profile> {
-  const plugin = pluginOf(options.harness);
+  const { plugin } = bindHarness(options.harness);
 
   return readProfile(cacheRoot(process.env), {
     harness: harnessId(options.harness),
