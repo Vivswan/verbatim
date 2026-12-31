@@ -356,8 +356,7 @@ test("a repository skill root and the project document are read under the tree a
 
 // The skills listing through the derive, as the fence lays the roots and the skills: a root read at its target
 // and named as the harness sees it inside the fence, a link out of a laid tree reaching a copy, the exemplar's
-// lines cut marked and read filled, and a root the walk cannot read listing nothing. The discovery itself is
-// src/harnesses/codex/request/skills.ts.
+// lines cut marked and read filled, and a root the walk cannot read listing nothing.
 
 // The fence lays what a link out of a root's laid tree reaches as a copy at the link's place: a nameless skill
 // reached so is named by the link's own directory and listed under each root that reaches it, and a SKILL.md

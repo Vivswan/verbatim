@@ -1,9 +1,8 @@
-// The placement's files as Codex renders them into the turn's blocks: the skills listing (the roots and skills of
-// skills.ts, the rows in Codex's order and checked against its budget) and the AGENTS.md text (the home's override
-// or plain file, then the project documents from the repository root down to the workspace under Codex's byte
-// budget). The exemplar of each injected block, read off the profile's live request, is the text the derivation
-// recomputes only where the files decide: found in the filled input, cut in the marked one where a path value could
-// spell its structure.
+// The placement's files as Codex renders them into the turn's blocks: the skills listing and the AGENTS.md text.
+// The skills, permissions, environment and tools blocks clone an exemplar off the profile's live request; the
+// AGENTS.md block is built from the files alone. An exemplar's place is found in the marked input, where every
+// literal stands, and the fill rewrites each string in place, so the place holds in the filled input. The skills
+// exemplar is cut marked, so a path spelling a line break adds no entry.
 
 // Both the home and a project directory are read for the override before the plain file (`codex-home/src/instructions`,
 // `agents_md.rs`).
@@ -151,7 +150,7 @@ function inputText(profile: Profile, place: InputPlace): string {
   return part.text;
 }
 
-/** The filled block of `kind`, read as the request sends it: the fill rewrites each string in place, so the marked input's place is the filled input's. */
+/** The filled block of `kind`, read as the request sends it. */
 export function exemplarBlock(
   profiles: FilledProfile,
   kind: Exclude<InjectedKind, "base_instructions" | "developer_instructions">,
