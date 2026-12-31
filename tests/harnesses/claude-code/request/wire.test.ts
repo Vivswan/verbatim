@@ -57,6 +57,8 @@ import {
   attachmentStep,
   boundaryStep,
   COMPACTION_PROMPT,
+  COMPACTION_PROMPT_AFTER_SUMMARY,
+  COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
   COMPACTION_PROMPT_BARE,
   conversation,
   derive,
@@ -111,6 +113,9 @@ import {
 const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
 
 import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
+
+// The opening of the instructions reminder the derive regenerates from the placement.
+const INSTRUCTIONS_REMINDER = "<system-reminder>\nCodebase and user instructions";
 
 test("an action no content part names still sends its tool_use, as the writer stores it", async () => {
   const foreign = foreignDocument();
@@ -365,7 +370,8 @@ test("a call without a result goes without its tool_use block; the compaction af
     expect(texts(next.messages?.[2])).toEqual(["A single dot."]);
 
     const compact = derive(carried, { type: "compact" }, placement, {});
-    // A session the harness opens gets the date alone with its compaction, after the prompt.
+    // A session the harness opens gets the date with its compaction, after the prompt; the placement holds no
+    // CLAUDE.md, so no reminder leads the prompt.
     expect(compact.messages?.map((message) => texts(message)[0]?.slice(0, 14))).toEqual([
       "What is in dot",
       "Looking at it.",
@@ -646,10 +652,29 @@ async function fixtureSession(
 }
 
 // What the compaction prompt's message joined: nothing, the results before it, or the person's unanswered prompt.
+// The reminders a compaction after a boundary carries before the prompt are no row of the history.
 function joinedAs(prompt: Message | undefined): "alone" | "results" | "prompt" {
   if (prompt?.parts.some((part) => part.type === "tool_result")) return "results";
 
-  return texts(prompt).length > 1 ? "prompt" : "alone";
+  const own = texts(prompt).filter((text) => !text.startsWith(INSTRUCTIONS_REMINDER));
+
+  return own.length > 1 ? "prompt" : "alone";
+}
+
+/** Where the instructions reminder of a compaction after a boundary sits in the prompt's message. */
+type ReminderPlace = "folded" | "block" | "none";
+
+// The reminder folds into the last tool result of the message it joins (GAPS `compaction-reminders`), as the
+// harness folds a reminder into a result; before a bare prompt it is a block of its own.
+function reminderPlace(prompt: Message | undefined): ReminderPlace {
+  if (texts(prompt).some((text) => text.startsWith(INSTRUCTIONS_REMINDER))) return "block";
+
+  const last = prompt?.parts.findLast((part) => part.type === "tool_result");
+  const folded = (last?.parts ?? []).some(
+    (inner) => inner.type === "text" && inner.text.includes(INSTRUCTIONS_REMINDER),
+  );
+
+  return folded ? "folded" : "none";
 }
 
 // The part types of the message right before `prompt` among `messages`.
@@ -683,6 +708,12 @@ test("a compaction keeps the response after a background launch's result and sen
 
     /** Whether the prompt carries the sentence on the request itself. */
     readonly sentence: boolean;
+
+    /** Whether the prompt names an earlier summary, as a history holding one gets it. */
+    readonly earlier: boolean;
+
+    /** Where the instructions reminder sits after a boundary: folded into the last result's content, a block before the prompt, or nowhere. */
+    readonly reminder: ReminderPlace;
 
     /** The slots the derive runs under, the probe's by default. */
     readonly slots?: SlotValues;
@@ -721,6 +752,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "the status alone names a launch",
@@ -730,6 +763,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "isAsync alone names none",
@@ -739,6 +774,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: false,
       prompt: "results",
       sentence: false,
+      earlier: false,
+      reminder: "none",
       // The result's message names its step once the prompt joins it, as the result alone names its call.
       origin: { from: "step", step: 13 },
     },
@@ -752,6 +789,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: false,
       prompt: "results",
       sentence: false,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "a launch's result edited after the read names none",
@@ -761,6 +800,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: false,
       prompt: "results",
       sentence: false,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "a launch mid-turn, a plain call last",
@@ -772,6 +813,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "a launch on an earlier turn",
@@ -787,6 +830,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "a launch before an unpreserved boundary",
@@ -796,6 +841,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: false,
       prompt: "results",
       sentence: false,
+      earlier: true,
+      reminder: "folded",
     },
     {
       name: "a launch preserved across a boundary",
@@ -805,6 +852,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: true,
+      reminder: "block",
     },
     {
       name: "a launch's sibling preserved, the launch not",
@@ -814,6 +863,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: false,
       prompt: "results",
       sentence: false,
+      earlier: true,
+      reminder: "folded",
     },
     {
       name: "a launch and its sibling both preserved",
@@ -825,6 +876,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: true,
+      reminder: "block",
     },
     {
       name: "a launch, then an unanswered prompt",
@@ -834,6 +887,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "prompt",
       sentence: false,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "a plain tail, two prompts",
@@ -850,6 +905,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: false,
       prompt: "results",
       sentence: false,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "one response of two rows",
@@ -859,6 +916,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: false,
+      earlier: false,
+      reminder: "none",
       slots: { model: SESSION_MODEL },
       parts: ["reasoning", "text"],
     },
@@ -876,6 +935,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: false,
+      earlier: true,
+      reminder: "none",
     },
     {
       name: "two prompts, no tools",
@@ -890,6 +951,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "alone",
       sentence: true,
+      earlier: false,
+      reminder: "none",
     },
     {
       name: "an unanswered prompt last",
@@ -905,6 +968,8 @@ test("a compaction keeps the response after a background launch's result and sen
       kept: true,
       prompt: "prompt",
       sentence: false,
+      earlier: false,
+      reminder: "none",
     },
   ];
   for (const { name, document, fixture: real, final, slots, origin, parts, ...expected } of cases) {
@@ -915,13 +980,24 @@ test("a compaction keeps the response after a background launch's result and sen
         derive(await document(home), { type: "compact" }, where, slots ?? {}).messages ?? [];
       const prompt = messages.findLast((message) => texts(message).at(-1)?.startsWith("CRITICAL"));
       const text = texts(prompt).at(-1);
-      expect([COMPACTION_PROMPT, COMPACTION_PROMPT_BARE], name).toContain(text ?? "");
+      expect(
+        [
+          COMPACTION_PROMPT,
+          COMPACTION_PROMPT_BARE,
+          COMPACTION_PROMPT_AFTER_SUMMARY,
+          COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
+        ],
+        name,
+      ).toContain(text ?? "");
       expect(prompt?.extras?.role ?? prompt?.role, name).toBe("user");
 
       const outcome = {
         kept: JSON.stringify(messages).includes(final),
         prompt: joinedAs(prompt),
-        sentence: text === COMPACTION_PROMPT,
+        sentence: text === COMPACTION_PROMPT || text === COMPACTION_PROMPT_AFTER_SUMMARY,
+        earlier:
+          text === COMPACTION_PROMPT_AFTER_SUMMARY || text === COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
+        reminder: reminderPlace(prompt),
       };
       expect(outcome, name).toEqual(expected);
       if (origin !== undefined) expect(prompt?.origin, name).toEqual(origin);

@@ -4,7 +4,7 @@
 
 import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
@@ -38,6 +38,7 @@ import type {
 import { localDate } from "../../../../src/profile/measure/slots.ts";
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import {
+  type LiveRequest,
   PROBE_MODEL,
   type Profile,
   type SlotValues,
@@ -47,9 +48,15 @@ import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { runCollectedSync } from "../../../../src/sandbox/process/util.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import {
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  mapStrings,
+} from "../../../../src/shared/json.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
 import {
+  AFTER_COMPACTION_SESSION,
   ATTRIBUTION_ATTACHMENT,
   ATTRIBUTION_ROW_FIELDS,
   attachmentStep,
@@ -60,6 +67,8 @@ import {
   CARRIED_ROWS,
   COMPACT_CONTROL,
   COMPACTION_PROMPT,
+  COMPACTION_PROMPT_AFTER_SUMMARY,
+  COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
   COMPACTION_PROMPT_BARE,
   CONTEXT_PIECES,
   CONTROL,
@@ -213,6 +222,90 @@ function authoredRepository(scratch: string): Placement {
   return placement;
 }
 
+// The openings of the two reminders the derive regenerates from the placement.
+const INSTRUCTIONS_OPENING = "<system-reminder>\nCodebase and user instructions are shown below.";
+
+const MEMORY_OPENING = "<system-reminder>\nAuto-memory is shown below.";
+
+// The foreign document with a response right after its boundary, since a compaction whose history holds none
+// draws no model call; the steps after the boundary move down one id.
+function answeredForeign(): SessionDocument {
+  const foreign = foreignDocument();
+  const steps = foreign.trajectory.trajectories[0]?.steps ?? [];
+  const boundary = steps.findIndex((step) => step.compaction !== undefined);
+
+  return withSteps(foreign, [
+    ...steps.slice(0, boundary + 1),
+    agentStep("Noted."),
+    ...steps.slice(boundary + 1),
+  ]);
+}
+
+/** What a compaction's prompt message and the message after it carry, as a case expects them. */
+interface CompactionPieces {
+  readonly reminders: boolean;
+  readonly date: boolean;
+  readonly prompt: string;
+}
+
+// The prompt's message: the two regenerated reminders before the prompt where `reminders` says so, each naming its
+// kind, the memory one quoting the file; then the date as a system turn where `date` says so, and nothing else.
+function expectCompactionPieces(
+  messages: readonly Message[],
+  { reminders, date, prompt }: CompactionPieces,
+  name: string,
+): void {
+  const at = messages.findIndex((message) => texts(message).at(-1) === prompt);
+  const message = messages[at];
+  expect(message?.role, name).toBe("user");
+
+  const openings = reminders ? [INSTRUCTIONS_OPENING, MEMORY_OPENING] : [];
+  const before = texts(message).slice(0, -1);
+  expect(before.length, name).toBe(openings.length);
+  for (const [index, opening] of openings.entries()) {
+    expect(before[index], name).toStartWith(opening);
+  }
+  if (reminders) expect(before[1], name).toContain("Keep it short.");
+  const kinds = reminders ? ["instructions", "memory"] : [];
+  expect(
+    message?.parts.map((part) => part.origin ?? message.origin),
+    name,
+  ).toEqual([...kinds.map((kind) => ({ from: "injected" as const, kind })), { from: "turn" }]);
+
+  const after = messages.slice(at + 1);
+  expect(after.map(texts), name).toEqual(date ? [[`Today's date is ${FULL_SLOTS.date}.`]] : []);
+  if (date) expect(after[0], name).toMatchObject({ extras: { role: "system" } });
+}
+
+// The after-compaction fixture's rows under `home` with its summary row's content as two text blocks, the form the
+// reader keeps as a step of its own beside a summaryless boundary (GAPS `summary-row-form`).
+async function summaryAsBlocks(home: string): Promise<string> {
+  const rows = await rowsOf<StoreRow & { message?: { content?: unknown } }>(
+    AFTER_COMPACTION_SESSION,
+  );
+  const path = sessionPath(home, WORKSPACE, basename(AFTER_COMPACTION_SESSION, ".jsonl"));
+  await writeRows(
+    path,
+    rows.map((row) => {
+      if (row.isCompactSummary !== true || typeof row.message?.content !== "string") return row;
+      const [head = "", ...rest] = row.message.content.split("\n\n");
+
+      return {
+        ...row,
+        message: {
+          ...row.message,
+          content: [
+            { type: "text", text: head },
+            { type: "text", text: rest.join("\n\n") },
+          ],
+        },
+      };
+    }),
+  );
+
+  return path;
+}
+
 test("a session the store wrote: its messages composed from the store's rows in order, then the new turn, then the announcement its model row draws under the profile's model", async () => {
   await withScratch(async (home) => {
     const document = await readSession(await beforeCompaction(home));
@@ -297,7 +390,7 @@ test("every message and system block names what it renders: a written session's 
     expect(messages.at(-2)?.origin).toEqual({ from: "turn" });
     expect(messages.at(-1)?.origin).toEqual({ from: "injected", kind: "system-turn" });
   });
-  const foreign = foreignDocument();
+  const foreign = answeredForeign();
   await withScratch((scratch) => {
     const workspace = join(scratch, "work");
     const home = join(scratch, "home");
@@ -309,24 +402,24 @@ test("every message and system block names what it renders: a written session's 
       { home, userHome: home, workspace, tree: workspace },
       {},
     );
-    const [first, date] = request.messages ?? [];
-    // The foreign document compacts at its fifth step, so the history opens with that summary, the user step after
-    // it merged in as the harness merges adjacent user rows, and the compaction prompt as the turn's block of the
-    // same message; a compaction on a session the harness opens carries the instruction files before its rows and
-    // the date after the prompt.
-    expect(request.messages).toHaveLength(2);
+    const [first, response, waiting, date] = request.messages ?? [];
+    // The foreign document compacts at its fifth step, so the history opens with that summary and the response
+    // after it; the user step after that takes the instructions reminder before it and the compaction prompt as the
+    // turn's block of the same message, as the harness merges adjacent user rows; the date follows as a system turn.
+    expect(request.messages).toHaveLength(4);
     expect(first?.origin).toEqual({ from: "step", step: 5 });
-    expect(first?.parts.map((part) => (part.type === "text" ? part.origin : undefined))).toEqual([
+    expect(response?.origin).toEqual({ from: "step", step: 6 });
+    expect(waiting?.origin).toEqual({ from: "step", step: 7 });
+    expect(waiting?.parts.map((part) => (part.type === "text" ? part.origin : undefined))).toEqual([
       { from: "injected", kind: "instructions" },
       undefined,
-      { from: "step", step: 6 },
       { from: "turn" },
     ]);
     expect(date?.origin).toEqual({ from: "injected", kind: "system-turn" });
   });
 });
 
-test("a compaction turn after a background launch keeps the response after the last results and sends the prompt alone with the sentence; a waiting user message takes the prompt, bare", async () => {
+test("a compaction turn after a background launch keeps the response after the last results and sends the prompt alone with the sentence; a waiting user message after a boundary takes the reminder and the prompt, bare", async () => {
   await withScratch(async (home) => {
     const document = await readSession(await beforeCompaction(home));
     const request = derive(
@@ -343,7 +436,7 @@ test("a compaction turn after a background launch keeps the response after the l
     expect(prompt?.origin).toEqual({ from: "turn" });
     expect(texts(prompt)).toEqual([COMPACTION_PROMPT]);
   });
-  const foreign = foreignDocument();
+  const foreign = answeredForeign();
   await withScratch((home) => {
     const request = derive(
       foreign,
@@ -352,9 +445,116 @@ test("a compaction turn after a background launch keeps the response after the l
       {},
     );
     const [waiting, date] = (request.messages ?? []).slice(-2);
-    expect(texts(waiting).slice(-2)).toEqual(["Thanks.\n", COMPACTION_PROMPT_BARE]);
+    expect(texts(waiting)).toHaveLength(3);
+    expect(texts(waiting)[0]).toStartWith(INSTRUCTIONS_OPENING);
+    expect(texts(waiting).slice(-2)).toEqual(["Thanks.\n", COMPACTION_PROMPT_AFTER_SUMMARY_BARE]);
     expect(texts(date)).toEqual([`Today's date is ${FULL_SLOTS.date}.`]);
     expect(JSON.stringify(request.messages)).not.toContain("No response requested.");
+  });
+});
+
+// Measured in the fence at 2.1.358 under claude-fable-5-1 on hand-authored sessions (GAPS `compaction-reminders`,
+// `compaction-prompt`): the reminders and the date follow the attachment rows since the boundary, not the turns.
+test("a compaction after the harness's own boundary carries the instruction and memory reminders before the prompt and the date after it, the prompt naming the earlier summary; an instructions or date row since the boundary withdraws its piece, one more turn since it changes only the prompt's sentence on the request itself", async () => {
+  const stored = await readSession(AFTER_COMPACTION_SESSION);
+  const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+  const instructionsRow = { type: "instructions", files: [] };
+  const dateRow = { type: "date", date: "2026-03-04" };
+  const cases: readonly (CompactionPieces & {
+    readonly name: string;
+    readonly document: SessionDocument;
+  })[] = [
+    {
+      name: "no row since the boundary",
+      document: stored,
+      reminders: true,
+      date: true,
+      prompt: COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
+    },
+    {
+      name: "an instructions row since the boundary",
+      document: withRows(stored, [instructionsRow]),
+      reminders: false,
+      date: true,
+      prompt: COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
+    },
+    {
+      name: "a date row since the boundary",
+      document: withRows(stored, [dateRow]),
+      reminders: true,
+      date: false,
+      prompt: COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
+    },
+    {
+      name: "both rows since the boundary",
+      document: withRows(stored, [instructionsRow, dateRow]),
+      reminders: false,
+      date: false,
+      prompt: COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
+    },
+    {
+      name: "one more turn since the boundary",
+      document: withSteps(stored, [...steps, userStep("And again."), agentStep("Again.")]),
+      reminders: true,
+      date: true,
+      prompt: COMPACTION_PROMPT_AFTER_SUMMARY,
+    },
+  ];
+  await withScratch(async (scratch) => {
+    const home = join(scratch, "home");
+    const memory = join(home, memoryPath(WORKSPACE));
+    mkdirSync(dirname(memory), { recursive: true });
+    writeFileSync(memory, "# Memory\n\n- Keep it short.\n");
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    for (const { name, document, ...expected } of cases) {
+      const messages = derive(document, { type: "compact" }, placement, {}).messages ?? [];
+      expectCompactionPieces(messages, expected, name);
+    }
+
+    // A summary stored as text blocks is a step of its own beside a summaryless boundary, and names the earlier
+    // summary all the same (a fenced compaction at 2.1.358).
+    const blocks = await readSession(await summaryAsBlocks(join(scratch, "blocks")));
+    expectCompactionPieces(
+      derive(blocks, { type: "compact" }, placement, {}).messages ?? [],
+      { reminders: true, date: true, prompt: COMPACTION_PROMPT_AFTER_SUMMARY_BARE },
+      "a summary row of text blocks",
+    );
+
+    // A profile whose compaction prompt lacks either sentence the passage joins is another version's wording.
+    const values = fixtureValues(placement);
+    const filled = filledProfile(placement, values);
+    if (filled.request.compact === null) throw new Error("the fixture profile has no compaction");
+    const anchors = [
+      "List ALL user messages that are not tool results",
+      "The next context cannot see what happened here",
+    ];
+    for (const anchor of anchors) {
+      const compact = mapStrings(filled.request.compact, (text) =>
+        text.replaceAll(anchor, "elsewhere"),
+      ) as LiveRequest;
+      const plain: Profile = { ...filled, request: { ...filled.request, compact } };
+      expect(
+        () => deriveRequest(stored, plain, { type: "compact" }, placement, values),
+        anchor,
+      ).toThrow(/lacks the sentences the earlier-summary passage joins/);
+    }
+  });
+});
+
+test("a compaction whose history as sent holds no response is refused by name: the summary alone, an unanswered prompt after it, and a document from elsewhere whose boundary a prompt follows unanswered", async () => {
+  const stored = await readSession(AFTER_COMPACTION_SESSION);
+  const steps = stored.trajectory.trajectories[0]?.steps ?? [];
+  const boundary = steps.findIndex((step) => step.compaction !== undefined);
+  const summaryAlone = withSteps(stored, steps.slice(0, boundary + 1));
+  const unanswered = withSteps(stored, [...steps.slice(0, boundary + 1), userStep("Continue.")]);
+  await withScratch((home) => {
+    const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
+    for (const document of [summaryAlone, unanswered, foreignDocument()]) {
+      expect(() => derive(document, { type: "compact" }, placement, {})).toThrow(
+        /holds no response, and the harness makes no model call/,
+      );
+    }
+    expect(() => derive(stored, { type: "compact" }, placement, {})).not.toThrow();
   });
 });
 
@@ -959,6 +1159,31 @@ test(
       expect(status).toEndWith("</system-reminder>\n");
       expect(prompt).toBe(COMPACTION_PROMPT_BARE);
       expect(texts(messages[3])).toEqual([`Today's date is ${localDate()}.`]);
+
+      // The prompt joining the last call's results: the instruction files fold into the result, the status stays a
+      // block before the prompt (a fenced compaction of a written session in a repository).
+      const joined = derive(conversation(1), { type: "compact" }, placement, {}).messages ?? [];
+      const results = joined.at(-2);
+      expect(results?.parts.map((part) => part.type)).toEqual(["tool_result", "text", "text"]);
+      const result = results?.parts[0];
+      const folded = result?.type === "tool_result" ? (result.parts ?? []).at(-1) : undefined;
+      expect(folded?.type === "text" ? folded.text : "").toContain(
+        "<system-reminder>\nCodebase and user instructions",
+      );
+      expect(texts(results)[0]).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status at the start of the conversation.`,
+      );
+      expect(texts(results)[1]).toBe(COMPACTION_PROMPT_BARE);
+
+      // A session holding a boundary words the status for the compaction, one the harness never opened too.
+      const compacted =
+        derive(answeredForeign(), { type: "compact" }, placement, {}).messages ?? [];
+      const compactedStatus = texts(compacted.at(-2)).find((text) =>
+        text.startsWith(GIT_STATUS_OPENING),
+      );
+      expect(compactedStatus).toStartWith(
+        `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted.`,
+      );
     });
   },
   REPOSITORY_CAP,
@@ -1184,9 +1409,9 @@ test("a result the boundary kept without its call is left out of the request aft
 
 // A compaction on a session the harness opens carries the instruction files before the prompt and the date alone
 // after it (fenced compactions of written sessions, with and without a CLAUDE.md), none of the other reminders a
-// user turn opens with.
+// user turn opens with; its history holds the boundary's summary, which the prompt names.
 test("a compact turn on a session the harness never opened carries the instruction files before the prompt and the date alone after it", async () => {
-  const foreign = foreignDocument();
+  const foreign = answeredForeign();
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -1199,7 +1424,7 @@ test("a compact turn on a session the harness never opened carries the instructi
       {},
     );
     const [prompt, date] = (request.messages ?? []).slice(-2);
-    expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT_BARE);
+    expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT_AFTER_SUMMARY_BARE);
     expect(date).toMatchObject({ extras: { role: "system" } });
     expect(texts(date)).toEqual([`Today's date is ${localDate()}.`]);
     expect(texts(prompt)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
@@ -1689,13 +1914,14 @@ test("the per-turn control a profile's system message carries goes on the system
 });
 
 // The auto-mode note (the harness's `auto_mode` row), measured on 2.1.353 under claude-opus-5-5 and
-// claude-fable-5-1: a system-side piece between the skills listing and the date, sent as the date is, in the
-// wording the session's permission mode gives it (bypass in the fence; auto on a session the harness wrote in it).
+// claude-fable-5-1: a system-side piece between the skills listing and the date, sent as the date is on a user turn
+// and never on a compaction, in the wording the session's permission mode gives it (bypass in the fence; auto on a
+// session the harness wrote in it).
 const AUTO_MODE_NOTE =
   "While auto mode is active:\n\nStop and ask the user when a rule blocks the work.";
 
 test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
-  "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, with a compaction prompt on a session the harness never opened, not on one more turn of a session with the row: %s",
+  "the auto-mode note a system turn carries goes out at the opening after the listings, again after the harness's compaction with the date, not with a compaction prompt, which carries the date alone, nor on one more turn of a session with the row: %s",
   async (note) => {
     await withScratch(async (scratch) => {
       const { placement, fixturePlacement } = placementsUnder(scratch);
@@ -1720,7 +1946,7 @@ test.each([PIECES.autoMode, AUTO_MODE_NOTE])(
       expect(texts(reopened.messages?.at(-1))).toEqual([tail]);
 
       const compact = deriveRequest(conversation(1), noted, { type: "compact" }, placement, {});
-      expect(texts(compact.messages?.at(-1))).toEqual([tail]);
+      expect(texts(compact.messages?.at(-1))).toEqual([PIECES.date]);
 
       const continuing = deriveRequest(
         withRows(await readSession(await beforeCompaction(scratch)), CARRIED_ROWS),
@@ -2268,7 +2494,7 @@ test(
       );
       const compaction = (document: SessionDocument): Request =>
         deriveRequest(document, lab.profile, { type: "compact" }, lab.fixturePlacement, {});
-      for (const document of [continuing, foreign]) {
+      for (const document of [continuing, answeredForeign()]) {
         expect(JSON.stringify(compaction(document))).not.toContain("Probe trailer");
       }
       // Both empty: the harness withdraws its earlier guidance over a row, in these words (two fenced resumes at

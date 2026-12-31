@@ -62,7 +62,7 @@
       "prefix": "",
       "suffix": ""
     },
-    "compaction_prompt": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user."
+    "compaction_prompt": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List ALL user messages that are not tool results. These are critical. This summarization request itself was issued by the system, not by the user.\n\nThe next context cannot see what happened here, so record each check."
   },
   "request": {
     "turn": {
@@ -302,7 +302,7 @@
             "content": [
               {
                 "type": "text",
-                "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List them. This summarization request itself was issued by the system, not by the user."
+                "text": "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize the conversation so far in a <summary> block.\n\n6. All user messages: List ALL user messages that are not tool results. These are critical. This summarization request itself was issued by the system, not by the user.\n\nThe next context cannot see what happened here, so record each check."
               }
             ]
           }

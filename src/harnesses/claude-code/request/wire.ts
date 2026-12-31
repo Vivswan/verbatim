@@ -30,6 +30,7 @@ import { callsOrigin, type Head, type Origin } from "../../../request/records.ts
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   type Block,
+  COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   NOTICE_KIND,
   type RenderedRole,
@@ -1103,6 +1104,7 @@ class Composer {
   readonly #composition: HistoryComposition;
   #dropped: ComposedMessage[] = [];
   #items: Item[] = [];
+  #summarized = false;
 
   // Read once the steps are all added, the pieces then standing as a compaction turn reads them.
   readonly #compactionHistory = once((): readonly Item[] =>
@@ -1154,6 +1156,7 @@ class Composer {
     return {
       answered: sent.at(-1)?.kind === "assistant",
       responses: sent.filter((item) => item.kind === "assistant").length,
+      summarized: this.#summarized,
     };
   }
 
@@ -1413,37 +1416,51 @@ class Composer {
     const content = step.content ?? [];
     const placement = placementOf(step);
     if (content.length === 0 && notice === undefined) {
-      if (isUncommittedStop(step)) {
-        this.#items.push({
-          ...this.#item("attachment", null, step, stepId, false, []),
-          stop: true,
-        });
-        return;
-      }
-      const rendered = renderedAtRequest(step);
-      if (rendered !== undefined) {
-        this.#items.push({
-          ...this.#item("attachment", rendered.side, step, stepId, false, rendered.blocks),
-          blockOrigins: rendered.blocks.map(() => undefined),
-          sentOnce: rendered.sentOnce,
-        });
-      }
+      this.#addUnrendered(step, stepId);
       return;
     }
     if (placement === null) return;
 
     if (placement === "message") {
-      // A notice sends the text its row writes (noticeText), the row's own where the step's part was dropped.
-      const blocks: Block[] | undefined =
-        notice === undefined ? undefined : [{ type: TEXT, text: notice }];
-      this.#items.push({
-        ...this.#item("user", null, step, stepId, false, blocks),
-        meta: turnKindOf(step) === "meta" || turnKindOf(step) === NOTICE_KIND,
-      });
+      this.#addMessageStep(step, stepId, notice);
       return;
     }
 
     this.#items.push(this.#item("attachment", placement, step, stepId, false));
+  }
+
+  // A system step with no text of its own: an uncommitted stop row, or a row the harness renders at request time.
+  #addUnrendered(step: Step, stepId: number): void {
+    if (isUncommittedStop(step)) {
+      this.#items.push({
+        ...this.#item("attachment", null, step, stepId, false, []),
+        stop: true,
+      });
+      return;
+    }
+
+    const rendered = renderedAtRequest(step);
+    if (rendered === undefined) return;
+
+    this.#items.push({
+      ...this.#item("attachment", rendered.side, step, stepId, false, rendered.blocks),
+      blockOrigins: rendered.blocks.map(() => undefined),
+      sentOnce: rendered.sentOnce,
+    });
+  }
+
+  // A system step sent as a user message: a notice sends the text its row writes (noticeText), the row's own where
+  // the step's part was dropped; a compaction summary kept as a step of its own marks the history summarized.
+  #addMessageStep(step: Step, stepId: number, notice: string | undefined): void {
+    const blocks: Block[] | undefined =
+      notice === undefined ? undefined : [{ type: TEXT, text: notice }];
+    const kind = turnKindOf(step);
+    if (kind === COMPACT_SUMMARY_KIND) this.#summarized = true;
+
+    this.#items.push({
+      ...this.#item("user", null, step, stepId, false, blocks),
+      meta: kind === "meta" || kind === NOTICE_KIND,
+    });
   }
 
   // The harness's own response row closes the turn before it as any response does, and goes out by its flag
@@ -1479,6 +1496,7 @@ class Composer {
       .filter((item) => item.kind !== "results" && !item.tail && !kept.includes(item));
     const summaryUuid = summaryRowUuid(step);
     const summary = step.compaction?.summary;
+    this.#summarized = summary !== undefined;
     const summaryItem: Item[] =
       summary === undefined
         ? []
@@ -1620,6 +1638,9 @@ export interface HistoryFacts {
 
   /** How many responses it holds. */
   readonly responses: number;
+
+  /** Whether its latest boundary's summary stands in it, folded into the boundary or a step of its own, which the prompt then names as an earlier summary. */
+  readonly summarized: boolean;
 }
 
 /** What a composition carries beyond the history's steps: each absent, the steps compose alone. */
