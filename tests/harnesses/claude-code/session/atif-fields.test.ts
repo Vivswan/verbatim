@@ -16,7 +16,7 @@ import {
   ownNameOf,
   SHAPE_BULLETS,
 } from "../../../helpers/repo/gaps_rows.ts";
-import { atifFields, censusOf, placementFaults } from "../../contract/atif-schema.ts";
+import { atifFields, censusOf, placementFaults } from "../../census/atif-schema.ts";
 import {
   ATIF_FIELDS,
   type AtifClass,

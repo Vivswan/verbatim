@@ -22,7 +22,7 @@ import {
   atifFields,
   censusOf,
   placementFaults as countFaults,
-} from "../../contract/atif-schema.ts";
+} from "../../census/atif-schema.ts";
 import { foreignDocument } from "../harness/foreign.ts";
 import { fixtureDocument, withReasoningRow } from "../harness/store.ts";
 

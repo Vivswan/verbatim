@@ -34,6 +34,7 @@ import {
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { atifFields, shaped } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,
   extensionHolders,
@@ -43,7 +44,6 @@ import {
 } from "../../census/namespace-census.ts";
 import { covered } from "../../census/record-census.ts";
 import { edited, keysTo, planted, withoutNamespace } from "../../census/record-contract.ts";
-import { atifFields, shaped } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CONVERSATION,

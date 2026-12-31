@@ -14,6 +14,7 @@ import {
   type SessionDocument,
   UnsupportedFieldsError,
 } from "../../../../src/harnesses/contract/records.ts";
+import { type AtifField, type AtifShape, atifFields, shaped } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,
   extensionHolders,
@@ -22,7 +23,6 @@ import {
   plantedKey,
 } from "../../census/namespace-census.ts";
 import { covered } from "../../census/record-census.ts";
-import { type AtifField, type AtifShape, atifFields, shaped } from "../../contract/atif-schema.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import { profile, WORKSPACE, withScratch, writeChecked } from "../harness/fixtures.ts";
 import {

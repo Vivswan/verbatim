@@ -25,8 +25,8 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
+import { type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
-import { type AtifShape, atifPaths, shaped } from "../../contract/atif-schema.ts";
 import {
   derivedOf,
   derivedSessionOf,

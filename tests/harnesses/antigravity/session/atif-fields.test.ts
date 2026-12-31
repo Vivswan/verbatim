@@ -23,7 +23,7 @@ import {
   OWN_BULLET,
   ownNameOf,
 } from "../../../helpers/repo/gaps_rows.ts";
-import { atifFields, atifPaths, censusOf, placementFaults } from "../../contract/atif-schema.ts";
+import { atifFields, atifPaths, censusOf, placementFaults } from "../../census/atif-schema.ts";
 import { FIXTURES, fixtureDb, withScratch } from "../harness/shared.ts";
 
 type Kind = keyof typeof CARRIED;

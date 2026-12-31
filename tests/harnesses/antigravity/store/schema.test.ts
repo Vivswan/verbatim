@@ -14,7 +14,7 @@ import {
   STEP,
   STEP_METADATA,
 } from "../../../../src/harnesses/antigravity/store/schema.ts";
-import { atifFields } from "../../contract/atif-schema.ts";
+import { atifFields } from "../../census/atif-schema.ts";
 
 // The messages the `suite` row's limits sit on, and the ATIF path prefix of a compaction's keys.
 const ERROR_DETAILS = "exa.cortex_pb.CortexErrorDetails";

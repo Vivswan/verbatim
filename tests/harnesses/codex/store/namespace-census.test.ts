@@ -14,6 +14,7 @@ import { unsupportedFields } from "../../../../src/harnesses/codex/session/unsup
 import { type FieldKey, fieldKeys, fieldPath } from "../../../../src/harnesses/contract/paths.ts";
 import { foldEmptied, type SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
+import { type AtifShape, atifFields } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,
   extensionHolders,
@@ -23,7 +24,6 @@ import {
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
-import { type AtifShape, atifFields } from "../../contract/atif-schema.ts";
 import { readFixtureDocument, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
 import { runCase } from "../session/differential.ts";
 

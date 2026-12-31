@@ -64,7 +64,7 @@ import { harness as example } from "../../../src/harnesses/example/harness/harne
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
-import { freeJsonPositions } from "./atif-schema.ts";
+import { freeJsonPositions } from "../census/atif-schema.ts";
 
 const ROUND_TRIPS = [
   ["claude-code", { name: "claude-code" }],
