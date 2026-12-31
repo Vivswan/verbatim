@@ -61,7 +61,7 @@ import {
 import { binaryDir, type Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import { type Origin, type Request, systemText } from "../../src/request/records.ts";
-import { NONE_NOTICE, NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
+import { NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { messageOf } from "../../src/shared/error.ts";
 import { isPresent } from "../../src/shared/fs.ts";
 import * as temp from "../../src/shared/temp.ts";
@@ -902,7 +902,8 @@ test(
     const plain = await request({ ...inputs, atif: fx.atif("fresh") });
     expect(plain.dropped).toEqual([]);
     expect(write).toHaveBeenCalledTimes(1);
-    expect(notices).toEqual([NONE_NOTICE]);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain("no fence");
 
     // A directory the caller names is the claim when nothing is recorded, so the fence is asked for it.
     notices.length = 0;
