@@ -1,7 +1,9 @@
 // The root plan: how a fence shows the laid tree at the path a run claims, decided once from paths alone and rendered
 // by each backend in its own words. The claim's top-level entry is made fresh inside the fence, so every ancestor of
 // the claim is new and no mount point is ever made on this host; what the run needs under that entry is bound back
-// at its own path; the tree is bound at the claim. A claim the plan cannot hold is refused with the reason.
+// at its own path; the tree is bound at the claim. The bundle, the package root verbatim runs from, is no needed
+// tree: a backend binds it from the mounts at a path of its own under the temp root. A claim the plan cannot hold
+// is refused with the reason.
 
 import { realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve, sep } from "node:path";

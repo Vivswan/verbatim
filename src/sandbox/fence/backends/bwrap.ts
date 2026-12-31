@@ -1,27 +1,40 @@
 // bubblewrap: a new network namespace with the filesystem bound through as it is. bwrap raises loopback inside
 // the namespace itself. A container runtime that forbids the mount namespace bwrap needs fails the control with
 // bwrap's own message, which the probe reports. A plan is rendered as flags in mount order: the tmpfs over the
-// claim's entry, the needed trees bound back into it, the tree at the claim; every mount point is made in the
-// tmpfs, never on this host. `--cap-drop ALL` takes every capability from the program, a UID 0 caller's included,
-// which bwrap would otherwise let it keep, so the cover stays.
+// claim's entry, the needed trees bound back into it, the bundle read-only at its own path under the temp root,
+// the tree at the claim; every mount point is made in the tmpfs or under the temp root, never elsewhere on this
+// host, and the program is started from the bundle. `--cap-drop ALL` takes every capability from the program, a
+// UID 0 caller's included, which bwrap would otherwise let it keep, so the cover stays.
 
+import { rebased } from "../../../shared/fs.ts";
 import type { FailureKind, FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
 import { hostCommand, toolAbsent } from "../select/util.ts";
 
 const TOOL = "bwrap";
 
-function placing(plan: RootPlan, cwd: string): readonly string[] {
+function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
+  const { bundle } = program.mounts;
+
   return [
     "--tmpfs",
     plan.entry,
     ...plan.rebind.flatMap((rebind) => ["--bind", rebind.from, rebind.at]),
+    "--ro-bind",
+    bundle.from,
+    bundle.at,
     "--bind",
     plan.tree,
-    cwd,
+    program.cwd,
   ];
 }
 
 function wrap(program: FencedProgram): readonly string[] {
+  const { plan, mounts } = program;
+  const script =
+    plan === undefined
+      ? program.script
+      : rebased(program.script, mounts.bundle.from, mounts.bundle.at);
+
   return [
     TOOL,
     "--unshare-net",
@@ -35,11 +48,11 @@ function wrap(program: FencedProgram): readonly string[] {
     "/dev",
     "--proc",
     "/proc",
-    ...(program.plan === undefined ? [] : placing(program.plan, program.cwd)),
+    ...(plan === undefined ? [] : placing(plan, program)),
     "--chdir",
     program.cwd,
     "--",
-    ...hostCommand(program.script, program.args),
+    ...hostCommand(script, program.args),
   ];
 }
 

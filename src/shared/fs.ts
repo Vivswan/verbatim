@@ -113,6 +113,10 @@ export function within(ancestor: string, path: string): boolean {
   return path === ancestor || path.startsWith(ancestor + sep);
 }
 
+/** `path` rebased from `from` onto `to`: the same path under `to` for one `from` holds, and any other path as it is. */
+export function rebased(path: string, from: string, to: string): string {
+  return within(from, path) ? join(to, relative(from, path)) : path;
+}
 // What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.
 function entryAt(path: string): Stats | "missing" | "unopenable" {
   try {

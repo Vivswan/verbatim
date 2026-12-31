@@ -6,16 +6,21 @@ import type { Fence } from "../../../profile/store/records.ts";
 /** What `--fence` accepts: one backend by name, or the first that works here. */
 export type FenceChoice = Fence | "auto";
 
-/** The paths a program must see from inside a backend that mounts, directories or files: read-write, and read-only. */
-export interface FenceMounts {
-  readonly writable: readonly string[];
-  readonly readOnly: readonly string[];
-}
-
-/** A tree bound back under the fresh entry: the real directory or file it is read from, and the path it stands at. */
+/** A tree bound at a path inside a fence: the real directory or file it is read from, and the path it stands at. */
 export interface Rebind {
   readonly from: string;
   readonly at: string;
+}
+
+/**
+ * The paths a program must see from inside a backend that mounts: the trees read-write and read-only, directories
+ * or files, each at its own path; and the bundle, the package root verbatim runs from, which stands at a path of
+ * its own under the temp root and is where the program is started from.
+ */
+export interface FenceMounts {
+  readonly writable: readonly string[];
+  readonly readOnly: readonly string[];
+  readonly bundle: Rebind;
 }
 
 /**
@@ -23,7 +28,7 @@ export interface Rebind {
  * the claim's top-level entry made fresh inside the fence, so no mount point is ever made on this host; the trees
  * the run needs under that entry bound back, in order, each at its own path (a PATH entry that is a link at the
  * link's path, from its target); the tree bound at the claim, which is the program's cwd; and a path under the temp
- * root a backend may stage a mount at.
+ * root a backend may stage a mount at. The bundle is the mounts', bound after the rebinds and before the tree.
  */
 export interface RootPlan {
   readonly tree: string;
@@ -32,13 +37,13 @@ export interface RootPlan {
   readonly scratch: string;
 }
 
-/** A program to run inside a fence: a shipped script, its arguments, where it runs, the plan that shows the laid tree there when the run claims another path, and the mounts a backend that mounts asks for. */
+/** A program to run inside a fence: a shipped script by its path on this host, its arguments, where it runs, the plan that shows the laid tree there when the run claims another path, and the mounts a backend that mounts binds. */
 export interface FencedProgram {
   readonly script: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly plan?: RootPlan;
-  mounts(): FenceMounts;
+  readonly mounts: FenceMounts;
 }
 
 /**

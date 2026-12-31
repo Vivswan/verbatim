@@ -67,8 +67,8 @@ function controlEnv(): Readonly<Record<string, string | undefined>> {
 // Why a backend shows no tree at the claim, in kind and in words, or nothing when its placement control passed. A
 // fence that binds nothing has no plan; one binding over the host's tree needs the claim's entry to stand there; the
 // rest is the control's word, run over a scratch root laid like a run's, since the plan binds the root back under
-// the entry and the run reads its input under it. A control that cannot start is a failure with the reason, never a
-// throw.
+// the entry and the run reads its input under it, the bundle's mount point made where the run makes its own. A
+// control that cannot start is a failure with the reason, never a throw.
 async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Failure | undefined> {
   const binding = BINDINGS[backend.name];
   if (binding === "none") return { kind: "no-plan", reason: NONE_UNPLACED };
@@ -79,6 +79,7 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Fail
   mkdirSync(tree);
   writeFileSync(marker, MARKER_TEXT);
   const mounts = placing.mounts(scratch.path);
+  mkdirSync(mounts.bundle.at, { recursive: true });
   const planned = planFor({
     at: placing.at,
     tree,
@@ -109,7 +110,7 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Fail
     args: [marker],
     cwd: placing.at,
     plan: planned,
-    mounts: () => mounts,
+    mounts,
   });
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {
@@ -150,12 +151,13 @@ export async function probeFence(backend: FenceBackend, placing?: Placing): Prom
   const absent = backend.absent();
   if (absent !== undefined) return failed(backend, "absent", absent);
 
+  // The network control claims nothing and has no temp root, so the bundle stands where it is.
   const root = packageRoot();
   const argv = backend.wrap({
     script: shippedScript(SANDBOX_SCRIPTS.check),
     args: [],
     cwd: root,
-    mounts: () => ({ writable: [], readOnly: [root] }),
+    mounts: { writable: [], readOnly: [], bundle: { from: root, at: root } },
   });
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {

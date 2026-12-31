@@ -6,13 +6,15 @@
 // A plan opens the mount namespace too, with the host's propagation left as it is: the kernel makes the mounts of
 // a namespace a user namespace owns slaves of the host's, so nothing made here reaches the host. The prelude binds
 // the host's root at the scratch and enters it before the tmpfs covers the claim's entry, so every source it binds
-// after that is read through the stage. A stage still reachable once the cwd has moved onto the claim is detached
-// and removed, or the run stops; one a claim under the temp root's own entry covered with the tmpfs is reachable by
-// no path inside (umount addresses a mount by its path, the cwd's included, so it cannot be detached either) and
-// stays attached unseen, its copy under the rebound root an empty directory the run leaves. The harness starts
-// inside a nested user namespace that keeps the uid and loopback and holds no capability over these mounts, so it
-// cannot lift the cover.
+// after that is read through the stage; the bundle is the last of its counted pairs, bound at its own path under
+// the temp root, and the program is started from it. A stage still reachable once the cwd has moved onto the
+// claim is detached and removed, or the run stops; one a claim under the temp root's own entry covered with the
+// tmpfs is reachable by no path inside (umount addresses a mount by its path, the cwd's included, so it cannot be
+// detached either) and stays attached unseen, its copy under the rebound root an empty directory the run leaves.
+// The harness starts inside a nested user namespace that keeps the uid and loopback and holds no capability over
+// these mounts, so it cannot lift the cover.
 
+import { rebased } from "../../../shared/fs.ts";
 import {
   CONTROL_FAILED,
   type FailureKind,
@@ -78,6 +80,9 @@ function absent(): string | undefined {
 }
 
 function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
+  const { bundle } = program.mounts;
+  const pairs = [...plan.rebind, bundle];
+
   return [
     TOOL,
     ...NAMESPACES,
@@ -90,9 +95,9 @@ function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
     plan.tree,
     program.cwd,
     plan.scratch,
-    String(plan.rebind.length),
-    ...plan.rebind.flatMap((rebind) => [rebind.from, rebind.at]),
-    program.script,
+    String(pairs.length),
+    ...pairs.flatMap((rebind) => [rebind.from, rebind.at]),
+    rebased(program.script, bundle.from, bundle.at),
     ...program.args,
   ];
 }

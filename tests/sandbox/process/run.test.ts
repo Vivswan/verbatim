@@ -8,7 +8,8 @@
 //
 // A fence that mounted a fetched codex's bin/ alone would leave the ripgrep and the resources it reads beside
 // itself outside the container; one that mounted an npm launcher's package alone would leave the platform package
-// it resolves outside; one that took any package.json above a binary as its package would mount a home.
+// it resolves outside; one that took any package.json above a binary as its package would mount a home; one that
+// bound the package root at its host path alone would refuse a session recorded in the checkout verbatim runs from.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
@@ -47,6 +48,7 @@ import type { Fence } from "../../../src/profile/store/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { readLog } from "../../../src/recorder/log.ts";
 import { NONE_UNPLACED } from "../../../src/sandbox/fence/backends/none.ts";
+import { planFor, treesFor } from "../../../src/sandbox/fence/select/plan.ts";
 import { type FenceChoice, NoFenceError } from "../../../src/sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../src/sandbox/process/home.ts";
 import type { SandboxOptions } from "../../../src/sandbox/process/records.ts";
@@ -371,16 +373,18 @@ function binaryAt(path: string, root?: string): Binary {
   return root === undefined ? { path, version: "1" } : { path, version: "1", root };
 }
 
-// A system temp directory inside this checkout puts every layout below under the package root, which the fence
-// rightly covers once, so the layouts are not observable there.
+// A system temp directory inside this checkout puts every layout below under the package root, which the bundle
+// carries whole, so the layouts are not observable there.
 const INSIDE_PACKAGE = within(packageRoot(), realpathSync(tmpdir()));
 
 test.skipIf(INSIDE_PACKAGE)(
-  "a fenced run mounts the binary's install by its layout: a declared root; an npm package and the optional dependencies installed for it; else its directory, or the file alone in an image bin directory; a cache inside stays writable",
+  "a fenced run mounts the binary's install by its layout: a declared root; an npm package with its installed optional dependencies; else its directory, or the file alone in an image bin directory; a cache inside is writable; the bundle carries its own",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-mounts-test-"));
     const real = realpathSync(scratch.path);
     const root = join(scratch.path, "root");
+    const runtime = join(scratch.path, "runtime");
+    const bundle = { from: packageRoot(), at: join(real, "root", "package") };
     const into = join(scratch.path, "into");
     const vendor = join(into, "package", "vendor", "t");
     const alone = join(scratch.path, "alone");
@@ -393,7 +397,7 @@ test.skipIf(INSIDE_PACKAGE)(
     mkdirSync(join(root, "inside"), { recursive: true });
     mkdirSync(join(vendor, "bin"), { recursive: true });
     mkdirSync(alone);
-    mkdirSync(join(scratch.path, "runtime"));
+    mkdirSync(runtime);
     mkdirSync(join(work, "tools"), { recursive: true });
     mkdirSync(join(launcher, "bin"), { recursive: true });
     mkdirSync(store, { recursive: true });
@@ -429,64 +433,106 @@ test.skipIf(INSIDE_PACKAGE)(
     mkdirSync(join(modules, ".bin"));
     writeFileSync(join(modules, ".bin", "shim"), "");
 
+    const mounts = (binary: Binary) => mountsFor(root, runtime, binary);
     await withVariable("XDG_CACHE_HOME", join(scratch.path, "cache-home"), async () => {
-      expect(mountsFor([root], binaryAt(join(into, "codex"), vendor))).toEqual({
-        writable: [join(real, "root")],
-        readOnly: [packageRoot(), join(real, "into", "package", "vendor", "t")],
+      // The root and the runtime directory ride together, canonical, and the bundle stands under the root.
+      expect(mounts(binaryAt(join(into, "codex"), vendor))).toEqual({
+        writable: [join(real, "root"), join(real, "runtime")],
+        readOnly: [join(real, "into", "package", "vendor", "t")],
+        bundle,
       });
-      expect(mountsFor([root], binaryAt(join(launcher, "bin", "launcher.js"))).readOnly).toEqual([
-        packageRoot(),
+      expect(mounts(binaryAt(join(launcher, "bin", "launcher.js"))).readOnly).toEqual([
         join(real, "lib", "node_modules", "@example", "launcher"),
         join(real, "lib", "node_modules", "@example", "launcher-plat"),
       ]);
-      expect(mountsFor([root], binaryAt(join(tool, "bin", "tool"))).readOnly).toEqual([
-        packageRoot(),
+      expect(mounts(binaryAt(join(tool, "bin", "tool"))).readOnly).toEqual([
         join(real, "lib", "node_modules", "tool"),
       ]);
-      expect(mountsFor([root], binaryAt(join(nested, "bin", "nested.js"))).readOnly).toEqual([
-        packageRoot(),
+      expect(mounts(binaryAt(join(nested, "bin", "nested.js"))).readOnly).toEqual([
         join(real, "lib", "node_modules", "tool", "node_modules", "@example", "nested"),
         join(real, "lib", "node_modules", "@example", "nested-plat"),
       ]);
       // A package.json above a bare binary, a project's or a home's, is not the binary's package.
-      expect(mountsFor([root], binaryAt(join(work, "tools", "claude"))).readOnly).toEqual([
-        packageRoot(),
+      expect(mounts(binaryAt(join(work, "tools", "claude"))).readOnly).toEqual([
         join(real, "work", "tools"),
       ]);
-      expect(mountsFor([root], binaryAt(join(alone, "claude"))).readOnly).toEqual([
-        packageRoot(),
-        join(real, "alone"),
-      ]);
+      expect(mounts(binaryAt(join(alone, "claude"))).readOnly).toEqual([join(real, "alone")]);
       // /usr/bin is one of the image's own bin directories: a host keeping env there sees the file alone; one that
       // links it into a store has nothing of its own in those directories to show.
       if (realpathSync("/usr/bin/env") === "/usr/bin/env") {
-        expect(mountsFor([root], binaryAt("/usr/bin/env")).readOnly).toEqual([
-          packageRoot(),
-          "/usr/bin/env",
-        ]);
+        expect(mounts(binaryAt("/usr/bin/env")).readOnly).toEqual(["/usr/bin/env"]);
       }
-      expect(mountsFor([root], binaryAt(join(modules, ".bin", "shim"))).readOnly).toEqual([
-        packageRoot(),
+      expect(mounts(binaryAt(join(modules, ".bin", "shim"))).readOnly).toEqual([
         join(real, "lib", "node_modules"),
       ]);
-      expect(mountsFor([root], BINARY).readOnly).toEqual([packageRoot()]);
-      // The runtime directory rides beside the root, canonical like it.
-      expect(mountsFor([root, join(scratch.path, "runtime")], BINARY).writable).toEqual([
-        join(real, "root"),
-        join(real, "runtime"),
-      ]);
-      expect(mountsFor([root], binaryAt(join(root, "inside", "tool"))).readOnly).toEqual([
-        packageRoot(),
-      ]);
+      // The example's script is a file of the bundle, which then stands at its host path too; a tool under the root
+      // is under a writable mount already.
+      expect(mounts(BINARY).readOnly).toEqual([packageRoot()]);
+      expect(mounts(binaryAt(join(root, "inside", "tool"))).readOnly).toEqual([]);
     });
 
     // The cache under the binary's directory: both mounted, the directory read-only and the cache writable inside it.
     await withVariable("XDG_CACHE_HOME", join(alone, ".cache"), async () => {
       mkdirSync(cacheRoot(process.env), { recursive: true });
 
-      expect(mountsFor([root], binaryAt(join(alone, "claude")))).toEqual({
-        writable: [join(real, "root"), realpathSync(cacheRoot(process.env))],
-        readOnly: [packageRoot(), join(real, "alone")],
+      expect(mounts(binaryAt(join(alone, "claude")))).toEqual({
+        writable: [join(real, "root"), join(real, "runtime"), realpathSync(cacheRoot(process.env))],
+        readOnly: [join(real, "alone")],
+        bundle,
+      });
+    });
+  },
+);
+
+// A session recorded in the checkout verbatim runs from claims the package root, which every fence bound at its host
+// path, so the plan refused the claim for covering it; the bundle now stands under the temp root, and the claim is
+// planned through the table with nothing rebound at the package root. A binary that is a file of the bundle keeps
+// the bundle at its host path, so the same claim is refused by that name: the overlap is real for it. The claim is
+// this checkout's own root, so the case runs where the temp directory is outside it and where the planner holds
+// that root over an empty table (a checkout under an entry the host's root provides is refused for the entry).
+const OVER_NOTHING = planFor({
+  at: packageRoot(),
+  tree: "/tmp/verbatim-sandbox-abc/workspace",
+  root: "/tmp/verbatim-sandbox-abc",
+  needed: [],
+  searched: [],
+});
+const ENTRY_REFUSED = "refused" in OVER_NOTHING ? ` (skipped: ${OVER_NOTHING.refused})` : "";
+
+test.skipIf(INSIDE_PACKAGE || ENTRY_REFUSED !== "")(
+  `a claim at the package root is planned through the mount table, the bundle under the temp root and nothing rebound at the package root; with a binary that is a file of the bundle it is refused by name${ENTRY_REFUSED}`,
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claim-test-"));
+    const real = realpathSync(scratch.path);
+    const root = join(real, "root");
+    const runtime = join(real, "runtime");
+    const alone = join(real, "alone");
+    mkdirSync(root);
+    mkdirSync(runtime);
+    mkdirSync(alone);
+    writeFileSync(join(alone, "claude"), "");
+    const at = packageRoot();
+    const tree = join(root, "workspace");
+
+    await withVariable("XDG_CACHE_HOME", join(real, "cache-home"), async () => {
+      const outside = mountsFor(root, runtime, binaryAt(join(alone, "claude")));
+      expect(outside).toEqual({
+        writable: [root, runtime],
+        readOnly: [alone],
+        bundle: { from: at, at: join(root, "package") },
+      });
+      const planned = planFor({ at, tree, root, ...treesFor("unshare", outside) });
+      if ("refused" in planned)
+        throw new Error(`the claim at the package root was refused: ${planned.refused}`);
+      expect(planned.tree).toBe(tree);
+      expect(planned.rebind.some((rebind) => within(at, rebind.at) || within(rebind.at, at))).toBe(
+        false,
+      );
+
+      const carried = mountsFor(root, runtime, BINARY);
+      expect(carried.readOnly).toEqual([at]);
+      expect(planFor({ at, tree, root, ...treesFor("unshare", carried) })).toEqual({
+        refused: `it covers ${at}`,
       });
     });
   },

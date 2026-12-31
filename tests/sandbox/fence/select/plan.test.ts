@@ -1,6 +1,7 @@
 // The root plan is the one place a fenced run decides how the laid tree shows at the claimed path. A plan that put
 // a tmpfs over a directory the host's root provides, bound a tree the claim covers, or left a needed tree under the
-// covered entry unbound would break the run inside the fence while the network control still passed.
+// covered entry unbound would break the run inside the fence while the network control still passed. The bundle is
+// the mounts' alone and no needed tree; the claim over the package root is pinned where the table is made.
 import { expect, test } from "bun:test";
 import {
   chmodSync,
@@ -23,7 +24,7 @@ import { withVariable } from "../../../helpers/host/env.ts";
 
 const ROOT = "/tmp/verbatim-sandbox-abc";
 const TREE = `${ROOT}/workspace`;
-const NEEDED = [ROOT, "/opt/verbatim", "/home/user/.cache/verbatim", "/home/user/.bun/bin/bun"];
+const NEEDED = [ROOT, "/opt/harness", "/home/user/.cache/verbatim", "/home/user/.bun/bin/bun"];
 
 // A plan over no searched directory, the case most of these pin.
 function plan(input: Omit<PlanInput, "searched"> & { searched?: readonly Rebind[] }) {
@@ -63,7 +64,7 @@ const REFUSED: readonly [name: string, at: string, reason: string][] = [
     "/lib64/project",
     "its top-level entry /lib64 is one the host's root provides",
   ],
-  ["a claim covering a needed tree", "/opt", "it covers /opt/verbatim"],
+  ["a claim covering a needed tree", "/opt", "it covers /opt/harness"],
   ["a claim inside a needed tree", `${ROOT}/home/project`, `it is inside ${ROOT}`],
   ["a relative path", "project", "it is not an absolute path"],
   [
@@ -136,8 +137,9 @@ test("the root named among the needed trees refuses no claim and is never reboun
 // text would be walked from the fresh root inside the fence, so a linked entry is bound from its target at the
 // link's path), each directory a link on the node's lookup passes through, and the node's real path; a PATH entry
 // that is no directory on this host is nothing. A fence binding into its own image searches its own PATH and needs
-// its mounts alone. The scratch is read by its real path, as the plan reads every directory.
-test("the trees by fence: a host-binding fence searches PATH's directories from their real places and the node's lookup chain, an image-binding fence needs its mounts alone", async () => {
+// its mounts alone. The bundle is needed under neither: a backend binds it at its own path. The scratch is read by
+// its real path, as the plan reads every directory.
+test("the trees by fence: a host-binding fence searches PATH's directories from their real places and the node's lookup chain, an image-binding fence needs its mounts alone, and neither needs the bundle", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
   const root = realpathSync(scratch.path);
   const bin = join(root, "bin");
@@ -157,10 +159,11 @@ test("the trees by fence: a host-binding fence searches PATH's directories from 
 
   const path = [bin, link, join(root, "file", "bin")].join(delimiter);
   await withVariable("PATH", path, async () => {
-    const mounts = { writable: [ROOT], readOnly: ["/opt/verbatim"] };
+    const bundle = { from: "/home/user/verbatim", at: `${ROOT}/package` };
+    const mounts = { writable: [ROOT], readOnly: ["/opt/harness"], bundle };
 
     expect(treesFor("unshare", mounts)).toEqual({
-      needed: [ROOT, "/opt/verbatim", realpathSync(process.execPath)],
+      needed: [ROOT, "/opt/harness", realpathSync(process.execPath)],
       // Each path once; the node's real path lies under the runtime directory a link passes through, so that
       // directory carries it.
       searched: [
@@ -170,7 +173,7 @@ test("the trees by fence: a host-binding fence searches PATH's directories from 
       ],
     });
     expect(treesFor("container", mounts)).toEqual({
-      needed: [ROOT, "/opt/verbatim"],
+      needed: [ROOT, "/opt/harness"],
       searched: [],
     });
   });

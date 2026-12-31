@@ -75,7 +75,7 @@ export async function measuredClaim(
   candidates: readonly FenceBackend[] = AUTO_ORDER,
 ): Promise<MeasuredClaim> {
   using runtime = runtimeRoot();
-  const placing = { at, mounts: (root: string) => mountsFor([root, runtime.path], binary) };
+  const placing = { at, mounts: (root: string) => mountsFor(root, runtime.path, binary) };
   const found = await firstWorking(candidates, placing);
   const raised = unmeasured(found.probes);
   if (raised.length > 0) {

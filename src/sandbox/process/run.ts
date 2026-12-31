@@ -71,6 +71,7 @@ const RUNS_DIR = "runs";
 const INPUT_FILE = "input.json";
 const RESULT_FILE = "result.json";
 const LOG_DIR = "recorder";
+const PACKAGE_DIR = "package";
 const NODE_MODULES = "node_modules";
 const BIN_LINKS = ".bin";
 const PACKAGE_MANIFEST = "package.json";
@@ -128,14 +129,13 @@ function installedOptionalDependencies(pkg: string): string[] {
   });
 }
 
-// What a fenced run reads the binary from, read-only, by the layout its real path sits in. In one of the image's
-// own bin directories the file alone, since the host's directory mounted over it would hide the image's node. A
-// writable mount inside a read-only one (the cache, say) stays writable: docker and podman mount a parent before
-// its children.
-function binaryMounts(binary: Binary): string[] {
+// What a fenced run reads the binary from, read-only, by the layout its real path `real` sits in. In one of the
+// image's own bin directories the file alone, since the host's directory mounted over it would hide the image's
+// node. A writable mount inside a read-only one (the cache, say) stays writable: docker and podman mount a parent
+// before its children.
+function binaryMounts(binary: Binary, real: string): string[] {
   if (binary.root !== undefined) return [realpathSync(binary.root)];
 
-  const real = realpathSync(binary.path);
   const dir = dirname(real);
   const pkg = npmPackageOf(dir);
   // pnpm's command shim in node_modules/.bin is a script, no link: the node_modules it runs its launcher from, whole.
@@ -146,30 +146,34 @@ function binaryMounts(binary: Binary): string[] {
 }
 
 /**
- * The trees a fenced run of `binary` over the sandbox's `roots` (its root, and its runtime directory where the run
- * has one) must see where they are: what a container binds at its own paths, and what a plan keeps under a fresh
- * entry. None twice, every path canonical but an npm launcher's platform package, mounted at the path the launcher
- * resolves. Asked for only by a backend that mounts or plans, so the cache root is read only then.
+ * The mount table of a fenced run of `binary` over the sandbox's `root` and `runtimeDir`: the trees it must see
+ * where they are (what a container binds at its own paths, and what a plan keeps under a fresh entry), none twice
+ * and every path canonical but an npm launcher's platform package, mounted at the path the launcher resolves; and
+ * the bundle, the package root verbatim runs from, at a path of its own under the root, where verbatim's own
+ * scripts run from.
+ *
+ * A claim over the package root is fenced while the binary lives outside it. A binary that is a file of the bundle
+ * (a plug-in's script shipped in the package, a launcher installed under the checkout) runs from its own path like
+ * every binary, so the package root stands at its host path too and such a claim refuses by its name.
+ *
+ * A checkout holds its own node_modules, since its scripts run from the bundle's own mount; one borrowing an
+ * ancestor's fails loudly, ERR_MODULE_NOT_FOUND from the control. The placement control's two scratch directories
+ * stand in for the sandbox's, under the same parents, so the plan's verdict on a claim is the control's.
  */
-export function mountsFor(roots: readonly string[], binary: Binary): FenceMounts {
+export function mountsFor(root: string, runtimeDir: string, binary: Binary): FenceMounts {
   const cache = cacheRoot(process.env);
-  const writable = (existsSync(cache) ? [...roots, cache] : [...roots]).map((path) =>
-    realpathSync(path),
-  );
-  const readOnly = [packageRoot()];
-  for (const mount of binaryMounts(binary)) {
+  const canonical = realpathSync(root);
+  const beside = existsSync(cache) ? [runtimeDir, cache] : [runtimeDir];
+  const writable = [canonical, ...beside.map((path) => realpathSync(path))];
+  const bundle = { from: packageRoot(), at: join(canonical, PACKAGE_DIR) };
+  const real = realpathSync(binary.path);
+  const readOnly = within(bundle.from, real) ? [bundle.from] : [];
+  for (const mount of binaryMounts(binary, real)) {
     const covered = [...writable, ...readOnly].some((covering) => within(covering, mount));
     if (!covered) readOnly.push(mount);
   }
 
-  return { writable, readOnly };
-}
-
-// The writable roots a fenced run binds, the one list the placement control and the plan read: the control's two
-// scratch directories stand in for the sandbox's, under the same parents, so the plan's verdict on a claim is the
-// control's.
-function sandboxRoots(root: string, runtimeDir: string): readonly string[] {
-  return [root, runtimeDir];
+  return { writable, readOnly, bundle };
 }
 
 function parseRecorder(value: unknown): InsideRecorder | undefined {
@@ -258,14 +262,18 @@ async function readResult(path: string, collected: Collected, fence: Fence): Pro
 
 // The plan that shows the tree at the workspace the run claims, nothing when the workspace is the tree. The pick
 // held the same plan over a scratch root, so a refusal here is a defect, named.
-function planOf(paths: SandboxPaths, backend: FenceBackend, binary: Binary): RootPlan | undefined {
+function planOf(
+  paths: SandboxPaths,
+  backend: FenceBackend,
+  mounts: FenceMounts,
+): RootPlan | undefined {
   if (paths.workspace === paths.tree) return undefined;
 
   const planned = planFor({
     at: paths.workspace,
     tree: paths.tree,
     root: paths.root,
-    ...treesFor(backend.name, mountsFor(sandboxRoots(paths.root, paths.runtimeDir), binary)),
+    ...treesFor(backend.name, mounts),
   });
   if ("refused" in planned) {
     throw new Error(`no plan shows the workspace at ${paths.workspace}: ${planned.refused}`);
@@ -282,6 +290,7 @@ async function runOnce(
   input: RunInput,
   callsBefore: number,
 ): Promise<SandboxRun> {
+  const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary);
   const inside: InsideInput = {
     harness: options.harness.name,
     binary: options.binary,
@@ -295,18 +304,20 @@ async function runOnce(
     zone: processZone(),
   };
   await mkdir(runDir, { recursive: true });
+  // The bundle's mount point is made here, under the temp root, so no fence makes one on this host.
+  await mkdir(mounts.bundle.at, { recursive: true });
   const inputPath = join(runDir, INPUT_FILE);
   const resultPath = join(runDir, RESULT_FILE);
   await writeFile(inputPath, JSON.stringify(inside));
 
   // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
-  const plan = planOf(paths, backend, options.binary);
+  const plan = planOf(paths, backend, mounts);
   const argv = backend.wrap({
     script: shippedScript(SANDBOX_SCRIPTS.inside),
     args: [inputPath, resultPath],
     cwd: paths.workspace,
     ...(plan === undefined ? {} : { plan }),
-    mounts: () => mountsFor(sandboxRoots(paths.root, paths.runtimeDir), options.binary),
+    mounts,
   });
   const collected = await runCollected(argv, {
     cwd: paths.tree,
@@ -346,7 +357,7 @@ async function pickOver(
 
   using runtime = runtimeRoot();
   const at = options.workspaceAt;
-  const mounts = (scratch: string) => mountsFor(sandboxRoots(scratch, runtime.path), binary);
+  const mounts = (scratch: string) => mountsFor(scratch, runtime.path, binary);
 
   return await pickFence(options.fence, options.notice, { at, mounts });
 }

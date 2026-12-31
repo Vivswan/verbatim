@@ -5,9 +5,9 @@
 // so a production wrapper that breaks on a host where the tool runs fails instead of skipping; none always runs.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import which from "which";
 import { bwrap } from "../../../../src/sandbox/fence/backends/bwrap.ts";
 import { CONTAINER_IMAGE, containers } from "../../../../src/sandbox/fence/backends/container.ts";
@@ -21,6 +21,8 @@ import {
   type FenceProbe,
   NoFenceError,
   type PickedFence,
+  type Rebind,
+  type RootPlan,
 } from "../../../../src/sandbox/fence/select/records.ts";
 import {
   firstLine,
@@ -30,6 +32,7 @@ import {
   shippedScript,
 } from "../../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
+import { within } from "../../../../src/shared/fs.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { scripted } from "./fixtures.ts";
 
@@ -72,7 +75,7 @@ test("the check script prints its reading on this host, loopback answering", asy
     script: shippedScript(SANDBOX_SCRIPTS.check),
     args: [],
     cwd: root,
-    mounts: () => ({ writable: [], readOnly: [] }),
+    mounts: { writable: [], readOnly: [], bundle: { from: root, at: root } },
   });
   const result = await runCollected(argv, { cwd: root, env: process.env });
 
@@ -191,7 +194,11 @@ test("a runtime that answers but lacks the image fails its probe by the image, s
 const CLAIM = "/home/example/project";
 const CLAIMING = {
   at: CLAIM,
-  mounts: (root: string) => ({ writable: [root], readOnly: [packageRoot()] }),
+  mounts: (root: string) => ({
+    writable: [root],
+    readOnly: [],
+    bundle: { from: packageRoot(), at: join(root, "package") },
+  }),
 };
 
 test("none asked for a claim refuses it by name, with no notice", async () => {
@@ -368,6 +375,51 @@ test("with no backend passing the placement control none works, each probe carry
   expect(log).toEqual(["first:network", "first:placement", "second:network", "second:placement"]);
 });
 
+// A session recorded in the checkout verbatim runs from claims the package root or a path under it; the bundle
+// stands at its own path under the scratch, made before the control runs, so the plan holds the claim and the
+// control is launched over it. The placing's bundle is paths alone, so the package root stands in by name.
+test("a claim at the package root, or under it, launches the placement control over a plan whose bundle stands under the scratch, that directory made", async () => {
+  const log: string[] = [];
+  const seen: { plan: RootPlan; bundle: Rebind; bundleMade: boolean }[] = [];
+  const places = scripted("places", log, { places: true });
+  const watching: FenceBackend = {
+    ...places,
+    wrap: (program: FencedProgram) => {
+      const { plan, mounts } = program;
+      if (plan !== undefined) {
+        seen.push({ plan, bundle: mounts.bundle, bundleMade: existsSync(mounts.bundle.at) });
+      }
+
+      return places.wrap(program);
+    },
+  };
+  const packaged = "/home/example/verbatim";
+  const placing = {
+    mounts: (root: string) => ({
+      writable: [root],
+      readOnly: [],
+      bundle: { from: packaged, at: join(root, "package") },
+    }),
+  };
+
+  for (const at of [packaged, `${packaged}/.worktrees/t1`]) {
+    const { working, probes } = await firstWorking([watching], { ...placing, at });
+
+    expect(working).toBe(watching);
+    expect(probes).toEqual([{ fence: "container", tool: "places", works: true }]);
+  }
+  expect(seen).toHaveLength(2);
+  for (const { plan, bundle, bundleMade } of seen) {
+    // A scratch root under the claim's entry (a temp directory under /home) is rebound by the plan as any needed
+    // tree; the package root itself is rebound nowhere.
+    expect(plan.entry).toBe("/home");
+    expect(plan.rebind.some((r) => within(packaged, r.at) || within(r.at, packaged))).toBe(false);
+    expect(bundle).toEqual({ from: packaged, at: join(dirname(plan.tree), "package") });
+    expect(bundleMade).toBe(true);
+  }
+  expect(log).toEqual(["places:network", "places:placement", "places:network", "places:placement"]);
+});
+
 test("a claim no plan holds launches no placement control: the backend fails its probe with the plan's reason", async () => {
   const log: string[] = [];
   const only = scripted("only", log, { places: true });
@@ -470,7 +522,7 @@ test("none handed a plan refuses it", () => {
     args: [],
     cwd: "/home/example/project",
     plan,
-    mounts: () => ({ writable: [], readOnly: [] }),
+    mounts: { writable: [], readOnly: [], bundle: { from: "/opt/verbatim", at: "/tmp/s/package" } },
   };
 
   expect(() => none.wrap(program)).toThrow("the none fence places nothing");

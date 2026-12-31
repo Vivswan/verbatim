@@ -30,6 +30,10 @@ Across harnesses, a live run whose session claims a cwd needs a fence that can b
 
 In a pod under the containerd default AppArmor profile, which carries `deny mount`, the `unshare` fence's `open_tree` succeeds and `move_mount` returns EACCES, which util-linux prints as `bind / failed`; the refusal quotes that line, spelled in the C locale on every host.
 
+Across harnesses, the package root verbatim runs from reaches the harness at `package` under the temp root, so a session claiming a cwd over or inside that checkout is fenced like any other while the harness binary lives outside it; a fenced run at such a claim is unmeasured. A source checkout holds its own node_modules, since its scripts run from that path.
+
+A harness binary inside that checkout (the example's script, a launcher installed under it) runs from its own path, which keeps the checkout there too, so the claim refuses by the checkout's name, as a claim over the temp root, the runtime directory, the cache, or a host fence's interpreter refuses by theirs.
+
 The pick reads a refusal off a fence tool's own exit alone: under `unshare`, unshare's 1 (a namespace the kernel refused) and mount's 32 (a mount it refused), with 127 a program not found and 70 a step of the prelude's or the control's own; bwrap's 1 covers any fatal setup error of its own, so under bwrap the refusal carries bwrap's line.
 
 Across harnesses, a path reaches the kernel as spelled: the staged sibling and the blobs/ tree stand beside the document by its spelling, last component replaced (src/shared/fs.ts), so a `..` after a linked directory or a name outside UTF-8 lands where the kernel puts the document; the temp root sits under the OS temp directory as realpathSync.native resolves it, and one whose resolved name is outside UTF-8 is refused.

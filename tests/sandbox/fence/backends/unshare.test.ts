@@ -1,6 +1,6 @@
 // The unshare argv is the fence. Without a plan it is the user and network namespaces alone; with one it opens the
-// mount namespace too and hands the prelude the entry, the tree, the claim, the scratch, and the counted rebinds
-// before the program, in the order the prelude reads them.
+// mount namespace too and hands the prelude the entry, the tree, the claim, the scratch, and the counted rebinds,
+// the bundle the last of them, before the program, started from the bundle, in the order the prelude reads them.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -20,7 +20,12 @@ import { CONTROL_FAILED, type RootPlan } from "../../../../src/sandbox/fence/sel
 
 const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
 const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];
-const NO_MOUNTS = () => ({ writable: [], readOnly: [] });
+// The bundle every table carries, where the program is started from under a plan.
+const MOUNTS = {
+  writable: [],
+  readOnly: [],
+  bundle: { from: "/opt/verbatim", at: "/tmp/s/package" },
+};
 const PLAN: RootPlan = {
   tree: "/tmp/s/workspace",
   entry: "/home",
@@ -33,7 +38,7 @@ const PLAN: RootPlan = {
 
 test("unshare opens the user and network namespaces, raises loopback, and starts the program", () => {
   expect(
-    unshare.wrap({ script: SCRIPT, args: ARGS, cwd: "/tmp/s/workspace", mounts: NO_MOUNTS }),
+    unshare.wrap({ script: SCRIPT, args: ARGS, cwd: "/tmp/s/workspace", mounts: MOUNTS }),
   ).toEqual([
     "unshare",
     "--user",
@@ -49,13 +54,13 @@ test("unshare opens the user and network namespaces, raises loopback, and starts
   ]);
 });
 
-test("with a plan: the mount namespace too, the prelude given the entry, the tree, the claim, the scratch, and the counted rebinds as source and path pairs before the program", () => {
+test("with a plan: the mount namespace too, the prelude given the entry, the tree, the claim, the scratch, and the counted rebinds as source and path pairs, the bundle last, before the program started from the bundle", () => {
   const argv = unshare.wrap({
     script: SCRIPT,
     args: ARGS,
     cwd: "/home/example/project",
     plan: PLAN,
-    mounts: NO_MOUNTS,
+    mounts: MOUNTS,
   });
 
   expect(argv).toEqual([
@@ -75,12 +80,14 @@ test("with a plan: the mount namespace too, the prelude given the entry, the tre
     "/tmp/s/workspace",
     "/home/example/project",
     "/tmp/s/stage",
-    "2",
+    "3",
     "/home/user/.cache/verbatim",
     "/home/user/.cache/verbatim",
     "/opt/node/bin",
     "/home/user/bin",
-    SCRIPT,
+    "/opt/verbatim",
+    "/tmp/s/package",
+    "/tmp/s/package/src/sandbox/process/inside.ts",
     ...ARGS,
   ]);
 });
