@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
@@ -55,6 +56,7 @@ import {
   mapStrings,
 } from "../../../../src/shared/json.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
+import { planted } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
   ATTRIBUTION_ATTACHMENT,
@@ -1439,20 +1441,8 @@ test("a read session edited before its last request is derived from the edit, no
     const [main] = read.trajectory.trajectories;
     if (main === undefined) throw new Error("no main trajectory");
 
-    const edit = (index: number, text: string) => ({
-      ...read,
-      trajectory: {
-        ...read.trajectory,
-        trajectories: [
-          {
-            ...main,
-            steps: main.steps.map((step, at) =>
-              at === index ? { ...step, content: [{ type: "text" as const, text }] } : step,
-            ),
-          },
-        ],
-      },
-    });
+    const edit = (index: number, text: string) =>
+      planted(read, ["trajectories", 0, "steps", index, "content"], [{ type: "text", text }]);
     const prompt = derive(
       edit(0, "An edited first prompt."),
       { type: "user", text: "Next." },
@@ -2360,9 +2350,7 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
     expect(result).toBeGreaterThan(-1);
     await writeRows(
       path,
-      withMode("bypassPermissions").map((row, at) =>
-        at === result ? { ...row, permissionMode: "auto" } : row,
-      ),
+      setInUnsafe(withMode("bypassPermissions"), [result, "permissionMode"], "auto"),
     );
     await expect(derived()).rejects.toThrow(/safeguards/);
 
@@ -3030,7 +3018,10 @@ function launchesWritten(home: string, shape: Launches): Promise<SessionDocument
         description: "Count the bytes",
       },
     };
-    const { description: _gone, ...headless } = firstResult.toolUseResult ?? {};
+    const headless =
+      firstResult.toolUseResult === undefined
+        ? {}
+        : omit(firstResult.toolUseResult, ["description"]);
     const launches: Record<Launches, LaunchRow[]> = {
       "in order": [first, second, firstResult, secondResult],
       reversed: [first, second, secondResult, firstResult],
@@ -3228,17 +3219,15 @@ test("a call the last response made with no result row: the resume keeps the cal
     // is not unanswered, and the boundary's cut strips it as before.
     const { rows: all, boundary } = await fullRowsAtBoundary<LaunchRow>();
     const callUuid = [all[callRowIndex(all, "Agent")]?.uuid];
-    const preserving = all
-      .slice(0, boundary + 2)
-      .map((row, at) =>
-        at === boundary
-          ? setInUnsafe(
-              setInUnsafe(row, ["compactMetadata", "preservedMessages", "uuids"], callUuid),
-              ["compactMetadata", "preservedMessages", "allUuids"],
-              callUuid,
-            )
-          : row,
-      );
+    const preserving = updateInUnsafe(
+      all.slice(0, boundary + 2),
+      [boundary, "compactMetadata", "preservedMessages"],
+      (preserved: Record<string, unknown>) => ({
+        ...preserved,
+        uuids: callUuid,
+        allUuids: callUuid,
+      }),
+    ) as LaunchRow[];
     const keptPath = sessionPath(join(scratch, "kept"), WORKSPACE, SESSION_ID);
     await writeRows(keptPath, preserving);
     const kept = derive(await readSession(keptPath));

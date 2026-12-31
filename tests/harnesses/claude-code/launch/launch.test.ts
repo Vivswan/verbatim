@@ -377,7 +377,7 @@ test("a resume passes the session's last recorded effort as --effort: a row's pe
     ): StoreRow[] =>
       rows.map((row) => {
         if (row.type !== "assistant") return row;
-        const { effort: _effort, perTurnEffort: _perTurnEffort, ...bare } = row;
+        const bare = omit(row, ["effort", "perTurnEffort"]) as StoreRow;
 
         return { ...bare, ...(row === last ? lastFields : fields) };
       });

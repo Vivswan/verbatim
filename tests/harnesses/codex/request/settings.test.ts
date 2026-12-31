@@ -195,10 +195,7 @@ test("the count is the last token_count event with info in the written order: a 
   // The reply's usage record removed and its metrics changed: the writer renders a fresh usage record and its
   // event at the reply's place, before the kept event at ordinal 13, which still reports 159.
   const extensionAt = ["trajectories", 0, "steps", 6, "extensions", VERBATIM_EXTENSION_NAMESPACE];
-  const { usage: _usage, ...withoutUsage } = getInUnsafe(
-    document.trajectory,
-    extensionAt,
-  ) as JsonObject;
+  const withoutUsage = omit(getInUnsafe(document.trajectory, extensionAt) as JsonObject, ["usage"]);
   const fresher = planted(
     planted(document, extensionAt, withoutUsage),
     ["trajectories", 0, "steps", 6, "metrics"],

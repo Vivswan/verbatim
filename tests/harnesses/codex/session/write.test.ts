@@ -8,7 +8,8 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
-import { attempt } from "es-toolkit";
+import { setInUnsafe } from "@thi.ng/paths";
+import { attempt, omit } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import { validate, version } from "uuid";
 import {
@@ -42,6 +43,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { UNSPELLED_ID, UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { compact } from "../../../../src/request/util.ts";
+import { planted } from "../../census/record-contract.ts";
 import {
   expectReadsBackAs,
   FIXTURES,
@@ -67,7 +69,6 @@ import {
   WORKSPACE,
   withHome,
   withModel,
-  without,
   withRoot,
   withSteps,
   withThreadId,
@@ -135,7 +136,7 @@ function withStart(document: SessionDocument, start: string): SessionDocument {
     trajectory: { ...root.trajectory, start_time: start },
   }));
   const sessions = rooted.trajectory.sessions.map((record) => {
-    const { final_metrics: _rollup, ...session } = record.session;
+    const session = omit(record.session, ["final_metrics"]);
 
     return { ...record, session: { ...session, start_time: start } };
   });
@@ -197,7 +198,7 @@ test("a start the name cannot spell on the first step is judged on the first ste
   });
   const withSteps = (steps: readonly Step[]) =>
     withRoot(foreign("text-turn.atif.jsonl"), (root) => {
-      const { start_time: _start, ...header } = root.trajectory;
+      const header = omit(root.trajectory, ["start_time"]);
 
       return { ...root, trajectory: header, steps: [...steps] };
     });
@@ -679,9 +680,7 @@ test("an edited reasoning text renders from the text; an unchanged one keeps the
 test("an edited compaction summary rebuilds the replacement history; a fresh compaction after a kept one continues the window chain", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
   const edited = withSteps(document, (steps) => [
-    ...steps.map((step, index) =>
-      index === 4 ? { ...step, compaction: { summary: "New summary." } } : step,
-    ),
+    ...setInUnsafe(steps, [4, "compaction"], { summary: "New summary." }),
     { source: "system", compaction: { summary: "Second summary." } },
   ]);
   await withHome(async (home) => {
@@ -924,7 +923,7 @@ test("a trajectory naming no model anywhere is refused before anything is writte
   const read = await readFixtureDocument("second-turn.jsonl");
   const [root] = read.trajectory.trajectories;
   if (root === undefined) throw new Error("no trajectory");
-  const { model: _agentModel, ...agent } = root.trajectory.agent;
+  const agent = omit(root.trajectory.agent, ["model"]);
   const modelless = withSteps(
     {
       ...read,
@@ -933,7 +932,7 @@ test("a trajectory naming no model anywhere is refused before anything is writte
         trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }],
       },
     },
-    (steps) => steps.map((step) => without(step, "model")),
+    (steps) => steps.map((step) => omit(step, ["model"])),
   );
   await withHome(async (home) => {
     // No drop makes such a document writable, so the writer raises the shared unwritable error, not a refusal.
@@ -1245,7 +1244,7 @@ test("the end state round-trips: a mapped stop reason spells on the last item, a
     expect(stepsOf(back)[answer]?.stop_reason).toBe("max_tokens");
     expect(back.trajectory.trajectories[0]?.trajectory.status).toBe("completed");
   });
-  const nameless = replacing(document, answer, (step) => without(step, "stop_reason"));
+  const nameless = replacing(document, answer, (step) => omit(step, ["stop_reason"]));
   await withHome(async (home) => {
     const { path } = await writeInto(home, nameless);
 
@@ -1354,26 +1353,11 @@ test("an unchanged incomplete item keeps the reason the table does not map, and 
     type: "event_msg" as const,
     payload: { type: "turn_aborted", turn_id: "t1", reason: "interrupted" },
   };
-  const disordered = {
-    ...aborted,
-    trajectory: {
-      ...aborted.trajectory,
-      extensions: aborted.trajectory.extensions.map((record, position) =>
-        position === index
-          ? {
-              ...record,
-              extension: {
-                ...record.extension,
-                data: {
-                  ...data,
-                  rollout: { ...data.rollout, lines: [abort, ...data.rollout.lines] },
-                } as unknown as typeof record.extension.data,
-              },
-            }
-          : record,
-      ),
-    },
-  };
+  const disordered = planted(
+    aborted,
+    ["extensions", index, "extension", "data", "rollout", "lines"],
+    [abort, ...data.rollout.lines],
+  );
   expect(
     unsupportedFields(disordered.trajectory, document.blobs).map((field) => field.path),
   ).toEqual(["status"]);
@@ -1437,9 +1421,7 @@ test("the rollups are held to the steps as they read back: an action-only step w
 test("the rollups and the session's end are held to the times the lines give back: a response without its end reads back ending at its usage line", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const answer = stepsOf(document).findIndex((step) => step.source === "agent");
-  const endless = replacing(document, answer, (step) =>
-    without(without(step, "end_time"), "stop_reason"),
-  );
+  const endless = replacing(document, answer, (step) => omit(step, ["end_time", "stop_reason"]));
   const declared = { ...endless, trajectory: hydrate(endless.trajectory) };
   const ends = (trajectory: ReturnType<typeof hydrate>) => [
     trajectory.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
@@ -1465,7 +1447,7 @@ test("the rollups and the session's end are held to the times the lines give bac
     ]);
   });
 
-  const kept = replacing(document, answer, (step) => without(step, "stop_reason"));
+  const kept = replacing(document, answer, (step) => omit(step, ["stop_reason"]));
   const control = { ...kept, trajectory: hydrate(kept.trajectory) };
   expect(ends(control.trajectory)).toEqual([1100, 1100, "2026-03-04T09:00:01.100Z"]);
   expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
@@ -1479,7 +1461,7 @@ test("a kept compaction without its step's times keeps its line's time in the ro
   const document = await readFixtureDocument("compaction.jsonl");
   const compaction = stepsOf(document).findIndex((step) => step.compaction !== undefined);
   const timeless = replacing(document, compaction, (step) =>
-    without(without(step, "start_time"), "end_time"),
+    omit(step, ["start_time", "end_time"]),
   );
   const declared = { ...timeless, trajectory: hydrate(timeless.trajectory) };
   const ends = (trajectory: ReturnType<typeof hydrate>) => [
@@ -1539,10 +1521,10 @@ test("a kept compaction without its step's times keeps its line's time in the ro
 test("a first step carrying only an end names the file by that end, and one the name cannot spell is refused by its path", async () => {
   const endOnly = (end: string): SessionDocument =>
     withRoot(foreign("text-turn.atif.jsonl"), (root) => {
-      const { start_time: _start, ...header } = root.trajectory;
+      const header = omit(root.trajectory, ["start_time"]);
       const [first, ...rest] = root.steps;
       if (first === undefined) throw new Error("the fixture has no step");
-      const { start_time: _first, ...step } = first;
+      const step = omit(first, ["start_time"]);
 
       return { ...root, trajectory: header, steps: [{ ...step, end_time: end }, ...rest] };
     });
@@ -1572,12 +1554,12 @@ test("a timeless document's zero duration passes the walk and reads back zero", 
   const zero = (metrics: FinalMetrics | undefined): FinalMetrics | undefined =>
     metrics === undefined ? undefined : { ...metrics, total_duration_ms: 0 };
   const timeless = withRoot(foreign("text-turn.atif.jsonl"), (root) => {
-    const { start_time: _start, end_time: _end, ...header } = root.trajectory;
+    const header = omit(root.trajectory, ["start_time", "end_time"]);
 
     return {
       ...root,
       trajectory: { ...header, final_metrics: zero(header.final_metrics) },
-      steps: root.steps.map(({ start_time: _s, end_time: _e, ...step }) => step),
+      steps: root.steps.map((step) => omit(step, ["start_time", "end_time"])),
     };
   });
   const document: SessionDocument = {

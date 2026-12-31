@@ -656,7 +656,8 @@ function bareBesideContent(step: Step, survivors: readonly ContentPart[]): boole
 
 // A step without its verbatim record, as the rules read it once the record is refused whole.
 function withoutRecord(step: Step): Step {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: _gone, ...rest } = step.extensions ?? {};
+  const rest =
+    step.extensions === undefined ? {} : omit(step.extensions, [VERBATIM_EXTENSION_NAMESPACE]);
 
   return { ...step, extensions: Object.keys(rest).length === 0 ? undefined : rest };
 }
@@ -811,7 +812,7 @@ function callRecordPaths(action: Action, step: Step, at: string): string[] {
 // A part's record less its index: the record without it, gone when the index was all of it.
 function unindexed(part: ContentPart): ContentPart {
   const { [VERBATIM_EXTENSION_NAMESPACE]: own, ...others } = part.extensions ?? {};
-  const { item: _index, ...record } = (own ?? {}) as PartExtension;
+  const record = omit((own ?? {}) as PartExtension, ["item"]);
   const kept =
     Object.keys(record).length === 0
       ? others
@@ -932,14 +933,16 @@ function settledAssignments(
 
 // A part without its verbatim record, as the rules read one whose record is not the reader's.
 function withoutPartRecord(part: ContentPart): ContentPart {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: _gone, ...rest } = part.extensions ?? {};
+  const rest =
+    part.extensions === undefined ? {} : omit(part.extensions, [VERBATIM_EXTENSION_NAMESPACE]);
 
   return { ...part, extensions: Object.keys(rest).length === 0 ? undefined : rest } as ContentPart;
 }
 
 // An action without its verbatim record, as the writer renders a call whose record went.
 function unrecordedCall(action: Action): Action {
-  const { [VERBATIM_EXTENSION_NAMESPACE]: _gone, ...rest } = action.extensions ?? {};
+  const rest =
+    action.extensions === undefined ? {} : omit(action.extensions, [VERBATIM_EXTENSION_NAMESPACE]);
 
   return { ...action, extensions: Object.keys(rest).length === 0 ? undefined : rest };
 }
@@ -1381,7 +1384,7 @@ function markGivenBack(
 // A part as the drop of its mark leaves it: its record without the mark, gone when the mark was all of it.
 function unmarked(part: ContentPart): ContentPart {
   const { [VERBATIM_EXTENSION_NAMESPACE]: own, ...others } = part.extensions ?? {};
-  const { injected: _mark, ...record } = (own ?? {}) as PartExtension;
+  const record = omit((own ?? {}) as PartExtension, ["injected"]);
   const kept =
     Object.keys(record).length === 0
       ? others

@@ -495,7 +495,7 @@ test("a result sharing a row whose holder names no end keeps the time the row is
     const untimed = (document: SessionDocument, end: string | undefined): SessionDocument =>
       withStep(document, 1, (step) => ({
         ...withAction(
-          withAction(step, 0, ({ end_time: _end, ...action }) => action),
+          withAction(step, 0, (action) => omit(action, ["end_time"])),
           1,
           (action) => ({ ...action, end_time: end }),
         ),
@@ -880,7 +880,7 @@ test("a tail's start is checked against the time the row is written at when its 
   await withScratch(async (home) => {
     const { several, control } = await pair(home);
     const untimed = withStep(several, 2, (step) =>
-      withAction(step, 0, ({ end_time: _end, ...action }) => action),
+      withAction(step, 0, (action) => omit(action, ["end_time"])),
     );
     expect(unsupportedFields(untimed.trajectory, WORKSPACE, several.blobs)).toEqual([
       { path: "steps[2].end_time", why: RESULT_END },
@@ -888,7 +888,7 @@ test("a tail's start is checked against the time the row is written at when its 
     ]);
 
     const untimedControl = withStep(control, 2, (step) =>
-      withAction(step, 0, ({ end_time: _end, ...action }) => action),
+      withAction(step, 0, (action) => omit(action, ["end_time"])),
     );
     expect(unsupportedFields(untimedControl.trajectory, WORKSPACE, control.blobs)).toEqual([
       { path: "steps[2].end_time", why: RESULT_END },

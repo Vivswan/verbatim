@@ -2,6 +2,7 @@
 // record kind, and a record off the reader's shape fails with the schema's first error as the reason, so a shape
 // the writer would meet is refused before anything dereferences it.
 import { expect, test } from "bun:test";
+import { omit } from "es-toolkit";
 import {
   type Action,
   type ContentPart,
@@ -161,10 +162,10 @@ test("a record off the reader's shape fails with the schema's first error as the
     const compaction = recordOf(
       steps.find((step) => step.source === "system" && recordOf(step).status === "completed"),
     );
-    const { summary: _summary, ...summaryless } = compaction;
+    const summaryless = omit(compaction, ["summary"]);
     const errored = { type: "rate_limit", message: "retry" };
     const file = { mime: "image/png", source: { type: "inline" } };
-    const { model: _model, cost: _cost, tokens: _tokens, ...bare } = compaction;
+    const bare = omit(compaction, ["model", "cost", "tokens"]);
     const cases: readonly [RecordKind, JsonObject, string][] = [
       ["session", { ...session, metadata: { a: 1 } }, "/metadata must be string,null"],
       // Every root is closed to the keys the reader writes: a user row carries no usage (2.7.0 User), a session

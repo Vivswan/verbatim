@@ -6,6 +6,8 @@
 // Apart from write.test.ts, which holds the rollout shape, so that each file stays readable at its size.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
+import { deleteInUnsafe, getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
   type Action,
@@ -25,7 +27,7 @@ import type {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ATIF_SHAPES, type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";
 import { planted, without as withoutPath } from "../../census/record-contract.ts";
@@ -49,7 +51,6 @@ import {
   stepsOf,
   withHome,
   withModel,
-  without,
   withRoot,
   withSteps,
 } from "../harness/fixtures.ts";
@@ -150,7 +151,7 @@ function scalarCases(document: SessionDocument, at: number, step: Step): Case[] 
       : [
           {
             name: `step ${at}: delete ${key}`,
-            document: replacing(document, at, (s) => without(s, key)),
+            document: replacing(document, at, (s) => omit(s, [key])),
           },
         ];
 
@@ -196,7 +197,7 @@ function metricsCases(document: SessionDocument, at: number, step: Step): Case[]
           {
             name: `step ${at}: delete metrics.${key}`,
             document: replacing(document, at, (s) => {
-              const { [key]: _dropped, ...rest } = s.metrics ?? {};
+              const rest = s.metrics === undefined ? {} : omit(s.metrics, [key]);
 
               return { ...s, metrics: rest };
             }),
@@ -209,7 +210,7 @@ function metricsCases(document: SessionDocument, at: number, step: Step): Case[]
     ...field("response_id", "resp_edited"),
     {
       name: `step ${at}: delete metrics`,
-      document: replacing(document, at, (s) => without(s, "metrics")),
+      document: replacing(document, at, (s) => omit(s, ["metrics"])),
     },
   ];
 }
@@ -225,10 +226,9 @@ function partCases(document: SessionDocument, at: number, step: Step): Case[] {
     return [
       {
         name: `step ${at}: replace part ${j}'s ${part.type === "image" ? "source" : "text"}`,
-        document: replacing(withoutMirror(edit.document, part), at, (s) => ({
-          ...s,
-          content: (s.content ?? []).map((own, index) => (index === j ? edit.part : own)),
-        })),
+        document: replacing(withoutMirror(edit.document, part), at, (s) =>
+          setInUnsafe(s, ["content", j], edit.part),
+        ),
       },
     ];
   });
@@ -240,10 +240,7 @@ function partCases(document: SessionDocument, at: number, step: Step): Case[] {
       : [
           {
             name: `step ${at}: replace part ${j}'s media type`,
-            document: replacing(document, at, (s) => ({
-              ...s,
-              content: (s.content ?? []).map((own, index) => (index === j ? edit : own)),
-            })),
+            document: replacing(document, at, (s) => setInUnsafe(s, ["content", j], edit)),
           },
         ];
   });
@@ -306,10 +303,7 @@ function actionCases(document: SessionDocument, at: number, step: Step): Case[] 
     doc = document,
   ): Case => ({
     name: `step ${at}: action ${k}: ${name}`,
-    document: replacing(doc, at, (s) => ({
-      ...s,
-      actions: (s.actions ?? []).map((own, index) => (index === k ? edit(own) : own)),
-    })),
+    document: replacing(doc, at, (s) => updateInUnsafe(s, ["actions", k], edit)),
   });
 
   const renamed = (k: number): Case => ({
@@ -318,14 +312,11 @@ function actionCases(document: SessionDocument, at: number, step: Step): Case[] 
       const id = s.actions?.[k]?.action_id;
 
       return {
-        ...s,
+        ...setInUnsafe(s, ["actions", k, "action_id"], `${id}-renamed`),
         content: (s.content ?? []).map((part) =>
           part.type === "action" && part.action_id === id
             ? { ...part, action_id: `${id}-renamed` }
             : part,
-        ),
-        actions: (s.actions ?? []).map((a, index) =>
-          index === k ? { ...a, action_id: `${id}-renamed` } : a,
         ),
       };
     }),
@@ -336,13 +327,7 @@ function actionCases(document: SessionDocument, at: number, step: Step): Case[] 
     action(k, "rename the tool", (a) => ({ ...a, name: `${a.name}_renamed` })),
     ...(own.output === undefined
       ? []
-      : [
-          action(k, "remove the output", (a) => {
-            const { output: _output, ...rest } = a;
-
-            return rest;
-          }),
-        ]),
+      : [action(k, "remove the output", (a) => omit(a, ["output"]))]),
     action(k, "edit the arguments", (a): Action => {
       const input = a.arguments?.input;
 
@@ -358,10 +343,7 @@ function actionCases(document: SessionDocument, at: number, step: Step): Case[] 
         action(
           k,
           `replace output part ${m}`,
-          (a) => ({
-            ...a,
-            output: (a.output ?? []).map((p, index) => (index === m ? edit.part : p)),
-          }),
+          (a) => setInUnsafe(a, ["output", m], edit.part),
           edit.document,
         ),
       ];
@@ -509,7 +491,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
     ...fields.map((key) => ({
       name: `trajectory: delete ${key}`,
       document: withRoot(document, (own) => {
-        const { [key]: _dropped, ...rest } = own.trajectory as unknown as Record<string, unknown>;
+        const rest = omit(own.trajectory as unknown as Record<string, unknown>, [key]);
 
         return { ...own, trajectory: rest as unknown as TrajectoryWithSteps["trajectory"] };
       }),
@@ -536,10 +518,7 @@ function trajectoryCases(document: SessionDocument): Case[] {
     ...agentFields.map((key) => ({
       name: `agent: delete ${key}`,
       document: withRoot(document, (own) => {
-        const { [key]: _dropped, ...agent } = own.trajectory.agent as unknown as Record<
-          string,
-          unknown
-        >;
+        const agent = omit(own.trajectory.agent as unknown as Record<string, unknown>, [key]);
 
         return {
           ...own,
@@ -630,33 +609,15 @@ function trajectoryCases(document: SessionDocument): Case[] {
 // flag the output derives); the test below holds the table to the projection, census.test.ts to the schema and
 // GAPS both ways.
 
-function getAt(record: unknown, keys: readonly string[]): unknown {
-  return keys.reduce<unknown>(
-    (value, key) =>
-      typeof value === "object" && value !== null
-        ? (value as Record<string, unknown>)[key]
-        : undefined,
-    record,
-  );
-}
-
-/** The record with the value at `keys` set, or deleted when `value` is undefined. */
+/** The record with the value at `keys` set, or the key deleted when `value` is undefined. */
 function setAt(
   record: JsonObject,
   keys: readonly string[],
   value: JsonValue | undefined,
 ): JsonObject {
-  const [head, ...rest] = keys;
-  if (head === undefined) return record;
-  if (rest.length === 0) {
-    const { [head]: _dropped, ...kept } = record;
-
-    return value === undefined ? kept : { ...kept, [head]: value };
-  }
-
-  const inner = record[head];
-
-  return { ...record, [head]: setAt(isJsonObject(inner) ? inner : {}, rest, value) };
+  return value === undefined
+    ? deleteInUnsafe(record, [...keys])
+    : setInUnsafe(record, [...keys], value);
 }
 
 /** A document edited at one path of one shape: the step at `at`, its first action, the trajectory, or the agent. */
@@ -693,14 +654,9 @@ function editedAt(
   }
 
   if (shape === "action") {
-    return replacing(document, at, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0
-          ? (setAt(action as unknown as JsonObject, keys, value) as unknown as Action)
-          : action,
-      ),
-    }));
+    return replacing(document, at, (step) =>
+      updateInUnsafe(step, ["actions", 0], (action: JsonObject) => setAt(action, keys, value)),
+    );
   }
 
   return replacing(
@@ -730,7 +686,9 @@ function atifSites(steps: readonly Step[], shape: AtifShape, keys: readonly stri
     steps.findLastIndex((step) => step.source === "agent"),
     steps.findIndex((step) => step.source === "user"),
   ].filter((index) => index !== -1);
-  const holding = steps.flatMap((step, at) => (getAt(step, keys) === undefined ? [] : [at]));
+  const holding = steps.flatMap((step, at) =>
+    getInUnsafe(step, [...keys]) === undefined ? [] : [at],
+  );
 
   return { all: [...new Set([...positions, ...holding])], set: positions };
 }
@@ -757,7 +715,7 @@ function atifCases(document: SessionDocument): Case[] {
         cases.push({ name: `set ${where}`, document: editedAt(document, shape, at, keys, value) });
       }
 
-      if (getAt(atifHolder(document, shape, at), keys) !== undefined) {
+      if (getInUnsafe(atifHolder(document, shape, at), [...keys]) !== undefined) {
         cases.push({
           name: `delete ${where}`,
           document: editedAt(document, shape, at, keys, undefined),
@@ -804,7 +762,7 @@ test("the projection compares every carried path, the action's derived flag, and
     ...(shaped(stepNode, stepFrom) as JsonObject),
     source: "agent",
   } as unknown as Step;
-  const { compaction: _compaction, ...response } = full;
+  const response = omit(full, ["compaction"]);
   const projected = held("expected", response, response, { model: undefined, blobs: new Map() });
   const metrics = Object.keys(projected.metrics as JsonObject).map((key) => `metrics.${key}`);
   const actions = Object.keys((projected.actions as JsonObject[])[0] ?? {})
@@ -1651,7 +1609,7 @@ function kindCases(document: SessionDocument): Case[] {
             name: "delete the retained custom call's arguments",
             document: replacing(document, custom, (step) => ({
               ...step,
-              actions: (step.actions ?? []).map(({ arguments: _input, ...action }) => action),
+              actions: (step.actions ?? []).map((action) => omit(action, ["arguments"])),
             })),
             refused: [
               `steps[${custom}].actions`,
@@ -1668,7 +1626,7 @@ function kindCases(document: SessionDocument): Case[] {
                 ...(step.content ?? []),
                 { type: "action", action_id: step.actions?.[0]?.action_id ?? "" },
               ],
-              actions: (step.actions ?? []).map(({ arguments: _input, ...action }) => action),
+              actions: (step.actions ?? []).map((action) => omit(action, ["arguments"])),
             })),
             refused: [
               `steps[${custom}].actions`,

@@ -8,6 +8,8 @@ import { expect } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
@@ -330,16 +332,16 @@ export function firstText(item: Record<string, unknown> | undefined): string | u
 // and stands here), a base64 data URL as the blob its bytes are, by digest with their size (the digest spelling the
 // release tier's law compares a data URL in).
 export function bare(part: ContentPart, blobs: Blobs): Record<string, unknown> {
-  const { extensions: _extensions, ...rest } = part;
-  if (rest.type !== "image") return rest;
+  const rest = omit(part, ["extensions"]);
+  if (part.type !== "image") return rest;
 
-  const { uri, ...source } = rest.source;
+  const { uri, ...source } = part.source;
   if (source.digest !== undefined) {
     const size = source.size_bytes ?? blobs.get(source.digest)?.byteLength;
 
     return {
       ...rest,
-      source: { ...rest.source, ...(size === undefined ? {} : { size_bytes: size }) },
+      source: { ...part.source, ...(size === undefined ? {} : { size_bytes: size }) },
     };
   }
 
@@ -683,9 +685,7 @@ export function expectReadsBackAs(back: SessionDocument, edited: SessionDocument
 export type Edit = (step: Step) => Step;
 
 export function replacing(document: SessionDocument, at: number, edit: Edit): SessionDocument {
-  return withSteps(document, (steps) =>
-    steps.map((step, index) => (index === at ? edit(step) : step)),
-  );
+  return withSteps(document, (steps) => updateInUnsafe(steps, [at], edit));
 }
 
 /** A fresh text part marked as the base instructions (no kept item behind it). */
@@ -707,12 +707,6 @@ export function baseStep(text: string, before: readonly ContentPart[] = []): Ste
 
 export function inserting(document: SessionDocument, at: number, step: Step): SessionDocument {
   return withSteps(document, (steps) => steps.toSpliced(at, 0, step));
-}
-
-export function without(step: Step, key: Exclude<keyof Step, "source">): Step {
-  const { [key]: _dropped, ...rest } = step;
-
-  return rest;
 }
 
 /** The step with the elements of its kept message retyped `type`: those at `at`, every one when none is given. */
@@ -747,8 +741,8 @@ export function withElementType(step: Step, type: string, at?: readonly number[]
 
 /** The step uncounted: its metrics, model, and end (the usage line's time) gone, its retained usage record with them. */
 export function uncounted(step: Step): Step {
-  const { metrics: _metrics, model: _model, end_time: _end, ...rest } = step;
-  const { usage: _usage, ...record } = extensionOf<StepExtension>(step) ?? { items: [] };
+  const rest = omit(step, ["metrics", "model", "end_time"]);
+  const record = omit(extensionOf<StepExtension>(step) ?? { items: [] }, ["usage"]);
 
   return {
     ...rest,

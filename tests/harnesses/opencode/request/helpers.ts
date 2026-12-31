@@ -11,6 +11,7 @@ import {
   unsupportedParts,
 } from "@opencode/core/session/model-request";
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message";
+import { omit } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import {
@@ -386,7 +387,7 @@ export interface OracleCase {
 
 // The messages as JSON, without the canonical message id core sets from the row (ours carry none).
 function normalized(messages: readonly { readonly id?: string }[]): unknown {
-  return JSON.parse(JSON.stringify(messages.map(({ id: _id, ...message }) => message)));
+  return JSON.parse(JSON.stringify(messages.map((message) => omit(message, ["id"]))));
 }
 
 async function oracleRows(
@@ -440,7 +441,7 @@ export function bigImages(
     bytes[8] = index;
     const digest = sha256Urn(bytes);
     blobs.set(digest, bytes);
-    const { extensions: _record, ...rest } = template;
+    const rest = omit(template, ["extensions"]);
     steps.push({
       ...rest,
       start_time: iso(ROW_TIME - 20_000 + index),

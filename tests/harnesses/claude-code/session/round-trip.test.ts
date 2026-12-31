@@ -38,7 +38,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
-import { withoutNamespace } from "../../census/record-contract.ts";
+import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import { asWritten } from "../../contract/derived.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
@@ -118,7 +118,7 @@ const EFFORT_SHAPES: readonly EffortShape[] = [
   },
   {
     name: "perTurnEffort low alone",
-    row: ({ effort: _effort, ...row }) => ({ ...row, perTurnEffort: "low" }),
+    row: (row) => ({ ...(omit(row, ["effort"]) as StoreRow), perTurnEffort: "low" }),
     records: "low",
   },
   {
@@ -346,7 +346,7 @@ test("to(from(s)) of a session whose boundary preserves a result row with a text
 test("a result whose content the harness left out writes back without one, byte for byte, the request index entry standing", async () => {
   const rows = await withResultRow("toolu_004", (row) => {
     const [result] = row.message.content as readonly JsonObject[];
-    const { content: _content, ...contentless } = result ?? {};
+    const contentless = result === undefined ? {} : omit(result, ["content"]);
 
     return { ...row, message: { role: "user", content: [contentless] } } as unknown as typeof row;
   });
@@ -2370,22 +2370,8 @@ test("an API stop word given as the ATIF word, or completed on a response with c
     throw new Error("the fixture lacks a response with calls or one without");
   }
 
-  const respelled = (at: number, stop: string): SessionDocument => ({
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: document.trajectory.trajectories.map((entry) =>
-        entry === root
-          ? {
-              ...entry,
-              steps: entry.steps.map((step, index) =>
-                index === at ? { ...step, stop_reason: stop } : step,
-              ),
-            }
-          : entry,
-      ),
-    },
-  });
+  const respelled = (at: number, stop: string): SessionDocument =>
+    planted(document, ["trajectories", 0, "steps", at, "stop_reason"], stop);
   const fields = (at: number, stop: string) =>
     unsupportedFields(respelled(at, stop).trajectory, WORKSPACE, respelled(at, stop).blobs)
       .filter((field) => field.path.endsWith("stop_reason"))

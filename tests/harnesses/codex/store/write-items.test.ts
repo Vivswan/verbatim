@@ -6,7 +6,7 @@
 import { expect, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { setInUnsafe } from "@thi.ng/paths";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, once } from "es-toolkit";
 import {
   type Action,
@@ -414,10 +414,7 @@ test("a local shell call's edited command renders the kept action anew under its
 test("a web search's output and typeless arguments go by their paths; edited arguments render the action anew, and none writes the item without one", async () => {
   const document = await readFixtureDocument("web-search.jsonl");
   const withFirst = (edit: (action: Action) => Action) =>
-    replacing(document, 3, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) => (index === 0 ? edit(action) : action)),
-    }));
+    replacing(document, 3, (step) => updateInUnsafe(step, ["actions", 0], edit));
   await withHome(async (home) => {
     const refused = withFirst((action) => ({
       ...action,
@@ -444,7 +441,7 @@ test("a web search's output and typeless arguments go by their paths; edited arg
     ]);
     expectReadsBackAs(await read(written.path), edited);
 
-    const bare = withFirst(({ arguments: _gone, ...action }) => action);
+    const bare = withFirst((action) => omit(action, ["arguments"]));
     const again = await writeInto(join(home, "bare"), bare);
     const [first] = items(again.lines).filter((item) => item.type === "web_search_call");
     expect(first).toEqual({ type: "web_search_call", id: "ws_0001", status: "completed" });
@@ -456,12 +453,9 @@ test("a web search's output and typeless arguments go by their paths; edited arg
 // fault names them), and the general empty-arguments rule does not name the same path again.
 test("a retained web search with empty arguments is refused once, by the schema's fault alone", async () => {
   const document = await readFixtureDocument("web-search.jsonl");
-  const emptied = replacing(document, 3, (step) => ({
-    ...step,
-    actions: (step.actions ?? []).map((action, index) =>
-      index === 0 ? { ...action, arguments: {} } : action,
-    ),
-  }));
+  const emptied = replacing(document, 3, (step) =>
+    setInUnsafe(step, ["actions", 0, "arguments"], {}),
+  );
   const fields = unsupportedFields(emptied.trajectory, emptied.blobs).filter(
     (field) => field.path === "steps[3].actions[0].arguments",
   );
@@ -477,12 +471,7 @@ test("edited arguments that are no action Codex reads are refused with the schem
   const shell = await readFixtureDocument("local-shell.jsonl");
   const search = await readFixtureDocument("web-search.jsonl");
   const withArguments = (document: SessionDocument, args: JsonObject) =>
-    replacing(document, 3, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, index) =>
-        index === 0 ? { ...action, arguments: args } : action,
-      ),
-    }));
+    replacing(document, 3, (step) => setInUnsafe(step, ["actions", 0, "arguments"], args));
   await withHome(async (home) => {
     const shellError = await refusalOf(
       withArguments(shell, { type: "exec", command: ["ls"], timeout_ms: "soon" }),
@@ -527,14 +516,11 @@ test("an output on a local shell call written with a null call_id goes by its pa
     );
   const search = await readFixtureDocument("web-search.jsonl");
   const taken = replacing(search, 3, (step) => ({
-    ...step,
+    ...setInUnsafe(step, ["actions", 0, "action_id"], "rs_0001"),
     content: (step.content ?? []).map((part) =>
       part.type === "action" && part.action_id === "ws_0001"
         ? { ...part, action_id: "rs_0001" }
         : part,
-    ),
-    actions: (step.actions ?? []).map((action, index) =>
-      index === 0 ? { ...action, action_id: "rs_0001" } : action,
     ),
   }));
   await withHome(async (home) => {
@@ -694,7 +680,7 @@ test("a fresh output of a function call edited to the call id of a carried tool 
         if (action.action_id !== "call_1") return action;
 
         const record = extensionOf<ActionExtension>(action);
-        const { output: _fresh, ...kept } = record ?? { item: -1 };
+        const kept = omit(record ?? { item: -1 }, ["output"]);
 
         return {
           ...action,

@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
@@ -1262,7 +1263,7 @@ test("the git slot answers true under an user home, or a harness home, whose glo
 // none (no git, no SHELL on the build host) would leave the harness's own spelling unmarked and frozen into the
 // profile, so the build asks which first. The specimen: a build without git kept opencode's `no` literal.
 test("the printed slots without a value are named for a build to refuse: git under a harness that prints it, none under one that prints neither or declares no sites", () => {
-  const { git: _git, shell: _shell, ...unvalued } = VALUES;
+  const unvalued = omit(VALUES, ["git", "shell"]);
   const printsGit = sitesWith("repo: ");
 
   expect(unvaluedPrintedSlots(unvalued, printsGit)).toEqual(["git"]);

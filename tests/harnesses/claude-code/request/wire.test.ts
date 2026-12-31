@@ -1403,12 +1403,9 @@ test("a text after a result the boundary does not preserve stays behind with it 
     .map((row): Row => {
       if (row.type !== "system" || row.subtype !== "compact_boundary") return row;
 
-      const { preservedMessages: _kept, ...metadata } = row.compactMetadata;
-
       return {
-        ...row,
+        ...setInUnsafe(row, ["compactMetadata", "preservedMessages"], { uuids: [], allUuids: [] }),
         logicalParentUuid: resultRow,
-        compactMetadata: { ...metadata, preservedMessages: { uuids: [], allUuids: [] } },
       };
     });
   await withScratch(async (home) => {
@@ -1435,7 +1432,7 @@ test("a text after a result the boundary does not preserve stays behind with it 
 test("a result whose content the harness left out derives with no parts, as the row is written, where an empty list derives an empty one", async () => {
   const contentless = await withResultRow("toolu_004", (row) => {
     const [result] = row.message.content as readonly JsonObject[];
-    const { content: _content, ...rest } = result ?? {};
+    const rest = result === undefined ? {} : omit(result, ["content"]);
 
     return { ...row, message: { role: "user", content: [rest] } } as unknown as typeof row;
   });

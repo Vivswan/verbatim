@@ -11,7 +11,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { difference } from "es-toolkit";
+import { difference, omit } from "es-toolkit";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { Session, SessionRecord } from "../../../src/atif/document/records.ts";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
@@ -240,7 +240,7 @@ test("opencode: a title on the record alone or on the root alone comes back on b
   if (store === undefined) throw new Error("no opencode store");
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-record-"));
   const given = await hydratedFixture(store);
-  const { title: _title, ...untitled } = first(given).session;
+  const untitled = omit(first(given).session, ["title"]);
   const titles = (document: SessionDocument): (string | undefined)[] => [
     first(document).session.title,
     rootTrajectory(document.trajectory).trajectory.title,
@@ -289,7 +289,7 @@ test("opencode: an unrelated session record first goes whole and the row keeps t
   if (store === undefined) throw new Error("no opencode store");
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-record-"));
   const given = await hydratedFixture(store);
-  const { title: _title, ...untitled } = first(given).session;
+  const untitled = omit(first(given).session, ["title"]);
   const stray: SessionRecord = {
     type: "session",
     session_id: "a-stray-session",

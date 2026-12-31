@@ -10,7 +10,7 @@ import { cpSync, existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { uniq } from "es-toolkit";
+import { omit, uniq } from "es-toolkit";
 import { from, printHarnessRef } from "../../../src/api/entry/index.ts";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -416,7 +416,7 @@ test.each(["plain", "linked and `..`"] as const)(
     const userHome = spelledDirectory(osScratch.path, spelling);
     if (typeof harnessHome.physical !== "string" || typeof userHome.physical !== "string")
       throw new Error(`${spelling} names a directory outside UTF-8`);
-    const { derived_exact: _derived, gaps, ...fields } = exact;
+    const { gaps, ...fields } = omit(exact, ["derived_exact"]);
     await writeProfile(
       cache.root,
       profileOf(
@@ -487,7 +487,7 @@ test("a slot marked in a measured field the plug-in copies is filled for the req
   using cache = cacheScope();
   const workspace = join(fx.work, "control-workspace");
   await mkdir(workspace, { recursive: true });
-  const { derived_exact: _derived, gaps, ...fields } = exact;
+  const { gaps, ...fields } = omit(exact, ["derived_exact"]);
   await writeProfile(
     cache.root,
     profileOf(
@@ -1424,7 +1424,7 @@ test(
   async () => {
     const root = cacheRoot(process.env);
     const exact = { ...fixtureProfile(claudeCodeHarness), model: "example-model" };
-    const { derived_exact: _exact, gaps, ...fields } = exact;
+    const { gaps, ...fields } = omit(exact, ["derived_exact"]);
     await writeProfile(
       root,
       profileOf(fields, {

@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { apply as applyMergePatch } from "json-merge-patch";
 import {
   catalogUpdates,
@@ -212,7 +213,7 @@ test("under the granular exec mode a matching catalog draws nothing, a moved or 
 
   expect(await tail(stored(recorded))).toEqual([turn]);
   expect(await tail(withExec(moved))).toEqual([execUpdate(entryOf("### `write_stdin`")), turn]);
-  const { [SLEEP]: _added, ...before } = recorded.exec;
+  const before = omit(recorded.exec, [SLEEP]);
   expect(await tail(withExec(before))).toEqual([execUpdate(entryOf("### `clock__sleep`")), turn]);
   expect(
     await tail(

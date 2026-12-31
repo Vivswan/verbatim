@@ -5,6 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { omit } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import {
   type AtifTrajectory,
@@ -298,19 +299,17 @@ test("an assistant row without usage reads back without metrics, one with a cost
   const messages = (rows.session_message ?? []).map((row) => {
     const data = row.data as Record<string, unknown>;
     if (row.id === "msg_example0000000000000000a1") {
-      const { tokens: _tokens, cost: _cost, ...rest } = data;
+      const rest = omit(data, ["tokens", "cost"]);
 
       return { ...row, data: rest };
     }
     if (row.id === "msg_example0000000000000000a2") {
-      const { tokens: _tokens, ...rest } = data;
+      const rest = omit(data, ["tokens"]);
 
       return { ...row, data: { ...rest, cost: 0.25 } };
     }
     if (row.id === "msg_example0000000000000000u2") {
-      const files = (data.files as Record<string, unknown>[]).map(
-        ({ name: _name, ...file }) => file,
-      );
+      const files = (data.files as Record<string, unknown>[]).map((file) => omit(file, ["name"]));
 
       return { ...row, data: { ...data, files } };
     }
@@ -374,7 +373,7 @@ test("a user row without files reads as its text alone, and an attachment's desc
   const messages = (rows.session_message ?? []).map((row) => {
     const data = row.data as Record<string, unknown>;
     if (row.id === "msg_example0000000000000000u1") {
-      const { files: _files, ...rest } = data;
+      const rest = omit(data, ["files"]);
 
       return { ...row, data: rest };
     }

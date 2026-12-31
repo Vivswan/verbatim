@@ -845,8 +845,10 @@ test("a message row's time columns come back as read while the step's start is t
   const moved = await rewritten(shifted, join(root.path, "moved"), (document) =>
     [A1, U2, U1].reduce(
       (edited, id) =>
-        editStep(edited, stepWithId(id), ({ start_time: _start, ...step }) =>
-          starts[id] === undefined ? step : { ...step, start_time: starts[id] },
+        editStep(edited, stepWithId(id), (step) =>
+          starts[id] === undefined
+            ? omit(step, ["start_time"])
+            : { ...step, start_time: starts[id] },
         ),
       document,
     ),
@@ -1111,7 +1113,7 @@ test("a document whose id is no ses_ one writes under the same session id in two
   // the derive could not repeat.
   const tail = first.sessionId.slice(16);
   const at = (iso: string) => Date.parse(iso).toString(16).padStart(12, "0");
-  const { start_time: _start, ...withoutStart } = trajectory.trajectory;
+  const withoutStart = omit(trajectory.trajectory, ["start_time"]);
   expect(first.sessionId).toBe(`ses_${at(trajectory.trajectory.start_time ?? "")}${tail}`);
   const [firstStep] = trajectory.steps;
   if (firstStep?.start_time === undefined) throw new Error("the fixture's first step has no start");
@@ -1121,7 +1123,7 @@ test("a document whose id is no ses_ one writes under the same session id in two
   const timeless = {
     ...trajectory,
     trajectory: withoutStart,
-    steps: trajectory.steps.map(({ start_time: _step, ...step }) => step),
+    steps: trajectory.steps.map((step) => omit(step, ["start_time"])),
   };
   expect(sessionIdOf(timeless)).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
   expect(sessionIdOf(timeless).slice(16)).toBe(tail);
@@ -1137,7 +1139,7 @@ test("a document whose id is no ses_ one writes under the same session id in two
 
 // A turn row as the reader keeps it: the row's identity and data, its kind on it.
 function turnRow(row: Record<string, unknown>): JsonObject {
-  const { session_id: _session, data, ...identity } = row;
+  const { data, ...identity } = omit(row, ["session_id"]);
 
   return { ...identity, ...(data as JsonObject) } as JsonObject;
 }

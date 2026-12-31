@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as consumersModule from "node:stream/consumers";
 import { setImmediate } from "node:timers/promises";
+import { omit } from "es-toolkit";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { anthropicVoice } from "../../src/recorder/anthropic.ts";
 import { openaiChatVoice } from "../../src/recorder/openai-chat.ts";
@@ -116,7 +117,7 @@ const HEADERS = {
 // What the sender's connection frames a message with, which bun's fetch sends and the log never keeps.
 const CONNECTION_HEADERS = ["host", "content-length", "connection"];
 // The head the log keeps of a call posted under HEADERS: every header but the credential, and no query.
-const { "x-api-key": _key, ...KEPT_HEADERS } = HEADERS;
+const KEPT_HEADERS = omit(HEADERS, ["x-api-key"]);
 const KEPT_HEAD = { query: "", headers: KEPT_HEADERS };
 const USAGE = {
   input_tokens: 120_000,
@@ -496,7 +497,7 @@ test("requests.jsonl keeps every call: raw body, every header but the credential
     expect((await fs.readFile(recorder.log, "utf8")).trimEnd().split("\n")).toHaveLength(2);
     for (const line of lines) expect(new Date(line.time).toISOString()).toBe(line.time);
     for (const name of CONNECTION_HEADERS) expect(lines[0]?.headers).not.toHaveProperty(name);
-    expect(lines.map(({ time: _time, ...rest }) => rest)).toStrictEqual([
+    expect(lines.map((line) => omit(line, ["time"]))).toStrictEqual([
       {
         serial: 1,
         method: "POST",

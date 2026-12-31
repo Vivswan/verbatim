@@ -2,6 +2,7 @@
 // folds a container's reasons over its children's, and judges a derived field on the document the other drops leave;
 // the encoding, the document's own records and verbatim's namespace are refused by the one rule every store calls.
 import { expect, test } from "bun:test";
+import { setInUnsafe } from "@thi.ng/paths";
 import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -268,12 +269,11 @@ test("two spellings of one element drop it once, a field under a record refused 
           { path: "trajectories[0]", why: "one thread" },
         ]
       : [];
-  const withStatus: AtifTrajectory = {
-    ...document,
-    trajectories: document.trajectories.map((entry, index) =>
-      index === 0 ? { ...entry, trajectory: { ...entry.trajectory, status: "running" } } : entry,
-    ),
-  };
+  const withStatus: AtifTrajectory = setInUnsafe(
+    document,
+    ["trajectories", 0, "trajectory", "status"],
+    "running",
+  );
   expect(refusalOf("example", withStatus, walk)?.fields).toEqual([
     { path: "trajectories[0]", why: "one thread; status: no field" },
   ]);

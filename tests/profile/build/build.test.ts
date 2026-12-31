@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempDisposableSync, renameSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { asyncNoop, countBy, takeWhile, withTimeout } from "es-toolkit";
+import { asyncNoop, countBy, omit, takeWhile, withTimeout } from "es-toolkit";
 import { validate, version } from "uuid";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
@@ -1719,7 +1719,7 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
   const live = fillProfile(stored, values, render);
   const marked = markedDraft("claude-code", unmarked(live), live.request, marking, render, rules);
   const disagreeing = fillProfile(stored, { ...values, git: "false" }, render);
-  const { git: _git, ...withoutGit } = values;
+  const withoutGit = omit(values, ["git"]);
 
   // The control, the check where a build once ran it: after the prompt's side is marked and before the live
   // bodies are, git and the shell have no marker.

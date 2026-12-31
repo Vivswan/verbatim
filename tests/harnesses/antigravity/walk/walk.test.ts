@@ -1256,8 +1256,8 @@ test("a first workspace entry naming another URI than the first workspace URI is
     },
     {
       name: "a start the wire would not keep beside a record naming no created time: the start goes by its path first, and the record stands",
-      metadata: ({ created_at: _none, ...metadata }) => ({
-        ...metadata,
+      metadata: (metadata) => ({
+        ...omit(metadata, ["created_at"]),
         workspaces: [{ workspace_folder_absolute_uri: cwd, repository: {} }],
       }),
       header: (header) => ({ ...header, start_time: "2026-01-01T00:00:00.1234567899Z" }),

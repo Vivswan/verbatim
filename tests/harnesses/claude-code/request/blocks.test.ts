@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { omit } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   COMPACT_BOUNDARY,
@@ -131,14 +132,7 @@ type RowEdit = (attachment: JsonObject) => JsonObject;
 // `template`, the fixture's first attachment row: a session carrying them announces none of the four on resume
 // (GAPS `listings`), so the announcements under test stand alone. The caller chains them.
 function listingRows(template: StoreRow): StoreRow[] {
-  const {
-    rendered: _rendered,
-    renderedRole: _role,
-    ...bare
-  } = template as StoreRow & {
-    rendered?: unknown;
-    renderedRole?: unknown;
-  };
+  const bare = omit(template, ["rendered", "renderedRole"]) as StoreRow;
 
   return LISTING_ATTACHMENTS.map((attachment, at) => ({
     ...bare,

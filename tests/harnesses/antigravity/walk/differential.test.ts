@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { cartesianProduct } from "es-toolkit";
+import { cartesianProduct, omit } from "es-toolkit";
 import { markedStep } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step, Trajectory } from "../../../../src/atif/document/records.ts";
 import {
@@ -487,7 +487,7 @@ function stripped<T>(value: T): T {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     if (key === "extensions" && isJsonObject(item)) {
-      const { [VERBATIM_EXTENSION_NAMESPACE]: _own, ...others } = item;
+      const others = omit(item, [VERBATIM_EXTENSION_NAMESPACE]);
       if (Object.keys(others).length > 0) out.extensions = stripped(others);
     } else {
       out[key] = stripped(item);
@@ -812,13 +812,7 @@ function expectHeaderAsGiven(
   label: string,
 ): void {
   // The reader gives no status or rollup; the file fills them, so a passing one is not read back.
-  const {
-    agent: _harness,
-    environments: _placement,
-    status: _status,
-    final_metrics: _rollup,
-    ...content
-  } = given;
+  const content = omit(given, ["agent", "environments", "status", "final_metrics"]);
   const { agent, environments, ...backContent } = back;
   expect(agent, label).toEqual({
     name: HARNESS_NAME,

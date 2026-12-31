@@ -9,10 +9,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { v5, validate, version } from "uuid";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
+  type Action,
   type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
@@ -2218,10 +2220,8 @@ test("a call with no recorded output is answered by an aborted output of its kin
   const steps = document.trajectory.trajectories[0]?.steps ?? [];
   const called = steps.findIndex((step) => (step.actions?.length ?? 0) > 0);
   const dangling = withSteps(document, (all) =>
-    all.map((step, index) =>
-      index === called
-        ? { ...step, actions: (step.actions ?? []).map(({ output: _gone, ...action }) => action) }
-        : step,
+    updateInUnsafe(all, [called, "actions"], (actions: readonly Action[]) =>
+      actions.map((action) => omit(action, ["output"])),
     ),
   );
   const input = inputOf(
@@ -2240,19 +2240,14 @@ test("a call with no recorded output is answered by an aborted output of its kin
   // by a custom tool call output is as unanswered as one with no output at all, and the orphan output goes
   // (`remove_orphan_outputs`).
   const crossed = withSteps(document, (all) =>
-    all.map((step, index) =>
-      index === called
-        ? {
-            ...step,
-            actions: (step.actions ?? []).map((action) =>
-              setInUnsafe(
-                action,
-                ["extensions", VERBATIM_EXTENSION_NAMESPACE, "output", "item", "type"],
-                "custom_tool_call_output",
-              ),
-            ),
-          }
-        : step,
+    updateInUnsafe(all, [called, "actions"], (actions: readonly Action[]) =>
+      actions.map((action) =>
+        setInUnsafe(
+          action,
+          ["extensions", VERBATIM_EXTENSION_NAMESPACE, "output", "item", "type"],
+          "custom_tool_call_output",
+        ),
+      ),
     ),
   );
   const crossedInput = inputOf(
@@ -2320,7 +2315,7 @@ test("under a lite profile a developer message of one output_text part under the
     record.item.content[0].type = "output_text";
     const unmarked = {
       ...base,
-      content: (base.content ?? []).map(({ extensions: _mark, ...part }) => part),
+      content: (base.content ?? []).map((part) => omit(part, ["extensions"]) as ContentPart),
     };
 
     return [
@@ -2494,9 +2489,7 @@ test("a rolled-back second turn leaves the first turn's reasoning uncounted: the
     throw new Error("the fixture has a reasoning step and a kept user item");
   const signed = (signature: string): SessionDocument =>
     withSteps(document, (all) =>
-      all.map((step, index) => {
-        if (index !== reasoned) return step;
-
+      updateInUnsafe(all, [reasoned], (step: Step) => {
         const record = extensionOf<StepExtension>(step);
         if (record === undefined) throw new Error("the reasoning step keeps no record");
 
@@ -2674,7 +2667,7 @@ test("a stored reasoning item is sent with content null when the rollout holds n
   const absent = linesOf(join(FIXTURES, "local-shell.jsonl")).map((line) => {
     if (line.payload.type !== "reasoning") return line;
 
-    const { content: _dropped, ...payload } = line.payload;
+    const payload = omit(line.payload, ["content"]);
 
     return { ...line, payload };
   });

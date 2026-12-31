@@ -48,7 +48,6 @@ import {
   uncounted,
   withElementType,
   withHome,
-  without,
   withSteps,
   writeInto,
   writeRollout,
@@ -178,23 +177,11 @@ function withOrdinals(step: Step, items: Readonly<Record<number, number>>, usage
 
 // A kept step with its first action's kept output moved to `ordinal`.
 function withOutputOrdinal(step: Step, ordinal: number): Step {
-  return {
-    ...step,
-    actions: (step.actions ?? []).map((action, j) => {
-      const record = extensionOf<ActionExtension>(action);
-      if (j !== 0 || record?.output === undefined) return action;
-
-      const output = { ...record.output, line: { ...record.output.line, ordinal } };
-
-      return {
-        ...action,
-        extensions: {
-          ...action.extensions,
-          [VERBATIM_EXTENSION_NAMESPACE]: { ...record, output } as unknown as JsonObject,
-        },
-      };
-    }),
-  };
+  return setInUnsafe(
+    step,
+    ["actions", 0, "extensions", VERBATIM_EXTENSION_NAMESPACE, "output", "line", "ordinal"],
+    ordinal,
+  );
 }
 
 // The store tells two responses apart by the usage record or the output between them, and an output line
@@ -2257,7 +2244,7 @@ test("a counted kept step the cursor passed is placed after the turn the plan op
         if (index === user) return [];
         if (index !== first) return [step];
 
-        return [withOrdinals(without(uncounted(step), "model"), { 0: 12 })];
+        return [withOrdinals(omit(uncounted(step), ["model"]), { 0: 12 })];
       }),
     ),
     [],
@@ -2474,14 +2461,12 @@ test("the start candidates before the one that stands go by their own fields in 
     if (own === undefined) throw new Error("the fixture's first step keeps no record");
 
     return {
-      ...without(without(step, "start_time"), "end_time"),
+      ...omit(step, ["start_time", "end_time"]),
       extensions: {
         ...step.extensions,
         [VERBATIM_EXTENSION_NAMESPACE]: {
           ...own,
-          items: own.items.map((kept, index) =>
-            index === 0 ? { ...kept, line: { ...kept.line, timestamp: far } } : kept,
-          ),
+          items: setInUnsafe(own.items, [0, "line", "timestamp"], far),
         } as unknown as JsonObject,
       },
     };
@@ -2506,15 +2491,13 @@ test("the start candidates before the one that stands go by their own fields in 
     if (own === undefined) throw new Error("the step keeps no record");
 
     return {
-      ...without(without(step, "start_time"), "end_time"),
+      ...omit(step, ["start_time", "end_time"]),
       actions: step.actions?.map((action) => omit(action, ["start_time"])),
       extensions: {
         ...step.extensions,
         [VERBATIM_EXTENSION_NAMESPACE]: {
           ...own,
-          items: own.items.map((kept, index) =>
-            index === 0 ? { ...kept, line: { ...kept.line, timestamp: early } } : kept,
-          ),
+          items: setInUnsafe(own.items, [0, "line", "timestamp"], early),
         } as unknown as JsonObject,
       },
     };
@@ -2561,11 +2544,7 @@ test("the start candidates before the one that stands go by their own fields in 
         ...step.extensions,
         [VERBATIM_EXTENSION_NAMESPACE]: {
           ...own,
-          items: own.items.map((kept, index) =>
-            index === 0
-              ? { ...kept, line: { ...kept.line, timestamp: "2026-01-01T23:59:60Z" } }
-              : kept,
-          ),
+          items: setInUnsafe(own.items, [0, "line", "timestamp"], "2026-01-01T23:59:60Z"),
         } as unknown as JsonObject,
       },
     };

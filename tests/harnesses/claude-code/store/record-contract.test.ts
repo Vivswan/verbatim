@@ -4,6 +4,8 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import type {
@@ -203,12 +205,7 @@ function textOf(part: ContentPart | undefined): string {
 }
 
 function withText(step: Step, index: number, text: string): Step {
-  return {
-    ...step,
-    content: (step.content ?? []).map((part, i) =>
-      i === index && part.type === "text" ? { ...part, text } : part,
-    ),
-  };
+  return setInUnsafe(step, ["content", index, "text"], text);
 }
 
 // The step with its call renamed, marker and action together, so the response is rendered anew.
@@ -464,11 +461,7 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
 // nothing to compose under and is refused at its row; the harness writes the body's `model` into every request
 // row's params.
 test.each([
-  [
-    "no model string",
-    ({ model: _dropped, ...params }: JsonObject) => params,
-    "a required property",
-  ],
+  ["no model string", (params: JsonObject) => omit(params, ["model"]), "a required property"],
   [
     "an empty model string",
     (params: JsonObject) => ({ ...params, model: "" }),
@@ -521,7 +514,7 @@ test("pruned-requests: a request naming the system turn as sent once, the batchi
       "output_config" in row.message,
   ) as ApiRequestBlobRow | undefined;
   if (opening === undefined) throw new Error("the fixture lost its control blob");
-  const { output_config: _control, ...bare } = opening.message as JsonObject;
+  const bare = omit(opening.message as JsonObject, ["output_config"]);
   const rehashed = messageHash(bare as HashedMessage);
   const edited = rows.map((row): StoreRow => {
     if (row === opening) return { ...row, hash: rehashed, message: bare };
@@ -603,8 +596,8 @@ test("lost-block-rows: a response less its text is one fresh row with the thinki
     planted(fixture(), rowKeys(RESPONSE, 1, "effort"), "max"),
     RESPONSE,
     // One row left carries one time, so the step's end goes with the text (the walk names it otherwise).
-    ({ end_time: _end, ...step }) => ({
-      ...step,
+    (step) => ({
+      ...omit(step, ["end_time"]),
       content: (step.content ?? []).filter((part) => part.type !== "text"),
     }),
   );

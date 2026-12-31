@@ -7,6 +7,7 @@
 // taken from the header where a compaction names one; a contextual fragment read as a user turn; a call left
 // unanswered or an orphan output kept.
 import { expect, test } from "bun:test";
+import { updateInUnsafe } from "@thi.ng/paths";
 import type { WorldStateLine } from "../../../../src/harnesses/codex/harness/records.ts";
 import type { OriginatedItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import {
@@ -848,17 +849,14 @@ test("a rollback bounds survivors by the cut's acceptance order, trims the conte
   expect(kept[0]?.passthrough).toEqual(cut);
   // A kinds list holding anything but strings, or a provenance list holding anything but objects, reads as none
   // (`DefaultOnError`), a field serde leaves out after the cut.
-  const unreadable = firstTurn.map((entry, index) =>
-    index === 0
-      ? {
-          ...entry,
-          passthrough: {
-            ...entry.passthrough,
-            content_item_kinds: ["model.switch", null],
-            content_item_metadata: [{ attribution: "switch" }, "permissions"],
-          },
-        }
-      : entry,
+  const unreadable: ReplayedItem[] = updateInUnsafe(
+    firstTurn,
+    [0, "passthrough"],
+    (passthrough: JsonObject | undefined): JsonObject => ({
+      ...passthrough,
+      content_item_kinds: ["model.switch", null],
+      content_item_metadata: [{ attribution: "switch" }, "permissions"],
+    }),
   );
   expect(dropLastUserTurns(unreadable, 1)[0]?.passthrough).toEqual({ turn_id: "t1" });
 

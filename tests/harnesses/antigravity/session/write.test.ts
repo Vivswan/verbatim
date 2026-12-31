@@ -4,6 +4,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { validate, version } from "uuid";
 import {
   type Action,
@@ -29,6 +31,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { planted } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CAPTURED_WITH_MEDIA,
@@ -108,7 +111,7 @@ test("a removed action is gone from the written conversation, its result step wi
     const document = await readTrajectory(fixtureDb(dir));
     // Without its call the planner is a text answer, so its stop reason is `completed` (the end-state table).
     const edited = withSteps(document, (steps) => {
-      const { actions: _removed, ...planner } = steps[1] as Step;
+      const planner = omit(steps[1] as Step, ["actions"]);
       steps[1] = {
         ...planner,
         content: (planner.content ?? []).filter((part) => part.type !== "action"),
@@ -165,8 +168,7 @@ test("a planner whose own record went keeps its result's generator row at the re
     });
     const document = await readTrajectory(path);
     const recordless = withSteps(document, (steps) => {
-      const { extensions: _gone, ...planner } = steps[1] as Step;
-      steps[1] = planner;
+      steps[1] = omit(steps[1] as Step, ["extensions"]);
 
       return steps;
     });
@@ -274,7 +276,7 @@ test("an action that left no output, error, or times gets no result step; one th
       const [action] = planner.actions ?? [];
       if (action === undefined) throw new Error("the fixture's second step has no action");
 
-      const { output: _output, start_time: _start, end_time: _end, ...pending } = action;
+      const pending = omit(action, ["output", "start_time", "end_time"]);
       steps[1] = { ...planner, actions: [pending] };
 
       return steps;
@@ -562,7 +564,7 @@ test("a step whose input the cache covers whole writes no input count, which agy
   };
   await withScratch(async (dir) => {
     const document = withSteps(await readTrajectory(fixtureDb(dir)), (steps) =>
-      steps.map((step, index) => (index === 1 ? { ...step, metrics } : step)),
+      setInUnsafe(steps, [1, "metrics"], metrics),
     );
     expect(unsupportedFields(document.trajectory)).toEqual([]);
 
@@ -734,7 +736,7 @@ test("a header unchanged since read keeps its further workspace URIs, its trajec
   await withScratch(async (dir) => {
     const source = join(dir, "two.db");
     const fixture = readFixture(CONVERSATION);
-    const { project_id: _project, ...metadata } = fixture.metadata;
+    const metadata = omit(fixture.metadata, ["project_id"]);
     writeConversation(source, {
       ...fixture,
       trajectory: { ...fixture.trajectory, source: 16 },
@@ -1048,25 +1050,12 @@ test("a kept step's identity keeps the metadata_index agy stamped, under the wri
     const source = join(dir, "indexed.db");
     writeConversation(source, {
       ...fixture,
-      steps: fixture.steps.map((step, idx) =>
-        idx === 1
-          ? {
-              ...step,
-              payload: {
-                ...step.payload,
-                metadata: {
-                  ...step.payload.metadata,
-                  source_trajectory_step_info: {
-                    trajectory_id: fixture.trajectory.trajectory_id,
-                    step_index: 1,
-                    cascade_id: fixture.trajectory.cascade_id,
-                    metadata_index: 7,
-                  },
-                },
-              },
-            }
-          : step,
-      ),
+      steps: setInUnsafe(fixture.steps, [1, "payload", "metadata", "source_trajectory_step_info"], {
+        trajectory_id: fixture.trajectory.trajectory_id,
+        step_index: 1,
+        cascade_id: fixture.trajectory.cascade_id,
+        metadata_index: 7,
+      }),
     });
     const document = await readTrajectory(source);
 
@@ -1119,7 +1108,10 @@ test("a workspace spelled with a trailing separator stores the same URI as one w
 // A stored step's payload with the stamp the writer renews set aside, so a retained record compares whole.
 function unstamped(conversation: Conversation): unknown[] {
   return conversation.steps.map((step) => {
-    const { source_trajectory_step_info: _stamp, ...metadata } = step.payload.metadata ?? {};
+    const metadata =
+      step.payload.metadata === undefined
+        ? {}
+        : omit(step.payload.metadata, ["source_trajectory_step_info"]);
 
     return { ...step.payload, metadata };
   });
@@ -1274,9 +1266,7 @@ function withFirstCall(
 
 /** The action without a result or a trace of running, so the call is left unanswered. */
 function unanswered(action: Action): Action {
-  const { output: _o, start_time: _s, end_time: _e, extensions: _x, ...rest } = action;
-
-  return rest;
+  return omit(action, ["output", "start_time", "end_time", "extensions"]);
 }
 
 // A retained copy of a result sits right after the model's step and names its call; whether the reader would fold
@@ -1400,25 +1390,31 @@ test("a retained copy carrying a foreign extension goes whole, nothing named und
   });
 });
 
+// The fixture's first result as a bare record: the call's id, no result body, no times, status done; hand-authored
+// to exercise the reader's folding (whether agy stores such a step is unmeasured, GAPS `bare-results`).
+function bareResult(fixture: Conversation): Conversation["steps"][number] {
+  const result = fixture.steps[2];
+  if (result?.payload.type !== "CORTEX_STEP_TYPE_GENERIC") {
+    throw new Error("the fixture changed shape");
+  }
+  const payload = omit(result.payload, ["generic"]);
+  const metadata =
+    payload.metadata === undefined ? {} : omit(payload.metadata, ["created_at", "completed_at"]);
+
+  return { ...result, payload: { ...payload, metadata } };
+}
+
 // Two tool steps the reader gave as steps of their own, each with an unanswered call: written back as the generic
 // steps they were, which fold into nothing, so the walk names neither.
 test("tool steps read as steps of their own, each with an unanswered call, write back as they were, and the walk names nothing", async () => {
   const profile = profileFixture();
   const fixture = readFixture(CONVERSATION);
-  const result = fixture.steps[2];
-  if (result?.payload.type !== "CORTEX_STEP_TYPE_GENERIC") {
-    throw new Error("the fixture changed shape");
-  }
   // No result and no times: the call these steps carry has not run.
-  const { generic: _result, ...payload } = result.payload;
-  const { created_at: _begun, completed_at: _done, ...metadata } = payload.metadata ?? {};
-  const orphan = {
-    ...result,
-    payload: {
-      ...payload,
-      metadata: { ...metadata, tool_call: { id: "call_orphan", name: "read_file" } },
-    },
-  };
+  const orphan: Conversation["steps"][number] = setInUnsafe(
+    bareResult(fixture),
+    ["payload", "metadata", "tool_call"],
+    { id: "call_orphan", name: "read_file" },
+  );
   const steps = [...fixture.steps];
   steps.splice(3, 0, orphan, orphan);
   const conversation = {
@@ -1467,19 +1463,6 @@ function withStoredSteps(
       columns: { ...step.columns, idx },
     })),
   };
-}
-
-// The fixture's first result as a bare record: the call's id, no result body, no times, status done; hand-authored
-// to exercise the reader's folding (whether agy stores such a step is unmeasured, GAPS `bare-results`).
-function bareResult(fixture: Conversation): Conversation["steps"][number] {
-  const result = fixture.steps[2];
-  if (result?.payload.type !== "CORTEX_STEP_TYPE_GENERIC") {
-    throw new Error("the fixture changed shape");
-  }
-  const { generic: _result, ...payload } = result.payload;
-  const { created_at: _begun, completed_at: _done, ...metadata } = payload.metadata ?? {};
-
-  return { ...result, payload: { ...payload, metadata } };
 }
 
 // A bare result record folds into its call like any other: the call is answered by the record the writer keeps,
@@ -1618,13 +1601,7 @@ test("an orphan tool step with an agent name loses the name alone, and the orpha
     const [trajectory] = document.trajectory.trajectories;
     if (trajectory === undefined) throw new Error("the fixture changed shape");
     expect(trajectory.steps[2]?.actions?.[0]?.action_id).toBe("call_orphan");
-    const steps = trajectory.steps.map((step, index) =>
-      index === 2 ? { ...step, agent_name: "helper" } : step,
-    );
-    const named = {
-      ...document,
-      trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-    };
+    const named = planted(document, ["trajectories", 0, "steps", 2, "agent_name"], "helper");
     expect(unsupportedFields(named.trajectory).map((field) => field.path)).toEqual([
       "steps[2].agent_name",
     ]);
@@ -1862,7 +1839,7 @@ test("a document with no session id is written under its trajectory id when that
     const document = await readTrajectory(fixtureDb(dir));
     const [trajectory] = document.trajectory.trajectories;
     if (trajectory === undefined) throw new Error("the fixture has no trajectory");
-    const { session_id: _session, ...unsessioned } = trajectory;
+    const unsessioned = omit(trajectory, ["session_id"]);
     // No session id anywhere: the record goes with the link, since a record no trajectory names derives nothing
     // and its declared start would be refused by its path.
     const withTrajectory = (entry: typeof unsessioned): SessionDocument => ({

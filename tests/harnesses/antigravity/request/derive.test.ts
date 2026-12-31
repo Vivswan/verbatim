@@ -6,12 +6,13 @@ import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { attempt, cloneDeepWith } from "es-toolkit";
+import { attempt, cloneDeepWith, omit } from "es-toolkit";
 import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
   Conversation,
+  SideRow,
   StepPayload,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { deriveRequest, withSkills } from "../../../../src/harnesses/antigravity/request/derive.ts";
@@ -41,6 +42,7 @@ import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 
+import { planted } from "../../census/record-contract.ts";
 import { expectOnePass } from "../../contract/one-pass.ts";
 import {
   CONVERSATION,
@@ -289,12 +291,12 @@ test("a trajectory naming no model, a document of no or two trajectories, and a 
       ...document,
       trajectory: { ...document.trajectory, trajectories: [...list] },
     });
-    const { model: _lifted, ...agent } = trajectory.trajectory.agent;
+    const agent = omit(trajectory.trajectory.agent, ["model"]);
     const nameless = withTrajectories([
       {
         ...trajectory,
         trajectory: { ...trajectory.trajectory, agent },
-        steps: trajectory.steps.map(({ model: _model, ...step }) => step),
+        steps: trajectory.steps.map((step) => omit(step, ["model"])),
       },
     ]);
     const none = withTrajectories([]);
@@ -581,7 +583,7 @@ test("an action that ran without an output derives its call with an empty output
       if (planner === undefined || action === undefined)
         throw new Error("the fixture changed shape");
 
-      const { output: _dropped, ...pending } = action;
+      const pending = omit(action, ["output"]);
       steps[1] = { ...planner, actions: [pending] };
 
       return steps;
@@ -732,13 +734,7 @@ test("a call's arguments spell as Go marshals them, keys in UTF-8 byte order at 
         throw new Error("the fixture changed shape");
       }
 
-      const {
-        errored: _flag,
-        error: _error,
-        start_time: _start,
-        extensions: _record,
-        ...bare
-      } = missing;
+      const bare = omit(missing, ["errored", "error", "start_time", "extensions"]);
       steps[1] = {
         ...reading,
         actions: [
@@ -1368,16 +1364,10 @@ test("a step whose store holds two calls under one id derives one tool call and 
   const twin = { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' };
   const shared: Conversation = {
     ...fixture,
-    steps: fixture.steps.map((step, idx) =>
-      idx === 1
-        ? {
-            ...step,
-            payload: {
-              ...step.payload,
-              planner_response: { ...step.payload.planner_response, tool_calls: [call, twin] },
-            },
-          }
-        : step,
+    steps: setInUnsafe(
+      fixture.steps,
+      [1, "payload", "planner_response", "tool_calls"],
+      [call, twin],
     ),
   };
   await withScratch(async (dir) => {
@@ -1417,9 +1407,7 @@ test("a step whose store holds two calls under one id derives one tool call and 
     const repeat: Action = { ...second, output: first.output };
     const other: Action = { ...first, action_id: "call_other" };
     const sentOf = (actions: readonly Action[]): string[] => {
-      const changed = withSteps(document, (steps) =>
-        steps.map((step, idx) => (idx === 1 ? { ...step, actions } : step)),
-      );
+      const changed = withSteps(document, (steps) => setInUnsafe(steps, [1, "actions"], actions));
       const sent = deriveRequest(changed, profile, SAY_HELLO, placement, values);
 
       return (sent.messages?.find((message) => message.role === "assistant")?.parts ?? []).flatMap(
@@ -1440,7 +1428,7 @@ test("a user step with no start time derives without the local time line, one wi
     const document = await readTrajectory(fixtureDb(dir));
     const timed = { ...document };
     const timeless = withSteps(document, (steps) =>
-      steps.map(({ start_time: _start, end_time: _end, ...step }) => step),
+      steps.map((step) => omit(step, ["start_time", "end_time"])),
     );
     const fixture = profileFixture();
     const firstText = (session: SessionDocument): string => {
@@ -1495,7 +1483,7 @@ test("a kept user step's slash-command items render agy's mentions block after t
   const chunk = (text: string): JsonObject => ({ text, chunk: "text" });
   const withItems = (items: readonly JsonObject[], response: string, timed = true): Conversation =>
     updateInUnsafe(fixture, ["steps", 0, "payload"], (payload: StepPayload) => {
-      const { created_at: _time, ...untimed } = payload.metadata ?? {};
+      const untimed = payload.metadata === undefined ? {} : omit(payload.metadata, ["created_at"]);
 
       return {
         ...payload,
@@ -1908,7 +1896,7 @@ test("a replayed call carries what the profile's own calls carry at its position
         .map((message) =>
           message.parts.flatMap((part) => {
             if (part.type !== "tool_call") return [];
-            const { function: _spelling, ...beside } = part.extras ?? {};
+            const beside = part.extras === undefined ? {} : omit(part.extras, ["function"]);
 
             return [Object.keys(beside).length === 0 ? undefined : beside];
           }),
@@ -1928,7 +1916,7 @@ test("a replayed call carries what the profile's own calls carry at its position
     if (firstCall === undefined || secondCall === undefined) {
       throw new Error("the fixture changed shape");
     }
-    const { output: _output, start_time: _start, end_time: _end, ...unran } = firstCall;
+    const unran = omit(firstCall, ["output", "start_time", "end_time"]);
     const stripped = setInUnsafe(
       document,
       ["trajectory", "trajectories", 0, "steps", pairAt, "actions"],
@@ -2242,9 +2230,7 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
       tables: {
         ...fixture.tables,
         // The heavy row names the reply at its moved row, 11, its 95,001 tokens kept.
-        gen_metadata: heavyUsage.tables.gen_metadata.map((row, index) => {
-          if (index !== 4) return row;
-
+        gen_metadata: updateInUnsafe(heavyUsage.tables.gen_metadata, [4], (row: SideRow) => {
           const decoded = GENERATOR_METADATA.decode(Buffer.from(row.data as string, "base64"));
           const bytes = GENERATOR_METADATA.encode({ ...decoded, step_indices: [11] });
 
@@ -2261,11 +2247,7 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
     const recordless = updateInUnsafe(
       heavy,
       ["trajectory", "trajectories", 0, "steps", heavyAt, "actions", 0],
-      (action: Action) => {
-        const { extensions: _gone, ...rest } = action;
-
-        return rest;
-      },
+      (action: Action) => omit(action, ["extensions"]),
     ) as SessionDocument;
     expect(compactsFirst(heavy)).toBe(true);
     expect(compactsFirst(recordless)).toBe(true);
@@ -2478,7 +2460,7 @@ test("the prompt names the conversation the session is written under, in place o
 
     // A plain trajectory id names the conversation as the writer would file it; with no id in the store's grammar
     // the writer mints one the derive cannot know, and the probe's stays.
-    const { session_id: _session, ...unsessioned } = trajectory;
+    const unsessioned = omit(trajectory, ["session_id"]);
     const withTrajectoryId = (trajectoryId: string): SessionDocument => ({
       ...document,
       trajectory: {
@@ -2504,7 +2486,7 @@ test("a call whose result step became a background task replays as the task noti
   };
   const withTask = (status: string): Conversation =>
     updateInUnsafe(fixture, ["steps", 2, "payload"], (payload: StepPayload) => {
-      const { result: _dropped, ...generic } = payload.generic ?? {};
+      const generic = payload.generic === undefined ? {} : omit(payload.generic, ["result"]);
 
       return { ...payload, status, generic, task_details: task };
     }) as Conversation;
@@ -2619,13 +2601,7 @@ test("a start finer than a millisecond prints the local time of the second its d
 
     const fixture = profileFixture();
     const lineFor = (start: string): string | undefined => {
-      const steps = trajectory.steps.map((step, at) =>
-        at === index ? { ...step, start_time: start } : step,
-      );
-      const session = {
-        ...document,
-        trajectory: { ...document.trajectory, trajectories: [{ ...trajectory, steps }] },
-      };
+      const session = planted(document, ["trajectories", 0, "steps", index, "start_time"], start);
       const { profile, values } = filledFor(fixture, session, placement);
       const part = deriveRequest(session, profile, SAY_HELLO, placement, values).messages?.[0]
         ?.parts[0];

@@ -17,6 +17,7 @@ import { cpSync, existsSync, mkdtempDisposableSync, readdirSync, readFileSync } 
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { deleteInUnsafe, setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { split } from "shlex";
 import {
   CalendarDayError,
@@ -494,7 +495,7 @@ test("a profile open under the continuous history alone serves the resumed reque
     harness: { name: "example", version: "1.0.0" },
     model: "probe-model",
   });
-  const { derived_exact: _exact, gaps, ...fields } = exact;
+  const { gaps, ...fields } = omit(exact, ["derived_exact"]);
   await writeProfile(
     root,
     profileOf(fields, {
@@ -723,7 +724,7 @@ test(
   async () => {
     const root = cacheRoot(process.env);
     const exact = { ...fixtureProfile(claudeCodeHarness), model: "example-model" };
-    const { derived_exact: _exact, gaps, ...fields } = exact;
+    const { gaps, ...fields } = omit(exact, ["derived_exact"]);
     await writeProfile(
       root,
       profileOf(fields, {

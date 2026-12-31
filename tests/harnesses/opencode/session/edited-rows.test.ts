@@ -7,9 +7,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
+  type Action,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -88,7 +90,7 @@ test("an edited step wins over the identity record it still carries: its times, 
       };
     if (index === 2) {
       const actions = (step.actions ?? []).map((action) => {
-        const { errored: _errored, error: _error, ...kept } = action;
+        const kept = omit(action, ["errored", "error"]);
 
         return action.action_id === "call_read_2"
           ? { ...kept, output: [{ type: "text" as const, text: "found after all" }] }
@@ -141,18 +143,13 @@ test("edited action times set the part row's times, the embedded ones included",
   const [first] = document.trajectory.trajectories;
   if (first === undefined) throw new Error("the fixture has no trajectory");
 
-  const steps = first.steps.map((step, index) =>
-    index === 1
-      ? {
-          ...step,
-          actions: (step.actions ?? []).map((action) => ({
-            ...action,
-            start_time: "2025-01-15T10:00:02.100Z",
-            end_time: "2025-01-15T10:00:03.900Z",
-          })),
-        }
-      : step,
-  );
+  const steps = updateInUnsafe(first.steps, [1, "actions"], (actions: readonly Action[]) =>
+    actions.map((action) => ({
+      ...action,
+      start_time: "2025-01-15T10:00:02.100Z",
+      end_time: "2025-01-15T10:00:03.900Z",
+    })),
+  ) as Step[];
   const edited = {
     blobs: document.blobs,
     trajectory: { ...document.trajectory, trajectories: [{ ...first, steps }] },
@@ -268,25 +265,20 @@ test("a call recorded running that now carries an output is stored completed", a
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-running-"));
 
   const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-  const running = steps.map((step, index) =>
-    index === 1
-      ? {
-          ...step,
-          actions: (step.actions ?? []).map((action) => ({
-            ...action,
-            extensions: {
-              [VERBATIM_EXTENSION_NAMESPACE]: {
-                record: toolRecord(action, {
-                  status: "running",
-                  input: action.arguments ?? {},
-                  metadata: {},
-                }),
-              },
-            },
-          })),
-        }
-      : step,
-  );
+  const running = updateInUnsafe(steps, [1, "actions"], (actions: readonly Action[]) =>
+    actions.map((action) => ({
+      ...action,
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          record: toolRecord(action, {
+            status: "running",
+            input: action.arguments ?? {},
+            metadata: {},
+          }),
+        },
+      },
+    })),
+  ) as Step[];
   const document: SessionDocument = {
     blobs: FRESH.blobs,
     trajectory: {
@@ -314,13 +306,7 @@ test("a step without a start time takes the session's creation for the row and t
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-no-start-"));
 
   const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-  const edited = steps.map((step, index) => {
-    if (index > 1) return step;
-
-    const { start_time: _start, ...rest } = step;
-
-    return rest;
-  });
+  const edited = steps.map((step, index) => (index > 1 ? step : omit(step, ["start_time"])));
   const document: SessionDocument = {
     blobs: FRESH.blobs,
     trajectory: {
@@ -375,9 +361,7 @@ test("a completed compaction edited into a failed one keeps the row's metadata a
         blobs: document.blobs,
         trajectory: {
           ...document.trajectory,
-          trajectories: [
-            { ...entry, steps: entry.steps.map((own, index) => (index === at ? step : own)) },
-          ],
+          trajectories: [{ ...entry, steps: setInUnsafe(entry.steps, [at], step) }],
         },
       },
       PROFILE,
@@ -420,7 +404,7 @@ test("a completed compaction edited into a failed one keeps the row's metadata a
   // A completed record restated as running keeps keys the running state has no place for (its model,
   // credential, native data, and usage), so it is off the reader's shape and refused whole before anything
   // renders; cut to the running state's keys, it writes as a running row.
-  const { metrics: _metrics, ...unmetered } = completed;
+  const unmetered = omit(completed, ["metrics"]);
   const restated = (own: JsonObject): Step => ({
     ...unmetered,
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { ...payload, record: own } },
@@ -430,14 +414,7 @@ test("a completed compaction edited into a failed one keeps the row's metadata a
     (thrown: unknown) => thrown,
   );
   expect(refusedPaths(refused)).toEqual([`steps[${at}].extensions`]);
-  const {
-    model: _model,
-    credentialID: _credential,
-    native: _native,
-    cost: _cost,
-    tokens: _tokens,
-    ...bare
-  } = record;
+  const bare = omit(record, ["model", "credentialID", "native", "cost", "tokens"]);
   const running = await written(restated({ ...bare, status: "running" }), "running");
   expect(Object.keys(running)).toEqual(["metadata", "time", "status", "reason", "summary"]);
 });
@@ -454,9 +431,7 @@ test("a step moved to another model drops the record's variant, and one still on
   const [entry] = document.trajectory.trajectories;
   if (entry === undefined) throw new Error("the fixture has no trajectory");
 
-  const steps = entry.steps.map((step, index) =>
-    index === 1 ? { ...step, model: { ...step.model, name: "other-model" } } : step,
-  );
+  const steps = setInUnsafe(entry.steps, [1, "model", "name"], "other-model") as Step[];
   const files = await write(
     {
       blobs: document.blobs,
@@ -504,12 +479,8 @@ function editAgentModel(document: SessionDocument, name: string): SessionDocumen
   };
 }
 
-const editText = (step: Step): Step => ({
-  ...step,
-  content: (step.content ?? []).map((part, index) =>
-    index === 0 && part.type === "text" ? { ...part, text: `${part.text} (edited)` } : part,
-  ),
-});
+const editText = (step: Step): Step =>
+  updateInUnsafe(step, ["content", 0, "text"], (text: string) => `${text} (edited)`);
 
 const renameCall =
   (id: string) =>
@@ -916,11 +887,9 @@ test("a call with no start and no record is created with its part row, at the me
   const document = await readStore(join(root.path, "source"));
   const timeless = editStep(document, stepWithId(A1), (step) => ({
     ...step,
-    actions: (step.actions ?? []).map((action) => {
-      const { start_time: _start, end_time: _end, extensions: _record, ...rest } = action;
-
-      return rest;
-    }),
+    actions: (step.actions ?? []).map((action) =>
+      omit(action, ["start_time", "end_time", "extensions"]),
+    ),
   }));
   const files = await write(timeless, PROFILE, {
     home: join(root.path, "target"),

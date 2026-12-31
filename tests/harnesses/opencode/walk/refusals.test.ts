@@ -8,10 +8,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
+  type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -221,7 +223,7 @@ test("an agent step with no model name anywhere is the writer's own error before
   const [entry] = FRESH_TRAJECTORY.trajectories;
   if (entry === undefined) throw new Error("the fresh document is short");
 
-  const { model: _agentModel, ...agent } = entry.trajectory.agent;
+  const agent = omit(entry.trajectory.agent, ["model"]);
   const nameless: SessionDocument = {
     blobs: new Map(),
     trajectory: {
@@ -230,7 +232,7 @@ test("an agent step with no model name anywhere is the writer's own error before
         {
           ...entry,
           trajectory: { ...entry.trajectory, agent },
-          steps: entry.steps.map(({ model: _model, ...step }) => step),
+          steps: entry.steps.map((step) => omit(step, ["model"])),
         },
       ],
     },
@@ -364,7 +366,7 @@ for (const { name, edit, path, why, writer } of ACTION_REFUSALS) {
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-refusal-"));
 
     const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-    const edited = steps.map((step, index) => (index === 1 ? edit(step) : step));
+    const edited = updateInUnsafe(steps, [1], edit) as Step[];
     const document: SessionDocument = {
       blobs: FRESH.blobs,
       trajectory: {
@@ -430,20 +432,14 @@ test("a blob that does not hash to its digest is the document's defect, the writ
   const digest =
     "urn:sha256:0000000000000000000000000000000000000000000000000000000000000000" as const;
   const steps = FRESH_TRAJECTORY.trajectories[0]?.steps ?? [];
-  const withImage = steps.map((step, index) =>
-    index === 0
-      ? {
-          ...step,
-          content: [
-            ...(step.content ?? []),
-            {
-              type: "image" as const,
-              source: { digest, media_type: "image/png", filename: "x.png" },
-            },
-          ],
-        }
-      : step,
-  );
+  const withImage = updateInUnsafe(
+    steps,
+    [0, "content"],
+    (content: readonly ContentPart[]): ContentPart[] => [
+      ...content,
+      { type: "image", source: { digest, media_type: "image/png", filename: "x.png" } },
+    ],
+  ) as Step[];
   const document: SessionDocument = {
     blobs: new Map([[digest, new Uint8Array([1, 2, 3])]]),
     trajectory: {
@@ -479,7 +475,7 @@ test(
     const rows = withRows((row) => {
       if (row.id !== "msg_example0000000000000000a2") return row;
 
-      const { tokens: _tokens, cost: _cost, ...rest } = dataOf(row);
+      const rest = omit(dataOf(row), ["tokens", "cost"]);
 
       return { ...row, data: { ...rest, cost: 0.25 } };
     });
@@ -489,9 +485,7 @@ test(
     if (entry === undefined) throw new Error("the fixture has no trajectory");
 
     expect(entry.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
-    const steps = entry.steps.map((step, index) =>
-      index === 2 ? { ...step, metrics: { ...step.metrics, duration_ms: 5 } } : step,
-    );
+    const steps = setInUnsafe(entry.steps, [2, "metrics", "duration_ms"], 5) as Step[];
     const timed = {
       blobs: document.blobs,
       trajectory: { ...document.trajectory, trajectories: [{ ...entry, steps }] },
@@ -522,7 +516,7 @@ test(
     const rows = withRows((row) => {
       if (row.id !== "msg_example0000000000000000a2") return row;
 
-      const { tokens: _tokens, cost: _cost, ...rest } = dataOf(row);
+      const rest = omit(dataOf(row), ["tokens", "cost"]);
 
       return { ...row, data: { ...rest, cost: 0.25 } };
     });
@@ -603,12 +597,9 @@ test(
       document,
       (step) => step === steps[owner],
       (step) =>
-        withRecord(step, (record) => ({
-          ...record,
-          idle: (record.idle as JsonObject[]).map((idle, index) =>
-            index === 0 ? { ...idle, id: "msg_example0000000000000000u1" } : idle,
-          ),
-        })),
+        withRecord(step, (record) =>
+          setInUnsafe(record, ["idle", 0, "id"], "msg_example0000000000000000u1"),
+        ),
     );
     expect(refusedPaths(await refusalOf(duplicate, join(root.path, "duplicate")))).toEqual([
       `steps[${owner}].extensions[${NAMESPACE}].record.idle[0].id`,
@@ -759,7 +750,7 @@ test.each([
   const [entry] = FRESH_TRAJECTORY.trajectories;
   if (entry === undefined) throw new Error("the fresh document has no trajectory");
 
-  const steps = entry.steps.map((step, index) => (index === 1 ? { ...step, metrics } : step));
+  const steps = setInUnsafe(entry.steps, [1, "metrics"], metrics) as Step[];
   const document = {
     blobs: new Map(),
     trajectory: { ...FRESH_TRAJECTORY, trajectories: [{ ...entry, steps }] },
@@ -782,7 +773,7 @@ test(
 
         const data = dataOf(row);
         const [first] = data.files as Record<string, unknown>[];
-        const { data: _bytes, name: _name, ...rest } = first ?? {};
+        const rest = first === undefined ? {} : omit(first, ["data", "name"]);
         const named = name === undefined ? {} : { name };
 
         return {
@@ -824,14 +815,9 @@ test(
     const nameless = join(root.path, "nameless");
     withBlob(buildStore(nameless, fixture<SchemaFixture>("schema.json"), twins(undefined)));
     const unnamed = await readStore(nameless);
-    const misnamed = editStep(unnamed, stepWithId(U2), (step) => ({
-      ...step,
-      content: (step.content ?? []).map((part, index) =>
-        index === 2 && part.type === "image"
-          ? { ...part, source: { ...part.source, filename: "dot\uD800.png" } }
-          : part,
-      ),
-    }));
+    const misnamed = editStep(unnamed, stepWithId(U2), (step) =>
+      setInUnsafe(step, ["content", 2, "source", "filename"], "dot\uD800.png"),
+    );
     const { paths } = expectOnePass(
       (trajectory) => unsupportedFields(trajectory, misnamed.blobs),
       misnamed.trajectory,
@@ -980,7 +966,7 @@ test("a completed response whose only call is refused keeps its stop reason and 
       {
         ...entry,
         trajectory: { ...entry.trajectory, status: "completed" },
-        steps: entry.steps.map((step, index) => (index === last ? unanswered : step)),
+        steps: setInUnsafe(entry.steps, [last], unanswered),
       },
     ],
   };

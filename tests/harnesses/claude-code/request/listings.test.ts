@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
@@ -250,7 +251,7 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
     name: "an attribution row with the string's lines but without the harness's sendUserFileHint field: the attribution",
     rows: [
       DELTA_ROW,
-      ...listingRows(SESSION_COMMIT_LINE).map(({ sendUserFileHint: _hint, ...row }) => row),
+      ...listingRows(SESSION_COMMIT_LINE).map((row) => omit(row, ["sendUserFileHint"])),
       NOTE_ROW,
     ],
     system: [],

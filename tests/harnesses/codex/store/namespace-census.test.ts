@@ -5,6 +5,7 @@
 // namespace is dropped in silence.
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { updateInUnsafe } from "@thi.ng/paths";
 import {
   type AtifTrajectory,
   type Step,
@@ -69,14 +70,9 @@ function withPayload(
     return replacing(document, at, (step) => placed(step, keys, leaf) as unknown as Step);
   }
   if (shape === "action") {
-    return replacing(document, at, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, j) =>
-        j === 0
-          ? (placed(action, keys, leaf) as unknown as NonNullable<Step["actions"]>[number])
-          : action,
-      ),
-    }));
+    return replacing(document, at, (step) =>
+      updateInUnsafe(step, ["actions", 0], (action: unknown) => placed(action, keys, leaf)),
+    );
   }
 
   const [root, ...rest] = document.trajectory.trajectories;

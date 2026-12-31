@@ -5,6 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
 import type { Action, AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { fieldPath } from "../../../../src/harnesses/contract/paths.ts";
@@ -267,7 +268,7 @@ const PLACES: readonly {
         const [completed] = step.actions ?? [];
         if (completed === undefined) throw new Error("the response has a call");
         const running = (id: string): Action => {
-          const { output: _output, end_time: _end, ...bare } = completed;
+          const bare = omit(completed, ["output", "end_time"]);
           const record = partIdentityOf(completed);
           const state = {
             status: "running",
@@ -332,7 +333,7 @@ const PLACES: readonly {
       edited<JsonObject>(
         editedStep(await fixtureDocument(), RESPONSE, (step) => ({
           ...step,
-          actions: (step.actions ?? []).map(({ output: _output, ...action }) => action),
+          actions: (step.actions ?? []).map((action) => omit(action, ["output"])),
         })),
         actionKeys(RESPONSE, 0),
         (record) => ({

@@ -13,6 +13,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
+import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
@@ -35,7 +37,7 @@ import { withoutFields } from "../../../../src/harnesses/contract/paths.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
-import { planted, without } from "../../census/record-contract.ts";
+import { edited, planted, without } from "../../census/record-contract.ts";
 import {
   baseTextOf,
   FIXTURES,
@@ -67,25 +69,9 @@ function withKeptData(
 ): SessionDocument {
   const kept = keptRecordIndex(document.trajectory);
 
-  return {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      extensions: document.trajectory.extensions.map((record, index) =>
-        index === kept
-          ? {
-              ...record,
-              extension: {
-                ...record.extension,
-                data: edit(
-                  structuredClone(record.extension.data) as JsonObject,
-                ) as unknown as typeof record.extension.data,
-              },
-            }
-          : record,
-      ),
-    },
-  };
+  return edited<JsonObject>(document, ["extensions", kept, "extension", "data"], (data) =>
+    edit(structuredClone(data)),
+  );
 }
 
 // The step with its kept message line's metadata, or its kept item, edited.
@@ -96,16 +82,7 @@ function withKeptItem(
   const record = extensionOf<StepExtension>(step);
   if (record === undefined) throw new Error("no record");
 
-  return {
-    ...step,
-    extensions: {
-      ...step.extensions,
-      [NS]: {
-        ...record,
-        items: record.items.map((kept, k) => (k === 0 ? edit(kept) : kept)),
-      } as unknown as JsonObject,
-    },
-  };
+  return updateInUnsafe(step, ["extensions", NS, "items", 0], edit);
 }
 
 // The compaction step with its compacted payload edited.
@@ -192,26 +169,10 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       record.extension.namespace === VERBATIM_EXTENSION_NAMESPACE &&
       record.extension.data.rollout !== undefined,
   );
-  const withRollout = (edit: (rollout: JsonObject) => JsonValue): SessionDocument => ({
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      extensions: document.trajectory.extensions.map((record, index) =>
-        index === kept
-          ? {
-              ...record,
-              extension: {
-                ...record.extension,
-                data: {
-                  ...record.extension.data,
-                  rollout: edit(record.extension.data.rollout as JsonObject),
-                },
-              },
-            }
-          : record,
-      ),
-    },
-  });
+  const withRollout = (edit: (rollout: JsonObject) => JsonValue): SessionDocument =>
+    edited<JsonValue>(document, ["extensions", kept, "extension", "data", "rollout"], (rollout) =>
+      edit(rollout as JsonObject),
+    );
   const steps = stepsOf(document);
   const keptSteps = steps.flatMap((step, index) =>
     (extensionOf<StepExtension>(step)?.items.length ?? 0) > 0 ? [index] : [],
@@ -241,39 +202,21 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       },
     }));
   const withActionRecord = (edit: (record: ActionExtension) => JsonObject): SessionDocument =>
-    replacing(document, called, (step) => ({
-      ...step,
-      actions: (step.actions ?? []).map((action, j) =>
-        j === 0
-          ? {
-              ...action,
-              extensions: {
-                ...action.extensions,
-                [VERBATIM_EXTENSION_NAMESPACE]: edit(
-                  extensionOf<ActionExtension>(action) as ActionExtension,
-                ),
-              },
-            }
-          : action,
+    replacing(document, called, (step) =>
+      updateInUnsafe(
+        step,
+        ["actions", 0, "extensions", VERBATIM_EXTENSION_NAMESPACE],
+        (record: unknown) => edit(record as ActionExtension),
       ),
-    }));
+    );
   const withPartRecord = (edit: (record: PartExtension) => JsonObject): SessionDocument =>
-    replacing(document, injected.index, (step) => ({
-      ...step,
-      content: (step.content ?? []).map((part, position) =>
-        position === injected.position
-          ? {
-              ...part,
-              extensions: {
-                ...part.extensions,
-                [VERBATIM_EXTENSION_NAMESPACE]: edit(
-                  extensionOf<PartExtension>(part) as PartExtension,
-                ),
-              },
-            }
-          : part,
+    replacing(document, injected.index, (step) =>
+      updateInUnsafe(
+        step,
+        ["content", injected.position, "extensions", VERBATIM_EXTENSION_NAMESPACE],
+        (record: unknown) => edit(record as PartExtension),
       ),
-    }));
+    );
   const record = `extensions[${kept}]`;
   const rollout = `${record}.extension.data.rollout`;
   const ns = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`;
@@ -292,11 +235,10 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
     type: "token_usage_record",
     payload: usage?.payload,
   } as unknown as JsonObject;
-  const firstItem = (edit: (item: JsonObject) => JsonObject) => (r: StepExtension) =>
-    ({
-      ...r,
-      items: r.items.map((kept, k) => (k === 0 ? edit(kept as unknown as JsonObject) : kept)),
-    }) as unknown as JsonObject;
+  const firstItem =
+    (edit: (item: JsonObject) => JsonObject) =>
+    (r: StepExtension): JsonObject =>
+      updateInUnsafe(r, ["items", 0], edit);
   const response = steps.findIndex(
     (step) => step.source === "agent" && (extensionOf<StepExtension>(step)?.items.length ?? 0) > 0,
   );
@@ -341,11 +283,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       "line without a type",
       withRollout((r) => ({
         ...r,
-        lines: lines.map((line, j) => {
-          const { type: _type, ...typeless } = line;
-
-          return j === lastLine ? typeless : line;
-        }),
+        lines: updateInUnsafe(lines, [lastLine], (line: JsonObject) => omit(line, ["type"])),
       })),
       [record],
     ],
@@ -353,7 +291,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       "an item line among the context lines",
       withRollout((r) => ({
         ...r,
-        lines: lines.map((line, j) => (j === lastLine ? { ...line, type: "response_item" } : line)),
+        lines: setInUnsafe(lines, [lastLine, "type"], "response_item"),
       })),
       [record],
     ],
@@ -386,7 +324,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       withStepRecord(
         first,
         firstItem(({ line, ...kept }) => {
-          const { metadata: _metadata, ...bare } = line as JsonObject;
+          const bare = omit(line as JsonObject, ["metadata"]);
 
           return { ...kept, line: bare };
         }),
@@ -436,13 +374,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
       "kept line without an ordinal",
       withStepRecord(
         first,
-        (r) =>
-          ({
-            ...r,
-            items: r.items.map(({ line: { ordinal, ...line }, ...item }, k) =>
-              k === 0 ? { ...item, line } : { ...item, line: { ordinal, ...line } },
-            ),
-          }) as unknown as JsonObject,
+        firstItem((item) => deleteInUnsafe(item, ["line", "ordinal"])),
       ),
       [`steps[${first}].${whole}`],
     ],
@@ -468,16 +400,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
     ],
     [
       "repeated kept item id",
-      withStepRecord(
-        second,
-        (r) =>
-          ({
-            ...r,
-            items: r.items.map((item, k) =>
-              k === 0 ? { ...item, item: { ...item.item, id: firstId } } : item,
-            ),
-          }) as unknown as JsonObject,
-      ),
+      withStepRecord(second, (r) => setInUnsafe(r, ["items", 0, "item", "id"], firstId)),
       [`steps[${second}].${ns}.items[0].item.id`],
     ],
     [
@@ -555,20 +478,7 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
     ],
     [
       "a key the reader never wrote beside the rollout record",
-      {
-        ...document,
-        trajectory: {
-          ...document.trajectory,
-          extensions: document.trajectory.extensions.map((entry, index) =>
-            index === kept
-              ? {
-                  ...entry,
-                  extension: { ...entry.extension, data: { ...entry.extension.data, extra: 1 } },
-                }
-              : entry,
-          ),
-        },
-      },
+      planted(document, ["extensions", kept, "extension", "data", "extra"], 1),
       [record],
     ],
     [
@@ -578,64 +488,29 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
     ],
     [
       "a record on an output part",
-      replacing(document, called, (step) => ({
-        ...step,
-        actions: (step.actions ?? []).map((action, j) =>
-          j === 0
-            ? {
-                ...action,
-                output: (action.output ?? []).map((part, m) =>
-                  m === 0
-                    ? { ...part, extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 } } }
-                    : part,
-                ),
-              }
-            : action,
-        ),
-      })),
+      replacing(document, called, (step) =>
+        setInUnsafe(step, ["actions", 0, "output", 0, "extensions"], {
+          [VERBATIM_EXTENSION_NAMESPACE]: { item: 0 },
+        }),
+      ),
       [`steps[${called}].actions[0].output[0].${whole}`],
     ],
     [
       "a base mark on an output part",
-      replacing(document, called, (step) => ({
-        ...step,
-        actions: (step.actions ?? []).map((action, j) =>
-          j === 0
-            ? {
-                ...action,
-                output: (action.output ?? []).map((part, m) =>
-                  m === 0
-                    ? {
-                        ...part,
-                        extensions: {
-                          [VERBATIM_EXTENSION_NAMESPACE]: {
-                            injected: { kind: "base_instructions" },
-                          },
-                        },
-                      }
-                    : part,
-                ),
-              }
-            : action,
-        ),
-      })),
+      replacing(document, called, (step) =>
+        setInUnsafe(step, ["actions", 0, "output", 0, "extensions"], {
+          [VERBATIM_EXTENSION_NAMESPACE]: { injected: { kind: "base_instructions" } },
+        }),
+      ),
       [`steps[${called}].actions[0].output[0].${whole}`],
     ],
     [
       "an empty record on an output part",
-      replacing(document, called, (step) => ({
-        ...step,
-        actions: (step.actions ?? []).map((action, j) =>
-          j === 0
-            ? {
-                ...action,
-                output: (action.output ?? []).map((part, m) =>
-                  m === 0 ? { ...part, extensions: { [VERBATIM_EXTENSION_NAMESPACE]: {} } } : part,
-                ),
-              }
-            : action,
-        ),
-      })),
+      replacing(document, called, (step) =>
+        setInUnsafe(step, ["actions", 0, "output", 0, "extensions"], {
+          [VERBATIM_EXTENSION_NAMESPACE]: {},
+        }),
+      ),
       [`steps[${called}].actions[0].output[0].${whole}`],
     ],
     [
@@ -818,16 +693,13 @@ test("an unknown key in a kept item line's metadata survives write and read; a h
   const compaction = await readFixtureDocument("compaction.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const partialEntry = replacing(compaction, compacted, (step) =>
-    withCompacted(step, (payload) => ({
-      ...payload,
-      replacement_history_metadata: (payload.replacement_history_metadata as JsonObject[]).map(
-        (entry, i) => (i === 0 ? { client_authored: false } : entry),
-      ),
-    })),
+    withCompacted(step, (payload) =>
+      setInUnsafe(payload, ["replacement_history_metadata", 0], { client_authored: false }),
+    ),
   );
   const latestWithoutModel = replacing(compaction, compacted, (step) =>
     withCompacted(step, (payload) => {
-      const { model: _model, ...latest } = payload.latest_token_usage_record as JsonObject;
+      const latest = omit(payload.latest_token_usage_record as JsonObject, ["model"]);
 
       return { ...payload, latest_token_usage_record: latest };
     }),
@@ -850,19 +722,9 @@ test("an unknown key in a kept item line's metadata survives write and read; a h
 test("two actions naming one kept call item: the second's record goes whole; a part naming a message another run took: its index goes by its path", async () => {
   const toolCalls = await readFixtureDocument("tool-calls.jsonl");
   const twoCalls = stepsOf(toolCalls).findIndex((step) => (step.actions ?? []).length === 2);
-  const sameCall = replacing(toolCalls, twoCalls, (step) => ({
-    ...step,
-    actions: (step.actions ?? []).map((action, j) =>
-      j === 1
-        ? {
-            ...action,
-            extensions: {
-              [NS]: { ...extensionOf<ActionExtension>(action), item: 0 } as unknown as JsonObject,
-            },
-          }
-        : action,
-    ),
-  }));
+  const sameCall = replacing(toolCalls, twoCalls, (step) =>
+    setInUnsafe(step, ["actions", 1, "extensions", NS, "item"], 0),
+  );
   const twoMessages = await readFixtureDocument("two-messages.jsonl");
   const response = stepsOf(twoMessages).findIndex(
     (step) => step.source === "agent" && (step.content ?? []).length === 2,
@@ -948,19 +810,9 @@ test("a negative user_input_order on a kept line, and a summary element typed re
     (step.content ?? []).some((part) => part.type === "reasoning"),
   );
   const retyped = replacing(reasoning, reasoned, (step) =>
-    withKeptItem(step, (kept) => {
-      const summary = kept.item.summary as JsonObject[];
-
-      return {
-        ...kept,
-        item: {
-          ...kept.item,
-          summary: summary.map((element, i) =>
-            i === 0 ? { ...element, type: "reasoning_text" } : element,
-          ),
-        },
-      };
-    }),
+    withKeptItem(step, (kept) =>
+      setInUnsafe(kept, ["item", "summary", 0, "type"], "reasoning_text"),
+    ),
   );
   await withHome(async (home) => {
     await runCase(join(home, "negative"), negative, [`steps[${user}].extensions`]);
@@ -1020,12 +872,11 @@ test("a history entry's sequence of another type takes the record whole", async 
   const compaction = await readFixtureDocument("compaction.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
   const sequence = replacing(compaction, compacted, (step) =>
-    withCompacted(step, (payload) => ({
-      ...payload,
-      replacement_history_metadata: (payload.replacement_history_metadata as JsonObject[]).map(
-        (entry, i) => (i === 0 ? { ...entry, sampled_through_sequence: { toString: 1 } } : entry),
-      ),
-    })),
+    withCompacted(step, (payload) =>
+      setInUnsafe(payload, ["replacement_history_metadata", 0, "sampled_through_sequence"], {
+        toString: 1,
+      }),
+    ),
   );
   await withHome(async (home) => {
     await runCase(home, sequence, [`steps[${compacted}].extensions`]);
@@ -1081,12 +932,9 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
       };
     }),
   }));
-  const edited = replacing(message, response, (step) => ({
-    ...step,
-    content: (step.content ?? []).map((part, j) =>
-      j === 0 && part.type === "text" ? { ...part, text: "Hello again." } : part,
-    ),
-  }));
+  const edited = replacing(message, response, (step) =>
+    setInUnsafe(step, ["content", 0, "text"], "Hello again."),
+  );
   await withHome(async (home) => {
     await runCase(join(home, "message"), message, []);
     const messageBack = await read((await writeInto(join(home, "message-again"), message)).path);
@@ -1125,22 +973,13 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
 test("the kept record's model provider goes by its path when the agent's model names none", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
-  const [root, ...rest] = document.trajectory.trajectories;
+  const [root] = document.trajectory.trajectories;
   if (root === undefined || root.trajectory.agent.model === undefined) {
     throw new Error("no model");
   }
 
-  const { provider: _provider, ...model } = root.trajectory.agent.model;
-  const edited: SessionDocument = {
-    ...document,
-    trajectory: {
-      ...document.trajectory,
-      trajectories: [
-        { ...root, trajectory: { ...root.trajectory, agent: { ...root.trajectory.agent, model } } },
-        ...rest,
-      ],
-    },
-  };
+  const model = omit(root.trajectory.agent.model, ["provider"]);
+  const edited = planted(document, ["trajectories", 0, "trajectory", "agent", "model"], model);
   await withHome(async (home) => {
     await runCase(home, edited, [
       `extensions[${kept}].extension.data.rollout.meta.payload.model_provider`,
@@ -1164,7 +1003,7 @@ test("a message line with partial metadata, a usage record without a model, and 
   const unnamed = retype("text-turn.jsonl", (line) => {
     if (line.type !== "token_usage_record") return line;
 
-    const { model: _model, ...payload } = line.payload as JsonObject;
+    const payload = omit(line.payload as JsonObject, ["model"]);
 
     return { ...line, payload };
   });
@@ -1279,7 +1118,8 @@ test("a kept line lacking its history sequence redirects no sampling reference, 
       .map((line) => line.metadata?.sampled_through_sequence);
   const withoutSequence = replacing(document, 0, (step) =>
     withKeptItem(step, (kept) => {
-      const { history_sequence: _sequence, ...metadata } = kept.line.metadata ?? {};
+      const metadata =
+        kept.line.metadata === undefined ? {} : omit(kept.line.metadata, ["history_sequence"]);
 
       return { ...kept, line: { ...kept.line, metadata } };
     }),
@@ -1287,7 +1127,10 @@ test("a kept line lacking its history sequence redirects no sampling reference, 
   const user = stepsOf(document).findIndex((step) => step.source === "user");
   const withoutSampled = replacing(document, user, (step) =>
     withKeptItem(step, (kept) => {
-      const { sampled_through_sequence: _sampled, ...metadata } = kept.line.metadata ?? {};
+      const metadata =
+        kept.line.metadata === undefined
+          ? {}
+          : omit(kept.line.metadata, ["sampled_through_sequence"]);
 
       return { ...kept, line: { ...kept.line, metadata } };
     }),
@@ -1329,12 +1172,9 @@ test("an element edited in place among equals keeps its own keys, the next its o
       { type: "text", text: "And more.", extensions: { [NS]: { item: 0 } } },
     ],
   }));
-  const edited = replacing(twoTexts, user, (step) => ({
-    ...step,
-    content: (step.content ?? []).map((part, j) =>
-      j === 0 && part.type === "text" ? { ...part, text: "And more." } : part,
-    ),
-  }));
+  const edited = replacing(twoTexts, user, (step) =>
+    setInUnsafe(step, ["content", 0, "text"], "And more."),
+  );
   await withHome(async (home) => {
     await runCase(join(home, "same"), twoTexts, []);
     await runCase(join(home, "edited"), edited, []);
@@ -1368,18 +1208,11 @@ test("a checkpoint deleted from a history entry stays absent in the later histor
     const twice = await read((await writeInto(join(home, "again"), again)).path);
     const compacted = stepsOf(twice).findIndex((step) => step.compaction !== undefined);
     const deleted = replacing(twice, compacted, (step) =>
-      withCompacted(step, (payload) => ({
-        ...payload,
-        replacement_history_metadata: (payload.replacement_history_metadata as JsonObject[]).map(
-          (entry, i) => {
-            if (i !== 3) return entry;
-
-            const { sampled_through_sequence: _sampled, ...rest } = entry;
-
-            return rest;
-          },
+      withCompacted(step, (payload) =>
+        updateInUnsafe(payload, ["replacement_history_metadata", 3], (entry: JsonObject) =>
+          omit(entry, ["sampled_through_sequence"]),
         ),
-      })),
+      ),
     );
     await runCase(join(home, "deleted"), deleted, []);
     const written = await writeInto(join(home, "deleted-again"), deleted);
@@ -1426,18 +1259,11 @@ test("a checkpoint or authorship deleted from the later history's copy of a reta
           const ids = (payload.replacement_history as JsonObject[]).map((item) => item.id);
           const at = ids.indexOf("msg_sum_1");
 
-          return {
-            ...payload,
-            replacement_history_metadata: (
-              payload.replacement_history_metadata as JsonObject[]
-            ).map((entry, i) => {
-              if (i !== at) return entry;
-
-              const { [key]: _gone, ...rest } = entry;
-
-              return rest;
-            }),
-          };
+          return updateInUnsafe(
+            payload,
+            ["replacement_history_metadata", at],
+            (entry: JsonObject) => omit(entry, [key]),
+          );
         }),
       );
       await runCase(join(home, `${key}-case`), deleted, []);
@@ -1494,19 +1320,9 @@ test("a kept line's metadata naming no history number is written back without on
     const record = extensionOf<StepExtension>(step);
     if (record === undefined) throw new Error("no record");
 
-    return {
-      ...step,
-      extensions: {
-        [NS]: {
-          ...record,
-          items: record.items.map((kept, k) =>
-            k === 0
-              ? { ...kept, line: { ...kept.line, metadata: { client_authored: false } } }
-              : kept,
-          ),
-        } as unknown as JsonObject,
-      },
-    };
+    return setInUnsafe(step, ["extensions", NS, "items", 0, "line", "metadata"], {
+      client_authored: false,
+    });
   });
   await withHome(async (home) => {
     await runCase(home, edited, []);

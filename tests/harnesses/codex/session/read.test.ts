@@ -7,6 +7,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { updateIn } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import type {
   MediaPart,
@@ -1270,10 +1272,11 @@ function layPair(
   // ordinal and whatever the edit made of the lines (one strips the ordinals; the prefix is the same lines).
   const retained = base.filter((_, k) => k === 0 || (written[k]?.ordinal as number) < REVERTED.cut);
   const offset = Buffer.byteLength(`${jsonl.stringify(retained)}\n`);
-  const child = jsonl
-    .parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED.child), "utf8"))
-    .map((line, index) => (index === 0 ? editHistoryBase(line, { end_byte_offset: offset }) : line))
-    .map((line) => (edit.child === undefined ? line : edit.child(line)) as Record<string, unknown>);
+  const child = updateIn(
+    jsonl.parse<Record<string, unknown>>(readFileSync(join(REVERTED.dir, REVERTED.child), "utf8")),
+    [0],
+    (line) => editHistoryBase(line, { end_byte_offset: offset }),
+  ).map((line) => (edit.child === undefined ? line : edit.child(line)) as Record<string, unknown>);
   const laid = {
     base: join(home, PAIR_HOME_DAYS.base, names.base ?? REVERTED.base),
     child: join(home, PAIR_HOME_DAYS.child, names.child ?? REVERTED.child),
@@ -1462,10 +1465,13 @@ const LINEAGE_REFUSALS: readonly {
     // A legacy base numbers no line (the reader refuses a numbered one under that header first), so its lines are
     // laid as Codex lays them, and the lineage check is the one that refuses it.
     name: "a base that is not paginated",
-    base: ({ ordinal: _, ...line }) =>
-      line.type === "session_meta"
+    base: (numbered) => {
+      const line = omit(numbered, ["ordinal"]);
+
+      return line.type === "session_meta"
         ? { ...line, payload: { ...(line.payload as object), history_mode: "legacy" } }
-        : line,
+        : line;
+    },
     why: "history_mode",
   },
   {
@@ -1690,7 +1696,7 @@ test("a final function call with no status reads as tools, and an incomplete ite
     };
     if (row.payload?.type !== "function_call" || row.payload.call_id !== "call_1") return line;
 
-    const { status: _status, ...payload } = row.payload;
+    const payload = omit(row.payload, ["status"]);
 
     return JSON.stringify({ ...row, payload });
   });

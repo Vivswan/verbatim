@@ -4,6 +4,7 @@
 // with a request read off the wire, which names none.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { omit } from "es-toolkit";
 import type {
   DialectName,
   HarnessId,
@@ -150,21 +151,15 @@ export function neutralForm(request: Request): unknown {
 }
 
 function withoutPartOrigin(part: Part): Part {
-  const { origin: _origin, ...rest } = part;
-
-  return rest;
+  return omit(part, ["origin"]) as Part;
 }
 
 function withoutMessageOrigin(message: Message): Message {
-  const { origin: _origin, ...rest } = message;
-
-  return { ...rest, parts: message.parts.map(withoutPartOrigin) };
+  return { ...omit(message, ["origin"]), parts: message.parts.map(withoutPartOrigin) };
 }
 
 function withoutBlockOrigin(block: SystemBlock): SystemBlock {
-  const { origin: _origin, ...rest } = block;
-
-  return rest;
+  return omit(block, ["origin"]);
 }
 
 /** `request` with every origin off its system blocks, messages, and parts; a result's nested parts carry none. */

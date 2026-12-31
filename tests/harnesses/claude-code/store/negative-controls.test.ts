@@ -3,7 +3,9 @@
 // checker names it; each writer bug is re-introduced on a written file and the read-back comparison fails.
 import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
+import type { Action } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import {
@@ -58,7 +60,7 @@ function at(rows: Row[], predicate: (row: Row) => boolean, skip = 0): number {
 }
 
 function replace(rows: Row[], index: number, patch: Partial<Row>): Row[] {
-  return rows.map((row, position) => (position === index ? { ...row, ...patch } : row));
+  return updateInUnsafe(rows, [index], (row: Row) => ({ ...row, ...patch }));
 }
 
 const CONTROLS: Control[] = [
@@ -320,9 +322,7 @@ test("a usage count written from the record while the step speaks is named again
       trajectories: [
         {
           ...main,
-          steps: main.steps.map((step: Step, index) =>
-            index === 6 ? { ...step, metrics: { ...step.metrics, output_tokens: 777 } } : step,
-          ),
+          steps: setInUnsafe(main.steps, [6, "metrics", "output_tokens"], 777),
         },
       ],
     },
@@ -390,13 +390,8 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
       trajectories: [
         {
           ...main,
-          steps: main.steps.map((step: Step, index) =>
-            index === 6
-              ? {
-                  ...step,
-                  actions: (step.actions ?? []).map((action) => ({ ...action, arguments: input })),
-                }
-              : step,
+          steps: updateInUnsafe(main.steps, [6, "actions"], (actions: readonly Action[]) =>
+            actions.map((action) => ({ ...action, arguments: input })),
           ),
         },
       ],
@@ -443,7 +438,7 @@ test("the checker names a sidechain meta whose call the main session does not ma
     }
     writeFileSync(meta, "{");
     expect(violationsOf(sidechain, main)).toEqual(["meta: not JSON"]);
-    const { toolUseId: _named, ...unlinked } = parsed;
+    const unlinked = omit(parsed, ["toolUseId"]);
     writeFileSync(meta, JSON.stringify(unlinked));
     expect(violationsOf(sidechain, main)).toEqual([]);
   });

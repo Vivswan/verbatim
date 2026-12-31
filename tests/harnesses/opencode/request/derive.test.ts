@@ -20,6 +20,7 @@ import { buildPrompt } from "@opencode/core/session/compaction";
 import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-request";
 import { estimate as coreEstimate } from "@opencode/core/util/token";
 import { Hash } from "@opencode/util/hash";
+import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
@@ -113,18 +114,16 @@ function counted(
   more: StepMetrics = {},
 ): SessionDocument {
   const last = steps.findLastIndex((step) => step.source === "agent");
-  const bumped = steps.map((step, index) => {
-    if (index !== last) return step;
-
+  const bumped = updateInUnsafe(steps, [last], (step: Step): Step => {
     const record = verbatimExtension("step", step)?.record ?? {};
-    const { variant: _variant, ...model } = (record.model ?? {}) as JsonObject;
+    const model = record.model === undefined ? {} : omit(record.model as JsonObject, ["variant"]);
 
     return {
       ...step,
       metrics: { ...step.metrics, input_tokens: input, ...more },
       extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record: { ...record, model } } },
     };
-  });
+  }) as Step[];
 
   return withSteps(document, bumped);
 }
@@ -622,9 +621,7 @@ test("a compaction turn sends the whole history while the last counted usage fit
   // stands for the request and this short history's character count fits.
   const stamped = withSteps(
     place.document,
-    history.map((step, index) =>
-      index === 5 ? { ...step, metrics: { ...step.metrics, input_tokens: 99000 } } : step,
-    ),
+    setInUnsafe(history, [5, "metrics", "input_tokens"], 99000),
   );
   expect(wire(stamped, { type: "compact" }, place).messages).toHaveLength(9);
 });
@@ -903,15 +900,13 @@ test("a compaction whose keepID names no step before it renders no recent contex
   const compaction = root.steps[8];
   if (compaction === undefined) throw new Error("the fixture has no compaction");
 
-  const { metadata: _metadata, ...record } = verbatimExtension("step", compaction)?.record ?? {};
+  const retained = verbatimExtension("step", compaction)?.record;
+  const record = retained === undefined ? {} : omit(retained, ["metadata"]);
   const unkept: Step = {
     ...compaction,
     extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { record } },
   };
-  const foreign = withSteps(
-    place.document,
-    root.steps.map((step, i) => (i === 8 ? unkept : step)),
-  );
+  const foreign = withSteps(place.document, setInUnsafe(root.steps, [8], unkept));
   const messages = wire(foreign, { type: "user", text: "x" }, place).messages as JsonObject[];
   expect(String(blocks(messages, 0)[0]?.text)).toEndWith(summaryAlone);
   expect(messages).toHaveLength(3);
@@ -1323,7 +1318,7 @@ test("a document naming no model anywhere, with no model slot, is refused by the
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
-  const { model: _model, ...agent } = root.trajectory.agent;
+  const agent = omit(root.trajectory.agent, ["model"]);
   const nameless: SessionDocument = {
     blobs: place.document.blobs,
     trajectory: {
@@ -1332,7 +1327,7 @@ test("a document naming no model anywhere, with no model slot, is refused by the
         {
           ...root,
           trajectory: { ...root.trajectory, agent },
-          steps: root.steps.map(({ model: _stepModel, ...step }) => step),
+          steps: root.steps.map((step) => omit(step, ["model"])),
         },
       ],
     },
@@ -1354,7 +1349,7 @@ for (const { name, edit, path, why } of ACTION_REFUSALS) {
     const [root] = place.document.trajectory.trajectories;
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
-    const steps = root.steps.slice(0, 2).map((step, index) => (index === 1 ? edit(step) : step));
+    const steps = updateInUnsafe(root.steps.slice(0, 2), [1], edit) as Step[];
     const document = withSteps(place.document, steps);
     expect(() => wire(document, { type: "user", text: "x" }, place)).toThrow(
       `${HARNESS_NAME} cannot write steps[1].${path}: ${why}`,
@@ -1634,15 +1629,11 @@ test(
     const moved = { name: "claude-opus-5", provider: "anthropic" };
     const steps = root.steps.slice(0, 6);
     const last = steps.findLastIndex((step) => step.source === "agent");
-    const edited = steps.map((step, index) =>
-      index === last
-        ? {
-            ...step,
-            model: moved,
-            metrics: { ...step.metrics, input_tokens: 99_000, output_tokens: 10 },
-          }
-        : step,
-    );
+    const edited = updateInUnsafe(steps, [last], (step: Step) => ({
+      ...step,
+      model: moved,
+      metrics: { ...step.metrics, input_tokens: 99_000, output_tokens: 10 },
+    })) as Step[];
     const document = withAgentModel(withSteps(place.document, edited), moved);
     const direct = derive(stored(document), { type: "user", text: "More." }, place, {
       model: "claude-opus-5",

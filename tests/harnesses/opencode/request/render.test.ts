@@ -2,8 +2,11 @@
 // reasoning items, the joins each dialect makes, attachments, and equality with @opencode/core's own builders.
 
 import { expect, test } from "bun:test";
+import { updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
+  type Action,
   type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
@@ -138,18 +141,16 @@ test("a failed call's result carries the text it produced inside the error JSON"
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
-  const steps = root.steps.slice(0, 2).map((step, index) =>
-    index === 1
-      ? {
-          ...step,
-          actions: (step.actions ?? []).map((action) => ({
-            ...action,
-            errored: true,
-            error: { code: "tool.execution", message: "exit 1" },
-          })),
-        }
-      : step,
-  );
+  const steps = updateInUnsafe(
+    root.steps.slice(0, 2),
+    [1, "actions"],
+    (actions: readonly Action[]) =>
+      actions.map((action) => ({
+        ...action,
+        errored: true,
+        error: { code: "tool.execution", message: "exit 1" },
+      })),
+  ) as Step[];
   const document = withSteps(place.document, steps);
   const messages = wire(document, { type: "user", text: "x" }, place).messages as JsonObject[];
   const [result] = blocks(messages, 2);
@@ -174,16 +175,11 @@ test(
     const [root] = place.document.trajectory.trajectories;
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
-    const pending = root.steps.slice(0, 2).map((step, index) =>
-      index === 1
-        ? {
-            ...step,
-            actions: (step.actions ?? []).map(
-              ({ output: _output, end_time: _end, ...rest }) => rest,
-            ),
-          }
-        : step,
-    );
+    const pending = updateInUnsafe(
+      root.steps.slice(0, 2),
+      [1, "actions"],
+      (actions: readonly Action[]) => actions.map((action) => omit(action, ["output", "end_time"])),
+    ) as Step[];
     const document = withSteps(place.document, pending);
     const request = derive(document, { type: "user", text: "x" }, place);
     const messages = anthropic.render(request).messages as JsonObject[];
@@ -1069,13 +1065,7 @@ test(
         actions: (step.actions ?? []).map((action) => {
           if (action.action_id !== "call_wait") return action;
           const record = verbatimExtension("action", action)?.record as JsonObject;
-          const {
-            output: _output,
-            arguments: _arguments,
-            start_time: _start,
-            end_time: _end,
-            ...rest
-          } = action;
+          const rest = omit(action, ["output", "arguments", "start_time", "end_time"]);
           const created = Number((record.time as JsonObject).created);
 
           return {
@@ -1204,17 +1194,11 @@ test("the built messages equal the harness's own over every class the layout and
       if (unfinishedState === undefined) return action;
       const record = verbatimExtension("action", action)?.record as JsonObject;
       const created = Number((record.time as JsonObject).created);
-      const {
-        output: _output,
-        arguments: args,
-        start_time: _start,
-        end_time: _end,
-        ...rest
-      } = action;
+      const rest = omit(action, ["output", "arguments", "start_time", "end_time"]);
 
       return {
         ...rest,
-        ...(unfinishedState.state.status === "streaming" ? {} : { arguments: args }),
+        ...(unfinishedState.state.status === "streaming" ? {} : { arguments: action.arguments }),
         ...(unfinishedState.ran ? { start_time: iso(created + 1) } : {}),
         extensions: recorded({
           ...record,

@@ -6,6 +6,7 @@ import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { updateIn } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory, Extensible, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
@@ -103,11 +104,11 @@ function withoutRecord<T extends Extensible>(owner: T): T {
   const payload = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
   if (payload === undefined || !("record" in payload)) return owner;
 
-  const { record: _record, ...kept } = payload;
+  const kept = omit(payload, ["record"]);
   const extensions: Record<string, JsonObject> = { ...owner.extensions };
   if (Object.keys(kept).length === 0) delete extensions[VERBATIM_EXTENSION_NAMESPACE];
   else extensions[VERBATIM_EXTENSION_NAMESPACE] = kept;
-  const { extensions: _dropped, ...rest } = owner;
+  const rest = omit(owner, ["extensions"]);
 
   return (Object.keys(extensions).length === 0 ? rest : { ...rest, extensions }) as T;
 }
@@ -263,7 +264,7 @@ export function withBodiedCompact(
   const stored = withStoredCompact(fixture);
   const checkpoint = stored.steps.at(-1);
   if (checkpoint === undefined) throw new Error("the fixture changed shape");
-  const { checkpoint: _stored, ...payload } = checkpoint.payload;
+  const payload = omit(checkpoint.payload, ["checkpoint"]);
 
   return {
     ...stored,
