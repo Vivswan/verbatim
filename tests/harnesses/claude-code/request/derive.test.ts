@@ -471,7 +471,7 @@ test("a compaction turn after a background launch keeps the response after the l
 
 // Measured in the fence at 2.1.358 under claude-fable-5-1 on hand-authored sessions (GAPS `compaction-reminders`,
 // `compaction-prompt`): the reminders and the date follow the attachment rows since the boundary, not the turns.
-test("a compaction after the harness's own boundary carries the instruction and memory reminders before the prompt and the date after it, the prompt naming the earlier summary; an instructions or date row since the boundary withdraws its piece, one more turn since it changes only the prompt's sentence on the request itself", async () => {
+test("a compaction after the harness's own boundary: the reminders before the prompt, the date after it, the prompt naming the summary; a row since the boundary withdraws its piece, one more turn changes the prompt's sentence alone", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
   const steps = stored.trajectory.trajectories[0]?.steps ?? [];
   const instructionsRow = { type: "instructions", files: [] };
@@ -561,7 +561,7 @@ test("a compaction after the harness's own boundary carries the instruction and 
 // under claude-fable-5-1 (GAPS `reopening-rows`): each piece sent again follows the attachment rows since the
 // boundary, a person's turn since it changing nothing; the rows before the boundary count for nothing, an
 // instructions row there storing a type the derive does not lay included, which the same row since it refuses.
-test("a user turn after the harness's own boundary reads the rows since it: the reminders go again without an instructions row, the date afresh without a date row and as the changed-date line with one, the model piece without a model row after the last turn, the agents listing without its row; a snapshot row since changes none of it; a row before the boundary is not read", async () => {
+test("a user turn after the harness's own boundary reads the rows since it: a piece goes again where its row is missing, the changed-date line over a date row, a snapshot row changes nothing, and a row before the boundary is not read", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
   const steps = stored.trajectory.trajectories[0]?.steps ?? [];
   const summaryAt = steps.findIndex((step) => step.compaction !== undefined);
@@ -752,7 +752,7 @@ test("a user turn after the harness's own boundary reads the rows since it: the 
 // Under another model string the turn after a boundary sends the environment piece whole however its rows read
 // (three fenced resumes at 2.1.358, the environment row since the boundary matching the placement); the row's
 // shape is still checked (GAPS `resume-announcements`).
-test("a user turn after the harness's own boundary under another model string sends the environment piece whole before the model piece, with a matching environment row since the boundary too; under the session's own string that row draws nothing; a malformed row refuses under the switch", async () => {
+test("a user turn after the harness's own boundary under another model string sends the environment piece whole before the model piece, whatever its environment row; the session's own string draws none; a malformed row refuses", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
   // An environment row recording the placement as the fixture's slots fill it.
   const matchingRow = {
@@ -3011,6 +3011,12 @@ test("a session whose rows record auto mode is refused naming safeguards, by a u
   });
 });
 
+// The harness's withdrawal of its earlier attribution guidance, in its own words (two fenced resumes at 2.1.353).
+const ATTRIBUTION_WITHDRAWN =
+  "From here on, do not add attribution lines to git commit messages or pull request descriptions (this replaces " +
+  "Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a " +
+  "CLAUDE.md or memory rule asks for attribution lines).";
+
 // Measured in a user file at an opening (GAPS `settings-files`): the two strings replaced the reminder's commit and
 // PR lines, one empty string dropped its heading pair, both empty dropped the block, the seam newline then on the
 // block before it. On a turn after the opening the harness sent the reminder again with the strings, the stored row
@@ -3147,7 +3153,7 @@ test(
       // 2.1.353), and sends nothing where no row stands or where it reopens the session.
       strings("", "");
       expect(turnOf(stored(PROFILE_ATTRIBUTION_LINES))).toEqual([
-        `${wrapped("From here on, do not add attribution lines to git commit messages or pull request descriptions (this replaces Claude Code's own earlier attribution guidance, such as a previous copy of this reminder, and applies even if a CLAUDE.md or memory rule asks for attribution lines).")}\n`,
+        `${wrapped(ATTRIBUTION_WITHDRAWN)}\n`,
         UNFINISHED,
         "Next.",
       ]);
@@ -3704,7 +3710,7 @@ function launchesWritten(home: string, shape: Launches): Promise<SessionDocument
   });
 }
 
-test("a resume names the background agents launched and never heard back from, last before the turn's text: one, two in their result rows' order, none once a stored notification names the id (bare or in the reminder, or anywhere in a text holding another's notification) or an edit changed the launch's output, still one under another id or a bare id with no notification, none on a compaction, and on the turn after the harness's compaction", async () => {
+test("a resume names the background agents never heard back from, last before the turn's text: one, two in result-row order, none once a notification names the id or an edit changed the launch, none on a compaction", async () => {
   const document = await readSession(FULL_SESSION);
   const steps = rootTrajectory(document.trajectory).steps;
   const before = steps.slice(
@@ -3799,8 +3805,9 @@ test("a resume names the background agents launched and never heard back from, l
 // A call the conversation's last response made with no result row (GAPS `dangling-call`), measured in the fence at
 // 2.1.358 on hand-authored sessions cut from the full fixture: the resume keeps the call and answers it with its own
 // error result, which a user turn then meets as `dangling-user-turn` says and a compaction's prompt joins; the
-// result row present, or a response after the unanswered call, changes nothing.
-test("a call the last response made with no result row: the resume keeps the call and answers it with the interrupted result, then its own response before a user turn, the compaction prompt joining the result; the result row present answers as before, an unanswered call a response follows is stripped, and so are one under a stop row and one a compaction kept without its result; a synthetic row's tool_result is no call", async () => {
+// result row present, or a response after the unanswered call, changes nothing; a call under a stop row or kept by a
+// compaction without its result is stripped too, and a synthetic row's tool_result is no call.
+test("a call the last response made with no result row: the resume answers it with the interrupted result before the next turn; a present result row answers as before; a call a response, a stop row, or a boundary follows is stripped", async () => {
   const turn = { type: "user", text: "And now?" } as const;
   const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
   await withScratch(async (scratch) => {
