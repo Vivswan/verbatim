@@ -212,7 +212,13 @@ export interface SlotInputs {
 
 /** A slot's value rule: what the slot stands for, and its value where a request is made, or none where the harness prints none. */
 export interface SlotValueRule {
+  /** What the slot stands for, quoted by a refusal and kept in a profile as the slot's description. */
   readonly note: string;
+
+  /** The action a caller can take when the rule finds no value. */
+  readonly remedy?: string;
+
+  /** The slot's value where a request is made, or none where the harness prints none. */
   value(inputs: SlotInputs): string | undefined;
 }
 

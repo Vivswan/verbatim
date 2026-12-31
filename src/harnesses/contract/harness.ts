@@ -354,9 +354,10 @@ export interface Harness {
 
   /**
    * This harness's own reading of a declared slot whose value the shared rule (src/profile/measure/slots.ts) names
-   * another way: the rule's note and value in place of the shared one's, the slot's kind kept. The note is the
-   * reading's identity: the probe digest covers it and not the function, so a changed reader carries a changed note,
-   * which rebuilds a stored profile on first use; a rule for a slot outside `slots` is refused there.
+   * another way: the rule's note, value, and remedy where it has one, in place of the shared one's, the slot's kind
+   * kept. The note is the reading's identity: the probe digest covers it and not the function, so a changed reader
+   * carries a changed note, which rebuilds a stored profile on first use; a rule for a slot outside `slots` is
+   * refused there.
    */
   readonly slotRules?: Readonly<Partial<Record<SlotName, SlotValueRule>>>;
 

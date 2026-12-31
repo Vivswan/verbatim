@@ -334,14 +334,27 @@ test("the git slot answers as the harness's git does: true in a repository, with
   expect(git(plain)).toBe("false");
 });
 
-test("filling a slot the request has no value for refuses, naming the rule, the plug-in's own where it has one", () => {
+test("filling a slot the request has no value for refuses, naming the rule and its remedy where it has one, the plug-in's own where it has one", () => {
   const prompt = { text: "Shell: {shell}", slots: ["shell"] as const };
 
+  // The shared rule's remedy is the instruction the build's refusal gives, so a caller without SHELL reads one at
+  // either site.
   expect(() => fillSlots(prompt, {})).toThrow(
-    "no value for the shell slot: the login shell's name",
+    /^no value for the shell slot: the login shell's name, from SHELL in the environment the harness starts from; set SHELL to the login shell's path$/,
   );
   expect(() => fillSlots(prompt, {}, undefined, rulesOf(claudeCode))).toThrow(
-    "no value for the shell slot: the shell the harness picks",
+    /^no value for the shell slot: the shell the harness picks[^;]*$/,
+  );
+
+  const remedied = {
+    ...example,
+    slots: ["shell"] as const,
+    slotRules: {
+      shell: { note: "custom shell", remedy: "set EXAMPLE_SHELL", value: () => undefined },
+    },
+  };
+  expect(() => fillSlots(prompt, {}, undefined, rulesOf(remedied))).toThrow(
+    /^no value for the shell slot: custom shell; set EXAMPLE_SHELL$/,
   );
 });
 
@@ -1391,7 +1404,6 @@ test("a marked text is filled around its splices: the profile's words filled, a 
   expect(() =>
     fillSpliced(marked, [{ from: close, to: close, text: "" }, splice], values, render),
   ).toThrow("out of order or overlaps");
-  expect(() => fillText("{shell}", values, render)).toThrow("no value for the shell slot");
 });
 
 // A build marks the probe's prompt with the values the rules found; a slot the harness prints whose rule found

@@ -80,6 +80,7 @@ export const SLOT_RULES: SlotRules = {
   shell: {
     kind: "word",
     note: "the login shell's name, from SHELL in the environment the harness starts from",
+    remedy: "set SHELL to the login shell's path",
     value: (inputs) => {
       const shell = inputs.env.SHELL;
       return shell === undefined || shell === "" ? undefined : basename(shell);
@@ -421,7 +422,7 @@ export function rulesOf(plugin: SlotDeclaration): SlotRules {
     const reading = own[name];
     if (reading === undefined) return rule;
 
-    return { kind: rule.kind, note: reading.note, value: reading.value };
+    return { ...reading, kind: rule.kind };
   });
 }
 
@@ -714,7 +715,10 @@ export function fillSlots(
   for (const name of prompt.slots) {
     const value = values[name];
     if (value === undefined) {
-      throw new Error(`no value for the ${name} slot: ${rules[name].note}`);
+      const { note, remedy } = rules[name];
+      throw new Error(
+        `no value for the ${name} slot: ${note}${remedy === undefined ? "" : `; ${remedy}`}`,
+      );
     }
 
     const sites = render(name, value);

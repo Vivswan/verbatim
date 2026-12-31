@@ -395,12 +395,12 @@ function resultEventOf(line: string): JsonObject | undefined {
   }
 }
 
-/** One headless process started under the session id and fed every user turn as stream-json, as a person types them; the process the continuous history is measured on. */
 /** The arguments of the one process that takes every turn of `sessionId` spawned in `environment`: the same pin as a headless turn, so a settings file moves it off its endpoint no more, then the stream switches and the id. */
 export function continuousArgs(sessionId: string, environment: NodeJS.ProcessEnv): string[] {
   return [...settingsPin(environment), ...STREAM_ARGS, SESSION_ID_FLAG, sessionId];
 }
 
+/** One headless process started under the session id and fed every user turn as stream-json, as a person types them. The continuous history is measured on this process. */
 export async function continuous(input: ContinuousInput): Promise<ContinuousProcess> {
   const environment = binaryEnvironment(input);
   const child = driveLines([input.binary.path, ...continuousArgs(input.sessionId, environment)], {
