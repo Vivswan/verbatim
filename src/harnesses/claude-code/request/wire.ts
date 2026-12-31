@@ -16,7 +16,7 @@
 
 import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
-import { once, partition } from "es-toolkit";
+import { differenceBy, once, partition } from "es-toolkit";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -93,6 +93,12 @@ const BATCHING_REMINDER_KIND = "batching_reminder_sent";
 const FILE_REFERENCE_KIND = "compact_file_reference";
 
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
+
+// The resume's error result for the last response's unanswered calls, and its origin (GAPS `dangling-call`).
+const INTERRUPTED_RESULT =
+  "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]";
+const INTERRUPTED_ORIGIN: Origin = { from: "injected", kind: "interrupted-result" };
+
 // A queued command the harness kept unrendered renders at request time under the heading its nested flag picks: a
 // command the harness queued itself, or one the person typed while the model worked (GAPS attachment-meta).
 const QUEUED_COMMAND_KIND = "queued_command";
@@ -261,9 +267,9 @@ interface ItemFields {
   readonly stop: boolean;
 }
 
-/** A row's message or a response, which the harness normalizes into the messages. */
+/** A row's message, which the harness normalizes into the messages: a user row, or the results answering a response's calls. */
 interface MessageItem extends ItemFields {
-  readonly kind: "user" | "assistant";
+  readonly kind: "user";
 }
 
 /** The results answering a response's calls, as one user message. */
@@ -272,6 +278,14 @@ interface ResultsItem extends ItemFields {
 
   /** The rows among them holding a background launch's result, which keep a compaction's whole history while a boundary keeps them (GAPS `compaction-tail`). */
   readonly launches: readonly string[];
+}
+
+/** A response, with what only a response carries. */
+interface ResponseItem extends ItemFields {
+  readonly kind: "assistant";
+
+  /** The calls it made that no result row answers, which a resume answers while the response is the conversation's last (answeredAtEnd). */
+  readonly unanswered: readonly string[];
 }
 
 /** An attachment on its row's side, with what only an attachment can be. */
@@ -286,7 +300,7 @@ interface AttachmentItem extends ItemFields {
 }
 
 /** One piece of the conversation in chain order. */
-type Item = MessageItem | ResultsItem | AttachmentItem;
+type Item = MessageItem | ResultsItem | ResponseItem | AttachmentItem;
 
 /** One message as the harness normalized it, with the rows behind it. */
 interface Composed {
@@ -709,10 +723,11 @@ function collapsed(walk: readonly Composed[], wrapped: boolean): Composed[] {
   return out;
 }
 
-// A call no result follows in the conversation as it stands (the result never came; a compaction kept the response
-// and not its results) goes without its block, as the harness strips one before the API sees it (the with-image
-// member, whose image output the writer drops), and a result whose call is gone the same way; a piece left with no
-// block sends nothing, which is unmeasured.
+// A call no result follows in the conversation as it stands (the result never came before a later response; a
+// compaction kept the response and not its results) goes without its block, as the harness strips one before the
+// API sees it (the with-image member, whose image output the writer drops; the first result row dropped mid-file),
+// and a result whose call is gone the same way; a piece left with no block sends nothing, which is unmeasured. The
+// last response's calls are answered before this (answeredAtEnd).
 function paired(items: readonly Item[]): Item[] {
   // The calls the item beside a response or a results piece answers or makes, so each side keeps its pairs alone.
   const pairsOf = (item: Item, beside: Item | undefined): ReadonlySet<string> => {
@@ -743,6 +758,53 @@ function paired(items: readonly Item[]): Item[] {
       origin: "step" in item.origin ? responseOrigin(item.origin.step, blocks) : item.origin,
     };
   });
+}
+
+// The results answering a response's calls as one user message: the response's own rows (`launches` the ones
+// holding a background launch's result), or the harness's on resume.
+function resultsItem(
+  blocks: readonly Block[],
+  origin: Origin,
+  rows: readonly string[],
+  launches: readonly string[],
+): ResultsItem {
+  return {
+    kind: "results",
+    side: null,
+    blocks,
+    origin,
+    blockOrigins: blocks.map(() => undefined),
+    owner: true,
+    rows,
+    awaited: true,
+    meta: false,
+    called: false,
+    launches,
+    tail: false,
+    stop: false,
+  };
+}
+
+// The pieces with the calls the conversation's last response left without a result row answered by the harness's
+// own error result right after it, which the turn then finds awaiting a response (GAPS `dangling-call`).
+//
+// The whole conversation is judged before a compaction leaves out the response after the last results: a call that
+// response left behind is stripped, as the with-image member's compaction measured. An uncommitted stop row after
+// the call is unmeasured, so the call stays stripped as before.
+function answeredAtEnd(items: readonly Item[]): Item[] {
+  const at = items.findLastIndex((item) => item.kind !== "attachment");
+  const last = items[at];
+  const calls = last?.kind === "assistant" ? last.unanswered : [];
+  if (calls.length === 0 || items.slice(at + 1).some((item) => item.stop)) return [...items];
+
+  const results: Block[] = calls.map((id) => ({
+    type: TOOL_RESULT,
+    content: INTERRUPTED_RESULT,
+    is_error: true,
+    tool_use_id: id,
+  }));
+
+  return items.toSpliced(at + 1, 0, resultsItem(results, INTERRUPTED_ORIGIN, [], []));
 }
 
 function isReference(part: unknown): part is JsonObject {
@@ -1016,7 +1078,9 @@ class Composer {
   #items: Item[] = [];
 
   // Read once the steps are all added, the pieces then standing as a compaction turn reads them.
-  readonly #compactionHistory = once((): readonly Item[] => this.#compactionOf(this.#items));
+  readonly #compactionHistory = once((): readonly Item[] =>
+    this.#compactionOf(answeredAtEnd(this.#items)),
+  );
 
   constructor(
     blobs: Blobs,
@@ -1062,15 +1126,15 @@ class Composer {
     };
   }
 
-  // Whether the history's tail awaits a response: the last row that sends as a user message after the last
-  // response row decides, as the merged message's last row does (mergedUser): a person's prompt or a tool result
-  // awaits one, the harness's own text does not. The harness's own response row counts as a response though an
-  // API error's sends nothing. A tool result under an uncommitted stop row awaits none: the harness never sent it,
-  // so the turn joins its message.
-  get #awaited(): boolean {
-    const items = paired(this.#items);
-    const response = items.findLastIndex((item) => item.kind === "assistant");
-    const last = items.slice(response + 1).findLast((item) => item.owner && !sendsNothing(item));
+  // Whether the history's tail (`items`) awaits a response: the last row that sends as a user message after the
+  // last response row decides, as the merged message's last row does (mergedUser): a person's prompt or a tool
+  // result awaits one, the harness's own text does not. The harness's own response row counts as a response though
+  // an API error's sends nothing. A tool result under an uncommitted stop row awaits none: the harness never sent
+  // it, so the turn joins its message.
+  #awaitedOf(items: readonly Item[]): boolean {
+    const visible = paired(items);
+    const response = visible.findLastIndex((item) => item.kind === "assistant");
+    const last = visible.slice(response + 1).findLast((item) => item.owner && !sendsNothing(item));
 
     return (last?.awaited ?? false) && !this.#stopped();
   }
@@ -1087,8 +1151,9 @@ class Composer {
 
   /** What the steps compose, with `turn` added as the harness adds it: the messages, every message seen on the way, whether the history's tail awaited a response, and the first message's text. */
   finish(turn: TurnItems | undefined): Composition {
-    const awaited = this.#awaited;
-    const items = turn === undefined ? this.#items : this.#withTurn(turn, awaited);
+    const history = turn === undefined ? this.#items : this.#history(turn);
+    const awaited = this.#awaitedOf(history);
+    const items = turn === undefined ? history : this.#withTurn(turn, history, awaited);
     const messages = this.#controlled(compose(items, this.#layout, this.#tools));
 
     return {
@@ -1109,12 +1174,13 @@ class Composer {
       : withTurnControls(messages, this.#controls, this.#trajectory);
   }
 
-  // The turn's pieces as the harness writes them: the rows it queues, the text row, then its attachments; a prompt
-  // or tool result the resume found unanswered gets the harness's own response before a user turn. The compaction
-  // prompt names no message of its own: it is the turn's block of the message it joins. A queued row is a text of
-  // the harness's own, never the person's: it takes the seam newline and gives one, and the resume answers it with
-  // nothing (measured on the background agents' notification, GAPS `resume-announcements`).
-  #withTurn(turn: TurnItems, awaited: boolean): Item[] {
+  // The turn's pieces as the harness writes them: the history the turn summarizes or continues (`history`, its
+  // last calls answered), the rows it queues, the text row, then its attachments; a prompt or tool result the
+  // resume found unanswered gets the harness's own response before a user turn. The compaction prompt names no
+  // message of its own: it is the turn's block of the message it joins. A queued row is a text of the harness's
+  // own, never the person's: it takes the seam newline and gives one, and the resume answers it with nothing
+  // (measured on the background agents' notification, GAPS `resume-announcements`).
+  #withTurn(turn: TurnItems, history: readonly Item[], awaited: boolean): Item[] {
     const queued = (turn.kind === "user" ? turn.queued : []).map(
       ({ text, origin }): MessageItem => ({
         kind: "user",
@@ -1163,7 +1229,7 @@ class Composer {
       tail: false,
       stop: false,
     };
-    const response: MessageItem[] =
+    const response: ResponseItem[] =
       awaited && turn.kind === "user"
         ? [
             {
@@ -1177,17 +1243,20 @@ class Composer {
               awaited: false,
               meta: false,
               called: false,
+              unanswered: [],
               tail: false,
               stop: false,
             },
           ]
         : [];
 
-    return [...this.#history(turn), ...response, ...queued, text, ...attachments];
+    return [...history, ...response, ...queued, text, ...attachments];
   }
 
+  // The history a turn continues or summarizes, the calls its last response left without a result row answered
+  // first (answeredAtEnd); a compaction's is read once, the prompt's facts reading the same.
   #history(turn: TurnItems): readonly Item[] {
-    return turn.kind === "compaction" ? this.#compactionHistory() : this.#items;
+    return turn.kind === "compaction" ? this.#compactionHistory() : answeredAtEnd(this.#items);
   }
 
   // What a compaction summarizes: the history less the response after the last call's results when no prompt of the
@@ -1217,6 +1286,14 @@ class Composer {
     blocks?: readonly Block[],
   ): AttachmentItem;
   #item(
+    kind: "assistant",
+    side: RenderedRole,
+    step: Step,
+    stepId: number,
+    awaited: boolean,
+    blocks?: readonly Block[],
+  ): ResponseItem;
+  #item(
     kind: MessageItem["kind"],
     side: RenderedRole,
     step: Step,
@@ -1225,13 +1302,13 @@ class Composer {
     blocks?: readonly Block[],
   ): MessageItem;
   #item(
-    kind: MessageItem["kind"] | "attachment",
+    kind: "user" | "assistant" | "attachment",
     side: RenderedRole,
     step: Step,
     stepId: number,
     awaited: boolean,
     blocks: readonly Block[] = blocksOf(step.content ?? [], this.#blobs),
-  ): MessageItem | AttachmentItem {
+  ): MessageItem | ResponseItem | AttachmentItem {
     const fields: ItemFields = {
       side,
       blocks,
@@ -1248,6 +1325,7 @@ class Composer {
       tail: kind === "user" && tailOf(step) !== undefined,
       stop: false,
     };
+    if (kind === "assistant") return { ...fields, kind, unanswered: [] };
     if (kind !== "attachment") return { ...fields, kind };
 
     return {
@@ -1261,11 +1339,15 @@ class Composer {
   #addAgent(step: Step, stepId: number): void {
     const plan = resultPlanOf(step);
     const answered = inRowOrder(plan);
+    const actions = step.actions ?? [];
     const blocks = callsLast(responseBlocks(step, this.#blobs));
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
       origin: responseOrigin(stepId, blocks),
-      called: (step.actions ?? []).length > 0,
+      called: actions.length > 0,
+      unanswered: differenceBy(actions, answered, (action) => action.action_id).map(
+        (action) => action.action_id,
+      ),
     });
     if (answered.length === 0) return;
 
@@ -1277,21 +1359,14 @@ class Composer {
         resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs),
     );
     const rows = answered.flatMap((action) => rowUuids(action));
-    this.#items.push({
-      kind: "results",
-      side: null,
-      blocks: results,
-      origin: responseOrigin(stepId, results),
-      blockOrigins: results.map(() => undefined),
-      owner: true,
-      rows,
-      awaited: true,
-      meta: false,
-      called: false,
-      launches: rows.filter((uuid) => this.#launches.has(uuid)),
-      tail: false,
-      stop: false,
-    });
+    this.#items.push(
+      resultsItem(
+        results,
+        responseOrigin(stepId, results),
+        rows,
+        rows.filter((uuid) => this.#launches.has(uuid)),
+      ),
+    );
   }
 
   // A system step sent as a user message is a meta row (what a step from elsewhere becomes) or a compaction

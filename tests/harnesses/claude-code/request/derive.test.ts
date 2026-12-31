@@ -25,7 +25,10 @@ import {
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
-import { recordOfAction } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import {
+  recordOfAction,
+  resultIdsOf,
+} from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import type {
   Placement,
@@ -72,10 +75,14 @@ import {
   fixtureValues,
   foreignDocument,
   fullHomeWith,
+  fullRowsAtBoundary,
+  INTERRUPTED_RESULT,
   kept,
   LAB_SKILLS,
   LISTING_ATTACHMENTS,
   NOTIFICATION_REMINDER_OPENING,
+  OWN_ROWS_SESSION_ID,
+  ownRowsWithResultOpener,
   PIECES,
   PNG,
   PNG_BLOBS,
@@ -1009,8 +1016,9 @@ test("a session whose last request follows the opening attachments gets one syst
       { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE },
       { model: SESSION_MODEL },
     );
+    // The cut ends in the first Read call with no result row, which the resume answers (GAPS `dangling-call`).
     const roles = (request.messages ?? []).map((message) => message.extras?.role ?? message.role);
-    expect(roles).toEqual(["user", "system", "assistant", "user"]);
+    expect(roles).toEqual(["user", "system", "assistant", "user", "assistant", "user"]);
   });
 });
 
@@ -2724,76 +2732,90 @@ type LaunchRow = StoreRow & {
   readonly toolUseResult?: JsonObject;
 };
 
+// The row holding the call of tool `name`, the fixture's one call per row.
+function callRowIndex(rows: readonly LaunchRow[], name: string): number {
+  return rows.findIndex(
+    (row) =>
+      row.type === "assistant" && JSON.stringify(row.message?.content).includes(`"name":"${name}"`),
+  );
+}
+
+function resultRowIndex(rows: readonly LaunchRow[], id: string): number {
+  return rows.findIndex((row) => row.type === "user" && resultIdsOf(row)[0] === id);
+}
+
+// The full fixture's rows before its compaction as `cut` leaves them, written under `home` and read back, so the
+// rows link and digest as a file's do.
+async function cutSession(
+  home: string,
+  cut: (rows: readonly LaunchRow[]) => readonly LaunchRow[],
+): Promise<SessionDocument> {
+  const { rows, boundary } = await fullRowsAtBoundary<LaunchRow>();
+  const path = sessionPath(home, WORKSPACE, SESSION_ID);
+  await writeRows(path, chained(cut(rows.slice(0, boundary))));
+
+  return readSession(path);
+}
+
 /** The launches a written session holds: two in the first's response, their result rows in call order or reversed, or the fixture's one with its result row's description gone. */
 type Launches = "in order" | "reversed" | "no description";
 
 // The full fixture's rows before its compaction with its launch rows as `shape` says: a second launch's call row
 // beside the first's and its result row after the first's or before it (the call names the agent otherwise than the
-// result row does, which is what the harness quotes), or the first's result row without its description. Written
-// and read back, so the rows link and digest as a file's do.
-async function launchesWritten(home: string, shape: Launches): Promise<SessionDocument> {
-  const all = await rowsOf<LaunchRow>(FULL_SESSION);
-  const boundary = all.findIndex(
-    (row) => row.type === "system" && row.subtype === "compact_boundary",
-  );
-  const rows = all.slice(0, boundary);
-  const call = rows.findIndex(
-    (row) => row.type === "assistant" && JSON.stringify(row.message?.content).includes('"Agent"'),
-  );
-  const first = rows[call] as LaunchRow;
-  const firstResult = rows[call + 1] as LaunchRow;
-  const second: LaunchRow = {
-    ...first,
-    uuid: "00000000-0000-4000-8000-0000000000a5",
-    apiBlockIndex: 1,
-    message: {
-      ...first.message,
-      content: [
-        {
-          type: "tool_use",
-          id: "toolu_005",
-          name: "Agent",
-          input: {
-            description: "Count bytes",
-            prompt: "Read notes.txt and report its byte count.",
-            subagent_type: "general-purpose",
+// result row does, which is what the harness quotes), or the first's result row without its description.
+function launchesWritten(home: string, shape: Launches): Promise<SessionDocument> {
+  return cutSession(home, (rows) => {
+    const call = callRowIndex(rows, "Agent");
+    const first = rows[call] as LaunchRow;
+    const firstResult = rows[call + 1] as LaunchRow;
+    const second: LaunchRow = {
+      ...first,
+      uuid: "00000000-0000-4000-8000-0000000000a5",
+      apiBlockIndex: 1,
+      message: {
+        ...first.message,
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_005",
+            name: "Agent",
+            input: {
+              description: "Count bytes",
+              prompt: "Read notes.txt and report its byte count.",
+              subagent_type: "general-purpose",
+            },
           },
-        },
-      ],
-    },
-  };
-  const secondResult: LaunchRow = {
-    ...firstResult,
-    uuid: "00000000-0000-4000-8000-0000000000a6",
-    message: {
-      ...firstResult.message,
-      content: [
-        {
-          tool_use_id: "toolu_005",
-          type: "tool_result",
-          content: [{ type: "text", text: "Async agent launched successfully." }],
-        },
-      ],
-    },
-    toolUseResult: {
-      ...firstResult.toolUseResult,
-      agentId: "aaaa000000000002",
-      description: "Count the bytes",
-    },
-  };
-  const { description: _gone, ...headless } = firstResult.toolUseResult ?? {};
-  const launches: Record<Launches, LaunchRow[]> = {
-    "in order": [first, second, firstResult, secondResult],
-    reversed: [first, second, secondResult, firstResult],
-    "no description": [first, { ...firstResult, toolUseResult: headless }],
-  };
-  const path = sessionPath(home, WORKSPACE, SESSION_ID);
-  await writeRows(
-    path,
-    chained([...rows.slice(0, call), ...launches[shape], ...rows.slice(call + 2)]),
-  );
+        ],
+      },
+    };
+    const secondResult: LaunchRow = {
+      ...firstResult,
+      uuid: "00000000-0000-4000-8000-0000000000a6",
+      message: {
+        ...firstResult.message,
+        content: [
+          {
+            tool_use_id: "toolu_005",
+            type: "tool_result",
+            content: [{ type: "text", text: "Async agent launched successfully." }],
+          },
+        ],
+      },
+      toolUseResult: {
+        ...firstResult.toolUseResult,
+        agentId: "aaaa000000000002",
+        description: "Count the bytes",
+      },
+    };
+    const { description: _gone, ...headless } = firstResult.toolUseResult ?? {};
+    const launches: Record<Launches, LaunchRow[]> = {
+      "in order": [first, second, firstResult, secondResult],
+      reversed: [first, second, secondResult, firstResult],
+      "no description": [first, { ...firstResult, toolUseResult: headless }],
+    };
 
-  return readSession(path);
+    return [...rows.slice(0, call), ...launches[shape], ...rows.slice(call + 2)];
+  });
 }
 
 test("a resume names the background agents launched and never heard back from, last before the turn's text: one, two in their result rows' order, none once a stored notification names the id (bare or in the reminder) or an edit changed the launch's output, still one under another id, none on a compaction, and on the turn after the harness's compaction", async () => {
@@ -2871,5 +2893,135 @@ test("a resume names the background agents launched and never heard back from, l
     const reopened = turnOf(document);
     expect(texts(reopened).slice(-2)).toEqual([UNFINISHED, turn.text]);
     expect(JSON.stringify(reopened).split("<task-notification>")).toHaveLength(2);
+  });
+});
+
+// A call the conversation's last response made with no result row (GAPS `dangling-call`), measured in the fence at
+// 2.1.358 on hand-authored sessions cut from the full fixture: the resume keeps the call and answers it with its own
+// error result, which a user turn then meets as `dangling-user-turn` says and a compaction's prompt joins; the
+// result row present, or a response after the unanswered call, changes nothing.
+test("a call the last response made with no result row: the resume keeps the call and answers it with the interrupted result, then its own response before a user turn, the compaction prompt joining the result; the result row present answers as before, an unanswered call a response follows is stripped, and so are one under a stop row and one a compaction kept without its result; a synthetic row's tool_result is no call", async () => {
+  const turn = { type: "user", text: "And now?" } as const;
+  const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const values = fixtureValues(fixturePlacement, { date: FULL_SLOTS.date });
+    const under = (
+      name: string,
+      cut: (rows: readonly LaunchRow[]) => readonly LaunchRow[],
+    ): Promise<SessionDocument> => cutSession(join(scratch, name), cut);
+    const agent = await under("agent", (rows) => rows.slice(0, callRowIndex(rows, "Agent") + 1));
+    const bash = await under("bash", (rows) => rows.slice(0, callRowIndex(rows, "Bash") + 1));
+    const answered = await under("answered", (rows) =>
+      rows.slice(0, resultRowIndex(rows, "toolu_003") + 1),
+    );
+    const earlier = await under("earlier", (rows) =>
+      rows.toSpliced(resultRowIndex(rows, "toolu_001"), 1),
+    );
+    const derive = (document: SessionDocument, asked: Turn = turn): Request =>
+      deriveRequest(document, profile, asked, fixturePlacement, values);
+
+    const ending: readonly (readonly [string, SessionDocument, string, string])[] = [
+      ["Agent", agent, "toolu_004", "Agent"],
+      ["Bash", bash, "toolu_003", "Bash"],
+    ];
+    for (const [name, document, id, tool] of ending) {
+      const request = derive(document);
+      const messages = request.messages ?? [];
+      expect(wireRoles(request).slice(-5), name).toEqual([
+        "assistant",
+        "user",
+        "assistant",
+        "user",
+        "system",
+      ]);
+      expect(
+        messages
+          .at(-5)
+          ?.parts.map((part) => (part.type === "tool_call" ? [part.name, part.id] : part.type)),
+        name,
+      ).toEqual([[tool, id]]);
+      expect(messages.at(-4), name).toMatchObject({
+        role: "user",
+        origin: { from: "injected", kind: "interrupted-result" },
+        parts: [{ type: "tool_result", call_id: id, is_error: true }],
+      });
+      expect(resultContent(messages.at(-4)), name).toBe(INTERRUPTED_RESULT);
+      expect(texts(messages.at(-3)), name).toEqual([NO_RESPONSE]);
+      expect(texts(messages.at(-2)).at(-1), name).toBe(turn.text);
+      // No launch result row, so no background agent to announce (GAPS `resume-announcements`).
+      expect(JSON.stringify(messages), name).not.toContain("<task-notification>");
+    }
+
+    const compaction = derive(agent, { type: "compact" });
+    const joined = compaction.messages?.findLast((message) =>
+      message.parts.some((part) => part.type === "tool_result"),
+    );
+    expect(JSON.stringify(compaction.messages)).not.toContain(NO_RESPONSE);
+    expect(joined?.parts.map((part) => part.type)).toEqual(["tool_result", "text"]);
+    expect(resultContent(joined)).toBe(INTERRUPTED_RESULT);
+    expect(texts(joined)[0]).toStartWith("CRITICAL: Respond with TEXT ONLY.");
+
+    const before = derive(answered);
+    expect(JSON.stringify(before.messages)).not.toContain(INTERRUPTED_RESULT);
+    expect(wireRoles(before).slice(-4)).toEqual(["user", "assistant", "user", "system"]);
+    expect(before.messages?.at(-4)).toMatchObject({
+      parts: [{ type: "tool_result", call_id: "toolu_003", is_error: true }],
+    });
+    expect(resultContent(before.messages?.at(-4))).toBe(
+      "Exit code 2\nls: cannot access 'missing/': No such file or directory",
+    );
+    expect(texts(before.messages?.at(-3))).toEqual([NO_RESPONSE]);
+
+    const stripped = derive(earlier);
+    expect(JSON.stringify(stripped.messages)).not.toContain(INTERRUPTED_RESULT);
+    expect(JSON.stringify(stripped.messages)).not.toContain("toolu_001");
+
+    // A stop row after the call is unmeasured: the call stays stripped, as before.
+    const stopped = derive(
+      withSteps(agent, [
+        ...rootTrajectory(agent.trajectory).steps,
+        attachmentStep("stop-row", UNCOMMITTED_STOP),
+      ]),
+    );
+    expect(JSON.stringify(stopped.messages)).not.toContain(INTERRUPTED_RESULT);
+    expect(JSON.stringify(stopped.messages)).not.toContain("toolu_004");
+
+    // The harness's own compaction kept the call's row and not its result's: the result row exists, so the call
+    // is not unanswered, and the boundary's cut strips it as before.
+    const { rows: all, boundary } = await fullRowsAtBoundary<LaunchRow>();
+    const callUuid = [all[callRowIndex(all, "Agent")]?.uuid];
+    const preserving = all
+      .slice(0, boundary + 2)
+      .map((row, at) =>
+        at === boundary
+          ? setInUnsafe(
+              setInUnsafe(row, ["compactMetadata", "preservedMessages", "uuids"], callUuid),
+              ["compactMetadata", "preservedMessages", "allUuids"],
+              callUuid,
+            )
+          : row,
+      );
+    const keptPath = sessionPath(join(scratch, "kept"), WORKSPACE, SESSION_ID);
+    await writeRows(keptPath, preserving);
+    const kept = derive(await readSession(keptPath));
+    expect(JSON.stringify(kept.messages)).not.toContain(INTERRUPTED_RESULT);
+    expect(JSON.stringify(kept.messages)).not.toContain("toolu_004");
+
+    // The harness's own row opening with a tool_result block (GAPS `synthetic-row`) made no call: its text goes
+    // out as the response it is, and nothing is answered.
+    const ownPath = sessionPath(join(scratch, "own"), WORKSPACE, OWN_ROWS_SESSION_ID);
+    await writeRows(ownPath, await ownRowsWithResultOpener());
+    const synthetic = derive(await readSession(ownPath));
+    expect(texts(synthetic.messages?.findLast((message) => message.role === "assistant"))).toEqual([
+      "done",
+    ]);
+    expect(JSON.stringify(synthetic.messages)).not.toContain(INTERRUPTED_RESULT);
+    expect(
+      synthetic.messages?.filter(
+        (message) =>
+          message.role === "user" && message.parts.some((part) => part.type === "tool_result"),
+      ),
+    ).toEqual([]);
   });
 });

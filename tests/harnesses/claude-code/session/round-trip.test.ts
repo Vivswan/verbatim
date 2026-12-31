@@ -56,6 +56,7 @@ import {
   OWN_ROWS_HOME,
   OWN_ROWS_SESSION,
   oneBlockResponses,
+  ownRowsWithResultOpener,
   PER_TURN_CONTROL_SESSION,
   profile,
   profileWithControl,
@@ -2129,18 +2130,7 @@ test("a time finer than a millisecond reads back as the text written", async () 
 // The reader never reads the harness's own response row as a result row, whatever block it opens with, so the walk
 // judges its parts as a response row's blocks and the row writes back as read (GAPS synthetic-row).
 test("a synthetic row opening with a tool_result block reads as the harness's step with a data part, the walk names nothing, and the row writes back byte for byte", async () => {
-  const opener = { type: "tool_result", tool_use_id: "toolu_501", content: "ok" };
-  const rows = (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) =>
-    row.uuid === "00000000-0000-4000-8000-000000000511"
-      ? {
-          ...row,
-          message: {
-            ...(row.message as JsonObject),
-            content: [opener, { type: "text", text: "done" }],
-          },
-        }
-      : row,
-  );
+  const rows = await ownRowsWithResultOpener();
   await withScratch(async (home) => {
     const given = join(home, "given", relative(OWN_ROWS_HOME, OWN_ROWS_SESSION));
     await writeRows(given, rows);

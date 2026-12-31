@@ -155,6 +155,10 @@ export const UNFINISHED_AGENT_NOTIFICATION = [
   "</system-reminder>",
 ].join("\n");
 
+/** The error result the resume answers the last response's unanswered calls with, hand-authored to the fenced captures at 2.1.358 (GAPS `dangling-call`). */
+export const INTERRUPTED_RESULT =
+  "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]";
+
 /** The example workspace the full fixture's rows claim. */
 export const WORKSPACE = "/home/example/project";
 
@@ -223,6 +227,9 @@ export const SEVERAL_BLOCK_SIDECHAIN = join(
 
 /** The example session id the own-rows home uses. */
 export const OWN_ROWS_SESSION_ID = "55555555-5555-4555-8555-555555555555";
+
+/** The own-rows home's last chain row, the harness's own interrupt row. */
+export const OWN_ROWS_INTERRUPT_UUID = "00000000-0000-4000-8000-000000000511";
 
 /**
  * The hand-authored home whose chain carries the harness's own assistant rows and attachment rows with the nested
@@ -483,6 +490,40 @@ export async function withScratch<T>(body: (dir: string) => T | Promise<T>): Pro
 /** The rows of a session file, through the store's own reader, so a row the store would refuse fails the test. */
 export async function rowsOf<T>(path: string): Promise<T[]> {
   return (await Array.fromAsync(readRows(path))).map(({ row }) => row as unknown as T);
+}
+
+/** The full fixture's rows and the index of its compaction boundary row among them, for the cuts the tests make around it. */
+export async function fullRowsAtBoundary<T extends StoreRow = StoreRow>(): Promise<{
+  readonly rows: T[];
+  readonly boundary: number;
+}> {
+  const rows = await rowsOf<T>(FULL_SESSION);
+
+  return {
+    rows,
+    boundary: rows.findIndex((row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY),
+  };
+}
+
+/**
+ * The own-rows home's rows with the harness's own interrupt row opening with a `tool_result` block before its text
+ * `done`: a shape the reader keeps as a system step with a data part, and the resume answers nothing of (GAPS
+ * `synthetic-row`, `dangling-call`).
+ */
+export async function ownRowsWithResultOpener(): Promise<StoreRow[]> {
+  const opener = { type: "tool_result", tool_use_id: "toolu_501", content: "ok" };
+
+  return (await rowsOf<StoreRow>(OWN_ROWS_SESSION)).map((row) =>
+    row.uuid === OWN_ROWS_INTERRUPT_UUID
+      ? {
+          ...row,
+          message: {
+            ...(row.message as JsonObject),
+            content: [opener, { type: "text", text: "done" }],
+          },
+        }
+      : row,
+  );
 }
 
 /** Writes `document` with every string its request index records read under `profile`, as a single-string session is written. */
@@ -850,10 +891,9 @@ export async function beforeCompaction(
   efforts: readonly string[] = [],
   edit: (row: StoreRow) => StoreRow = (row) => row,
 ): Promise<string> {
-  const all = await rowsOf<StoreRow & { message?: { id?: string } }>(FULL_SESSION);
-  const boundary = all.findIndex(
-    (row) => row.type === "system" && row.subtype === COMPACT_BOUNDARY,
-  );
+  const { rows: all, boundary } = await fullRowsAtBoundary<
+    StoreRow & { message?: { id?: string } }
+  >();
   const rows = all.slice(0, boundary);
   const responses = [
     ...new Set(rows.flatMap((row) => (row.type === "assistant" ? [row.message?.id] : []))),
