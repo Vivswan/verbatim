@@ -17,6 +17,7 @@
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, Option } from "commander";
+import { trimEnd, uniq } from "es-toolkit";
 import {
   parseHarnessRef,
   type Request,
@@ -246,9 +247,9 @@ function hostOf(baseUrl: string): string {
 // What every line printed shows in place of a base URL: the value as given and as the endpoint carries it, its
 // trailing slashes off, each as its host; the longest first, so the stripped form leaves no slash behind.
 function shownUrls(argv: readonly string[]): (readonly [string, string])[] {
-  const forms = valuesIn(argv, "--base-url").flatMap((url) => [url, url.replace(/\/+$/, "")]);
+  const forms = valuesIn(argv, "--base-url").flatMap((url) => [url, trimEnd(url, "/")]);
 
-  return [...new Set(forms)]
+  return uniq(forms)
     .filter((form) => form !== "")
     .sort((a, b) => b.length - a.length)
     .map((form) => [form, hostOf(form)] as const);
@@ -330,7 +331,7 @@ function baseUrlOf(baseUrl: string): string {
   if (url.username !== "" || url.password !== "") {
     usage("--base-url carries credentials in its authority; the key goes in --api-key");
   }
-  const path = url.pathname.replace(/\/+$/, "");
+  const path = trimEnd(url.pathname, "/");
   // A base URL already ending in a route a harness appends would have the harness append its own after it.
   const routes = Object.values(DIALECTS).map((dialect) => appendedRoute(dialect));
   const route = routes.find((candidate) => path.endsWith(candidate));
@@ -340,7 +341,7 @@ function baseUrlOf(baseUrl: string): string {
     );
   }
 
-  return baseUrl.replace(/\/+$/, "");
+  return trimEnd(baseUrl, "/");
 }
 
 // The pair rule, settled before anything runs: both flags or neither, and the flags that ride with them only with them.

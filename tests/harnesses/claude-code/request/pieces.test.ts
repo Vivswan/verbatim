@@ -12,7 +12,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { omit, uniq } from "es-toolkit";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
@@ -579,7 +579,7 @@ test("the per-turn control takes each turn's effort as the writer's rows record 
     type Indexed = StoreRow & { message?: { id?: string }; apiBlockIndex?: number };
     const perRow = await rowsOf<Indexed>(FULL_SESSION);
     const twoRows = perRow.filter((row) => row.type === "assistant").map((row) => row.message?.id);
-    const second = [...new Set(twoRows)][1];
+    const second = uniq(twoRows)[1];
     const reversedPath = await beforeCompaction(join(scratch, "d"), [], (row: Indexed) =>
       row.type === "assistant" && row.message?.id === second
         ? { ...row, perTurnEffort: row.apiBlockIndex === 0 ? "high" : "xhigh" }

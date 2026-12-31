@@ -11,7 +11,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { projectPathToHash } from "cc-session-io";
-import { difference } from "es-toolkit";
+import { difference, uniq } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { visit } from "tree-visit";
@@ -799,7 +799,7 @@ function localConfiguration(placement: Placement): LocalConfiguration {
     unavailable:
       sections.some((section) => UNAVAILABLE_SECTIONS.has(section)) ||
       filters.some((name) => name.includes(UNAVAILABLE_FILTER_NAME)),
-    filters: [...new Set(filters)],
+    filters: uniq(filters),
   };
 }
 
@@ -1204,10 +1204,7 @@ export interface LaunchSplices {
  * @throws {Error} the piece has no git line, so the profile's environment piece is not the measured block
  */
 export function launchSplices(piece: string, launch: LaunchEnvironment): LaunchSplices {
-  const bare = piece
-    .split("\n")
-    .filter((line) => !WORKTREE_LINES.includes(line))
-    .join("\n");
+  const bare = difference(piece.split("\n"), WORKTREE_LINES).join("\n");
   const before = launch.worktree ? WORKTREE_LINES : [];
   const after =
     launch.directories.length === 0

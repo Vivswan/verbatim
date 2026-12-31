@@ -3,6 +3,7 @@
 // leave standing. A duplicate is refused by its path: a response id by the field, a record by the record (the
 // step then writes fresh rows, the sidechain under its own id), a sidechain left with no transcript to write whole.
 
+import { uniq } from "es-toolkit";
 import { munkres } from "munkres";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
@@ -482,7 +483,7 @@ function landingAt(member: Destination, stem: string | undefined): Landing {
  * @throws {Error} two fresh sidechains share one transcript, which only one id names
  */
 export function assigned(members: readonly Destination[]): Assignment {
-  const stems = [...new Set(members.flatMap(stemsOf))];
+  const stems = uniq(members.flatMap(stemsOf));
   const { costs, forbidden } = costTable(members, stems);
   const columnOf = new Map(munkres(costs));
   const landings: Landing[] = [];

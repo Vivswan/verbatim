@@ -6,6 +6,7 @@
 // by a clause saying its kind and "whole" ("every trajectory record but the root, whole"); prose never counts. A
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/repo/gaps_rows.ts.
+import { uniq } from "es-toolkit";
 import { fieldKeys, isFieldPath } from "../../../src/harnesses/contract/walk/paths.ts";
 import { MEMBER_LABELS } from "../../../src/profile/build/build.ts";
 import {
@@ -159,7 +160,7 @@ function word(text: string): RegExp {
 // particular.
 function clausesOf(bullet: string): Clause[] {
   const masked = bullet.replace(SPAN, (span) => " ".repeat(span.length));
-  const starts = [...new Set([0, ...[...masked.matchAll(OPENING)].map((match) => match.index)])];
+  const starts = uniq([0, ...[...masked.matchAll(OPENING)].map((match) => match.index)]);
 
   return starts.flatMap((start, index) => {
     const text = bullet.slice(start, starts[index + 1]);
@@ -251,7 +252,7 @@ export function settledFieldVerdicts(profile: Profile, refused: readonly string[
 
       const { member = "", paths = "" } = match.groups;
       const unlisted = pathsOf(paths).filter((path) => !bulletsName(refused, path));
-      const words = [...new Set(unlisted.map((path) => namesOf(path).words))].join(", ");
+      const words = uniq(unlisted.map((path) => namesOf(path).words)).join(", ");
 
       return verdict(
         `GAPS.md ${name} ${ATIF_FIELDS}: the row lists what settled for ${member}`,
