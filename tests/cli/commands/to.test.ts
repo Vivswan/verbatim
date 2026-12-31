@@ -22,6 +22,7 @@ import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compact
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
@@ -156,15 +157,9 @@ test.each(["plain", "linked and `..`"] as const)(
 test(
   "the workspace defaults to the trajectory's cwd when it names one, else the process's, and says which",
   async () => {
-    const [root] = FRESH.trajectory.trajectories;
-    const withCwd = {
-      ...FRESH.trajectory,
-      trajectories: [
-        { ...root, trajectory: { ...root?.trajectory, environments: [{ cwd: "/from/atif" }] } },
-      ],
-    };
+    const withCwd = withRecordedCwd(FRESH.trajectory, "/from/atif");
     const path = join(fx.work, "with-cwd.atif.jsonl");
-    await writeFile(path, atifText(withCwd as typeof FRESH.trajectory));
+    await writeFile(path, atifText(withCwd));
 
     const named = await verbatim(
       "to",
