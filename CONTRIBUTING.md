@@ -63,7 +63,11 @@ The bundles inline every package they import, so `package.json`'s `dependencies`
 
 The managed `ci.yml` also runs the fleet's checks (typography, file size, typos, shell complexity, among others), which `bun run check` does not, so a landing green here can still fail one there.
 
-`bun run test` goes through `scripts/run_tests.ts`, which points `HOME`, the temp directory (`TMPDIR`, `TMP`, `TEMP`), and the XDG directories at a scratch directory named `verbatim-test-home-<pid>-*` under the system temp directory and removes it after the run; a bare `bun test` refuses to start. A run killed outright leaves its directory behind, and the next launcher start removes every one whose pid is gone, never a live run's.
+`bun run test` goes through `scripts/run_tests.ts`, which points `HOME`, the temp directory (`TMPDIR`, `TMP`, `TEMP`), and the XDG directories at a scratch directory named `verbatim-test-home-<pid>-*` under the system temp directory and removes it after the run; a bare `bun test` refuses to start.
+
+The launcher holds a `proper-lockfile` lock beside that directory, `<name>.lock`, refreshed every 15 s while the run lasts. A launcher start removes every directory whose pid is gone and whose lock is absent or a minute old.
+
+A run killed outright leaves both behind, and they go at the next start past the minute. A live run, its lock refreshed within the minute, keeps its home where every pid reads as gone, a PID namespace of its own.
 
 The launcher's reserved first argument is `--e2e` (what `bun run test:e2e` passes), which selects `bunfig.e2e.toml`, or `--group <name>` (also `--group=<name>`), which runs one group of the unit tier: `cli` and `profile` run the files under `tests/cli/` and `tests/profile/`, a shipped harness's name those under `tests/harnesses/<name>/`, and `core` every other file. Any other name is refused with the list. The example's tests are core's.
 

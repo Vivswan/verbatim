@@ -5,7 +5,9 @@
 // A group is pinned by the files that run under it, and the workflow's matrix by the launcher's groups: a group the
 // matrix lacks would run nowhere in CI and stay unnoticed.
 // The sweep is pinned on the two ways it crashed a run before any test: a dead home holding a directory without
-// its owner's write or execute bit, and two launchers sweeping one dead home at once.
+// its owner's write or execute bit, and two launchers sweeping one dead home at once. And on what it judges a home
+// by, the lock beside it as well as the pid in its name: a sweep in another PID namespace reads every pid as gone,
+// and one removed a live run's home mid-run.
 import { expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
@@ -17,10 +19,12 @@ import {
   readdirSync,
   readFileSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { lockSync } from "proper-lockfile";
 import { parse } from "yaml";
 import {
   FOLDER_GROUPS,
@@ -71,8 +75,44 @@ const PARENT_MODES = [
   ["without the owner's search bit", 0o400, true],
 ] as const;
 
+// What a dead launcher left under the parent: its home, or its lock alone from a kill before the home was made.
+const LEFT_BEHIND = ["a home", "a lone lock"] as const;
+
+// Each kind of leaving under each parent mode.
+const LEFT_UNDER_PARENT = PARENT_MODES.flatMap(([what, mode, stays]) =>
+  LEFT_BEHIND.map((kind) => [kind, what, mode, stays] as const),
+);
+
 // Whether the file system takes a name outside UTF-8; the byte-name case is skipped where it does not.
 const BYTE_NAMES = byteNamesTaken();
+
+// The sweep's judgment of a home, by the lock beside it and the pid in its name: what is laid, and whether it stays.
+
+// The minute CONTRIBUTING.md names: a lock touched inside it reads as held, one past it as stale.
+const LOCK_WINDOW_MS = 60_000;
+
+// The lock laid (the library's hold, planted at an age, or none), whether the home stands, whose pid, whether it stays.
+const JUDGED_HOMES = [
+  ["a lock the library holds, a dead pid", "held", true, "dead", true],
+  ["a lock touched inside the window, a dead pid", LOCK_WINDOW_MS / 2, true, "dead", true],
+  ["a lock older than the window, a live pid", LOCK_WINDOW_MS * 2, true, "live", true],
+  ["a lock older than the window, a dead pid", LOCK_WINDOW_MS * 2, true, "dead", false],
+  ["no lock, a dead pid", undefined, true, "dead", false],
+  [
+    "a lock touched inside the window and no home yet, a dead pid",
+    LOCK_WINDOW_MS / 2,
+    false,
+    "dead",
+    true,
+  ],
+  [
+    "a lock older than the window and no home, a dead pid",
+    LOCK_WINDOW_MS * 2,
+    false,
+    "dead",
+    false,
+  ],
+] as const;
 
 const TIERS = [
   ["unit", [`./${UNIT_REPORT}`], UNIT_REPORT],
@@ -130,6 +170,7 @@ type Report = {
   env: Record<string, string | undefined>;
   tmpdir: string;
   tools: string[];
+  lock: string;
 };
 type Launch = {
   code: number;
@@ -150,24 +191,41 @@ type LaunchOptions = {
   stdout: "pipe";
   stderr: "pipe";
 };
+// What layHomes laid under tmp: the name the sweep takes, and the hold on the one it leaves, released on dispose.
+type LaidHomes = Disposable & { swept: string };
+type LeftBehind = (typeof LEFT_BEHIND)[number];
+// One JUDGED_HOMES row laid: the names under the scratch directory, and the library's hold when the row has one.
+type PlantedHome = { laid: string[]; hold: Disposable | undefined };
 
-// A test that appends what it sees of the launcher's environment, and which file it is, as one line of the file
+// A test that appends what it sees of the launcher's environment, which file it is, and what taking its HOME's lock
+// under the launcher's window gives (the error's code, or "acquired" and released at once), as one line of the file
 // LAUNCHER_REPORT names, so a run of several files reports each.
 function reportTest(file: string): string {
   return `import { test } from "bun:test";
 import { appendFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lockSync } from "proper-lockfile";
 
 const KEYS = ["HOME", "TMPDIR", "TMP", "TEMP", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
   "XDG_STATE_HOME", "VERBATIM_TEST_LAUNCHER", "VERBATIM_TEST_TIER", "VERBATIM_TEST_CAP_SCALE",
   "LAUNCHER_ENV_FILE_MARK"];
 
+function homeLock() {
+  try {
+    const release = lockSync(process.env.HOME ?? "", { realpath: false, stale: ${LOCK_WINDOW_MS} });
+    release();
+    return "acquired";
+  } catch (error) {
+    return error.code;
+  }
+}
+
 test("report", () => {
   const bin = join(process.env.HOME ?? "", "bin");
   const env = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
   const tools = statSync(bin, { throwIfNoEntry: false }) === undefined ? [] : readdirSync(bin).sort();
-  const report = { file: ${JSON.stringify(file)}, env, tmpdir: tmpdir(), tools };
+  const report = { file: ${JSON.stringify(file)}, env, tmpdir: tmpdir(), tools, lock: homeLock() };
   appendFileSync(process.env.LAUNCHER_REPORT ?? "", JSON.stringify(report) + "\\n");
 });
 `;
@@ -223,6 +281,54 @@ function staleHome(root: string, files: number): string {
   return home;
 }
 
+// The lock a live launcher holds on `home`, taken by the library at its default path beside the home; released on
+// dispose.
+function heldLock(home: string): Disposable {
+  const release = lockSync(home, { realpath: false });
+
+  return { [Symbol.dispose]: release };
+}
+
+// The lock a launcher held on `home` and last touched `age` milliseconds ago.
+function plantedLock(home: string, age: number): void {
+  const lock = `${home}.lock`;
+  const touched = new Date(Date.now() - age);
+  mkdirSync(lock);
+  utimesSync(lock, touched, touched);
+}
+
+// What a dead launcher left under root, by kind: its home, or its lock alone past the window; returns the entry's name.
+function leftBehind(root: string, kind: LeftBehind): string {
+  if (kind === "a home") return basename(staleHome(root, 1));
+
+  const home = join(root, `verbatim-test-home-${deadPid()}-abcdef`);
+  plantedLock(home, LOCK_WINDOW_MS * 2);
+
+  return `${basename(home)}.lock`;
+}
+
+// One JUDGED_HOMES row laid under root: the home when it stands, and beside it the lock the library holds, one
+// touched `lock` milliseconds ago, or none.
+function plantHome(
+  root: string,
+  lock: "held" | number | undefined,
+  stands: boolean,
+  pid: "dead" | "live",
+): PlantedHome {
+  const owner = pid === "live" ? process.pid : deadPid();
+  const name = `verbatim-test-home-${owner}-abcdef`;
+  const home = join(root, name);
+  const laid: string[] = [];
+  if (stands) {
+    mkdirSync(home);
+    laid.push(name);
+  }
+  if (lock !== undefined) laid.push(`${name}.lock`);
+  if (typeof lock === "number") plantedLock(home, lock);
+
+  return { laid, hold: lock === "held" ? heldLock(home) : undefined };
+}
+
 // Sets `mode` on path, and gives u+rwx back when the test ends, however it ends, so the scratch directory can go:
 // its disposal refuses a directory without the owner's write or execute bit and leaves the whole scratch behind.
 function modeSet(path: string | Buffer, mode: number): Disposable {
@@ -261,13 +367,15 @@ function launcherOptions(
 }
 
 // What the sweep must judge: the home of a run that is gone, which goes, and beside it what stays: a live run's
-// home (this process), the shape with no pid, another prefix with a dead pid, a name running past the shape, and
-// a file of the exact name. Returns the name that goes.
-function layHomes(tmp: string): string {
+// home by its pid (this process), a live run's home by the lock this process holds under a dead pid, the shape with
+// no pid, another prefix with a dead pid, a name running past the shape, and a file of the exact name.
+function layHomes(tmp: string): LaidHomes {
   const dead = deadPid();
   const swept = `verbatim-test-home-${dead}-abcdef`;
+  const held = `verbatim-test-home-${dead}-bcdefa`;
   for (const name of [
     swept,
+    held,
     `verbatim-test-home-${process.pid}-abcdef`,
     "verbatim-test-home-abcdef",
     `verbatim-build-test-${dead}-abcdef`,
@@ -278,7 +386,7 @@ function layHomes(tmp: string): string {
   }
   writeFileSync(join(tmp, `verbatim-test-home-${dead}-fedcba`), "");
 
-  return swept;
+  return { swept, ...heldLock(join(tmp, held)) };
 }
 
 function reportsIn(file: string): Report[] {
@@ -293,9 +401,9 @@ function reportsIn(file: string): Report[] {
 function launch(root: string, args: readonly string[], scale?: string): Launch {
   const path = scratchCheckout(root);
   const tmp = join(root, "tmp");
-  const swept = layHomes(tmp);
+  using laid = layHomes(tmp);
   const before = pathsUnder(tmp, () => true);
-  const kept = before.filter((entry) => entry.split("/")[0] !== swept);
+  const kept = before.filter((entry) => entry.split("/")[0] !== laid.swept);
   const report = join(root, "report.json");
   const run = Bun.spawnSync(
     [process.execPath, join(root, LAUNCHER), ...args],
@@ -325,8 +433,8 @@ test.each(TIERS)(
     expect(run.code).toBe(0);
     expect(run.left).toEqual(run.kept);
     expect(dirname(home)).toBe(join(scratch.path, "tmp"));
-    // The sweep keys on this whole shape, the pid and mkdtemp's six characters, so the name is pinned whole.
-    expect(basename(home)).toMatch(new RegExp(`^verbatim-test-home-${run.pid}-[A-Za-z0-9]{6}$`));
+    // The sweep keys on this whole shape, and on the lock's name beside it, so the name is pinned whole.
+    expect(basename(home)).toMatch(new RegExp(`^verbatim-test-home-${run.pid}-[0-9a-f]{6}$`));
     expect(run.reports).toEqual([
       {
         file,
@@ -346,6 +454,8 @@ test.each(TIERS)(
         },
         tmpdir: join(home, "tmp"),
         tools: unit ? expect.arrayContaining(["bun", "git"]) : [],
+        // The launcher holds the lock while the test runs, under the window a sweep reads it by.
+        lock: "ELOCKED",
       },
     ]);
     expect(run.reports[0]?.tools).not.toContain(FAKE_HARNESS);
@@ -433,17 +543,18 @@ test.skipIf(process.getuid?.() === 0 || !BYTE_NAMES)(
   },
 );
 
-test.skipIf(process.getuid?.() === 0).each(PARENT_MODES)(
-  "a dead launcher's home under a parent %s goes, or stays named on stderr with the error, and the sweep returns for the run to go on",
-  (_what, mode, stays) => {
+test.skipIf(process.getuid?.() === 0).each(LEFT_UNDER_PARENT)(
+  "%s of a dead launcher under a parent %s goes, or stays named on stderr with the error, and the sweep returns for the run to go on",
+  (kind, _what, mode, stays) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
-    const home = staleHome(scratch.path, 1);
+    const entry = leftBehind(scratch.path, kind);
+    const home = join(scratch.path, entry.replace(/\.lock$/, ""));
     using _parent = modeSet(scratch.path, mode);
     using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
     sweepStaleHomes(scratch.path);
 
-    expect(readdirSync(scratch.path)).toEqual(stays ? [basename(home)] : []);
+    expect(readdirSync(scratch.path)).toEqual(stays ? [entry] : []);
     expect(write.mock.calls.map(([line]) => String(line))).toEqual(
       stays
         ? [
@@ -456,8 +567,8 @@ test.skipIf(process.getuid?.() === 0).each(PARENT_MODES)(
   },
 );
 
-// Two launchers started together sweep the same dead home: whatever the first one's removal takes from under the
-// second's never leaves the second's sweep, and neither names the home, which went.
+// Two launchers started together sweep the same dead home: the lock one takes keeps the other off it, and neither
+// names the home, which went.
 test.skipIf(process.getuid?.() === 0)(
   "two launchers sweeping one dead home at once both run their tests and leave tmp empty",
   async () => {
@@ -490,6 +601,25 @@ test.skipIf(process.getuid?.() === 0)(
       [UNIT_REPORT],
     ]);
     expect(pathsUnder(tmp, () => true)).toEqual([]);
+  },
+);
+
+// A sweep in another PID namespace reads every pid as gone, so the lock decides there: the one a launcher holds, by
+// the library, or one touched inside the window. A launcher stopped from its terminal is alive by pid while its lock
+// ages past the window, so the pid decides there. Only both gone remove a home. A fresh lock with no home beside it
+// is a launcher between its lock and its mkdir, left alone; an old one is a kill between the two, swept like a home.
+test.each(JUDGED_HOMES)(
+  "%s: the sweep leaves a home whose lock is held or fresh, or whose pid is live, and removes one whose pid is gone and whose lock is old or absent, a lock with no home included",
+  (_what, lock, stands, pid, stays) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const planted = plantHome(scratch.path, lock, stands, pid);
+    using _hold = planted.hold;
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(scratch.path);
+
+    expect(readdirSync(scratch.path).sort()).toEqual(stays ? planted.laid.sort() : []);
+    expect(write).not.toHaveBeenCalled();
   },
 );
 
