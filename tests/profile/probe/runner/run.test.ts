@@ -4,7 +4,7 @@
 // no model call dying on the log it never wrote instead of coming back with none, would each make the profile a
 // record of the wrong run or no record at all. The step types it dispatches on are checked at compile time below.
 import { beforeAll, expect, expectTypeOf, test } from "bun:test";
-import { mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Types } from "effect";
@@ -85,28 +85,33 @@ beforeAll(async () => {
 test(
   "a suite's turns come back with the session before each, the first call, and the placeholders filled",
   async () => {
-    const capture = await run({
-      name: "placeholders",
-      files: () => [NOTES],
-      steps: [
-        { type: "user", text: "The workspace is {workspace} and the home is {home}." },
-        { type: "model", text: "Noted.", tool_calls: [] },
-        { type: "user", text: "Read it." },
-        {
-          type: "model",
-          text: "",
-          tool_calls: [
-            {
-              name: "read_file",
-              arguments: { path: "notes.txt" },
-              expect: { result_contains: "eggs" },
-            },
-          ],
-        },
-        { type: "model", text: "Milk, eggs, bread.", tool_calls: [] },
-        { type: "compact" },
-      ],
-    });
+    // The sandbox outlives this test's reads: each turn's tree copy lives under the sandbox's root.
+    await using sandboxes = new AsyncDisposableStack();
+    const capture = await runProbe(
+      {
+        name: "placeholders",
+        files: () => [NOTES],
+        steps: [
+          { type: "user", text: "The workspace is {workspace} and the home is {home}." },
+          { type: "model", text: "Noted.", tool_calls: [] },
+          { type: "user", text: "Read it." },
+          {
+            type: "model",
+            text: "",
+            tool_calls: [
+              {
+                name: "read_file",
+                arguments: { path: "notes.txt" },
+                expect: { result_contains: "eggs" },
+              },
+            ],
+          },
+          { type: "model", text: "Milk, eggs, bread.", tool_calls: [] },
+          { type: "compact" },
+        ],
+      },
+      { plugin: example, binary, model: "probe-model", fence: picked, sandboxes },
+    );
     const [first, second, compaction] = capture.turns;
 
     expect(capture.turns.map((turn) => turn.turn.type)).toEqual(["user", "user", "compact"]);
@@ -116,6 +121,11 @@ test(
     );
     expect(second?.before.trajectory.trajectories[0]?.steps.length).toBe(2);
     expect(second?.scriptedCalls.length).toBe(2);
+    // Each turn is derived under its own copy of the tree as the turn began, apart from the live tree and from the
+    // other turns' copies, each holding the laid file.
+    const trees = capture.turns.map((turn) => turn.tree);
+    expect(new Set([...trees, capture.tree]).size).toBe(trees.length + 1);
+    for (const tree of trees) expect(readdirSync(tree)).toEqual([NOTES.path]);
     expect(compaction?.first?.request.messages?.at(-1)?.parts[0]).toMatchObject({ type: "text" });
     expect(capture.files.paths.length).toBe(1);
   },
@@ -336,15 +346,24 @@ test("evidence of a turn with no model call keeps the session files and no log; 
   writeFileSync(log, `${JSON.stringify(CALL)}\n`);
   const evidence = join(scratch.path, "evidence");
 
-  await keepEvidence(evidence, "suite/2-compact", join(scratch.path, "never-written.jsonl"), [
-    store,
-  ]);
-  await keepEvidence(evidence, "suite/1-user", log, [store]);
+  const tree = join(scratch.path, "tree");
+  mkdirSync(tree);
+  writeFileSync(join(tree, "notes.txt"), "probe notes\n");
+  await keepEvidence(
+    evidence,
+    "suite/2-compact",
+    join(scratch.path, "never-written.jsonl"),
+    [store],
+    tree,
+  );
+  await keepEvidence(evidence, "suite/1-user", log, [store], tree);
 
-  expect(readdirSync(join(evidence, "suite", "2-compact")).sort()).toEqual(["session"]);
+  expect(readdirSync(join(evidence, "suite", "2-compact")).sort()).toEqual(["session", "tree"]);
+  expect(readdirSync(join(evidence, "suite", "2-compact", "tree"))).toEqual(["notes.txt"]);
   expect(readdirSync(join(evidence, "suite", "2-compact", "session"))).toEqual(["store.db"]);
   expect(readdirSync(join(evidence, "suite", "1-user")).sort()).toEqual([
     "requests.jsonl",
     "session",
+    "tree",
   ]);
 });

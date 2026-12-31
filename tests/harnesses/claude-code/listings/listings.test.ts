@@ -347,9 +347,9 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
 // Measured at 2.1.358 under fable by fenced resumes of a session the harness wrote, its skill_listing row the
 // bundled skills, the workspace given one and two skills the row lacks (GAPS `listings`): the skills piece goes out
 // where the listing goes, the heading, a blank line, and the added entries alone in name order; a row's skill the
-// placement lacks draws nothing (the control); a row entry under another text is a changed description, unmeasured;
+// placement lacks draws nothing (the control); a row entry under another text is a skill described anew, announced as added (2.1.358);
 // a workspace skill named like a bundled one stands for it (the skills page gives the custom skill precedence).
-test("a workspace skill the skill_listing row lacks draws the heading and the added entries alone; a row's skill the placement lacks draws nothing; a changed description refuses; a skill named like a bundled one stands for it", async () => {
+test("a workspace skill the skill_listing row lacks draws the heading and the added entries alone; a row's skill the placement lacks draws nothing; a changed description is announced anew; a skill named like a bundled one stands for it", async () => {
   await withScratch(async (scratch) => {
     const { fixturePlacement } = placementsUnder(scratch);
     // The fixture's tree copied, so the workspace's own skills directory can grow under it.
@@ -408,9 +408,23 @@ test("a workspace skill the skill_listing row lacks draws the heading and the ad
     expect(
       turnOf(`- dataviz: Charts\n- review:check: Checks changes\n${another}\n${extra}`),
     ).toEqual([[`${heading}\n\n- review: Reviews changes`, PIECES.budget].join("\n\n")]);
-    expect(() => turnOf("- dataviz: Graphs")).toThrow(
-      "the skill dataviz lists under another text than the session's skill_listing row holds, a changed description",
-    );
+    // A row's entry under another text than the recomputed listing's is a skill described anew: announced as an
+    // added one, under its current text (fenced resumes at 2.1.358, the probe's skill-description-changed member).
+    expect(turnOf(`- dataviz: Graphs\n${another}\n${extra}\n- review: Reviews changes`)).toEqual([
+      [`${heading}\n\n- dataviz: Charts`, PIECES.budget].join("\n\n"),
+    ]);
+    // A changed entry beside an added one goes out in the listing's order, the placement's skills before the bundled.
+    expect(turnOf(`- dataviz: Graphs\n${another}\n- review: Reviews changes`)).toEqual([
+      [`${heading}\n\n${extra}\n- dataviz: Charts`, PIECES.budget].join("\n\n"),
+    ]);
+    // The row the harness writes after the announcement holds the entry under its new text, so the rows together
+    // cover the placement and the turn after announces nothing.
+    expect(
+      turnOf(
+        `- dataviz: Graphs\n${another}\n${extra}\n- review: Reviews changes`,
+        "- dataviz: Charts",
+      ),
+    ).toEqual([PIECES.budget]);
     // A workspace skill named like the bundled one is the entry compared, so a row holding it announces nothing,
     // and the whole listing with no row lists it once, in the bundled one's stead.
     skill("dataviz", "Local charts");
@@ -718,7 +732,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     // boundary their skill_listing row lacks it, which refuses by name.
     expect(texts(reopened(CARRIED_ROWS)().messages?.at(-1)).join("\n\n")).toContain("- extra:");
     expect(since(CARRIED_ROWS)).toThrow(
-      "skills the session's skill_listing row lacks (extra) on the turn after the harness's own compaction",
+      "skills the session's skill_listing rows lack or hold under another text (extra) on the turn after the harness's own compaction",
     );
   });
 });

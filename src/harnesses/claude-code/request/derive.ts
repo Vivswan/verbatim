@@ -505,7 +505,7 @@ interface WithdrawnTools {
   readonly builtIn: readonly string[];
 }
 
-/** What the skills piece says on a continuing turn: the whole listing where no `skill_listing` row stands, else the placement's entries no row holds, in the listing's order. */
+/** What the skills piece says on a continuing turn: the whole listing where no `skill_listing` row stands, else the placement's entries no row holds, or a row holds under another text, in the listing's order. */
 type SkillsAnnouncement =
   { readonly kind: "whole" } | { readonly kind: "added"; readonly entries: readonly string[] };
 
@@ -697,7 +697,8 @@ function hiddenSkillsOf(settings: RequestSettings): string[] {
 // A later row holds the entries added since the row before it, so the rows are read together, the latest entry per
 // name (a skill written mid-session: the next turn's row named it alone, and the turn after, its roster unchanged,
 // wrote none); a row's skill the placement lacks draws nothing (the control). An entry a row holds under another
-// text is a changed description, which no capture measured, so it refuses by name.
+// text is a skill described anew since the row (its SKILL.md edited mid-session): the harness announces it as it
+// announces an added one and writes a row holding it (fenced resumes at 2.1.358), so it joins the added entries.
 function skillsAnnouncementOf(
   rows: readonly JsonObject[],
   { pieces, placement, settings }: TurnInputs,
@@ -717,18 +718,7 @@ function skillsAnnouncementOf(
     for (const entry of entriesOf(row.content.split("\n"))) stored.set(nameOfEntry(entry), entry);
   }
   const current = listingEntries(piece.text, placement, hiddenSkillsOf(settings));
-  const changed = current.filter((entry) => {
-    const was = stored.get(nameOfEntry(entry));
-
-    return was !== undefined && was !== entry;
-  });
-  if (changed.length > 0) {
-    throw new Error(
-      `the skill ${changed.map(nameOfEntry).join(", ")} lists under another text than the session's skill_listing row holds, a changed description, which no capture measured (GAPS listings); run with --live`,
-    );
-  }
-
-  const added = current.filter((entry) => !stored.has(nameOfEntry(entry)));
+  const added = current.filter((entry) => stored.get(nameOfEntry(entry)) !== entry);
 
   return added.length === 0 ? undefined : { kind: "added", entries: added };
 }
@@ -1638,7 +1628,7 @@ function refuseReopeningWithdrawal({
   }
   if (skills?.kind === "added") {
     throw new Error(
-      `the placement holds skills the session's skill_listing row lacks (${skills.entries.map(nameOfEntry).join(", ")}) on the turn after the harness's own compaction, where their listing is unmeasured (GAPS listings); run with --live`,
+      `the placement lists skills the session's skill_listing rows lack or hold under another text (${skills.entries.map(nameOfEntry).join(", ")}) on the turn after the harness's own compaction, where their listing is unmeasured (GAPS listings); run with --live`,
     );
   }
 }

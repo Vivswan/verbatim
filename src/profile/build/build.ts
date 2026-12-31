@@ -1208,7 +1208,9 @@ function unique<T extends UnverifiedGap>(gaps: readonly T[]): T[] {
   return uniqWith(gaps, isEqual);
 }
 
-// One derived request per captured turn, against the capture, in the placement the turn ran in, with the wire
+// One derived request per captured turn, against the capture, in the placement the turn ran in under the turn's
+// own tree (a copy as the turn began, the opening's for every turn of one process: a suite's model may edit a file
+// between turns, and a later resumed turn's live request read it), with the wire
 // leaves the two runs showed vary honored as the draft keeps them (the same patterns `request --check` reads), so
 // the writer's suite, which runs once, is judged by what the probe suites measured. A turn of a resumed run is
 // judged under the resumed history; a turn of the continuous run under the continuous one, the derive reading the
@@ -1235,7 +1237,14 @@ function turnGaps(
       : turn.before;
   let derived: Request;
   try {
-    derived = input.plugin.deriveRequest(document, draft, turn.turn, placement, values, history);
+    derived = input.plugin.deriveRequest(
+      document,
+      draft,
+      turn.turn,
+      { ...placement, tree: turn.tree },
+      values,
+      history,
+    );
   } catch (error) {
     return [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}`, history }];
   }
@@ -1519,7 +1528,7 @@ async function memberGaps(
     }
 
     // A plug-in's own member gives the draft its live request before the derive is asked (`Harness.suite`).
-    const captured = capturedTurn(turn, before, outcome);
+    const captured = capturedTurn(turn, before, sandbox.tree, outcome);
     const request =
       kind === "own"
         ? memberRequest(

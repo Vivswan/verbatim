@@ -14,6 +14,7 @@ import type {
   ModelStep,
   ProbeFile,
   ProbeStep,
+  ToolCall,
 } from "../../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../../src/profile/probe/runner/run.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
@@ -38,18 +39,39 @@ function suite(name: string): { steps: readonly ProbeStep[]; calls: ModelStep["t
   return { steps: found.steps, calls: modelSteps(found.steps).flatMap((step) => step.tool_calls) };
 }
 
-test("the fresh suite edits a file it read first, as the harness's Edit tool requires", () => {
-  const { calls } = suite("fresh-session");
-  const names = calls.map((call) => call.name);
-  const edit = calls.find((call) => call.name === "Edit");
-  expect(edit).toBeDefined();
+// The Edit calls of `calls` whose file no earlier Read of the list named: the harness's Edit tool refuses those.
+function unreadEdits(calls: readonly ToolCall[]): ToolCall[] {
+  return calls.filter(
+    (call, at) =>
+      call.name === "Edit" &&
+      !calls
+        .slice(0, at)
+        .some(
+          (earlier) =>
+            earlier.name === "Read" && earlier.arguments.file_path === call.arguments.file_path,
+        ),
+  );
+}
+
+test("every suite reads a file before it edits it, as the harness's Edit tool requires", () => {
+  const edits = PROBE.flatMap((candidate) =>
+    suite(candidate.name).calls.filter((call) => call.name === "Edit"),
+  );
+  expect(edits.length).toBeGreaterThan(0);
+  for (const candidate of PROBE) expect(unreadEdits(suite(candidate.name).calls)).toEqual([]);
+  // The control: an Edit with no Read before it is what the check names.
+  const unread: ToolCall = {
+    name: "Edit",
+    arguments: { file_path: "/x", old_string: "a", new_string: "b" },
+    expect: { result_contains: "has been updated" },
+  };
+  expect(unreadEdits([unread])).toEqual([unread]);
   expect(
-    calls
-      .slice(0, names.indexOf("Edit"))
-      .some(
-        (call) => call.name === "Read" && call.arguments.file_path === edit?.arguments.file_path,
-      ),
-  ).toBe(true);
+    unreadEdits([
+      { name: "Read", arguments: { file_path: "/x" }, expect: { result_contains: "a" } },
+      unread,
+    ]),
+  ).toEqual([]);
 });
 
 test("two members place different skills, so a listing cloned from one would be wrong for the other", () => {

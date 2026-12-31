@@ -4,7 +4,7 @@
 // The session is the plug-in's throughout: it mints the id, reads the session back, and names its files. The
 // continuous probe drives the same suite as one process of the plug-in's continuous run, every user step typed into
 // it up to the first compact step, the session read between turns from the copies the run leaves.
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, cp, mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { takeWhile } from "es-toolkit";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../../atif/document/records.ts";
@@ -46,6 +46,9 @@ const HOME_MARK = "{home}";
 // Where a turn's evidence keeps the recorder's log and the session's files.
 const EVIDENCE_LOG = "requests.jsonl";
 const EVIDENCE_SESSION_DIR = "session";
+const EVIDENCE_TREE_DIR = "tree";
+// Where a sandbox keeps the copies of its tree taken as each turn began, under its own root, so they go with it.
+const TREES_DIR = "trees";
 
 // The mode a suite's file is laid with: a plain file's.
 const TEXT_MODE = 0o644;
@@ -83,6 +86,9 @@ export interface CapturedTurn {
 
   /** The session as the plug-in read it before the turn; a fresh document before the first. */
   readonly before: SessionDocument;
+
+  /** The tree the turn is derived under: a copy of the workspace as the turn began for a resumed turn, the opening's copy for every turn of one process; a suite's model may edit a file between turns. */
+  readonly tree: string;
 
   /** The call the harness made at the turn, request and bytes; absent for a compaction it made no call for. */
   readonly first: ScriptedCall | undefined;
@@ -187,6 +193,7 @@ function isScripted(record: Recorded): record is ScriptedCall {
 export function capturedTurn(
   turn: Turn,
   before: SessionDocument,
+  tree: string,
   outcome: TurnOutcome,
 ): CapturedTurn {
   const { scriptedCalls } = outcome;
@@ -194,6 +201,7 @@ export function capturedTurn(
   return {
     turn,
     before,
+    tree,
     first: scriptedCalls[0],
     scriptedCalls,
     slots: outcome.run.slots,
@@ -253,17 +261,19 @@ function checkReplies(
 /**
  * Keep one turn's evidence under `dir/label`: the turn's calls, the recorder's log when the turn's run has one of
  * its own (the recorder writes it at the first call, so a compact turn with none has no log) or the turn's own
- * slice of a process's log written as one, and the session's files under one folder by their base names, so a
- * store of several files (a database and its sidecars) is kept whole.
+ * slice of a process's log written as one, the session's files under one folder by their base names, so a
+ * store of several files (a database and its sidecars) is kept whole, and the tree the turn is derived under.
  */
 export async function keepEvidence(
   dir: string,
   label: string,
   calls: string | readonly Recorded[],
   sessionFiles: readonly string[],
+  tree: string,
 ): Promise<void> {
   const target = join(dir, label);
   await mkdir(join(target, EVIDENCE_SESSION_DIR), { recursive: true });
+  await cp(tree, join(target, EVIDENCE_TREE_DIR), { recursive: true });
   if (typeof calls === "string") {
     if (isPresent(calls)) await copyFile(calls, join(target, EVIDENCE_LOG));
   } else {
@@ -297,6 +307,14 @@ export function freshDocument(
   };
 
   return { trajectory, blobs: new Map() };
+}
+
+/** The sandbox's tree as it stands, copied under the sandbox's root for the turn `label` names to be derived under. */
+async function treeSnapshot(sandbox: Sandbox, label: string): Promise<string> {
+  const copy = join(sandbox.root, TREES_DIR, label);
+  await cp(sandbox.tree, copy, { recursive: true });
+
+  return copy;
 }
 
 /**
@@ -400,6 +418,9 @@ export async function runContinuousProbe(
     scriptedTurns(segment, index, undefined, placement),
   );
   const label = `${suite.name} as one process`;
+  // The continuous captures carried no listing read anew after the opening, so every turn of one process is
+  // derived under the opening's copy.
+  const tree = await treeSnapshot(sandbox, "process");
 
   const run = await sandbox.drive({
     kind: "process",
@@ -442,10 +463,11 @@ export async function runContinuousProbe(
         `${suite.name}/process-${index + 1}-user`,
         calls,
         options.plugin.session.files(record.sessionHome, sessionId),
+        tree,
       );
     }
     turns.push(
-      capturedTurn(substituteTurn(segment.turn, placement), before, {
+      capturedTurn(substituteTurn(segment.turn, placement), before, tree, {
         run,
         scriptedCalls: calls.filter(isScripted),
         sideCalls: calls.filter((record) => !isScripted(record)),
@@ -508,6 +530,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
   for (const [index, segment] of segments.entries()) {
     const before = await sessionSnapshot(options.plugin, sandbox.home, sessionId, fresh);
     const turn = substituteTurn(segment.turn, placement);
+    const tree = await treeSnapshot(sandbox, `${index + 1}-${turn.type}`);
     const nextIsCompact = segments[index + 1]?.turn.type === "compact";
     const label = `${suite.name} segment ${index + 1}`;
 
@@ -525,10 +548,11 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
         `${suite.name}/${index + 1}-${turn.type}`,
         outcome.run.requestsLog,
         options.plugin.session.files(sandbox.home, sessionId),
+        tree,
       );
     }
 
-    turns.push(capturedTurn(turn, before, outcome));
+    turns.push(capturedTurn(turn, before, tree, outcome));
     sideCalls.push(...outcome.sideCalls);
     last = outcome;
   }

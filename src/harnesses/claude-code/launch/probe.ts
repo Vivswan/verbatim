@@ -83,6 +83,28 @@ const SECOND_TURN: readonly ProbeStep[] = [
   { type: "model", text: "They said: probe notes.", tool_calls: [] },
 ];
 
+// The greet skill's description edited mid-session by the model, so the resume after it recomputes a listing whose
+// entry differs from the session's skill_listing row (GAPS `listings`): what the harness sends then is measured here.
+const GREET_DESCRIBED_ANEW: ToolCall = {
+  name: "Edit",
+  arguments: {
+    file_path: "{workspace}/.claude/skills/greet/SKILL.md",
+    old_string: "description: Greets the probe",
+    new_string: "description: Greets the probe by name",
+  },
+  expect: { result_contains: "has been updated" },
+};
+const DESCRIPTION_TURN: readonly ProbeStep[] = [
+  { type: "user", text: "Make the greet skill say it greets by name." },
+  {
+    type: "model",
+    text: "Reading the skill first.",
+    tool_calls: [read("{workspace}/.claude/skills/greet/SKILL.md", "Greets the probe")],
+  },
+  { type: "model", text: "Editing the skill's description.", tool_calls: [GREET_DESCRIBED_ANEW] },
+  { type: "model", text: "The skill now says it greets by name.", tool_calls: [] },
+];
+
 function placementFiles(_placement: Placement): readonly ProbeFile[] {
   return PLACEMENT_FILES;
 }
@@ -101,12 +123,20 @@ function read(path: string, expect: string): ToolCall {
   return { name: "Read", arguments: { file_path: path }, expect: { result_contains: expect } };
 }
 
-/** The suites, each a whole session: the plain run, the same run with a memory file, and the run compacted. */
+/**
+ * The suites, each a whole session: the plain run, the same run with a memory file, the run compacted, and the run
+ * whose skill is described anew between two of its turns.
+ */
 export const PROBE: readonly ProbeSuite[] = [
   {
     name: "fresh-session",
     files: placementFiles,
     steps: [...FIRST_TURN, ...SECOND_TURN],
+  },
+  {
+    name: "skill-description-changed",
+    files: placementFiles,
+    steps: [...FIRST_TURN, ...DESCRIPTION_TURN, ...SECOND_TURN],
   },
   {
     name: "with-memory",
