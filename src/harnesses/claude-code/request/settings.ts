@@ -585,15 +585,15 @@ function checkShape(file: string, settings: unknown): Settings {
   if (validate(settings)) return settings;
 
   const error = deepestError(validate.errors);
-  if (error === undefined) throw new Error("the validator refused and named no error");
-  if (REFUSING_KEYWORDS.has(error.keyword)) {
+  if (error !== undefined && REFUSING_KEYWORDS.has(error.keyword)) {
     throw new Error(
       `${file} sets ${spelledField(error, settings)}, which is outside the measured settings (GAPS settings-files); run with --live`,
     );
   }
 
+  const fault = error === undefined ? "is not of the shape read" : faultText(error, settings);
   throw new Error(
-    `${file}: ${faultText(error, settings)}, a value outside the measured settings (GAPS settings-files); run with --live`,
+    `${file}: ${fault}, a value outside the measured settings (GAPS settings-files); run with --live`,
   );
 }
 

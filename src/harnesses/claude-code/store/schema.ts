@@ -85,7 +85,6 @@ export function faultOf(definition: string, value: unknown): string | undefined 
   if (validate(value)) return undefined;
 
   const error = deepestError(validate.errors);
-  if (error === undefined) throw new Error("the validator refused and named no error");
 
-  return faultText(error, value);
+  return error === undefined ? "does not fit the record" : faultText(error, value);
 }
