@@ -1012,7 +1012,7 @@ export function validateLines(lines: Iterable<string>): void {
     line += 1;
     if (line === 1) {
       const format = detectAtifFormat(raw);
-      if (format === "v2-events" || format === "v2-events-headerless") throw eventsRefusal(format);
+      if (format === "v2-events") throw eventsRefusal(format);
     }
 
     recordOf(raw, line, warnings);
