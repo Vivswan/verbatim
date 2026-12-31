@@ -1,7 +1,8 @@
 // The store members the core calls by id alone: an id minted without the `ses_` prefix the harness demands, a read
 // that threw for a home with no store or a store without the session instead of saying none yet, a file list that
 // left a WAL sidecar behind, or a pick of a child session would each break the probe before its first turn. The
-// locate tests in read.test.ts cover the location string; here the by-id members alone.
+// locate tests in read.test.ts cover the location string, and the registry test the lines every plug-in keeps (a
+// fresh id each mint, none yet in an empty home); here the by-id members' own grammar and a store without the session.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,11 +24,8 @@ function buildFixtureStore(home: string): void {
   buildStore(home, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
 }
 
-test("mint gives an id with the harness's prefix, the time in hex, and a random tail, a different one each time", () => {
-  const first = mint();
-
-  expect(first).toMatch(SESSION_ID);
-  expect(mint()).not.toBe(first);
+test("mint gives an id with the harness's prefix, the time in hex, and a random tail", () => {
+  expect(mint()).toMatch(SESSION_ID);
 });
 
 // The tails come from randomInt, which samples each alphabet evenly; the shape is what the store's own slugs have,
@@ -36,14 +34,12 @@ test("a minted slug is the writer's prefix and six lowercase letters on every dr
   for (let draw = 0; draw < 8; draw++) expect(mintSlug()).toMatch(/^verbatim-[a-z]{6}$/);
 });
 
-test("a home with no store, and a store without the session, read as none yet with no files; the fixture root reads back with its database", async () => {
+test("a home with no store holds nothing, and a store without the session reads as none yet with no files; the fixture root reads back with its database", async () => {
   using empty = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
   buildFixtureStore(home.path);
 
   expect(holds(empty.path, ROOT)).toBe(false);
-  expect(await readSession(empty.path, ROOT)).toBeUndefined();
-  expect(files(empty.path, ROOT)).toEqual([]);
   expect(holds(home.path, ABSENT)).toBe(false);
   expect(await readSession(home.path, ABSENT)).toBeUndefined();
   expect(files(home.path, ABSENT)).toEqual([]);

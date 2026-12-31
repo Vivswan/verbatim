@@ -1,6 +1,8 @@
 // The store members the core calls by id alone: a thread id minted outside the rollout name's grammar, a read
 // that threw for a thread the harness has not written instead of saying none yet, a file list naming a rollout
-// that is not there, or a pick among several would each break the probe before its first turn.
+// that is not there, or a pick among several would each break the probe before its first turn. The registry test
+// holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home); here the harness's own
+// grammar and a home with another thread in it.
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,22 +28,18 @@ function placeRollout(home: string): { id: string; path: string } {
   return { id: meta.payload.id, path };
 }
 
-test("mint gives a thread id in the rollout name's grammar, a different one each time", () => {
-  const first = mint();
+test("mint gives a thread id in the rollout name's grammar", () => {
+  const id = mint();
 
-  expect(validate(first)).toBe(true);
-  expect(version(first)).toBe(4);
-  expect(`rollout-2026-03-04T09-00-00-${first}.jsonl`).toMatch(ROLLOUT_FILE_NAME);
-  expect(mint()).not.toBe(first);
+  expect(validate(id)).toBe(true);
+  expect(version(id)).toBe(4);
+  expect(`rollout-2026-03-04T09-00-00-${id}.jsonl`).toMatch(ROLLOUT_FILE_NAME);
 });
 
-test("an unwritten thread reads as none yet with no files, in an empty home and beside another thread; the fixture thread reads back and names its rollout", async () => {
-  using empty = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-identity-"));
+test("an unwritten thread beside another reads as none yet with no files; the fixture thread reads back and names its rollout", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-identity-"));
   const { id, path } = placeRollout(home.path);
 
-  expect(await readSession(empty.path, OTHER)).toBeUndefined();
-  expect(files(empty.path, OTHER)).toEqual([]);
   expect(await readSession(home.path, OTHER)).toBeUndefined();
   expect(files(home.path, OTHER)).toEqual([]);
   expect((await readSession(home.path, id))?.trajectory.trajectories[0]?.trajectory_id).toBe(id);

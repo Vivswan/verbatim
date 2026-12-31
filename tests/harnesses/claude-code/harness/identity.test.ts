@@ -1,7 +1,8 @@
 // The store members the core calls by id alone: an id minted outside the file name's grammar, a read that threw
 // for a session the harness has not written instead of saying none yet, a file list naming a session that is not
 // there or missing its subagent files, or a pick of the wrong session would each break the probe before its first
-// turn.
+// turn. The registry test holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home);
+// here the harness's own grammar and a home with another session in it.
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,30 +14,19 @@ import {
   sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import {
-  FULL_SESSION,
-  profile,
-  SESSION_ID,
-  WORKSPACE,
-  withScratch,
-  writeUnder,
-} from "./fixtures.ts";
+import { FULL_SESSION, profile, WORKSPACE, withScratch, writeUnder } from "./fixtures.ts";
 
 const OTHER = "22222222-2222-4222-8222-222222222222";
 
-test("mint gives a session id in the file name's grammar, a different one each time", () => {
-  const first = mint();
+test("mint gives a session id in the file name's grammar", () => {
+  const id = mint();
 
-  expect(validate(first)).toBe(true);
-  expect(version(first)).toBe(4);
-  expect(mint()).not.toBe(first);
+  expect(validate(id)).toBe(true);
+  expect(version(id)).toBe(4);
 });
 
-test("an unwritten session reads as none yet with no files; the fixture session written back reads by id and names its file and the subagent files beside it", async () => {
+test("an unwritten session beside the written one reads as none yet with no files; the written session reads by id and names its file and the subagent files beside it", async () => {
   await withScratch(async (home) => {
-    expect(await readById(home, SESSION_ID)).toBeUndefined();
-    expect(files(home, SESSION_ID)).toEqual([]);
-
     const written = await writeUnder(await readSession(FULL_SESSION), profile(), {
       home,
       osHome: home,
