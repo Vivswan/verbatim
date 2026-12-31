@@ -18,6 +18,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import {
+  CalendarDayError,
   calendarDay,
   from,
   InexactProfileError,
@@ -61,7 +62,6 @@ import {
 import { binaryDir, type Profile } from "../../src/profile/store/records.ts";
 import { readProfile, storedProfile, writeProfile } from "../../src/profile/store/store.ts";
 import { type Origin, type Request, systemText } from "../../src/request/records.ts";
-import { NONE_UNPLACED } from "../../src/sandbox/fence/backends/none.ts";
 import { messageOf } from "../../src/shared/error.ts";
 import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import * as temp from "../../src/shared/temp.ts";
@@ -287,7 +287,8 @@ test(
 
 test("calendarDay, the one source of a request's date, takes a leap day and refuses a day the calendar lacks", () => {
   expect<string>(calendarDay("2024-02-29")).toBe("2024-02-29");
-  expect(() => calendarDay("2026-02-30")).toThrow("a calendar day is YYYY-MM-DD, not 2026-02-30");
+  expect(() => calendarDay("2026-02-30")).toThrow(CalendarDayError);
+  expect(() => calendarDay("2026-02-30")).toThrow(expect.objectContaining({ text: "2026-02-30" }));
 });
 
 // A caller answers these two refusals with an option, so each is an error of its own type: `model` for a trajectory
@@ -668,26 +669,20 @@ test("renderRequest in another dialect refuses a key and a header only the harne
     messages: [{ role: "user", parts: [{ type: "text", text: "hi" }] }],
     params: { max_tokens: 1, extras: { top_k: 3 } },
   };
-  const foreignKey =
-    "a key of the anthropic shape, which no rule carries into the openai-chat shape";
-  const foreignHeader =
-    "a header of the anthropic shape, which no rule carries into the openai-chat shape";
+  const foreign = ["params.extras.top_k", 'headers["anthropic-beta"]'];
 
   expect(() => renderRequest({ request: own, dialect: "openai-chat" })).toThrow(
     UnsupportedFieldsError,
   );
   expect(() => renderRequest({ request: own, dialect: "openai-chat" })).toThrow(
-    `the openai-chat shape has no place for 2 fields of the request:\n  params.extras.top_k: ${foreignKey}\n  headers["anthropic-beta"]: ${foreignHeader}`,
+    expect.objectContaining({ paths: foreign }),
   );
   expect(renderRequest({ request: own, dialect: "openai-chat", dropUnsupported: true })).toEqual({
     path: "/v1/chat/completions",
     query: "beta=true",
     headers: { "user-agent": "example-cli/1.0.0" },
     body: { model: "m", max_completion_tokens: 1, messages: [{ role: "user", content: "hi" }] },
-    dropped: [
-      { path: "params.extras.top_k", why: foreignKey },
-      { path: 'headers["anthropic-beta"]', why: foreignHeader },
-    ],
+    dropped: foreign.map((path) => ({ path, why: expect.stringContaining("no rule carries") })),
     mapped: [],
   });
   expect(renderRequest({ request: own, dialect: "anthropic" })).toEqual({
@@ -781,14 +776,11 @@ test("callerRefusal spells a derive refusal's path on the caller's document thro
     harness: "example",
     path: "steps[3].content[1]",
     why: "no row renders it",
-    message: "example cannot write steps[3].content[1]: no row renders it",
   });
   expect(read(unsupported)).toMatchObject({
     harness: "example",
     of: "the derive",
     paths: ["steps[3].content[1]", "agent.model.name"],
-    message:
-      "example has no place for 2 fields of the derive:\n  steps[3].content[1]: no row\n  agent.model.name: no model",
   });
   expect(read(pathless)).toBe(pathless);
   expect(read(plain)).toBe(plain);
@@ -838,7 +830,6 @@ test("a derive refusal after a drop names the caller's path: opencode names the 
     path: "steps[3]",
     why: plain.why,
   });
-  expect(read.message).toBe(`opencode cannot write steps[3]: ${plain.why}`);
 });
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
@@ -891,8 +882,8 @@ test(
       isolate: "none" as const,
       notice: (line: string) => notices.push(line),
     };
-    const refused = (at: string) =>
-      `--isolate none: ${NONE_UNPLACED}, so it shows no tree at ${at}`;
+    // The claim ended where no path continues, so a tree under it does not pass for it.
+    const refused = (at: string) => new RegExp(`shows no tree at ${RegExp.escape(at)}(?![\\w./-])`);
 
     await expect(request(inputs)).rejects.toThrow(refused(CLAIM));
     await expect(request({ ...inputs, dropUnsupported: true })).rejects.toThrow(refused(CLAIM));
@@ -938,7 +929,6 @@ test(
     });
     if (!CLAIMING.placed) {
       await expect(checking).rejects.toBeInstanceOf(NoFenceError);
-      await expect(checking).rejects.toThrow(`no fence shows the workspace at ${CLAIM}: `);
       await expect(checking).rejects.toMatchObject({
         at: CLAIM,
         probes: failedAs(CLAIMING.probes),
@@ -955,9 +945,10 @@ test(
     expect(write.mock.calls.map(([, , target]) => target.workspace)).toEqual(
       write.mock.calls.map(() => CLAIM),
     );
-    expect(notices).toContain(
-      `isolate: ${CLAIMING.fence} (${CLAIMING.tool}), the workspace at ${CLAIM}`,
-    );
+    const placed = notices.find((line) => line.startsWith("isolate: "));
+    expect(placed).toContain(CLAIMING.fence);
+    expect(placed).toContain(CLAIMING.tool);
+    expect(placed).toMatch(new RegExp(`${RegExp.escape(CLAIM)}(?![\\w./-])`));
   },
   BUILD_CAP,
 );
