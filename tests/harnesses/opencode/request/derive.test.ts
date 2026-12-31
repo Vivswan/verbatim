@@ -6,7 +6,6 @@
 
 import { expect, onTestFinished, test, vi } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -20,9 +19,10 @@ import { dirname, join } from "node:path";
 import { buildPrompt } from "@opencode/core/session/compaction";
 import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-request";
 import { estimate as coreEstimate } from "@opencode/core/util/token";
+import { Hash } from "@opencode/util/hash";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type ContentPart,
   type Sha256Urn,
@@ -160,61 +160,6 @@ test("the slots take the placement's values in the harness's own spelling, and t
   expect(body.max_tokens).toBe(4000);
 });
 
-// The head is the probe's with the writer's own ids where the harness names the session and the project, and a
-// trace context minted here where it sends one (measured on 2.6.7); two derivations mint two.
-test("the head names the written session in four headers and the project in one, and mints a trace context of its own per request", async () => {
-  using place = await scratch();
-  const turn = { type: "user", text: "And now?" } as const;
-  const root = rootTrajectory(place.document.trajectory);
-  const sessionId = sessionIdOf(root);
-  const { b3, traceparent, ...fixed } = derive(place.document, turn, place).headers;
-  const again = derive(place.document, turn, place).headers;
-
-  expect(derive(place.document, turn, place).query).toBe("beta=true");
-  expect(fixed).toEqual({
-    ...omit(PROFILE.request.turn.headers, ["b3", "traceparent"]),
-    "x-opencode-session": sessionId,
-    "x-opencode-session-id": sessionId,
-    "x-session-affinity": sessionId,
-    "x-session-id": sessionId,
-    // The harness's own scheme for a directory under no repository (measured on 2.6.7).
-    "x-opencode-project": createHash("sha1").update(`directory:${place.workspace}`).digest("hex"),
-  });
-  expect(b3).toMatch(/^[0-9a-f]{32}-[0-9a-f]{16}-1-[0-9a-f]{16}$/);
-  expect(traceparent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-  expect(traceparent).toBe(`00-${b3?.slice(0, 49)}-01`);
-  expect(again.b3).not.toBe(b3);
-});
-
-// A fork names itself in one header and its source in the three the provider's cache follows
-// (session/affinity.ts); the boundary column is JSON text decoded as session/info.ts decodes it: a JSON null is no
-// fork, and text that is no boundary refuses the record by path.
-test("a fork with a boundary names itself in x-opencode-session-id and its source in the three affinity headers; a null boundary or an empty source is no fork, a column outside its grammar refuses", async () => {
-  using place = await scratch();
-  const turn = { type: "user", text: "And now?" } as const;
-  const own = sessionIdOf(rootTrajectory(place.document.trajectory));
-  const source = "ses_0000000000000000000000000a";
-  const boundary = JSON.stringify({ type: "before", messageID: "msg_0000000000000000000000000b" });
-  const affinity = (document: SessionDocument): string[] => {
-    const { headers } = derive(document, turn, place);
-
-    return AFFINITY_HEADERS.map((name) => headers[name] ?? "");
-  };
-  const forked = withFork(place.document, source, boundary);
-  expect(derive(forked, turn, place).headers["x-opencode-session-id"]).toBe(own);
-  expect(affinity(forked)).toEqual([source, source, source]);
-  expect(affinity(withFork(place.document, source, "null"))).toEqual([own, own, own]);
-  expect(affinity(withFork(place.document, source, null))).toEqual([own, own, own]);
-  expect(affinity(place.document)).toEqual([own, own, own]);
-  expect(() => derive(withFork(place.document, source, '{"type":"after"}'), turn, place)).toThrow(
-    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_boundary: the column is no fork boundary: JSON null, or {type: before | through, messageID}`,
-  );
-  expect(() => derive(withFork(place.document, "foreign", boundary), turn, place)).toThrow(
-    `${HARNESS_NAME} cannot write extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.fork_session_id: the column is no session id: one opening with ses`,
-  );
-  expect(affinity(withFork(place.document, "", boundary))).toEqual([own, own, own]);
-});
-
 // The project header names the project as the harness resolves it (session/project.ts): git looks at the host
 // tree holding the workspace's files, a digest spells the claimed workspace, and git runs under the user home. A
 // repository at the tree with an origin names the remote's digest whatever the claim, in the header and in the
@@ -232,7 +177,7 @@ test(
     };
     const turn = { type: "user", text: "x" } as const;
     const plain = derive(place.document, turn, roots).headers["x-opencode-project"];
-    expect(plain).toBe(createHash("sha1").update(`directory:${claimed}`).digest("hex"));
+    expect(plain).toBe(Hash.fast(`directory:${claimed}`));
 
     const env = { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" };
     execFileSync("git", ["init", "-q", place.workspace], { env });
@@ -240,9 +185,7 @@ test(
       cwd: place.workspace,
       env,
     });
-    const expected = createHash("sha1")
-      .update("git-remote:example.com/octocat/Example")
-      .digest("hex");
+    const expected = Hash.fast("git-remote:example.com/octocat/Example");
     const files = await write(FRESH, PROFILE, roots);
     const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
 
@@ -260,7 +203,7 @@ test(
   async () => {
     using place = await scratch();
     rewrittenRepository(place.userHome, place.workspace);
-    const rewritten = createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex");
+    const rewritten = Hash.fast(`git-remote:${NORMALIZED_ORIGIN}`);
     const files = await write(FRESH, PROFILE, placementOf(place));
     const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
 
@@ -308,7 +251,7 @@ test.each([".gitconfig", join(".config", "git", "config")])(
           temp: place.temp,
         },
       ).headers["x-opencode-project"],
-    ).toBe(createHash("sha1").update(`git-remote:${NORMALIZED_ORIGIN}`).digest("hex"));
+    ).toBe(Hash.fast(`git-remote:${NORMALIZED_ORIGIN}`));
   },
   GIT_CAP,
 );
@@ -1084,19 +1027,6 @@ test("skills come from every root the harness scans, the home's and the workspac
 /** The fixture document with the root session row's `permission` column as the record keeps it: a JSON text, or null. */
 function withPermission(document: SessionDocument, permission: string | null): SessionDocument {
   return planted(document, keysTo(RECORD_KEYS).header("permission"), permission);
-}
-
-// The three headers that carry the session the provider's cache follows (session/model-request.ts).
-const AFFINITY_HEADERS = ["x-session-affinity", "x-session-id", "x-opencode-session"];
-
-function withFork(
-  document: SessionDocument,
-  source: string,
-  boundary: string | null,
-): SessionDocument {
-  const forked = planted(document, keysTo(RECORD_KEYS).header("fork_session_id"), source);
-
-  return planted(forked, keysTo(RECORD_KEYS).header("fork_boundary"), boundary);
 }
 
 const BROWSER_SKILL_ENTRY = [

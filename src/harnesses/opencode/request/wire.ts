@@ -6,7 +6,6 @@
 // and no network path exists. derive.ts hands the compile the live body it cloned and the messages it chose, and
 // parses the body that comes back.
 
-import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ToolDefinition } from "@opencode/ai";
 import { AI, ai } from "@opencode/ai/effect";
@@ -17,7 +16,7 @@ import { SessionAffinity } from "@opencode/core/session/affinity";
 import { Session } from "@opencode/schema/session";
 import { SessionFork } from "@opencode/schema/session-fork";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpTraceContext } from "effect/http";
 import { mapValues } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -30,17 +29,14 @@ import { sessionIdOf } from "../session/write.ts";
 import type { Route } from "./layout.ts";
 import type { Built } from "./render.ts";
 
-// The fork columns as session/info.ts reads them: the source a session id, the boundary JSON text, a null or empty
-// one no fork; a column outside its grammar refuses the record by path.
 // The headers 2.6.7 names a session in (measured under the probe name; session/model-request.ts): the session's own
 // id in one, in three the session the provider's cache follows (session/affinity.ts), and the project's id in one;
 // the derive fills each with the writer's own id, where the probe's head carries it.
 const SESSION_HEADER = "x-opencode-session-id";
 const AFFINITY_HEADERS = ["x-session-affinity", "x-session-id", "x-opencode-session"];
 const PROJECT_HEADER = "x-opencode-project";
-// The two trace headers, minted afresh at every request as the harness mints them; the grammar above sets them aside.
-const B3_HEADER = "b3";
-const TRACEPARENT_HEADER = "traceparent";
+// The fork columns as session/info.ts reads them: the source a session id, the boundary JSON text, a null or empty
+// one no fork; a column outside its grammar refuses the record by path.
 const FORK_SOURCE_PATH = fieldPath(...RECORD_KEYS, "fork_session_id");
 const NOT_SESSION_ID = "the column is no session id: one opening with ses";
 const FORK_BOUNDARY_PATH = fieldPath(...RECORD_KEYS, "fork_boundary");
@@ -88,16 +84,19 @@ type LanguageModel = ReturnType<
   typeof anthropicModel | typeof responsesModel | typeof compatibleModel
 >;
 
-// A trace context as the harness mints one per request: the trace, the span, and B3's parent span, each random.
-// 2.6.7 spells the pair through effect's HttpTraceContext.toHeaders, which takes a tracer's Span and appends the
-// parent span to b3 only when that Span has one; the measured form carries the parent on every request, and no
-// Span built from minted ids has one, so the two forms are spelled here as measured.
-function mintedTrace(): { readonly b3: string; readonly traceparent: string } {
-  const trace = randomBytes(16).toString("hex");
-  const span = randomBytes(8).toString("hex");
-  const parent = randomBytes(8).toString("hex");
+// The trace context the harness sends with every request, minted as effect's HTTP client mints it (HttpClient.ts):
+// a request span under the fiber's current one, spelled by HttpTraceContext.toHeaders. A sampled span under a
+// fresh parent is the measured pair, b3 ending in the parent's span id and traceparent in the flags 01; unstable.ts
+// sets both aside.
+function mintedTrace(): Record<string, string> {
+  return Effect.runSync(
+    Effect.gen(function* () {
+      const turn = yield* Effect.makeSpan("turn");
+      const request = yield* Effect.makeSpan("request", { parent: turn, sampled: true });
 
-  return { b3: `${trace}-${span}-1-${parent}`, traceparent: `00-${trace}-${span}-01` };
+      return HttpTraceContext.toHeaders(request);
+    }),
+  );
 }
 
 // The session ids the harness names in a head: the session itself, and the one the provider's cache follows,
@@ -144,13 +143,11 @@ function forkBoundary(column: unknown): SessionFork.Boundary | null {
 // The probe's head with the session's and the project's own ids where the harness names them, and a trace context
 // of this request's own where it sends one; a header the probe's head lacks is never added.
 export function headOf(live: Head, ids: SessionIds, projectId: string): Head {
-  const trace = mintedTrace();
   const filled: Record<string, string> = {
     [SESSION_HEADER]: ids.session,
     ...Object.fromEntries(AFFINITY_HEADERS.map((name) => [name, ids.affinity])),
     [PROJECT_HEADER]: projectId,
-    [B3_HEADER]: trace.b3,
-    [TRACEPARENT_HEADER]: trace.traceparent,
+    ...mintedTrace(),
   };
 
   return {
