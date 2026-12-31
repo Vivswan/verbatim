@@ -6,6 +6,8 @@ import { expect } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
+import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -332,4 +334,94 @@ export async function expectRefused({
     }
     back?.(reduced, read);
   });
+}
+
+export const RESULT_LINE =
+  "its result row's line is not past the row holding its call, and the writer lays the rows out by line";
+
+export const NAMESPACE_KEY =
+  "verbatim's namespace holds what the reader wrote there (a record, a trajectory's harness), and no row has a field for this key";
+
+// The reason a record gives when its row is of a kind the step no longer maps to.
+export function rowReplaced(mapped: string, kind: string): string {
+  return `the step maps to a ${mapped} row, not the ${kind} row retained, which the writer would not restore; the record goes with the rows before it, and the step writes fresh`;
+}
+
+export const AUDIO: ContentPart = {
+  type: "audio",
+  source: { uri: "https://example.com/a.wav", media_type: "audio/wav" },
+};
+
+export const AUDIO_NO_BLOCK = "a audio part has no block in the Messages API";
+
+export const TAIL_UNHELD =
+  "the tail names no result row a record before it holds, so no written row would take the turn's blocks; without it the turn writes fresh";
+
+export const TAIL_PAST =
+  "a step stands between the tail's row and this turn, or a turn took the row's tail already, so the row would carry the blocks back before them; without the tail the turn writes fresh";
+
+export function tailPath(step: number): string {
+  return `steps[${step}].extensions[${JSON.stringify(NS)}].tail`;
+}
+
+export const BYTES = new TextEncoder().encode("five!");
+
+export const DIGEST = sha256Urn(BYTES);
+
+// The step after the split compaction stands as a row of its own: as many steps read back as reduced, and the
+// compaction still names no summary.
+export function expectOwnRow(
+  kind: string,
+): (reduced: AtifTrajectory, back: AtifTrajectory) => void {
+  return (reduced, back) => {
+    const text = stepOf(back, [0, 15])?.content?.[0];
+    const mark = (text?.extensions?.[NS] as { injected?: { kind?: unknown } } | undefined)
+      ?.injected;
+    expect([
+      back.trajectories[0]?.steps.length,
+      stepOf(back, [0, 14])?.compaction?.summary,
+      mark,
+    ]).toEqual([reduced.trajectories[0]?.steps.length, undefined, { kind }]);
+  };
+}
+
+// Step 14 as a compaction naming no summary, then the steps `between` gives, then the summary the harness would
+// write as a step of its own; the meta step keeps its place after them unless `between` moved it.
+export function withSplitSummary(
+  document: SessionDocument,
+  between: (main: TrajectoryWithSteps) => Step[],
+): SessionDocument {
+  return withTrajectory(document, 0, (main) => {
+    const step = main.steps[14] as Step;
+    const compaction = step.compaction === undefined ? {} : omit(step.compaction, ["summary"]);
+    const summary = {
+      ...omit(withoutNamespace(step, ["steps", 0]), ["compaction"]),
+      content: [
+        {
+          type: "text",
+          text: "what was said so far",
+          extensions: { [NS]: { injected: { kind: "compact_summary" } } },
+        },
+      ],
+    } as unknown as Step;
+    const middle = between(main);
+    const rest = main.steps.slice(15).filter((later) => !middle.includes(later));
+
+    return {
+      ...main,
+      steps: [
+        ...main.steps.slice(0, 14),
+        { ...withoutNamespace(step, ["steps", 0]), compaction } as Step,
+        ...middle,
+        summary,
+        ...rest,
+      ],
+    };
+  });
+}
+
+export function withArguments(document: SessionDocument, more: JsonObject): SessionDocument {
+  return withStep(document, 6, (step) =>
+    withAction(step, 0, (action) => ({ ...action, arguments: { ...action.arguments, ...more } })),
+  );
 }

@@ -2,7 +2,7 @@
 // uuid, a sidechain file, a call's marker) written twice is refused by its path, and the two controls: a record's
 // rows from another session, or a sidechain's rows lacking its id, take the id the writer gives every restored
 // row. Every case asserts the typed refusal, the one-pass contract, and that the document less the refused paths
-// writes and reads back as the rule claims (refusal-cases.ts); the other classes are refusals.test.ts.
+// writes and reads back as the rule claims (refusal-cases.ts); the other classes are refusals.test.ts and rows.test.ts.
 import { expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
