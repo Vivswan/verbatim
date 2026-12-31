@@ -579,7 +579,8 @@ function lossyNumbers(value: JsonValue): string[] {
  * its neutral fields, every source key with a rule mapped, the rest dropped by path and listed. The chat shape takes
  * adjacent assistant messages as one, with the merged message's origin by `callsOrigin`.
  *
- * @throws {Error} the target shape requires a field the request does not carry, or the drops leave it no message
+ * @throws {Error} the target shape requires a field the request does not carry, the drops leave it no message, or a
+ *   leading instruction text part carries stamps where the target promotes it to a system block
  */
 export function translate(request: Request, target: DialectName): Translated {
   if (request.dialect === target) return { request, dropped: [], mapped: [] };
@@ -1016,6 +1017,12 @@ class Translation {
         this.#drop(here, BLANK_TEXT);
 
         return [];
+      }
+      // A system block carries no stamps, so a stamped part would lose the derive's own silently.
+      if (part.stamps !== undefined && part.stamps.length > 0) {
+        throw new Error(
+          `the ${this.#to} shape promotes the leading instruction turn to system blocks, and ${fieldPath(...here)} carries stamps a system block cannot hold`,
+        );
       }
 
       return [

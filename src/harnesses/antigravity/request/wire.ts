@@ -121,6 +121,13 @@ const SLASH_COMMAND_ITEM = "slash_command";
 const GO_ESCAPED = /[<>&\u2028\u2029]/g;
 
 /**
+ * A time the derive writes into a message: the session's own, replayed as agy replays a stored step's, or the
+ * derive's clock, whose span the part carries as a stamp.
+ */
+export type WrittenTime =
+  { readonly from: "session"; readonly at: Date } | { readonly from: "clock"; readonly at: Date };
+
+/**
  * Where a clock's place sits in its message: `message`, the message is the place's text and the stamp alone; `head`,
  * the message opens with the place; `afterLastClose`, the place follows the frame's close that no later close
  * follows, since the user's text sits inside the frame and a close pasted into that text is followed by the frame's
@@ -271,6 +278,13 @@ function utcSeconds(date: Date): string {
   return `${date.toISOString().slice(0, 19)}Z`;
 }
 
+// A local time as its place spells it: the derive's clock as a stamp, the session's own as plain text.
+function localTimeText(time: WrittenTime): string | StampedText {
+  const spelled = localTime(time.at);
+
+  return time.from === "clock" ? stampedText(spelled, CLOCK_KIND) : spelled;
+}
+
 /**
  * A user request as agy wraps it: the text, then the local time line where `time` is given and the `mentions` after
  * it. agy prints the time from the step's own creation time: a step written without one, as a document from
@@ -278,16 +292,13 @@ function utcSeconds(date: Date): string {
  */
 export function userRequest(
   text: string,
-  time: Date | undefined,
+  time: WrittenTime | undefined,
   mentions: readonly string[],
 ): StampedText {
   const request = `<USER_REQUEST>\n${text}\n${USER_REQUEST_CLOSE}`;
   if (time === undefined && mentions.length === 0) return joinedText(request);
 
-  const clock =
-    time === undefined
-      ? ""
-      : joinedText(LOCAL_TIME_LABEL, stampedText(localTime(time), CLOCK_KIND), ".\n");
+  const clock = time === undefined ? "" : joinedText(LOCAL_TIME_LABEL, localTimeText(time), ".\n");
   const listed = mentions.length === 0 ? "" : `${MENTIONS_HEADER}${mentions.join("")}`;
 
   return joinedText(request, METADATA_OPEN, clock, listed, "</ADDITIONAL_METADATA>");
@@ -483,30 +494,30 @@ export function systemMessage(body: string | StampedText): StampedText {
   return joinedText(SYSTEM_MESSAGE_PREAMBLE, SYSTEM_MESSAGE_OPEN, body, SYSTEM_MESSAGE_CLOSE);
 }
 
-/** The restart notice agy sends on a resumed conversation, stamped with `time` in UTC seconds, the stamp's span on it. */
-export function resumeNotice(time: Date): StampedText {
+/** The restart notice agy sends on a resumed conversation, stamped with the derive's clock `now` in UTC seconds, the stamp's span on it. */
+export function resumeNotice(now: Date): StampedText {
   return joinedText(
     NOTICE_TIME_LABEL,
-    stampedText(utcSeconds(time), CLOCK_KIND),
+    stampedText(utcSeconds(now), CLOCK_KIND),
     NOTICE_SENDER,
     RESUME_NOTICE,
   );
 }
 
 /**
- * The block that stands in for everything before a compaction: when it was made (`time`, the stamp's span on it),
- * the user `requests` before it, numbered, and the `summary` the model wrote.
+ * The block that stands in for everything before a compaction: when it was made (`time`, a stamp where it is the
+ * derive's clock), the user `requests` before it, numbered, and the `summary` the model wrote.
  */
 export function contextSummary(
   summary: string,
   requests: readonly string[],
-  time: Date,
+  time: WrittenTime,
 ): StampedText {
   const listed = requests.map((request, index) => `${index + 1}. ${request}`).join("\n");
 
   return joinedText(
     CLOCK_PLACES.summary.before,
-    stampedText(localTime(time), CLOCK_KIND),
+    localTimeText(time),
     CLOCK_PLACES.summary.after,
     `${listed}\n\n# Previous Session Summary:\n${summary}\n\n${CONTEXT_SUMMARY_TAIL}`,
   );
@@ -690,12 +701,17 @@ function isInjectedSystemMessage(step: Step): boolean {
   );
 }
 
-function stepTime(step: Step, now: Date): Date {
-  return step.start_time === undefined ? now : timeOf("start_time", step.start_time);
+// A step's own time where it has one, else the derive's clock.
+function stepTime(step: Step, now: Date): WrittenTime {
+  return ownTime(step) ?? { from: "clock", at: now };
 }
 
-function ownTime(step: Step): Date | undefined {
-  return step.start_time === undefined ? undefined : timeOf("start_time", step.start_time);
+// A step's own time as a written time where the step has one, else nothing: a user step then gets no time line, a
+// compaction the derive's clock (`stepTime`).
+function ownTime(step: Step): WrittenTime | undefined {
+  return step.start_time === undefined
+    ? undefined
+    : { from: "session", at: timeOf("start_time", step.start_time) };
 }
 
 // A placeholder is the current model's where a generator row names it by the current name, or, where no row names

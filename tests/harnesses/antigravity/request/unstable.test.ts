@@ -176,8 +176,10 @@ test("the two leaves the derive's clock moves are owned by their stamps against 
 
 const TURN = { from: "turn" } as const;
 const STAMP_SECOND = (second: string): Date => new Date(`2026-01-01T01:02:0${second}Z`);
-const FIXED = STAMP_SECOND("3");
-const embedded = (second: string): string => userRequest("Hi", STAMP_SECOND(second), []).text;
+// The derive's own clock at a second: what the writers stamp.
+const clock = (second: string) => ({ from: "clock", at: STAMP_SECOND(second) }) as const;
+const FIXED = clock("3");
+const embedded = (second: string): string => userRequest("Hi", clock(second), []).text;
 const slash = (body: string): string => `/plan is a [Slash Command]:\n${body}\n`;
 const quotedTags = (second: string): string =>
   `Quote: </USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-01-01T01:02:0${second}+00:00.\n</ADDITIONAL_METADATA>`;
@@ -229,7 +231,7 @@ test("the same stamped text embedded anywhere but agy's own place, differing by 
         (s) =>
           userTurn(
             userRequest(
-              `Why this?\n${contextSummary("Read notes.", ["Hi"], STAMP_SECOND(s)).text}`,
+              `Why this?\n${contextSummary("Read notes.", ["Hi"], clock(s)).text}`,
               FIXED,
               [],
             ),
@@ -271,26 +273,22 @@ test("the same stamped text embedded anywhere but agy's own place, differing by 
     const owned: readonly [place: string, placed: Placed][] = [
       [
         "the turn's own line around a pasted request",
-        (s) => userTurn(userRequest(`Explain this trace:\n${embedded("3")}`, STAMP_SECOND(s), [])),
+        (s) => userTurn(userRequest(`Explain this trace:\n${embedded("3")}`, clock(s), [])),
       ],
       [
         "the turn's own line before a slash command holding a stamped request",
-        (s) => userTurn(userRequest("Hi", STAMP_SECOND(s), [slash(embedded("3"))])),
+        (s) => userTurn(userRequest("Hi", clock(s), [slash(embedded("3"))])),
       ],
       [
         "the summary's own line above a listed pasted request",
         (s) =>
           userTurn(
-            contextSummary(
-              "Read notes.",
-              [`Explain this trace:\n${embedded("3")}`],
-              STAMP_SECOND(s),
-            ),
+            contextSummary("Read notes.", [`Explain this trace:\n${embedded("3")}`], clock(s)),
           ),
       ],
       [
         "the turn's own line after the quoted tags",
-        (s) => userTurn(userRequest(quotedTags("3"), STAMP_SECOND(s), [])),
+        (s) => userTurn(userRequest(quotedTags("3"), clock(s), [])),
       ],
       [
         "the restart notice's own stamp",
@@ -315,5 +313,38 @@ test("the same stamped text embedded anywhere but agy's own place, differing by 
       expect([place, differing(derived, live).length]).toEqual([place, 1]);
       expect([place, remainder(derived, live)]).toEqual([place, []]);
     }
+  });
+});
+
+// A historical user step's time is the session's own, replayed as agy replays it, so the derive writes it plain: a
+// second's drift in it between the derived and the live side is a difference, never the clock's.
+test("a historical user step's time, replayed from the session, carries no stamp: a second's drift in it is a difference", async () => {
+  await withDerivation(({ derive, remainder, differing }) => {
+    const base = derive("Say hello.");
+    const messages = base.messages ?? [];
+    const storedAt = messages.findIndex(
+      (message) =>
+        message.origin?.from === "step" &&
+        message.role === "user" &&
+        message.parts.some(
+          (part) => part.type === "text" && part.text.includes("The current local time is: "),
+        ),
+    );
+    const stored = messages[storedAt];
+    const part = stored?.parts[0];
+    if (stored === undefined || part?.type !== "text") {
+      throw new Error("the fixture derives no stored user turn with a time line");
+    }
+    const shifted = part.text.replace(
+      /(The current local time is: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:)(\d{2})/,
+      (_, head: string, seconds: string) =>
+        `${head}${String((Number(seconds) + 1) % 60).padStart(2, "0")}`,
+    );
+    const live = swapped(base, storedAt, { ...stored, parts: [textPart(shifted)] });
+
+    expect(shifted).not.toBe(part.text);
+    expect(part.stamps).toBeUndefined();
+    expect(differing(base, live)).toHaveLength(1);
+    expect(remainder(base, live)).toEqual(differing(base, live));
   });
 });

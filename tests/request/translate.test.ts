@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { DIALECTS, reparsed } from "../../src/request/dialects.ts";
 import {
   type Message,
+  type NamedSpan,
   originsOf,
   type Part,
   type Request,
@@ -2339,4 +2340,40 @@ test("a wide retained arguments text still encoding its object is compared witho
 
   expect(translate(parsed, "openai-chat").dropped).toEqual([]);
   expect(() => DIALECTS["openai-responses"].render(parsed)).not.toThrow();
+});
+
+// A leading instruction turn becomes Anthropic system blocks, which carry no stamps: a part the derive stamped would
+// lose them in silence, so the promotion refuses it by name. No harness stamps an instruction today.
+test("anthropic: a leading instruction turn whose text part carries stamps is refused by name, never promoted without them", () => {
+  const parsed = DIALECTS["openai-responses"].parse(
+    {
+      model: "m",
+      max_output_tokens: 8,
+      input: [
+        { role: "developer", content: "The time is 2026-01-01T01:02:03Z." },
+        { role: "user", content: "hi" },
+      ],
+    },
+    HARNESS,
+    HEAD,
+  );
+  const [instruction, ...rest] = parsed.messages ?? [];
+  if (instruction === undefined) throw new Error("the parsed request has no instruction turn");
+  const withStamps = (stamps: readonly NamedSpan[]): Request => ({
+    ...parsed,
+    messages: [
+      {
+        ...instruction,
+        parts: instruction.parts.map((part) => (part.type === "text" ? { ...part, stamps } : part)),
+      },
+      ...rest,
+    ],
+  });
+
+  expect(() =>
+    translate(withStamps([{ start: 12, end: 32, kind: "timestamp" }]), "anthropic"),
+  ).toThrow(/messages\[0\]\.parts\[0\] carries stamps/);
+  // The controls: no stamps, and an empty list, which loses nothing, both translate clean.
+  expect(translate(parsed, "anthropic").dropped).toEqual([]);
+  expect(translate(withStamps([]), "anthropic").dropped).toEqual([]);
 });

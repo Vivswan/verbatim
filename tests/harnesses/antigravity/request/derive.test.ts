@@ -1119,28 +1119,33 @@ test("a compaction turn on a document agy generated no step in derives as a plai
   });
 });
 
+// The fixture's first five steps, then `compaction` and a user step: a history after a compaction, filled, with a
+// derive of the next turn on it.
+function afterCompaction(document: SessionDocument, placement: Placement, compaction: Step) {
+  const compacted = withSteps(document, (steps) => [
+    ...steps.slice(0, 5),
+    compaction,
+    { source: "user", content: [{ type: "text", text: "And then?" }] },
+  ]);
+  const { profile, values } = filledFor(profileFixture(), compacted, placement);
+
+  return {
+    derive: (turn: Parameters<typeof deriveRequest>[2]) =>
+      deriveRequest(compacted, profile, turn, placement, values),
+  };
+}
+
 test("after a compaction step the history is one context summary and what followed", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
-    const compacted = withSteps(document, (steps) => [
-      ...steps.slice(0, 5),
-      {
-        source: "system",
-        start_time: "2026-01-01T00:02:00Z",
-        compaction: { summary: "<summary>Nothing is left.</summary>" },
-      },
-      { source: "user", content: [{ type: "text", text: "And then?" }] },
-    ]);
-    const { profile, values } = filledFor(profileFixture(), compacted, placement);
+    const { derive } = afterCompaction(document, placement, {
+      source: "system",
+      start_time: "2026-01-01T00:02:00Z",
+      compaction: { summary: "<summary>Nothing is left.</summary>" },
+    });
 
-    const request = deriveRequest(
-      compacted,
-      profile,
-      { type: "user", text: "Go on." },
-      placement,
-      values,
-    );
+    const request = derive({ type: "user", text: "Go on." });
     const first = request.messages?.[0]?.parts[0];
 
     expect(request.messages).toHaveLength(4);
@@ -1157,7 +1162,7 @@ test("after a compaction step the history is one context summary and what follow
 
     // A compaction of such a history keeps the summary where it opens; the measured opening stands in for a
     // first user turn alone.
-    const again = deriveRequest(compacted, profile, { type: "compact" }, placement, values);
+    const again = derive({ type: "compact" });
     expect(again.messages?.[0]?.parts[0]).toMatchObject({
       text: expect.stringMatching(/^<CONTEXT_SUMMARY>\n/),
     });
@@ -2837,5 +2842,33 @@ test("a model string equal to the probe skill's name lists the skill as the plai
 
     expect(control.split("- probe-skill (")).toHaveLength(2);
     expect(marked).toBe(control.replaceAll("agy-control-1", "probe-skill"));
+  });
+});
+
+// A compaction's summary time is the step's own where the step has one, replayed as agy replays it, else the
+// derive's clock: the summary part carries a stamp in the second case alone.
+test("a compaction step's summary carries no stamp when the step has a start time, and the derive's clock as a stamp when it has none", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const compaction = {
+      source: "system",
+      compaction: { summary: "<summary>Nothing is left.</summary>" },
+    } as const;
+    const summaryOf = (step: Step) =>
+      afterCompaction(document, placement, step).derive({ type: "user", text: "Go on." })
+        .messages?.[0]?.parts[0];
+    const stored = summaryOf({ ...compaction, start_time: "2026-01-01T00:02:00Z" });
+    const clocked = summaryOf(compaction);
+
+    expect(stored).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("This summary was generated at "),
+    });
+    expect(stored).not.toHaveProperty("stamps");
+    expect(clocked).toMatchObject({
+      type: "text",
+      stamps: [{ start: 162, end: 187, kind: "timestamp" }],
+    });
   });
 });

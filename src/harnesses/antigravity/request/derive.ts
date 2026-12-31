@@ -596,7 +596,9 @@ export function deriveRequest(
     frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
   const messages = [
     ...kept,
-    text(joinedText(userRequest(turnText, now, []), change), { from: "turn" }),
+    text(joinedText(userRequest(turnText, { from: "clock", at: now }, []), change), {
+      from: "turn",
+    }),
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
