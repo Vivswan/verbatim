@@ -9,6 +9,7 @@ import { cachedID, remoteID } from "@opencode/core/project";
 import { FSUtil } from "@opencode/util/fs-util";
 import { Hash } from "@opencode/util/hash";
 import { any } from "empathic/find";
+import { min } from "es-toolkit/compat";
 import {
   GIT_DIRECTORIES_ARGS,
   type GitDirectories,
@@ -74,9 +75,10 @@ interface GitResult {
   readonly text: string;
 }
 
-// The id the harness mints for a root: its own `Hash.fast` over the kind-prefixed value (project.ts in the vendor's core).
-function digest(kind: string, value: string): string {
-  return Hash.fast(`${kind}:${value}`);
+// The id of a directory with no other id: the harness's own `Hash.fast` over `directory:` and the real path
+// (project.ts in the vendor's core).
+function directoryId(path: string): string {
+  return Hash.fast(`directory:${FSUtil.resolve(path)}`);
 }
 
 // What git answers, or nothing where it cannot run (no git on PATH).
@@ -119,13 +121,15 @@ function cachedIdIn(store: string): string | undefined {
 }
 
 // The smallest of the nodes a command prints one per line, as the harness picks a root commit or an hg root
-// (git.ts history.rootCommits, project.ts hgRoot): trimmed, blanks dropped, sorted as strings.
+// (git.ts history.rootCommits, project.ts hgRoot): trimmed, blanks dropped, the smallest as strings compare, none
+// from an empty print.
 function smallestOf(printed: string): string | undefined {
-  return printed
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "")
-    .toSorted()[0];
+  return min(
+    printed
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== ""),
+  );
 }
 
 // The smallest root commit (git.ts history.rootCommits sorts them); none on an unborn HEAD or a failing git.
@@ -177,7 +181,7 @@ function hgProjectId(root: string, tree: string, workspace: string, env: GitEnv)
   return (
     cachedIdIn(join(root, HG_STORE)) ??
     hgRoot(root, env) ??
-    digest("directory", FSUtil.resolve(resolve(workspace, relative(tree, root))))
+    directoryId(resolve(workspace, relative(tree, root)))
   );
 }
 
@@ -197,11 +201,9 @@ export function projectIdOf(roots: ProjectRoots): string {
   const found = vcsRootOf(tree);
   if (found?.vcs === "hg") return hgProjectId(found.root, tree, roots.workspace, env);
   const repository = found === undefined ? undefined : discover(found.root, env);
-  if (repository === undefined) return digest("directory", FSUtil.resolve(roots.workspace));
+  if (repository === undefined) return directoryId(roots.workspace);
   const id =
     remoteId(repository, env) ?? cachedIdIn(repository.common) ?? rootCommit(repository, env);
 
-  return (
-    id ?? digest("directory", FSUtil.resolve(canonical(repository, tree, roots.workspace, env)))
-  );
+  return id ?? directoryId(canonical(repository, tree, roots.workspace, env));
 }
