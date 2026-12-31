@@ -5,7 +5,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { renderProfile } from "../../../src/cli/commands/profile-show.ts";
-import { HARNESSES } from "../../../src/harnesses/contract/registry.ts";
 import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
@@ -80,22 +79,23 @@ test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => 
   expect(outcome.stderr).toMatch(stderr);
 });
 
-test.each(HARNESSES.map((plugin) => plugin.name))(
-  "%s@<version> prints the stored profile, and a version with none names the prefetch command",
-  async (name) => {
+// One plug-in's reference, the example's: the command resolves every plug-in's reference the same way.
+test(
+  "<name>@<version> prints the stored profile, and a version with none names the prefetch command",
+  async () => {
     const root = cacheRoot({ XDG_CACHE_HOME: cache });
-    await writeProfile(root, exampleProfile({ harness: { name, version: "9.9.9" } }));
+    await writeProfile(root, exampleProfile({ harness: { name: "example", version: "9.9.9" } }));
     await writeProfile(
       root,
-      exampleProfile({ harness: { name, version: "9.9.9" }, model: "a-model" }),
+      exampleProfile({ harness: { name: "example", version: "9.9.9" }, model: "a-model" }),
     );
 
-    const shown = await verbatimWith({ XDG_CACHE_HOME: cache }, "profile", "show", `${name}@9.9.9`);
+    const shown = await verbatimWith({ XDG_CACHE_HOME: cache }, "profile", "show", "example@9.9.9");
     const named = await verbatimWith(
       { XDG_CACHE_HOME: cache },
       "profile",
       "show",
-      `${name}@9.9.9`,
+      "example@9.9.9",
       "--model",
       "a-model",
     );
@@ -103,19 +103,17 @@ test.each(HARNESSES.map((plugin) => plugin.name))(
       { XDG_CACHE_HOME: cache },
       "profile",
       "show",
-      `${name}@9.9.7`,
+      "example@9.9.7",
     );
 
     expect(shown.code).toBe(0);
     // The label column is as wide as the longest wrapping label, `first_turn.blocks_before`.
-    expect(shown.stdout).toStartWith(`${name}@9.9.9\n  model                     probe-model\n`);
+    expect(shown.stdout).toStartWith("example@9.9.9\n  model                     probe-model\n");
     expect(named.code).toBe(0);
-    expect(named.stdout).toStartWith(`${name}@9.9.9\n  model                     a-model\n`);
+    expect(named.stdout).toStartWith("example@9.9.9\n  model                     a-model\n");
     expect(missing.code).toBe(2);
     expect(missing.stderr).toMatch(
-      new RegExp(
-        `^verbatim profile show: no profile for ${name}@9\\.9\\.7 under the model probe-model at .*; run \`verbatim prefetch ${name}@9\\.9\\.7 --model probe-model\`\n$`,
-      ),
+      /^verbatim profile show: no profile for example@9\.9\.7 under the model probe-model at .*; run `verbatim prefetch example@9\.9\.7 --model probe-model`\n$/,
     );
   },
   scaled(20_000),

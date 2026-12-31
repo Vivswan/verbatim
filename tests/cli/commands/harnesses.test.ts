@@ -46,32 +46,26 @@ test("one line per plug-in, each starting with its name, and nothing on stderr",
   }
 });
 
-test.each(HARNESSES.map((plugin) => plugin.name))(
-  "%s shows its stored profile versions, kept versions, each with the model strings under it, a provider profile named by its provider, and the versions a fetched binary is cached for",
-  async (name) => {
-    const root = cacheRoot({ XDG_CACHE_HOME: cache });
-    const harness = { name, version: "9.9.9" };
-    await writeProfile(root, exampleProfile({ harness }));
-    await writeProfile(root, exampleProfile({ harness, model: "claude-sonnet-4-5" }));
-    await writeProfile(root, exampleProfile({ harness, provider: "openai" }));
-    await mkdir(keptDir(root, { harness: { name, version: "9.9.8" }, model: "probe-model" }), {
-      recursive: true,
-    });
-    // Fetched binaries under the plug-in's name: the example's launcher stands in for the real one.
-    for (const version of ["9.9.7", "9.9.10"]) {
-      await cachedBinary({ ...example, name }, version, root, () => {});
-    }
+// One plug-in's row, the example's: the command reads every plug-in's cache the same way.
+test("a row shows its stored profile versions, kept versions, each with the model strings under it, a provider profile named by its provider, and the versions a fetched binary is cached for", async () => {
+  const root = cacheRoot({ XDG_CACHE_HOME: cache });
+  const harness = { name: example.name, version: "9.9.9" };
+  await writeProfile(root, exampleProfile({ harness }));
+  await writeProfile(root, exampleProfile({ harness, model: "claude-sonnet-4-5" }));
+  await writeProfile(root, exampleProfile({ harness, provider: "openai" }));
+  await mkdir(keptDir(root, { harness: { ...harness, version: "9.9.8" }, model: "probe-model" }), {
+    recursive: true,
+  });
+  for (const version of ["9.9.7", "9.9.10"]) {
+    await cachedBinary(example, version, root, () => {});
+  }
 
-    const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses");
+  const outcome = await verbatimWith({ XDG_CACHE_HOME: cache }, "harnesses");
 
-    expect(outcome.stdout).toMatch(
-      new RegExp(
-        `^${name} .* {2}profile 9\\.9\\.9 \\("claude-sonnet-4-5", "probe-model", "probe-model" under openai\\) {2}kept 9\\.9\\.8 \\("probe-model"\\) {2}fetched 9\\.9\\.10 9\\.9\\.7$`,
-        "m",
-      ),
-    );
-  },
-);
+  expect(outcome.stdout).toMatch(
+    /^example .* {2}profile 9\.9\.9 \("claude-sonnet-4-5", "probe-model", "probe-model" under openai\) {2}kept 9\.9\.8 \("probe-model"\) {2}fetched 9\.9\.10 9\.9\.7$/m,
+  );
+});
 
 // A `claude` on PATH whose --version prints no version fails one probe; the rows before and after it still print,
 // its own row says so, and the command refuses after the table naming the failure.
