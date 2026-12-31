@@ -1624,45 +1624,49 @@ test("the instruction files are read under the tree and named under the workspac
   expect(long).not.toContain(`Instructions from: ${place.workspace}/AGENTS.md`);
 });
 
-test("a response moved to another model leaves the record's variant behind, so its usage stands for the request's own size: the direct derive and the derive of the written document send the same compaction history", async () => {
-  using place = await scratch();
-  const [root] = place.document.trajectory.trajectories;
-  if (root === undefined) throw new Error("the fixture has no trajectory");
+test(
+  "a response moved to another model leaves the record's variant behind, so its usage stands for the request's own size: the direct derive and the derive of the written document send the same compaction history",
+  async () => {
+    using place = await scratch();
+    const [root] = place.document.trajectory.trajectories;
+    if (root === undefined) throw new Error("the fixture has no trajectory");
 
-  const moved = { name: "claude-opus-5", provider: "anthropic" };
-  const steps = root.steps.slice(0, 6);
-  const last = steps.findLastIndex((step) => step.source === "agent");
-  const edited = steps.map((step, index) =>
-    index === last
-      ? {
-          ...step,
-          model: moved,
-          metrics: { ...step.metrics, input_tokens: 99_000, output_tokens: 10 },
-        }
-      : step,
-  );
-  const document = withAgentModel(withSteps(place.document, edited), moved);
-  const direct = derive(stored(document), { type: "user", text: "More." }, place, {
-    model: "claude-opus-5",
-  });
+    const moved = { name: "claude-opus-5", provider: "anthropic" };
+    const steps = root.steps.slice(0, 6);
+    const last = steps.findLastIndex((step) => step.source === "agent");
+    const edited = steps.map((step, index) =>
+      index === last
+        ? {
+            ...step,
+            model: moved,
+            metrics: { ...step.metrics, input_tokens: 99_000, output_tokens: 10 },
+          }
+        : step,
+    );
+    const document = withAgentModel(withSteps(place.document, edited), moved);
+    const direct = derive(stored(document), { type: "user", text: "More." }, place, {
+      model: "claude-opus-5",
+    });
 
-  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-variant-"));
+    using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-variant-"));
 
-  const files = await write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: place.workspace,
-    tree: place.workspace,
-  });
-  const written = await readStore(home.path, files.sessionId);
-  const again = derive(written, { type: "user", text: "More." }, place, {
-    model: "claude-opus-5",
-  });
-  expect(direct.messages?.length).toBe(again.messages?.length);
-  expect((direct.messages ?? []).map((message) => message.parts.length)).toEqual(
-    (again.messages ?? []).map((message) => message.parts.length),
-  );
-});
+    const files = await write(document, PROFILE, {
+      home: home.path,
+      userHome: home.path,
+      workspace: place.workspace,
+      tree: place.workspace,
+    });
+    const written = await readStore(home.path, files.sessionId);
+    const again = derive(written, { type: "user", text: "More." }, place, {
+      model: "claude-opus-5",
+    });
+    expect(direct.messages?.length).toBe(again.messages?.length);
+    expect((direct.messages ?? []).map((message) => message.parts.length)).toEqual(
+      (again.messages ?? []).map((message) => message.parts.length),
+    );
+  },
+  scaled(30_000),
+);
 
 test("the output limit asked for is the live body's fitted to the room the prompt leaves, as the harness fits it; the media bound replaces the oldest images past 25 MiB with the harness's note down to 15 MiB", async () => {
   using place = await scratch();

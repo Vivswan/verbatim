@@ -14,6 +14,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { scaled } from "../../../helpers/host/constants.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
 import {
   bigImages,
@@ -40,6 +41,9 @@ import {
   wire,
   withSteps,
 } from "./helpers.ts";
+
+// The oracle runs @opencode/core's own builders over every case, far past bun's default cap on a loaded box.
+const ORACLE_CAP = scaled(60_000);
 
 test("a response with no finish word or with an error is replayed cut: a call that never ran goes with its result unless its error is the call's input, and after a non-abort error everything past the last local call that ran goes", async () => {
   using place = await scratch();
@@ -766,144 +770,154 @@ test("attachments go as the harness sends them: a mentioned inline image under i
   ]);
 });
 
-test("the built messages equal the harness's own, as @opencode/core builds them over the written rows, and count as it counts them", async () => {
-  using place = await scratch();
-  const [root] = place.document.trajectory.trajectories;
-  if (root === undefined) throw new Error("the fixture has no trajectory");
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-    "base64",
-  );
-  const pngDigest = sha256Urn(png);
-  const blobs = new Map([...place.document.blobs, [pngDigest, new Uint8Array(png)]]);
-  const [firstStep] = root.steps;
-  if (firstStep === undefined) throw new Error("the fixture is short");
-  const header = verbatimExtension("step", firstStep)?.record;
-  if (!isJsonObject(header)) throw new Error("the fixture's first step keeps no record");
-  const mentioned: Step = {
-    ...firstStep,
-    content: [
-      { type: "text", text: "look" },
-      {
-        type: "image",
-        source: { media_type: "image/png", digest: pngDigest, filename: "dot.png" },
-      },
-      {
-        type: "image",
-        source: { media_type: "image/png", digest: pngDigest, filename: "dot.png" },
-      },
-    ],
-    extensions: {
-      [VERBATIM_EXTENSION_NAMESPACE]: {
-        record: {
-          ...header,
-          text: "look",
-          files: [
-            {
-              data: pngDigest,
-              mime: "image/png",
-              source: { type: "inline" },
-              name: "dot.png",
-              mention: { start: 0, end: 8, text: "@dot.png" },
-            },
-            {
-              data: pngDigest,
-              mime: "image/png",
-              source: { type: "inline" },
-              name: "dot.png",
-              mention: { start: 0, end: 8, text: "@dot.png" },
-            },
-          ],
+test(
+  "the built messages equal the harness's own, as @opencode/core builds them over the written rows, and count as it counts them",
+  async () => {
+    using place = await scratch();
+    const [root] = place.document.trajectory.trajectories;
+    if (root === undefined) throw new Error("the fixture has no trajectory");
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const pngDigest = sha256Urn(png);
+    const blobs = new Map([...place.document.blobs, [pngDigest, new Uint8Array(png)]]);
+    const [firstStep] = root.steps;
+    if (firstStep === undefined) throw new Error("the fixture is short");
+    const header = verbatimExtension("step", firstStep)?.record;
+    if (!isJsonObject(header)) throw new Error("the fixture's first step keeps no record");
+    const mentioned: Step = {
+      ...firstStep,
+      content: [
+        { type: "text", text: "look" },
+        {
+          type: "image",
+          source: { media_type: "image/png", digest: pngDigest, filename: "dot.png" },
+        },
+        {
+          type: "image",
+          source: { media_type: "image/png", digest: pngDigest, filename: "dot.png" },
+        },
+      ],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          record: {
+            ...header,
+            text: "look",
+            files: [
+              {
+                data: pngDigest,
+                mime: "image/png",
+                source: { type: "inline" },
+                name: "dot.png",
+                mention: { start: 0, end: 8, text: "@dot.png" },
+              },
+              {
+                data: pngDigest,
+                mime: "image/png",
+                source: { type: "inline" },
+                name: "dot.png",
+                mention: { start: 0, end: 8, text: "@dot.png" },
+              },
+            ],
+          },
         },
       },
-    },
-  };
-  const skilled: Step = {
-    source: "user",
-    start_time: iso(ROW_TIME - 5_000),
-    content: [{ type: "text", text: "B" }],
-    extensions: recorded({
-      seq: 1,
-      time_created: ROW_TIME - 5_000,
-      time_updated: ROW_TIME - 5_000,
-      time: { created: ROW_TIME - 5_000 },
-      text: "B",
-      skills: [{ id: "example-skill", name: "Example Skill", text: "A" }],
-    }),
-  };
-  const item = {
-    type: "web_search_call",
-    id: "ws_1",
-    status: "completed",
-    action: { type: "search", query: "q" },
-  };
-  const cases: OracleCase[] = [
-    {
-      name: "the fixture before its compaction",
-      document: withSteps(place.document, root.steps.slice(0, 6)),
-      model: "example-model",
-    },
-    {
-      name: "item ids, a cut response, a reasoning merge",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(2, [
-          { text: "Reading.", native: { itemId: "msg_x1", phase: "commentary" } },
-          { call: "call_a", path: "/p", native: { itemId: "fc_x1" } },
+    };
+    const skilled: Step = {
+      source: "user",
+      start_time: iso(ROW_TIME - 5_000),
+      content: [{ type: "text", text: "B" }],
+      extensions: recorded({
+        seq: 1,
+        time_created: ROW_TIME - 5_000,
+        time_updated: ROW_TIME - 5_000,
+        time: { created: ROW_TIME - 5_000 },
+        text: "B",
+        skills: [{ id: "example-skill", name: "Example Skill", text: "A" }],
+      }),
+    };
+    const item = {
+      type: "web_search_call",
+      id: "ws_1",
+      status: "completed",
+      action: { type: "search", query: "q" },
+    };
+    const cases: OracleCase[] = [
+      {
+        name: "the fixture before its compaction",
+        document: withSteps(place.document, root.steps.slice(0, 6)),
+        model: "example-model",
+      },
+      {
+        name: "item ids, a cut response, a reasoning merge",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(2, [
+            { text: "Reading.", native: { itemId: "msg_x1", phase: "commentary" } },
+            { call: "call_a", path: "/p", native: { itemId: "fc_x1" } },
+          ]),
+          response(3, [
+            { reasoning: "one", native: { itemId: "rs_1", reasoningEncryptedContent: "e1" } },
+            { reasoning: "two", native: { itemId: "rs_1", reasoningEncryptedContent: "e2" } },
+            { text: "", native: { itemId: "msg_e" } },
+            { text: "Done.", native: { itemId: "msg_x2" } },
+          ]),
+          response(4, [{ text: "  " }, { text: "Cut." }], { stop_reason: undefined }),
         ]),
-        response(3, [
-          { reasoning: "one", native: { itemId: "rs_1", reasoningEncryptedContent: "e1" } },
-          { reasoning: "two", native: { itemId: "rs_1", reasoningEncryptedContent: "e2" } },
-          { text: "", native: { itemId: "msg_e" } },
-          { text: "Done.", native: { itemId: "msg_x2" } },
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "a provider-run call, a hosted item, a failed call, an edited call",
+        document: withSteps(place.document, [
+          USER_STEP,
+          response(2, [
+            { text: "Searching." },
+            {
+              call: "call_w",
+              path: "/w",
+              output: [JSON.stringify(item)],
+              executed: true,
+              native: { itemId: "ws_1", $opencodeJsonResult: true },
+            },
+            {
+              call: "call_e",
+              path: "/e",
+              executed: true,
+              error: { code: "hosted.failed", message: "down" },
+            },
+            {
+              call: "call_x",
+              path: "/x",
+              output: ["found"],
+              executed: true,
+              edited: { path: "/y" },
+            },
+            { call: "call_f", path: "/f", error: { code: "ENOENT", message: "No such file" } },
+            { call: "call_m", path: "/m", output: ["r1", "r2"] },
+          ]),
         ]),
-        response(4, [{ text: "  " }, { text: "Cut." }], { stop_reason: undefined }),
-      ]),
-      model: "gpt-6.3-astra",
-    },
-    {
-      name: "a provider-run call, a hosted item, a failed call, an edited call",
-      document: withSteps(place.document, [
-        USER_STEP,
-        response(2, [
-          { text: "Searching." },
-          {
-            call: "call_w",
-            path: "/w",
-            output: [JSON.stringify(item)],
-            executed: true,
-            native: { itemId: "ws_1", $opencodeJsonResult: true },
-          },
-          {
-            call: "call_e",
-            path: "/e",
-            executed: true,
-            error: { code: "hosted.failed", message: "down" },
-          },
-          { call: "call_x", path: "/x", output: ["found"], executed: true, edited: { path: "/y" } },
-          { call: "call_f", path: "/f", error: { code: "ENOENT", message: "No such file" } },
-          { call: "call_m", path: "/m", output: ["r1", "r2"] },
-        ]),
-      ]),
-      model: "gpt-6.3-astra",
-    },
-    {
-      name: "skills and mentioned attachments",
-      document: withSteps(place.document, [skilled, mentioned], blobs),
-      model: "example-model",
-    },
-    {
-      name: "images past the media bound",
-      document: bigImages(place.document, firstStep, 4),
-      model: "example-model",
-    },
-  ];
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "skills and mentioned attachments",
+        document: withSteps(place.document, [skilled, mentioned], blobs),
+        model: "example-model",
+      },
+      {
+        name: "images past the media bound",
+        document: bigImages(place.document, firstStep, 4),
+        model: "example-model",
+      },
+    ];
 
-  for (const entry of cases) {
-    await expectOracle(entry, place.workspace);
-    expectLaidOut(entry, place);
-  }
-});
+    for (const entry of cases) {
+      await expectOracle(entry, place.workspace);
+      expectLaidOut(entry, place);
+    }
+  },
+  ORACLE_CAP,
+);
 
 test("an empty user row sends no message; a failed call carries its stored error whole; a reasoning row with empty native data is still replayed", async () => {
   using place = await scratch();
