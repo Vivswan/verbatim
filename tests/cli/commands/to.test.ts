@@ -6,8 +6,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { omit } from "es-toolkit";
+import { deleteWhere } from "neotraverse";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
-import type { Action, AtifTrajectory } from "../../../src/atif/document/records.ts";
+import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/paths.ts";
@@ -227,21 +229,6 @@ test("a missing --home or --atif is a usage refusal with exit 2", async () => {
 // name and version (the harness's), a step's model it fills from the agent's, a response id it mints, and a call's
 // times, which its lines carry (the step's where the document names none).
 function contentOf(document: AtifTrajectory): unknown {
-  const bare = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(bare);
-    if (typeof value !== "object" || value === null) return value;
-
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([key]) => key !== "extensions")
-        .map(([key, item]) => [key, bare(item)]),
-    );
-  };
-  const timeless = (action: Action): Omit<Action, "start_time" | "end_time"> => {
-    const { start_time: _start, end_time: _end, ...rest } = action;
-
-    return rest;
-  };
   const root = rootTrajectory(document);
   const { agent, start_time } = root.trajectory;
 
@@ -251,17 +238,20 @@ function contentOf(document: AtifTrajectory): unknown {
     provider: agent.model?.provider,
     system_instructions: agent.system_instructions,
     steps: root.steps.map((step) =>
-      bare({
-        source: step.source,
-        start_time: step.start_time,
-        end_time: step.end_time,
-        content: step.content,
-        actions: step.actions?.map(timeless),
-        stop_reason: step.stop_reason,
-        compaction: step.compaction,
-        metrics:
-          step.metrics === undefined ? undefined : { ...step.metrics, response_id: undefined },
-      }),
+      deleteWhere(
+        {
+          source: step.source,
+          start_time: step.start_time,
+          end_time: step.end_time,
+          content: step.content,
+          actions: step.actions?.map((action) => omit(action, ["start_time", "end_time"])),
+          stop_reason: step.stop_reason,
+          compaction: step.compaction,
+          metrics:
+            step.metrics === undefined ? undefined : { ...step.metrics, response_id: undefined },
+        },
+        (ctx) => ctx.key === "extensions",
+      ),
     ),
   };
 }
