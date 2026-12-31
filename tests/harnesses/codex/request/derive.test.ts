@@ -64,6 +64,7 @@ import {
   keptRecordIndex,
   linesOf,
   MIRROR_PATH,
+  nonRootRefusal,
   PROFILE,
   readFixtureDocument,
   replacing,
@@ -3167,10 +3168,9 @@ test("a resumed thread's thread_source, fork and parent follow its session_meta 
   // identity (client_metadata.session_id, the turn metadata, prompt_cache_key and the session-id header), the
   // `x-openai-subagent` header and `subagent_kind`, and without the `goals` namespace; the derivation models none
   // of it (session.rs L1096-1110, responses_metadata.rs L583-613), so a non-root source refuses by name.
-  for (const source of [{ subagent: "review" }, { internal: "guardian" }]) {
-    await expect(identityOf({ source })).rejects.toThrow(
-      `session_meta.source is ${JSON.stringify(source)}, which Codex resumes as a non-root agent:`,
-    );
+  const nonRoot: JsonObject[] = [{ subagent: "review" }, { internal: "guardian" }];
+  for (const source of nonRoot) {
+    await expect(identityOf({ source })).rejects.toThrow(nonRootRefusal(source));
   }
 });
 

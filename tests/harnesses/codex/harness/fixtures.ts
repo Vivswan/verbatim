@@ -219,6 +219,11 @@ export function keptRecordIndex(
   return trajectory.extensions.findIndex((record) => isKeptRecord(record, rootId));
 }
 
+/** The start of the derivation's refusal of a session_meta `source` Codex resumes as a non-root agent (resumed/home.ts `refuseNonRootSource`). */
+export function nonRootRefusal(source: JsonObject): string {
+  return `session_meta.source is ${JSON.stringify(source)}, which Codex resumes as a non-root agent:`;
+}
+
 const EXIT_LINE = /^Process exited with code (?<code>-?\d+)$/m;
 
 // Whether a tool output's parts say the command failed: one text, its exit line a code other than zero (the

@@ -46,6 +46,7 @@ import {
   type Line,
   linesOf,
   MIRROR_PATH,
+  nonRootRefusal,
   PROFILE,
   REVERTED,
   readFixtureDocument,
@@ -990,8 +991,9 @@ test("the kept record's model provider goes by its path when the agent's model n
 
 // The reader reads every rollout the pinned Codex writes, forms its tagged serializer gives included: an assistant
 // message whose metadata carries a field or two, a usage record naming no model, a reasoning item whose content
-// holds a text element beside the reasoning texts. Each reads, and written again refuses nothing.
-test("a message line with partial metadata, a usage record without a model, and reasoning content with a text element read, and write again refusing nothing", async () => {
+// holds a text element beside the reasoning texts, a session_meta naming a sub-agent source. Each reads, and
+// written again refuses nothing; the derivation alone refuses the sub-agent source, by name (GAPS `identity`).
+test("a message line with partial metadata, a usage record without a model, reasoning content with a text element, and a sub-agent source read, and write again refusing nothing", async () => {
   const retype = (name: string, edit: (line: Line) => Line): Line[] =>
     linesOf(join(FIXTURES, name)).map(edit);
   const partial = retype("text-turn.jsonl", (line) => {
@@ -1026,9 +1028,10 @@ test("a message line with partial metadata, a usage record without a model, and 
   });
   // session_meta.source is Codex's SessionSource, externally tagged: a string form or a tagged object such as
   // {"subagent": "review"} (protocol.rs at rust-v0.180.0: 3329-3342, 3413-3418, 3674-3675); carried through.
+  const source = { subagent: "review" };
   const tagged = retype("text-turn.jsonl", (line) =>
     line.type === "session_meta"
-      ? { ...line, payload: { ...(line.payload as JsonObject), source: { subagent: "review" } } }
+      ? { ...line, payload: { ...(line.payload as JsonObject), source } }
       : line,
   );
   await withHome(async (home) => {
@@ -1036,11 +1039,13 @@ test("a message line with partial metadata, a usage record without a model, and 
       partial: writeRollout(join(home, "partial"), partial),
       unnamed: writeRollout(join(home, "unnamed"), unnamed),
       texted: writeRollout(join(home, "texted"), texted),
-      tagged: writeRollout(join(home, "tagged"), tagged),
     };
     for (const [name, path] of Object.entries(paths)) {
       await runCase(join(home, `${name}-again`), await read(path), []);
     }
+
+    const taggedPath = writeRollout(join(home, "tagged"), tagged);
+    await runCase(join(home, "tagged-again"), await read(taggedPath), [], nonRootRefusal(source));
     // A usage record naming no model is written as read, no model stamped on it (the pinned protocol permits the
     // omission), so the response reads back naming none twice over.
     const once = await read(paths.unnamed);
@@ -1052,9 +1057,9 @@ test("a message line with partial metadata, a usage record without a model, and 
     expect(usage?.payload).not.toHaveProperty("model");
     expect(stepsOf(await read(written.path))[response]?.model).toBeUndefined();
 
-    const meta = await writeInto(join(home, "tagged-written"), await read(paths.tagged));
+    const meta = await writeInto(join(home, "tagged-written"), await read(taggedPath));
 
-    expect(meta.lines[0]?.payload.source).toEqual({ subagent: "review" });
+    expect(meta.lines[0]?.payload.source).toEqual(source);
   });
 });
 
@@ -1335,29 +1340,39 @@ test("a kept line's metadata naming no history number is written back without on
 });
 
 // A thread_spawn source names its parent thread as a ThreadId, which the pinned reader parses as a UUID
-// (thread_id.rs 90-98 at the tag), and its depth as an i32 (protocol.rs 3402-3416): a kept meta line saying
-// otherwise is no line the pinned reader reads, so the record goes whole; one within them is carried.
+// (thread_id.rs 90-98 at the tag), and its depth as an i32 (protocol.rs 3420-3422): a kept meta line saying
+// otherwise is no line the pinned reader reads, so the record goes whole; one within them is carried, and the
+// derivation refuses it by name as a sub-agent source (GAPS `identity`).
 test("a thread_spawn source with a parent that is no UUID, or a depth past i32, makes the record not the reader's", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const kept = keptRecordIndex(document.trajectory);
-  const spawned = (parent: string, depth: number) =>
-    withKeptData(document, (data) => {
-      const rollout = data.rollout as JsonObject;
-      const meta = rollout.meta as JsonObject;
-      const payload = meta.payload as JsonObject;
-      const source = { subagent: { thread_spawn: { parent_thread_id: parent, depth } } };
-
-      return {
-        ...data,
-        rollout: { ...rollout, meta: { ...meta, payload: { ...payload, source } } },
-      };
-    });
+  const sourcePath = [
+    "extensions",
+    kept,
+    "extension",
+    "data",
+    "rollout",
+    "meta",
+    "payload",
+    "source",
+  ];
+  const spawned = (parent: string, depth: number): JsonObject => ({
+    subagent: { thread_spawn: { parent_thread_id: parent, depth } },
+  });
+  const sound = spawned("00000000-0000-4000-8000-000000000009", 1);
   await withHome(async (home) => {
-    await runCase(join(home, "sound"), spawned("00000000-0000-4000-8000-000000000009", 1), []);
-    await runCase(join(home, "parent"), spawned("parent", 1), [`extensions[${kept}]`]);
+    await runCase(
+      join(home, "sound"),
+      planted(document, sourcePath, sound),
+      [],
+      nonRootRefusal(sound),
+    );
+    await runCase(join(home, "parent"), planted(document, sourcePath, spawned("parent", 1)), [
+      `extensions[${kept}]`,
+    ]);
     await runCase(
       join(home, "depth"),
-      spawned("00000000-0000-4000-8000-000000000009", 2147483648),
+      planted(document, sourcePath, spawned("00000000-0000-4000-8000-000000000009", 2147483648)),
       [`extensions[${kept}]`],
     );
   });

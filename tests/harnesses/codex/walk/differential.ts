@@ -3,6 +3,7 @@
 // back shows the document as reduced, carries its blobs, and derives the same next-turn request. Apart from
 // differential.test.ts and write-records.test.ts, which hold the edits, so that each file stays readable at its size.
 import { expect } from "bun:test";
+import { escapeRegExp } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
 import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
@@ -36,7 +37,8 @@ import {
 } from "../harness/fixtures.ts";
 import { expectedUnsupported } from "./expected.ts";
 
-// The refusals the derivation documents (derive.ts); any other error is a defect and propagates.
+// The refusals the derivation documents (derive.ts) that any edit may meet; any other error is a defect and
+// propagates, unless the case states the refusal its document draws.
 const KNOWN_REFUSALS = [
   /; what Codex re-sends of a stored world under the switch is unmeasured, so use --live$/,
 ];
@@ -48,6 +50,11 @@ const MINTED_METADATA = [
   "x-codex-installation-id",
   "x-codex-turn-metadata",
 ];
+
+/** What a document derives: the next-turn request, or the documented refusal it draws. */
+type Derived =
+  | { readonly kind: "request"; readonly request: Record<string, unknown> }
+  | { readonly kind: "refusal"; readonly refusal: string };
 
 /** A stored item's id; a configuration update carries none. */
 export function itemId(item: ResponseItem): string | undefined {
@@ -81,7 +88,8 @@ function keptIdsOf(document: SessionDocument): Set<string> {
 async function derivation(
   document: SessionDocument,
   keptIds: ReadonlySet<string>,
-): Promise<Record<string, unknown>> {
+  refusal: string | undefined,
+): Promise<Derived> {
   try {
     const target = { home: PLACEMENT.home, workspace: PLACEMENT.workspace };
     const { document: reduced } = await reduceSession(harness, document, PROFILE, target, true);
@@ -102,25 +110,32 @@ async function derivation(
         )
       : body.client_metadata;
 
-    return { request: { ...body, input: items, client_metadata: metadata } };
+    return { kind: "request", request: { ...body, input: items, client_metadata: metadata } };
   } catch (error) {
     const message = (error as Error).message;
-    if (!KNOWN_REFUSALS.some((known) => known.test(message))) throw error;
+    const documented =
+      KNOWN_REFUSALS.some((known) => known.test(message)) ||
+      (refusal !== undefined && message.startsWith(refusal));
+    if (!documented) throw error;
 
-    return { refusal: message };
+    return { kind: "refusal", refusal: message };
   }
 }
 
 /**
  * One edit: refused by every unsupported path at once, then, with those dropped as the CLI drops them, written
  * and read back as the reduced document; a second typed refusal there, or any error, is a writer defect and
- * fails here. Returns the file as read back.
+ * fails here. A case whose document the derivation refuses by name states the start of that refusal, which the
+ * document and its read-back both draw. Returns the file as read back.
  */
 export async function runCase(
   home: string,
   edited: SessionDocument,
   stated?: readonly string[],
+  refusal?: string,
 ): Promise<SessionDocument> {
+  if (refusal === "") throw new Error("an empty refusal would take any error; state its start");
+
   // Two rules may name one path (a marker on a person's step that names no action); the refusal names it once.
   // A case that states its paths holds the expectation model to them too, so the model never drifts unseen.
   const modeled = [...new Set(await expectedUnsupported(edited))].toSorted();
@@ -148,7 +163,15 @@ export async function runCase(
   expectReadsBackAs(back, document);
   expect([...back.blobs.keys()].toSorted()).toEqual(expectedBlobs(document));
   const keptIds = keptIdsOf(document);
-  expect(await derivation(back, keptIds)).toEqual(await derivation(document, keptIds));
+  const derived = await derivation(back, keptIds, refusal);
+
+  expect(derived).toEqual(await derivation(document, keptIds, refusal));
+  if (refusal !== undefined) {
+    expect(derived).toEqual({
+      kind: "refusal",
+      refusal: expect.stringMatching(`^${escapeRegExp(refusal)}`),
+    });
+  }
 
   return back;
 }
