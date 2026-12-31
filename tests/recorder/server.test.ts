@@ -118,6 +118,15 @@ const HEADERS = {
 const CONNECTION_HEADERS = ["host", "content-length", "connection"];
 // The head the log keeps of a call posted under HEADERS: every header but the credential, and no query.
 const KEPT_HEADERS = omit(HEADERS, ["x-api-key"]);
+
+// A WebSocket handshake's headers (RFC 6455 section 4.1): the nonce is 16 bytes, base64.
+const HANDSHAKE_HEADERS = {
+  connection: "Upgrade",
+  upgrade: "websocket",
+  "sec-websocket-key": "ZXhhbXBsZS1ub25jZS0xNg==",
+  "sec-websocket-version": "13",
+};
+
 const KEPT_HEAD = { query: "", headers: KEPT_HEADERS };
 const USAGE = {
   input_tokens: 120_000,
@@ -457,6 +466,58 @@ test.each(SIDE_CALLS)(
       expect((await sideCalls(recorder)).map((call) => [call.answer, call.request])).toEqual([
         [answer, null],
       ]);
+    });
+  },
+);
+
+// Codex's WebSocket handshake at the Responses path (gaps/codex.md, `openai-websocket`): a 426 carrying the Upgrade
+// connection option, no turn taken; a POST carrying an Upgrade header is served as a POST. The handshake's own
+// headers reach the log; the Upgrade field goes with the connection's.
+test.each(VOICES)(
+  "a call asking to upgrade the connection at the %s path is answered 426 at once, recorded as the upgrade refused under its dialect, and takes nothing off the queue",
+  async (name, voice) => {
+    const wire = new Map(fixtures(name)).get("tool-call") as JsonObject;
+    const request = voice.dialect.parse(wire, HARNESS, HEAD);
+
+    await withRecorder([FIRST], async (recorder) => {
+      const refused = await fetch(`${recorder.url}${voice.dialect.path}`, {
+        method: "GET",
+        headers: { ...HEADERS, ...HANDSHAKE_HEADERS },
+      });
+      const turn = await post(recorder, voice.dialect.path, wire, {
+        ...HEADERS,
+        ...HANDSHAKE_HEADERS,
+      });
+      const [upgrade, posted] = await readLog(recorder.log);
+      const [, stamp] = await stamps(recorder);
+
+      expect([
+        refused.status,
+        refused.headers.get("upgrade"),
+        refused.headers.get("connection"),
+      ]).toEqual([426, "HTTP/1.1", "Upgrade"]);
+      expect((((await refused.json()) as JsonObject).error as JsonObject).type).toBe(
+        "upgrade_refused_error",
+      );
+      const keptHandshake = {
+        ...KEPT_HEADERS,
+        "sec-websocket-key": HANDSHAKE_HEADERS["sec-websocket-key"],
+        "sec-websocket-version": HANDSHAKE_HEADERS["sec-websocket-version"],
+      };
+
+      expect([upgrade?.headers, posted?.headers]).toEqual([keptHandshake, keptHandshake]);
+      expect(omit(upgrade as Recorded, ["serial", "time", "headers"])).toEqual({
+        method: "GET",
+        path: voice.dialect.path,
+        credentials: ["x-api-key"],
+        body: "",
+        dialect: name,
+        request: null,
+        answer: "upgrade_refused",
+        streamed: false,
+      });
+      expect([turn.status, posted?.answer]).toEqual([200, "scripted"]);
+      expect(await turn.json()).toStrictEqual(voice.message(FIRST, request, stamp as Stamp));
     });
   },
 );

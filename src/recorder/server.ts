@@ -1,5 +1,6 @@
 // The server that stands in for the model. ROUTES is the whole dialect table: a turn row answers from the queue in
-// its voice, a side row answers from the queue's head without taking it, and a path or method no row owns is 404.
+// its voice, a side row answers from the queue's head without taking it, a row asked to upgrade the connection
+// answers 426, and a path or method no row owns is 404.
 // Calls settle one at a time in the order their bodies arrived, each written to requests.jsonl before its answer
 // goes out, so the log's order, the serials, and the queue agree. A body that cannot be read is answered away and
 // logged like any call; a log that cannot be written is reported when the server stops, never by a crash.
@@ -33,6 +34,7 @@ const HOST = "127.0.0.1";
 // section 7.6.1's fields (Connection, the options it names, and the fields intermediaries remove before
 // forwarding), the host, and the body's length.
 const CONNECTION_HEADER = "connection";
+const UPGRADE_HEADER = "upgrade";
 const CONNECTION_HEADERS = [
   CONNECTION_HEADER,
   "content-length",
@@ -41,13 +43,17 @@ const CONNECTION_HEADERS = [
   "proxy-connection",
   "te",
   "transfer-encoding",
-  "upgrade",
+  UPGRADE_HEADER,
 ];
 // How a Connection header lists its options, and a header's repeated values rejoin: one line, comma separated.
 const LIST_SEPARATOR = /\s*,\s*/;
 const JOINED = ", ";
 const JSON_TYPE = "application/json";
 const SSE_TYPE = "text/event-stream; charset=utf-8";
+
+// RFC 9110 has a 426 name the protocol it takes (section 15.5.22) and carry the Upgrade connection option (7.8).
+const UPGRADE_REFUSED_HEADERS = { Upgrade: "HTTP/1.1", Connection: "Upgrade" };
+
 const LINE_BREAK = /\r\n|\r|\n/;
 const VOICES: { readonly [N in DialectName]: Voice<N> } = {
   anthropic: anthropicVoice,
@@ -109,6 +115,7 @@ interface Reply {
   readonly status: number;
   readonly contentType: string;
   readonly body: string;
+  readonly headers?: Readonly<Record<string, string>>;
 }
 
 interface Outcome {
@@ -245,6 +252,29 @@ function notFound(call: Call): Outcome {
   };
 }
 
+// One harness opens a turn by asking to upgrade the Responses path to a WebSocket, and reads a 426 as the upgrade
+// refused for its session (`websocket_connection` in its core/src/client.rs at rust-v0.180.0), where a 404 costs it
+// a run of retries first (its gaps page, the `openai-websocket` row). The request reaches this handler since the
+// server listens for no upgrade; a POST carrying an Upgrade header is served as a POST, the field ignored (RFC 9110
+// section 7.8).
+function upgradeRefused(call: Call, voice: Voice): Outcome {
+  const message = `no protocol upgrade at ${call.path}: the recorder answers over HTTP alone`;
+
+  return {
+    recorded: {
+      ...recordedBase(call),
+      dialect: voice.dialect.name,
+      request: null,
+      answer: "upgrade_refused",
+      streamed: false,
+    },
+    reply: {
+      ...json(426, { error: { type: "upgrade_refused_error", message } }),
+      headers: UPGRADE_REFUSED_HEADERS,
+    },
+  };
+}
+
 function rejected(call: Call, voice: Voice, error: Error): Outcome {
   return {
     recorded: {
@@ -290,7 +320,12 @@ function outcome(call: Call, script: Script, harness: HarnessId): Outcome {
 
   const [pathname = ""] = call.path.split("?");
   const route = ROUTES_BY_PATH.get(pathname);
-  if (route === undefined || call.method !== "POST") return notFound(call);
+  if (route === undefined) return notFound(call);
+  if (call.method !== "POST") {
+    return call.headers[UPGRADE_HEADER] === undefined
+      ? notFound(call)
+      : upgradeRefused(call, route.voice);
+  }
 
   const request = parse(call, route, harness);
   if (request instanceof Error) return rejected(call, route.voice, request);
@@ -344,7 +379,7 @@ export async function startRecorder(options: RecorderOptions): Promise<Recorder>
     const reply = await settled;
     if (response.destroyed) return;
 
-    response.writeHead(reply.status, { "content-type": reply.contentType });
+    response.writeHead(reply.status, { "content-type": reply.contentType, ...reply.headers });
     response.end(reply.body);
   };
 

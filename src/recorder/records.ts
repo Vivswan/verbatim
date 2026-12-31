@@ -70,6 +70,14 @@ export interface Rejected extends CallRecord {
   readonly streamed: false;
 }
 
+/** A call at a route asking to upgrade the connection, answered 426: the recorder speaks HTTP alone. */
+export interface UpgradeRefused extends CallRecord {
+  readonly answer: "upgrade_refused";
+  readonly dialect: DialectName;
+  readonly request: null;
+  readonly streamed: false;
+}
+
 /** A call at a path, or with a method, no route owns, answered 404. */
 export interface NotFound extends CallRecord {
   readonly answer: "not_found";
@@ -88,7 +96,7 @@ export interface Unreadable extends CallRecord {
 }
 
 /** One call as requests.jsonl keeps it, raw and parsed; every kind but a scripted turn is a side call. */
-export type Recorded = Answered | Rejected | NotFound | Unreadable;
+export type Recorded = Answered | Rejected | UpgradeRefused | NotFound | Unreadable;
 
 /** One server-sent event. Chat Completions names no event and ends on a bare `[DONE]` line, so both parts bend. */
 export interface SseEvent {

@@ -334,12 +334,23 @@ const CLIENT_SESSION_KEY = "ws_request_header_oai_client_session";
 
 const MISALIGNMENT_KEY = "misalignment_override";
 
-// The keys Codex owns in the turn metadata (`RESERVED_METADATA_KEYS`): one in the table refuses the config, but for
-// the five it once accepted (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`), which load and are filtered out.
-const RESERVED_METADATA_KEYS = new Set([
+// The seven keys Codex owns in the turn metadata and once accepted in the table
+// (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`): they load and are filtered out.
+const COMPATIBLE_METADATA_KEYS = new Set([
   CLIENT_SESSION_KEY,
-  "guardian_credits_requested",
   "guardian_recorded_items",
+  "window_number",
+  "forked_from_ordinal_exclusive",
+  "analytics_enabled",
+  "sampling_request_id",
+  "predecessor_response_ids",
+]);
+
+// The keys Codex owns in the turn metadata (`RESERVED_METADATA_KEYS`): one in the table refuses the config, but for
+// the compatible ones.
+const RESERVED_METADATA_KEYS = new Set([
+  ...COMPATIBLE_METADATA_KEYS,
+  "guardian_credits_requested",
   "installation_id",
   "x-codex-installation-id",
   "session_id",
@@ -347,7 +358,6 @@ const RESERVED_METADATA_KEYS = new Set([
   "agent_name",
   "turn_id",
   "window_id",
-  "window_number",
   "context_window_id",
   "x-codex-window-id",
   "x-codex-turn-metadata",
@@ -359,10 +369,8 @@ const RESERVED_METADATA_KEYS = new Set([
   "tool_namespaces_info",
   "turn_started_at_unix_ms",
   "history_ingest_requested",
-  "analytics_enabled",
   "history_initialization",
   "forked_from_thread_id",
-  "forked_from_ordinal_exclusive",
   "parent_thread_id",
   "parent_turn_id",
   "root_turn_id",
@@ -375,14 +383,6 @@ const RESERVED_METADATA_KEYS = new Set([
   "node_repl_auto_review_required",
   "node_repl_disabled",
   "workspaces",
-]);
-
-const COMPATIBLE_METADATA_KEYS = new Set([
-  CLIENT_SESSION_KEY,
-  "guardian_recorded_items",
-  "window_number",
-  "forked_from_ordinal_exclusive",
-  "analytics_enabled",
 ]);
 
 // The loader's shape of each forwarded key (`ConfigToml` and its tables in `config/src/config_toml.rs`,

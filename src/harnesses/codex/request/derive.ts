@@ -30,7 +30,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import asciiJson from "ascii-json";
-import { mapValues, omit, partition, sortBy } from "es-toolkit";
+import { difference, mapValues, omit, partition, sortBy } from "es-toolkit";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
@@ -396,16 +396,38 @@ function executed(object: JsonObject, live: JsonObject, effort: string | undefin
     : withExtra(object, REASONING_EFFORT_KEY, effective);
 }
 
+// Codex projects its turn metadata twice (`responses_metadata.rs`): the body's `client_metadata` string carries
+// `sampling_request_id` and `predecessor_response_ids` under the built-in provider and `tool_namespaces_info` where
+// it has one, the header's projection leaves all three out (`compatibility_headers`), so the header is the body's
+// string less the keys the live body carries and the live header lacks.
+function headerMetadata(header: string, body: JsonValue | undefined, derived: string): string {
+  const had = parsedObject(header);
+  const carried = typeof body === "string" ? parsedObject(body) : undefined;
+  const minted = parsedObject(derived);
+  // A string no JSON object decodes (a fixture's placeholder) keeps the body's, as before this rule.
+  if (had === undefined || carried === undefined || minted === undefined) return derived;
+
+  return asciiJson.stringify(omit(minted, difference(Object.keys(carried), Object.keys(had))));
+}
+
 /**
  * The probe's head with the thread's id where Codex names the thread, and the client metadata's own values where a
- * header repeats one of its keys; a header the probe's head lacks is never added.
+ * header repeats one of its keys, the turn metadata's as the header projects it; a header the probe's head lacks
+ * is never added.
  */
-export function headOf(live: Head, metadata: JsonValue | undefined, threadId: string): Head {
+export function headOf(
+  live: Head,
+  carried: JsonValue | undefined,
+  metadata: JsonValue | undefined,
+  threadId: string,
+): Head {
   const headers = mapValues(live.headers, (value, name) => {
     if (THREAD_HEADERS.includes(name)) return threadId;
     const own = isJsonObject(metadata) ? metadata[name] : undefined;
+    if (!METADATA_HEADERS.includes(name) || typeof own !== "string") return value;
+    if (name !== TURN_METADATA) return own;
 
-    return METADATA_HEADERS.includes(name) && typeof own === "string" ? own : value;
+    return headerMetadata(value, isJsonObject(carried) ? carried[name] : undefined, own);
   });
 
   return { query: live.query, headers };
@@ -1157,7 +1179,7 @@ export function deriveRequest(
     extras: configured.metadata,
   });
 
-  const head = headOf(live, body.client_metadata, threadId);
+  const head = headOf(live, settled.wire.client_metadata, body.client_metadata, threadId);
 
   return originated(openaiResponses.parse(body, filled.harness, head), input);
 }

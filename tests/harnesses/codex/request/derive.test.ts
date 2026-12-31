@@ -2763,16 +2763,22 @@ test("a stored reasoning item is sent with content null when the rollout holds n
 
 // The client metadata minted for a turn, through the derive: the `x-codex-turn-metadata` string keeps Codex's own
 // field order and puts a settled effort among the extras in key order, as the flattened BTreeMap serializes them.
-// The profile with the turn's live metadata string set to `live`.
-function metadata(live: Record<string, unknown>): Profile {
+// The profile with the turn's live metadata string set to `live`, and its header's to `header` where given.
+function metadata(live: Record<string, unknown>, header?: Record<string, unknown>): Profile {
+  const turn = PROFILE.request.turn;
+
   return {
     ...PROFILE,
     request: {
       ...PROFILE.request,
       turn: {
-        ...PROFILE.request.turn,
+        ...turn,
+        headers:
+          header === undefined
+            ? turn.headers
+            : { ...turn.headers, "x-codex-turn-metadata": JSON.stringify(header) },
         body: {
-          ...PROFILE.request.turn.body,
+          ...turn.body,
           client_metadata: { "x-codex-turn-metadata": JSON.stringify(live) },
         },
       },
@@ -2928,6 +2934,36 @@ test("a live sampling_request_id is minted anew as a v4 and the empty predecesso
   ).toEqual(["root_turn_id", "analytics_enabled", "model"]);
 });
 
+// Codex projects the turn metadata twice (`responses_metadata.rs`): the body's client_metadata string carries the
+// internal pair, `sampling_request_id` and `predecessor_response_ids`, and the header's projection leaves both out;
+// measured on 0.180.0 under the built-in provider, where the derived header carried both and `request --check`
+// named it. The derived header is the body's string less the keys the live body carries and the live header lacks,
+// the rest at the body's values and in the body's order.
+test("the derived turn metadata header leaves out the keys the live body carries and the live header lacks, the rest at the body's values", async () => {
+  const header = { thread_id: "", turn_id: "", root_turn_id: "", model: "{model}" };
+  const live = {
+    thread_id: "",
+    turn_id: "",
+    root_turn_id: "",
+    sampling_request_id: "00000000-0000-4000-8000-0000000000aa",
+    predecessor_response_ids: [],
+    model: "{model}",
+  };
+  const request = await requestFor(
+    fresh(),
+    metadata(live, header),
+    { type: "user", text: "x" },
+    PLACEMENT,
+    RECORDED,
+  );
+  const body = JSON.parse(String(metadataOf(request)["x-codex-turn-metadata"])) as JsonObject;
+
+  expect([isUuid(body.sampling_request_id, 4), body.predecessor_response_ids]).toEqual([true, []]);
+  expect(request.headers["x-codex-turn-metadata"]).toBe(
+    JSON.stringify(omit(body, ["sampling_request_id", "predecessor_response_ids"])),
+  );
+});
+
 // A compaction's request metadata carries no effort: `compaction_responses_metadata_for_window` applies no execution
 // metadata where `responses_metadata` does for a turn (measured: the recorded compaction request's string ends at
 // `analytics_enabled` and `compaction`, the turn's at `model` and `reasoning_effort`).
@@ -2976,55 +3012,31 @@ test("a configured effort stays out of a compaction request's turn metadata", as
 
 // Measured in the fence on 0.179.0: a `[responses_api_metadata]` entry rode in the `x-codex-turn-metadata` string
 // after `reasoning_effort`, where Codex's `BTreeMap` of extras puts it (`set_responses_api_metadata`,
-// `responses_metadata_template`), so each entry lands among the extras in key order; a key Codex once accepted
-// (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`) loads and is filtered out, the client session header kept
-// (measured under its own name).
-test("responses_api_metadata rides in the turn metadata string among the extras in key order, a once-accepted reserved key filtered out and the client session header kept", async () => {
+// `responses_metadata_template`), so each entry lands among the extras in key order, the client session header
+// kept under its name. The filter is the source's: a key Codex once accepted
+// (`BACKWARD_COMPATIBLE_RESERVED_METADATA_KEYS`, five at 0.179.0, the sampling pair added by 0.180.0) loads and is
+// filtered out.
+test("responses_api_metadata rides in the turn metadata string among the extras in key order, the once-accepted reserved keys filtered out and the client session header kept", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const profile: Profile = {
-    ...PROFILE,
-    request: {
-      ...PROFILE.request,
-      turn: {
-        ...PROFILE.request.turn,
-        body: {
-          ...PROFILE.request.turn.body,
-          client_metadata: {
-            "x-codex-turn-metadata": JSON.stringify({
-              turn_id: "t",
-              analytics_enabled: "false",
-              model: "probe-model",
-            }),
-          },
-        },
-      },
-    },
-  };
+  const profile = metadata({ turn_id: "t", analytics_enabled: "false", model: "probe-model" });
   const config = [
     "[responses_api_metadata]",
     'team = "example"',
     'alpha = "first"',
     'window_number = "7"',
+    'predecessor_response_ids = "example"',
+    'sampling_request_id = "example"',
     'ws_request_header_oai_client_session = "example-session"',
     'constructor = "own"',
     'model = "audit"',
     "",
   ].join("\n");
   await withPlacement({ "home/config.toml": config }, async (laid) => {
-    const body = bodyOf(
-      await requestFor(
-        document,
-        profile,
-        { type: "user", text: "x" },
-        { ...PLACEMENT, home: laid.home },
-        RECORDED,
-      ),
-    );
-    const metadata = String((body.client_metadata as JsonObject)["x-codex-turn-metadata"]);
+    const text = await serialized(document, profile, laid.home);
 
     // The execution metadata writes the model as run over a configured `model`; a key named like a prototype
     // member is the home's own.
-    expect(metadata.slice(metadata.indexOf('"analytics_enabled"'))).toBe(
+    expect(text.slice(text.indexOf('"analytics_enabled"'))).toBe(
       '"analytics_enabled":"false","alpha":"first","constructor":"own","model":"example-model","team":"example","ws_request_header_oai_client_session":"example-session"}',
     );
   });
