@@ -397,24 +397,35 @@ export function pathOfKeys(document: AtifTrajectory, keys: readonly FieldKey[]):
  * indices dropped from it.
  */
 export function keysBeforeRemoval(removed: Removed): (keys: readonly FieldKey[]) => FieldKey[] {
-  const ascending = new Map(
-    [...removed].map(([list, lost]) => [list, [...lost].toSorted((a, b) => a - b)]),
-  );
+  const indexBefore = indexBeforeRemoval(removed);
 
   return (keys) => {
     const before: FieldKey[] = [];
     for (const key of keys) {
-      if (typeof key !== "number") {
-        before.push(key);
-        continue;
-      }
+      before.push(typeof key === "number" ? indexBefore(before, key) : key);
+    }
 
-      let index = key;
-      for (const gone of ascending.get(JSON.stringify(before)) ?? []) {
-        if (gone > index) break;
-        index += 1;
-      }
-      before.push(index);
+    return before;
+  };
+}
+
+/**
+ * The index on a list before `removed` left it of the element at `index` after, as a function prepared once for
+ * every index read through one removal: `list` is the list's keys on the document given (JSON-spelled in
+ * `removed`), and every element removed at or before the place moves it one on.
+ */
+export function indexBeforeRemoval(
+  removed: Removed,
+): (list: readonly FieldKey[], index: number) => number {
+  const ascending = new Map(
+    [...removed].map(([list, lost]) => [list, [...lost].toSorted((a, b) => a - b)]),
+  );
+
+  return (list, index) => {
+    let before = index;
+    for (const gone of ascending.get(JSON.stringify(list)) ?? []) {
+      if (gone > before) break;
+      before += 1;
     }
 
     return before;

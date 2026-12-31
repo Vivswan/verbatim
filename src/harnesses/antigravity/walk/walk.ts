@@ -15,7 +15,8 @@
 
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { getInUnsafe } from "@thi.ng/paths";
+import { deleteInUnsafe, getInUnsafe } from "@thi.ng/paths";
+import { Array as Arr, Option, Result } from "effect";
 import { markedStep, rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
@@ -29,7 +30,7 @@ import type {
   Trajectory,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { SessionWalk } from "../../contract/harness.ts";
@@ -37,10 +38,12 @@ import {
   documentKeys,
   type FieldKey,
   fieldPath,
-  keysBefore,
+  indexBeforeRemoval,
+  pathBeforeRemoval,
   pathOfKeys,
   pathUnder,
   rootIndex,
+  stripFields,
   trajectoryKeys,
 } from "../../contract/paths.ts";
 import {
@@ -77,7 +80,6 @@ import {
   SIDE_TABLES,
   SIZED_TABLE,
   type SideRow,
-  type SideTables,
   STEP_TYPE,
   STORE_VERSION,
   type StepMetadata,
@@ -89,6 +91,7 @@ import {
   agentModelOf,
   generationsOf,
   modelNameOf,
+  placementsOf,
   stepNamesOf,
   stepsOf,
   unresolvedWords,
@@ -100,15 +103,19 @@ import {
   withAgentModel,
 } from "../session/render.ts";
 import {
+  type Held,
+  heldOf,
   keptHeaderOf,
+  OWN,
+  type Owner,
   storedRecord,
   unchangedHeader,
   unchangedSinceRead,
-  writesResultStep,
+  writtenResultsOf,
 } from "../session/retained.ts";
 import { timestampToIso } from "../session/util.ts";
 import { differences } from "../store/difference.ts";
-import { recordFault } from "../store/record-schema.ts";
+import { checkRecord } from "../store/record-schema.ts";
 import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 
 /** The enum a stop reason must name. */
@@ -318,6 +325,18 @@ interface Rendering {
 interface Surviving {
   readonly step: Step;
   readonly index: number;
+  readonly position: number;
+}
+
+// The document as the drop of some fields leaves it, the drops folded as refusalOf folds them before it drops (a
+// container the drops would empty goes whole), and the two readings back through the list elements they took,
+// each prepared once: of a list element's index (indexBeforeRemoval) and of a path on the reduced document
+// (pathBeforeRemoval), both on the document given.
+interface Reduced {
+  readonly document: AtifTrajectory;
+  readonly folded: UnsupportedField[];
+  readonly indexBefore: (list: readonly FieldKey[], index: number) => number;
+  readonly pathBefore: (path: string) => string;
 }
 
 /** The timestamps the reader turns into text, as it decodes them. */
@@ -355,14 +374,10 @@ function timestampsDefect(metadata: Instants | undefined): string | undefined {
   return undefined;
 }
 
-// A step record the writer may trust: the shape the reader wrote (the schema), times the reader can spell, a
-// payload the wire gives back as it is (a value the codec coerces or drops, a zero the wire omits), and a model
-// name the generator rows leave the reader to give.
-function storedStepDefect(record: unknown, names: StepNames): string | undefined {
-  const fault = recordFault("step", record);
-  if (fault !== undefined) return fault;
-
-  const stored = record as StoredStep;
+// A step record past the schema the writer may trust on its own: times the reader can spell, a payload the wire
+// gives back as it is (a value the codec coerces or drops, a zero the wire omits), and a model name the generator
+// rows leave the reader to give; its calls are judged where the reader places it among the step's records.
+function storedStepDefect(stored: StoredStep, names: StepNames): string | undefined {
   const { payload } = stored;
   const { type, status } = payload;
   const model = modelNameOf(stored, names);
@@ -424,22 +439,18 @@ function generatorRowsDefect(rows: readonly SideRow[]): string | undefined {
 // A header record the writer may trust: the shape the reader wrote (the schema), metadata the wire gives back
 // with times the reader can spell and a workspace it can place, side tables as the reader orders them, and
 // generator rows it decodes.
-function headerRecordDefect(record: unknown): string | undefined {
-  const fault = recordFault("header", record);
-  if (fault !== undefined) return fault;
+function checkedHeader(record: unknown): Result.Result<ConversationHeader, string> {
+  return Result.flatMap(checkRecord("header", record), (header) => {
+    const { metadata, tables } = header;
+    const defect =
+      metadataDefect(metadata) ??
+      SIDE_TABLES.map((table) => sideRowsDefect(table, tables[table])).find(
+        (found) => found !== undefined,
+      ) ??
+      generatorRowsDefect(tables[SIZED_TABLE]);
 
-  const { metadata, tables } = record as {
-    readonly metadata: TrajectoryMetadata;
-    readonly tables: SideTables;
-  };
-
-  return (
-    metadataDefect(metadata) ??
-    SIDE_TABLES.map((table) => sideRowsDefect(table, tables[table])).find(
-      (defect) => defect !== undefined,
-    ) ??
-    generatorRowsDefect(tables[SIZED_TABLE])
-  );
+    return defect === undefined ? Result.succeed(header) : Result.fail(defect);
+  });
 }
 
 // Whether a record holds a message emptied of every key, which agy's reader never gives back (a message holds its
@@ -453,12 +464,16 @@ function emptiedMessage(value: unknown): boolean {
 
 // The owner without its retained record, as the drop of the record's path leaves it.
 function withoutRecord<T extends Extensible>(owner: T): T {
-  const own = owner.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-  if (!isJsonObject(own) || !("record" in own)) return owner;
+  return deleteInUnsafe(owner, [...RECORD_KEYS]);
+}
 
-  const { record: _gone, ...rest } = own;
+// Why a retained record is not one the store gave back, judged on the record alone: not the schema's shape, or a
+// defect the writer judges on it (storedStepDefect); its calls are judged where the reader places it among the
+// step's records (placementRefusals).
+function recordDefect(record: unknown, names: StepNames): string | undefined {
+  const checked = checkRecord("step", record);
 
-  return { ...owner, extensions: { ...owner.extensions, [VERBATIM_EXTENSION_NAMESPACE]: rest } };
+  return Result.isFailure(checked) ? checked.failure : storedStepDefect(checked.success, names);
 }
 
 // The step with every retained record the store could not take back set aside, so the rules, and the writer after
@@ -471,15 +486,16 @@ function recordFaults(
 ): { step: Step; faults: Out } {
   const faults: Out = [];
   const own = verbatimExtension("step", step)?.record;
-  const defect = own === undefined ? undefined : storedStepDefect(own, names);
-  if (defect !== undefined)
-    refuseField(faults, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${defect}`);
-  const kept = defect === undefined ? step : withoutRecord(step);
+  const ownFault = own === undefined ? undefined : recordDefect(own, names);
+  if (ownFault !== undefined) {
+    refuseField(faults, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${ownFault}`);
+  }
+  const kept = ownFault === undefined ? step : withoutRecord(step);
   if (kept.actions === undefined) return { step: kept, faults };
 
   const actions = kept.actions.map((action, index) => {
     const record = verbatimExtension("action", action)?.record;
-    const fault = record === undefined ? undefined : storedStepDefect(record, names);
+    const fault = record === undefined ? undefined : recordDefect(record, names);
     if (fault === undefined) return action;
 
     refuseField(faults, [...at, "actions", index, ...RECORD_KEYS], `${NOT_A_RECORD}: ${fault}`);
@@ -488,6 +504,48 @@ function recordFaults(
   });
 
   return { step: { ...kept, actions }, faults };
+}
+
+// The first of a step's held records whose calls the reader refuses where it places them, with the refusal.
+function firstRefused(
+  held: readonly Held[],
+): Option.Option<{ readonly held: Held; readonly defect: string }> {
+  return Result.match(placementsOf(held.map((entry) => entry.record)), {
+    onFailure: (refused) =>
+      Option.map(Arr.get(held, refused.position), (entry) => ({
+        held: entry,
+        defect: refused.defect,
+      })),
+    onSuccess: () => Option.none(),
+  });
+}
+
+// The keys of the retained record `owner` holds under a step: the step's own, or the action's at the index.
+function recordKeysOf(owner: Owner): FieldKey[] {
+  return owner === OWN ? [...RECORD_KEYS] : ["actions", owner, ...RECORD_KEYS];
+}
+
+// The step without the retained record of `owner`.
+function withoutRecordOf(step: Step, owner: Owner): Step {
+  return deleteInUnsafe(step, recordKeysOf(owner));
+}
+
+// The reader's refusals among the records a step holds, by owner: the first refused record goes, and the records
+// the reader reads without it (heldOf: none once the step's own record or a run action's is gone) are placed
+// again, since a result the refused one kept out of a reply's window pairs once it is gone; what is left places
+// with no refusal, as the reader will read it.
+function placementFaults(step: Step): Map<Owner, string> {
+  const faults = new Map<Owner, string>();
+  let left = step;
+  let refused = firstRefused(heldOf(left) ?? []);
+  while (Option.isSome(refused)) {
+    const { held, defect } = refused.value;
+    faults.set(held.owner, defect);
+    left = withoutRecordOf(left, held.owner);
+    refused = firstRefused(heldOf(left) ?? []);
+  }
+
+  return faults;
 }
 
 // Verbatim's namespace on a record, held to what agy's reader writes there (the shared rules): on a record the
@@ -1033,6 +1091,23 @@ function keptGeneric(step: Step, names: StepNames): StoredStep | undefined {
     : undefined;
 }
 
+// The document as the drop of `fields` leaves it (Reduced), so a rule judging what is left sees the very list the
+// writer will.
+function reducedBy(document: AtifTrajectory, fields: readonly UnsupportedField[]): Reduced {
+  const folded = foldEmptied(document, fields);
+  const stripped = stripFields(
+    document,
+    folded.map((field) => field.path),
+  );
+
+  return {
+    document: stripped.document,
+    folded,
+    indexBefore: indexBeforeRemoval(stripped.removed),
+    pathBefore: pathBeforeRemoval(document, stripped.document, stripped.removed),
+  };
+}
+
 // What the writer keeps of the header's record, read off the header as the refusals so far leave it: the names
 // the rows gave at read judge every step's retention, and the tables are the written conversation's (none once the
 // header changed or its record went, so a kept step's name is stamped into its record).
@@ -1055,35 +1130,30 @@ function agentModelLeft(
   return rootTrajectory(withoutFolded(document, out)).trajectory.agent.model?.name;
 }
 
-// The root's steps as the drops `own` names leave them, each at its place on the document given: the fields named
-// gone, the steps refused whole gone, so the rule that looks past a step sees the list the writer will.
+// The root's steps as the drops leave them (`reduced`), each with its place on the document given (`index`, read
+// back through the steps the drops took) and on the reduced one (`position`): the fields named gone, the steps
+// refused whole gone, so the rule that looks past a step sees the list the writer will.
 function survivingSteps(
   document: AtifTrajectory,
-  root: TrajectoryWithSteps,
   at: readonly FieldKey[],
-  own: readonly Out[],
+  reduced: Reduced,
 ): Surviving[] {
-  const whole = new Set(
-    own.flatMap((fields, position) =>
-      fields.some((field) => field.path === fieldPath(...at, "steps", position)) ? [position] : [],
-    ),
-  );
-  const reduced = withoutFolded(document, own.flat());
-  const steps = reduced.trajectories[rootIndex(document)]?.steps ?? [];
-  const places = root.steps.flatMap((_step, position) => (whole.has(position) ? [] : [position]));
+  const list = documentKeys(document, fieldPath(...at, "steps"));
 
-  return steps.map((step, position) => ({ step, index: places[position] as number }));
+  return rootTrajectory(reduced.document).steps.map((step, position) => ({
+    step,
+    index: reduced.indexBefore(list, position),
+    position,
+  }));
 }
 
 // The calls a step as written leaves without a result step: kept as read, the calls the written step holds no
 // record for (a record is written back as it was, whatever the call produced); rendered, the calls that left no
 // trace of running.
 function unansweredIds(step: Step, names: StepNames): Set<string> {
-  const records = unchangedSinceRead(step, names);
-
   return new Set(
-    (step.actions ?? []).flatMap((action) =>
-      writesResultStep(action, records) ? [] : [action.action_id],
+    writtenResultsOf(step, unchangedSinceRead(step, names)).flatMap((result) =>
+      result.kind === "unanswered" ? [result.id] : [],
     ),
   );
 }
@@ -1121,33 +1191,34 @@ function underStep(
   return fields.filter((field) => pathUnder(field.path, owner));
 }
 
-// The list elements the folded drops under a step take, by the list's keys under the step.
-function removedUnder(
+// A pass over each surviving step as the drops so far leave it (`judged`), naming fields under the step by the
+// step's own keys on the document given (`spell`: a place under the reduced step, spelled back through the drops);
+// what the pass names under a folded drop is left out.
+function overSurviving(
   document: AtifTrajectory,
-  stepKeys: readonly FieldKey[],
-  folded: readonly UnsupportedField[],
-): Map<string, Set<number>> {
-  const owner = fieldPath(...stepKeys);
-  const base = documentKeys(document, owner).length;
-  const removed = new Map<string, Set<number>>();
-  for (const field of folded) {
-    if (field.path === owner || !pathUnder(field.path, owner)) continue;
-
-    const keys = documentKeys(document, field.path).slice(base);
-    const last = keys.at(-1);
-    if (typeof last !== "number") continue;
-
-    const list = JSON.stringify(keys.slice(0, -1));
-    removed.set(list, new Set([...(removed.get(list) ?? []), last]));
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  judged: readonly Out[],
+  judge: (step: Step, spell: (keys: readonly FieldKey[]) => string) => Out,
+): Out[] {
+  const reduced = reducedBy(document, judged.flat());
+  const out: Out[] = root.steps.map(() => []);
+  for (const { step, index, position } of survivingSteps(document, at, reduced)) {
+    const fields = judge(step, (keys) =>
+      reduced.pathBefore(fieldPath(...at, "steps", position, ...keys)),
+    );
+    out[index] = fields.filter(
+      (field) => !reduced.folded.some((named) => pathUnder(field.path, named.path)),
+    );
   }
 
-  return removed;
+  return out;
 }
 
 // The records a step the writer would render anew still holds, judged on the step as the pass's other drops leave
 // it (a step changed only by a field those drops take is kept as read once they are in): one holding a message
 // emptied of every key is named, since the fresh render would replace it in silence; a step unchanged since read
-// writes its records back as given. An action's place is spelled in the step's own keys (keysBefore).
+// writes its records back as given.
 function emptiedRecords(
   document: AtifTrajectory,
   root: TrajectoryWithSteps,
@@ -1155,28 +1226,40 @@ function emptiedRecords(
   judged: readonly Out[],
   names: StepNames,
 ): Out[] {
-  const folded = foldEmptied(document, judged.flat());
-  const out: Out[] = root.steps.map(() => []);
-  for (const { step, index } of survivingSteps(document, root, at, judged)) {
-    if (unchangedSinceRead(step, names) !== undefined) continue;
+  return overSurviving(document, root, at, judged, (step, spell) => {
+    if (unchangedSinceRead(step, names) !== undefined) return [];
 
-    const stepKeys = [...at, "steps", index];
-    const removed = removedUnder(document, stepKeys, folded);
     const fields: Out = [];
-    if (emptiedMessage(storedRecord(step)))
-      refuseField(fields, [...stepKeys, ...RECORD_KEYS], EMPTIED_RECORD);
+    if (emptiedMessage(storedRecord(step))) {
+      fields.push({ path: spell(RECORD_KEYS), why: EMPTIED_RECORD });
+    }
     for (const [position, action] of (step.actions ?? []).entries()) {
       if (!emptiedMessage(storedRecord(action))) continue;
 
-      const place = keysBefore(removed, ["actions", position]);
-      refuseField(fields, [...stepKeys, ...place, ...RECORD_KEYS], EMPTIED_RECORD);
+      fields.push({ path: spell(["actions", position, ...RECORD_KEYS]), why: EMPTIED_RECORD });
     }
-    out[index] = fields.filter(
-      (field) => !folded.some((named) => pathUnder(field.path, named.path)),
-    );
-  }
 
-  return out;
+    return fields;
+  });
+}
+
+// The records each surviving step holds, placed as the reader places them (heldOf: the records it reads, in its
+// order) once the pass's other drops are in, an action the rules refused or a record emptied among them, so a
+// result a drop leaves standing alone is named in the same pass.
+function placementRefusals(
+  document: AtifTrajectory,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  judged: readonly Out[],
+): Out[] {
+  return overSurviving(document, root, at, judged, (step, spell) => {
+    const fields: Out = [];
+    for (const [owner, defect] of placementFaults(step)) {
+      fields.push({ path: spell(recordKeysOf(owner)), why: `${NOT_A_RECORD}: ${defect}` });
+    }
+
+    return fields;
+  });
 }
 
 // Each surviving step, as reduced, rendered beside the kept header and read back through the wire under the
@@ -1188,14 +1271,13 @@ function emptiedRecords(
 function readBackRefusals(
   out: Out,
   document: AtifTrajectory,
-  root: TrajectoryWithSteps,
   at: readonly FieldKey[],
   own: readonly Out[],
   kept: KeptHeader,
 ): void {
   const agentModel = agentModelLeft(document, out);
-  const folded = foldEmptied(document, own.flat());
-  const surviving = survivingSteps(document, root, at, own);
+  const reduced = reducedBy(document, own.flat());
+  const surviving = survivingSteps(document, at, reduced);
   const steps = surviving.map((entry) => entry.step);
   const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept, agentModel);
   const produced = stepsOf(wiredSteps(stored.steps), stepNamesOf(stored.generations));
@@ -1206,12 +1288,12 @@ function readBackRefusals(
     const entry = typeof index === "number" ? surviving[index] : undefined;
     if (entry === undefined) continue;
 
-    const reduced = difference.slice(2);
-    const held = reduced.length > 0 && getInUnsafe(entry.step, reduced) !== undefined;
-    const stepKeys = [...at, "steps", entry.index];
-    const keys = held ? keysBefore(removedUnder(document, stepKeys, folded), reduced) : [];
-    const target = fieldPath(...stepKeys, ...keys);
-    if (folded.some((field) => pathUnder(target, field.path))) continue;
+    const under = difference.slice(2);
+    const held = under.length > 0 && getInUnsafe(entry.step, under) !== undefined;
+    const target = reduced.pathBefore(
+      fieldPath(...at, "steps", entry.position, ...(held ? under : [])),
+    );
+    if (reduced.folded.some((field) => pathUnder(target, field.path))) continue;
 
     extra.push({ path: target, why: READ_BACK });
   }
@@ -1297,13 +1379,18 @@ function stepRefusals(
   const judged = rules.map((fields, position) => [...fields, ...underStep(leaves, at, position)]);
   const emptied = emptiedRecords(document, root, at, judged, names);
   const decided = judged.map((fields, position) => [...fields, ...(emptied[position] ?? [])]);
-  const absorbed = absorbedCopies(survivingSteps(document, root, at, decided), names);
+  const placed = placementRefusals(document, root, at, decided);
+  const settled = decided.map((fields, position) => [...fields, ...(placed[position] ?? [])]);
+  const absorbed = absorbedCopies(
+    survivingSteps(document, at, reducedBy(document, settled.flat())),
+    names,
+  );
   const whole = (position: number): Out => [
     { path: fieldPath(...at, "steps", position), why: RETAINED_RESULT },
   ];
 
   return {
-    own: decided.map((fields, position) => (absorbed.has(position) ? whole(position) : fields)),
+    own: settled.map((fields, position) => (absorbed.has(position) ? whole(position) : fields)),
     leaves: leaves.filter((leaf) => !pathUnder(leaf.path, fieldPath(...at, "steps"))),
   };
 }
@@ -1342,16 +1429,20 @@ function headerStart(out: Out, document: AtifTrajectory, header: Trajectory): vo
   refuseLeaves(out, header.start_time, documentKeys(document, "start_time"), walk);
 }
 
-// The header's record is judged on the header as its own drops leave it. Unchanged since read, the record is
-// written back, so its first workspace entry is held to the first URI (the entry stays, filled on write). Changed,
-// the record renders anew, and one holding an emptied message is named.
-function headerRecordRefusals(out: Out, document: AtifTrajectory, at: readonly FieldKey[]): void {
+// The header's record, as the check typed it, is judged on the header as its own drops leave it, and not at all
+// once a drop took it. Unchanged since read, the record is written back, so its first workspace entry is held to
+// the first URI (the entry stays, filled on write). Changed, the record renders anew, and one holding an emptied
+// message is named.
+function headerRecordRefusals(
+  out: Out,
+  document: AtifTrajectory,
+  at: readonly FieldKey[],
+  header: ConversationHeader | undefined,
+): void {
   const left = withoutFolded(document, out).trajectories[rootIndex(document)]?.trajectory;
   const kept = left === undefined ? undefined : verbatimExtension("trajectory", left)?.record;
-  if (left === undefined || kept === undefined) return;
+  if (left === undefined || kept === undefined || header === undefined) return;
 
-  // A record past headerRecordDefect has the header's shape.
-  const header = kept as unknown as ConversationHeader;
   if (!unchangedHeader(left, header)) {
     if (emptiedMessage(kept)) refuseField(out, [...at, ...RECORD_KEYS], EMPTIED_HEADER_RECORD);
     return;
@@ -1371,12 +1462,19 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   const root = rootTrajectory(document);
   const at = trajectoryKeys(document, rootIndex(document));
   const record = verbatimExtension("trajectory", root.trajectory)?.record;
-  const defect = record === undefined ? undefined : headerRecordDefect(record);
-  if (defect !== undefined) refuseField(out, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${defect}`);
+  const checked = record === undefined ? undefined : checkedHeader(record);
+  if (checked !== undefined && Result.isFailure(checked)) {
+    refuseField(out, [...at, ...RECORD_KEYS], `${NOT_A_RECORD}: ${checked.failure}`);
+  }
   knownHeader(out, root.trajectory, at);
   headerStart(out, document, root.trajectory);
   // A faulty record is gone from the header by now, so what follows judges a record the reader could have written.
-  headerRecordRefusals(out, document, at);
+  headerRecordRefusals(
+    out,
+    document,
+    at,
+    checked === undefined ? undefined : Result.getOrUndefined(checked),
+  );
   const kept = keptOf(document, root, out);
   const others: Out = [];
   for (const [index, entry] of document.trajectories.entries()) {
@@ -1385,7 +1483,7 @@ export function unsupportedFields(document: AtifTrajectory): UnsupportedField[] 
   refuseDocumentRecords(others, document);
   const { own, leaves } = stepRefusals(out, others, document, root, at, kept.names);
   out.push(...own.flat(), ...others, ...leaves);
-  readBackRefusals(out, document, root, at, own, kept);
+  readBackRefusals(out, document, at, own, kept);
   agentModelRefusal(out, document, root, at, kept.names);
   refuseDerived(out, document);
 

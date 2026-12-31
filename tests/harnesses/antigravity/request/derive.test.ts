@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { Array as Arr } from "effect";
 import { attempt, cloneDeepWith, omit } from "es-toolkit";
 import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
@@ -31,6 +32,7 @@ import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type { Placement, SessionDocument } from "../../../../src/harnesses/contract/records.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk.ts";
 import {
   fillSlots,
   findSlots,
@@ -48,6 +50,7 @@ import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
+  bareGenericRecord,
   CONVERSATION,
   FIXTURES,
   filledFor,
@@ -60,6 +63,7 @@ import {
   withScratch,
   withSteps,
   withStoredCompact,
+  withTwinCall,
 } from "../harness/shared.ts";
 
 // Nearly every test builds the conversation database and reads it, so the file runs under the store cap.
@@ -1360,20 +1364,7 @@ test("a user turn that is the compact command, trimmed or with trailing text, de
 // agy replayed one tool call and one tool message for two stored calls under one id; the reader names the repeat
 // by its ordinal, so without this rule the derive would send a second call agy never sends.
 test("a step whose store holds two calls under one id derives one tool call and one tool result, the first", async () => {
-  const fixture = readFixture(CONVERSATION);
-  const planner = fixture.steps[1] as Conversation["steps"][number];
-  const call = planner.payload.planner_response?.tool_calls?.[0];
-  if (call === undefined) throw new Error("the fixture's second step has no call");
-
-  const twin = { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' };
-  const shared: Conversation = {
-    ...fixture,
-    steps: setInUnsafe(
-      fixture.steps,
-      [1, "payload", "planner_response", "tool_calls"],
-      [call, twin],
-    ),
-  };
+  const shared = withTwinCall(readFixture(CONVERSATION));
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
     const path = join(dir, "shared.db");
@@ -1421,6 +1412,59 @@ test("a step whose store holds two calls under one id derives one tool call and 
 
     expect(sentOf([repeat])).toEqual(["call_1#2"]);
     expect(sentOf([other, first, repeat])).toEqual(["call_other", "call_1", "call_1#2"]);
+  });
+});
+
+// The walk may keep a result the reader pairs with a call whose own action lost its record (two calls under one id;
+// the first action's bare record refused for its missing id, the second's id-only record paired with the first
+// call); the derive then sends what the written conversation re-reads: the first call with that result, not neither.
+test("a retained result the reader pairs with another action's call is sent with that call", async () => {
+  const shared = withTwinCall(readFixture(CONVERSATION));
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const path = join(dir, "paired.db");
+    writeConversation(path, shared);
+    const document = await readTrajectory(path);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
+    // Neither action ran; each holds a bare DONE record, the first's call without an id, the second's with the
+    // id alone.
+    const unrun = (action: Action, record: JsonObject): Action =>
+      setInUnsafe(omit(action, ["output", "start_time", "end_time"]), [...RECORD_KEYS], record);
+    const edited = withSteps(document, (steps) =>
+      steps.map((step, idx) => {
+        if (idx !== 1) return step;
+
+        const actions = step.actions ?? [];
+
+        return {
+          ...step,
+          actions: [
+            unrun(Arr.getUnsafe(actions, 0), bareGenericRecord(2, { name: "read_file" })),
+            unrun(Arr.getUnsafe(actions, 1), bareGenericRecord(3, { id: "call_1" })),
+          ],
+        };
+      }),
+    );
+    // The first action's record goes, and with it the extensions it alone filled (the shared fold).
+    const { paths, reduced } = expectOnePass(unsupportedFields, edited.trajectory, "paired result");
+    expect(paths).toEqual(["steps[1].actions[0].extensions"]);
+
+    const request = deriveRequest(
+      { ...edited, trajectory: reduced },
+      profile,
+      SAY_HELLO,
+      placement,
+      values,
+    );
+    const assistant = request.messages?.find((message) => message.role === "assistant");
+    const calls = (assistant?.parts ?? []).flatMap((part) =>
+      part.type === "tool_call" ? [part.id] : [],
+    );
+    const results = (request.messages ?? []).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "tool_result" ? [part.call_id] : [])),
+    );
+    expect(calls).toEqual(["call_1"]);
+    expect(results.filter((id) => id.startsWith("call_1"))).toEqual(["call_1"]);
   });
 });
 

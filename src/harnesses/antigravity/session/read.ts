@@ -7,6 +7,7 @@
 // agent's model is the last model step's, since the store has no field for a conversation's own.
 
 import { fileURLToPath } from "node:url";
+import { Array as Arr, Result } from "effect";
 import type {
   Action,
   AtifTrajectory,
@@ -34,6 +35,7 @@ import { verifiedAt } from "../../contract/harness.ts";
 import type { SessionDocument } from "../../contract/records.ts";
 import { stopReasonOf } from "../harness/end-state.ts";
 import type {
+  ActionCall,
   Conversation,
   ConversationHeader,
   ErrorDetails,
@@ -118,7 +120,32 @@ function errorInfo(payload: StepPayload): ErrorInfo | undefined {
   return Object.keys(info).length === 0 ? undefined : info;
 }
 
-function actionOf(call: StoredToolCall, result: StoredStep | undefined): Action {
+// The call an action is made of (the wire drops an empty id or name, and an action needs both), or its defect by
+// its place in the payload, the id first, since the reader pairs a result with its call by it.
+function actionCallAt(call: StoredToolCall, place: string): Result.Result<ActionCall, string> {
+  const { id, name } = call;
+  if (id === undefined)
+    return Result.fail(`${place} has no id, by which the reader pairs a result with it`);
+  if (name === undefined) return Result.fail(`${place} has no name`);
+
+  return Result.succeed({ ...call, id, name });
+}
+
+// The calls of a reply as actions are made of them, or the first call's defect by its place.
+function replyCalls(step: StoredStep): Result.Result<ActionCall[], string> {
+  return Result.all(
+    (step.payload.planner_response?.tool_calls ?? []).map((call, position) =>
+      actionCallAt(call, `planner_response.tool_calls[${position}]`),
+    ),
+  );
+}
+
+// The reader's refusal of a stored step, by its row and the defect's place in its payload.
+function refusalOf(step: StoredStep, defect: string): Error {
+  return new Error(`step ${step.columns.idx}: ${defect}`);
+}
+
+function actionOf(call: ActionCall, result: StoredStep | undefined): Action {
   const action: Mutable<Action> = { action_id: call.id, name: call.name };
   // agy keeps the arguments as JSON text; `{}` stays an empty object, and a call without the text carries none.
   const parsed = call.arguments_json === undefined ? undefined : parsedObject(call.arguments_json);
@@ -305,11 +332,7 @@ function agentStep(
 
 // agy 1.6.5 stores two calls the model sent under one id as given and replays the first alone; ATIF holds one
 // action per id, so the repeat is named by its ordinal, its result taken by position among the calls sharing the id.
-function plannerStep(
-  step: StoredStep,
-  results: ReadonlyMap<string, StoredStep[]>,
-  names: StepNames,
-): Step {
+function plannerStep(step: StoredStep, answered: readonly AnsweredCall[], names: StepNames): Step {
   const response = step.payload.planner_response ?? {};
   const content: ContentPart[] = [];
   const reasoning: Mutable<ReasoningContent> = {};
@@ -323,12 +346,8 @@ function plannerStep(
   if (response.response !== undefined && response.response !== "") {
     content.push(textPart(response.response));
   }
-  const queues = new Map([...results].map(([id, list]) => [id, [...list]]));
-  const seen = new Map<string, number>();
-  const actions = (response.tool_calls ?? []).map((call) => {
-    const ordinal = (seen.get(call.id) ?? 0) + 1;
-    seen.set(call.id, ordinal);
-    const action = actionOf(call, queues.get(call.id)?.shift());
+  const actions = answered.map(({ call, ordinal, result }) => {
+    const action = actionOf(call, result);
 
     return ordinal === 1 ? action : { ...action, action_id: repeatedCallId(call.id, ordinal) };
   });
@@ -338,8 +357,7 @@ function plannerStep(
 
 // A tool step with no call before it to answer: a model step holding the one action it names, the step's own
 // record on the step, so that it writes back as the one tool step it was.
-function orphanToolStep(step: StoredStep, names: StepNames): Step {
-  const call = step.payload.metadata?.tool_call;
+function orphanToolStep(step: StoredStep, call: ActionCall | undefined, names: StepNames): Step {
   if (call === undefined) return { ...agentStep(step, [], [], names), extensions: recordOf(step) };
 
   const { extensions: _onAction, ...action } = actionOf(call, step);
@@ -408,72 +426,216 @@ function opaqueStep(step: StoredStep, names: StepNames): Step {
   return envelopeOf(step, SOURCE_OF[step.payload.metadata?.source ?? ""] ?? "system", names);
 }
 
-// The tool steps right after a model step answer its calls, matched by the id agy stamps on them; an id takes as
-// many results as it has calls, and a result beyond that ends the window and stays a step of its own.
-function resultsAfter(
+/** A call of a reply, its ordinal among the reply's calls under its id, and the result that answered it, when one did. */
+export interface AnsweredCall {
+  readonly call: ActionCall;
+  readonly ordinal: number;
+  readonly result: StoredStep | undefined;
+}
+
+/**
+ * How the reader reads one record of a stored sequence: a reply, whose calls the tool steps right after it answer;
+ * a result, folded into the reply before it; a tool step of its own, made of its own call when it has one; or a
+ * step read on its own.
+ */
+export type Placement =
+  | {
+      readonly kind: "reply";
+      readonly step: StoredStep;
+      readonly answered: readonly AnsweredCall[];
+    }
+  | { readonly kind: "result"; readonly step: StoredStep }
+  | { readonly kind: "orphan"; readonly step: StoredStep; readonly call: ActionCall | undefined }
+  | { readonly kind: "plain"; readonly step: StoredStep };
+
+/** A record read in its own right: any placement but a result's, which the reply before it reads. */
+export type Placed = Exclude<Placement, { readonly kind: "result" }>;
+
+/** A placing with records in it: its first record, read in its own right, and every record's placement in order. */
+export interface Placing {
+  readonly head: Placed;
+  readonly all: readonly [Placed, ...Placement[]];
+}
+
+/** The record the reader refuses placing a sequence, by its position in it, with the defect by its place in the payload. */
+export interface Refused {
+  readonly position: number;
+  readonly step: StoredStep;
+  readonly defect: string;
+}
+
+// The tool steps right after a reply answer its calls, matched by the id agy stamps on them: each takes the first
+// call under its id not yet answered (two calls under one id take two results, by position), and a result with no
+// such call ends the window and stays a step of its own.
+function answersAfter(
   steps: readonly StoredStep[],
   index: number,
-  calls: readonly StoredToolCall[],
-): { readonly results: ReadonlyMap<string, StoredStep[]>; readonly consumed: number } {
-  const wanted = new Map<string, number>();
-  for (const call of calls) wanted.set(call.id, (wanted.get(call.id) ?? 0) + 1);
-  const results = new Map<string, StoredStep[]>();
-  let consumed = 0;
+  calls: readonly ActionCall[],
+): AnsweredCall[] {
+  const unanswered = new Map<string, number[]>();
+  const slots = calls.map((call, position) => {
+    const queue = unanswered.get(call.id) ?? [];
+    queue.push(position);
+    unanswered.set(call.id, queue);
+
+    return { call, ordinal: queue.length };
+  });
+  const results = new Map<number, StoredStep>();
   for (let next = index + 1; next < steps.length; next += 1) {
-    const step = steps[next] as StoredStep;
+    const step = steps[next];
+    if (step?.payload.type !== STEP_TYPE.generic) break;
+
     const id = step.payload.metadata?.tool_call?.id;
-    if (step.payload.type !== STEP_TYPE.generic || id === undefined) break;
+    if (id === undefined) break;
 
-    const list = results.get(id) ?? [];
-    if (list.length >= (wanted.get(id) ?? 0)) break;
+    const position = unanswered.get(id)?.shift();
+    if (position === undefined) break;
 
-    list.push(step);
-    results.set(id, list);
-    consumed += 1;
+    results.set(position, step);
   }
 
-  return { results, consumed };
+  return slots.map((slot, position) => ({ ...slot, result: results.get(position) }));
+}
+
+// How the reader reads the record at `position` of a sequence, a reply's window read with it, or the first call
+// without an id or a name among what it reads of it, by its place.
+function placementOf(
+  steps: readonly StoredStep[],
+  position: number,
+  step: StoredStep,
+): Result.Result<Placed, string> {
+  switch (step.payload.type) {
+    case STEP_TYPE.plannerResponse:
+      return Result.map(
+        replyCalls(step),
+        (calls): Placed => ({
+          kind: "reply",
+          step,
+          answered: answersAfter(steps, position, calls),
+        }),
+      );
+    case STEP_TYPE.generic: {
+      const own = step.payload.metadata?.tool_call;
+      if (own === undefined) return Result.succeed({ kind: "orphan", step, call: undefined });
+
+      return Result.map(
+        actionCallAt(own, "metadata.tool_call"),
+        (call): Placed => ({ kind: "orphan", step, call }),
+      );
+    }
+    default:
+      return Result.succeed({ kind: "plain", step });
+  }
+}
+
+// How many records a reply's window took: one per call answered; none for any other record.
+function foldedAfter(placed: Placed): number {
+  return placed.kind === "reply"
+    ? Arr.countBy(placed.answered, (slot) => slot.result !== undefined)
+    : 0;
+}
+
+// The placing of a sequence from `start` on, `folded` records of it the window before `start` took, or the first
+// record refused.
+function placementsFrom(
+  steps: readonly StoredStep[],
+  start: number,
+  folded: number,
+): Result.Result<Placement[], Refused> {
+  const placements: Placement[] = [];
+  let left = folded;
+  for (let position = start; position < steps.length; position += 1) {
+    const step = steps[position];
+    if (step === undefined) break;
+
+    if (left > 0) {
+      placements.push({ kind: "result", step });
+      left -= 1;
+      continue;
+    }
+
+    const placed = placementOf(steps, position, step);
+    if (Result.isFailure(placed)) return Result.fail({ position, step, defect: placed.failure });
+
+    placements.push(placed.success);
+    left = foldedAfter(placed.success);
+  }
+
+  return Result.succeed(placements);
+}
+
+/**
+ * The reader's placing of each record of a stored sequence, by position, or the first record it refuses: the one
+ * reading `stepsOf` renders and the writer's walk judges each retained record under, so neither gives a tool
+ * step a role the other does not.
+ */
+export function placementsOf(steps: readonly StoredStep[]): Result.Result<Placement[], Refused> {
+  return placementsFrom(steps, 0, 0);
+}
+
+/** The placing of a sequence with records in it (`placementsOf`): its first record is read in its own right, never as a result. */
+export function placingOf(
+  steps: readonly [StoredStep, ...StoredStep[]],
+): Result.Result<Placing, Refused> {
+  const [first] = steps;
+  const head = placementOf(steps, 0, first);
+  if (Result.isFailure(head))
+    return Result.fail({ position: 0, step: first, defect: head.failure });
+
+  return Result.map(placementsFrom(steps, 1, foldedAfter(head.success)), (rest) => ({
+    head: head.success,
+    all: [head.success, ...rest],
+  }));
+}
+
+// A step read on its own, by its type: the user's, a system message, an error, a checkpoint, or one of a type
+// the probe never produced, kept opaque.
+function plainStep(step: StoredStep, names: StepNames): Step {
+  switch (step.payload.type) {
+    case STEP_TYPE.userInput:
+      return userStep(step, names);
+    case STEP_TYPE.systemMessage:
+      return systemMessageStep(step, names);
+    case STEP_TYPE.errorMessage:
+      return errorMessageStep(step, names);
+    case STEP_TYPE.checkpoint:
+      return checkpointStep(step, names);
+    default:
+      return opaqueStep(step, names);
+  }
+}
+
+// The ATIF step a placed record renders as: none for a result, which its reply renders.
+function placedStep(placed: Placement, names: StepNames): Step[] {
+  switch (placed.kind) {
+    case "reply":
+      return [plannerStep(placed.step, placed.answered, names)];
+    case "result":
+      return [];
+    case "orphan":
+      return [orphanToolStep(placed.step, placed.call, names)];
+    case "plain":
+      return [plainStep(placed.step, names)];
+  }
+}
+
+/** The ATIF steps a placing renders as, in order (`placementsOf`, then `stepsOf`). */
+export function stepsOfPlaced(placed: readonly Placement[], names: StepNames): Step[] {
+  return placed.flatMap((entry) => placedStep(entry, names));
 }
 
 /**
  * The ATIF steps of a stored step sequence, in order, each named by the model its row's generator row gives
- * (`stepNamesOf`); a tool step folds into the call before it that it answers.
+ * (`stepNamesOf`); a tool step folds into the call before it that it answers (`placementsOf`).
+ *
+ * @throws {Error} a call the reader reads as an action has no id or no name, by the step's row and the call's place
  */
 export function stepsOf(steps: readonly StoredStep[], names: StepNames): Step[] {
-  const atif: Step[] = [];
-  let index = 0;
-  while (index < steps.length) {
-    const step = steps[index] as StoredStep;
-    switch (step.payload.type) {
-      case STEP_TYPE.userInput:
-        atif.push(userStep(step, names));
-        break;
-      case STEP_TYPE.plannerResponse: {
-        const calls = step.payload.planner_response?.tool_calls ?? [];
-        const { results, consumed } = resultsAfter(steps, index, calls);
-        atif.push(plannerStep(step, results, names));
-        index += consumed;
-        break;
-      }
-      case STEP_TYPE.generic:
-        atif.push(orphanToolStep(step, names));
-        break;
-      case STEP_TYPE.systemMessage:
-        atif.push(systemMessageStep(step, names));
-        break;
-      case STEP_TYPE.errorMessage:
-        atif.push(errorMessageStep(step, names));
-        break;
-      case STEP_TYPE.checkpoint:
-        atif.push(checkpointStep(step, names));
-        break;
-      default:
-        atif.push(opaqueStep(step, names));
-    }
-    index += 1;
-  }
+  const placed = Result.getOrThrowWith(placementsOf(steps), (refused) =>
+    refusalOf(refused.step, refused.defect),
+  );
 
-  return atif;
+  return stepsOfPlaced(placed, names);
 }
 
 function workspaceOf(uri: string, path: string): string {

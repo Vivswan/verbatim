@@ -35,13 +35,7 @@ import {
   type UserInput,
 } from "../harness/records.ts";
 import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
-import {
-  capturedOf,
-  exemplarRecord,
-  keptHeaderOf,
-  resultRecordOf,
-  writesResultStep,
-} from "../session/retained.ts";
+import { capturedOf, exemplarRecord, keptHeaderOf, writtenResultsOf } from "../session/retained.ts";
 
 const SYSTEM_MESSAGE_PREAMBLE =
   "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n";
@@ -462,35 +456,27 @@ function taskOf(record: StoredStep | undefined): BackgroundTask | undefined {
   };
 }
 
-// The ids the store holds an unchanged step's calls under, by position, which is the reader's order; a changed step
-// is written with the ids its actions carry, so each of them is its own.
-function storedCallIds(records: readonly StoredStep[] | undefined): string[] {
-  return (records?.[0]?.payload.planner_response?.tool_calls ?? []).map((call) => call.id);
-}
-
-// agy replays the first call stored under an id and its result alone (measured on 1.6.5 with two calls under
-// one id), so an action the reader named by its ordinal is left out of an unchanged step; a changed step is
-// written as its actions name their calls, each id its own.
-function sentActions(step: Step, records: readonly StoredStep[] | undefined): Action[] {
-  const stored = storedCallIds(records);
-
-  return uniqBy(step.actions ?? [], (action, index) => stored[index] || action.action_id);
-}
-
 // Each step as the writer writes it, from the writer's one placement of it (`place`: its retained records where
 // kept as read, its written records): what the derive reads of a step comes from here and never from a raw record,
-// so a record the writer discards, rewrites or renumbers is never sent. The steps stand in written order, so which
-// of two records the written conversation holds later is their steps' order.
+// so a record the writer discards, rewrites or renumbers is never sent. agy replays the first call stored under
+// an id and its result alone (measured on 1.6.5 with two calls under one id), so an action the reader named by its
+// ordinal is left out of an unchanged step; a changed step is written as its actions name their calls, each id its
+// own. The steps stand in written order, so which of two records the written conversation holds later is their
+// steps' order.
 function writtenStep(step: Step, place: WrittenPlace | undefined): WrittenStep {
-  const records = place?.retained;
-  const calls = sentActions(step, records)
-    .filter((action) => writesResultStep(action, records))
-    .map((action) => ({ action, record: resultRecordOf(action, records) }));
+  const retained = place?.retained;
+  const calls = uniqBy(writtenResultsOf(step, retained), (result) => result.id).flatMap((result) =>
+    result.kind === "unanswered"
+      ? []
+      : [{ action: result.action, record: result.kind === "retained" ? result.record : undefined }],
+  );
 
   return {
     step,
     calls,
-    canceled: (records ?? []).map((record) => taskOf(record)).find((task) => task?.canceled),
+    canceled: (retained?.records ?? [])
+      .map((record) => taskOf(record))
+      .find((task) => task?.canceled),
     input: step.source === "user" ? place?.records[0]?.payload.user_input : undefined,
   };
 }

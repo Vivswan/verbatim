@@ -5,7 +5,8 @@
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { updateIn } from "@thi.ng/paths";
+import { setInUnsafe, updateIn } from "@thi.ng/paths";
+import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import type { AtifTrajectory, Extensible, Step } from "../../../../src/atif/document/records.ts";
@@ -14,7 +15,7 @@ import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
   Conversation,
-  SideRow,
+  SizedRow,
 } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { blobToBase64 } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { GENERATOR_METADATA } from "../../../../src/harnesses/antigravity/store/schema.ts";
@@ -136,7 +137,7 @@ export interface RowModel {
  * A `gen_metadata` row as agy writes one: the rows of the steps the call produced, and its model; `response` is the
  * gateway's answer, another string than the name where agy rewrites or labels a model.
  */
-export function generatorRow(idx: number, steps: readonly number[], model: RowModel): SideRow {
+export function generatorRow(idx: number, steps: readonly number[], model: RowModel): SizedRow {
   const bytes = GENERATOR_METADATA.encode({
     step_indices: steps,
     chat_model: {
@@ -147,6 +148,31 @@ export function generatorRow(idx: number, steps: readonly number[], model: RowMo
   });
 
   return { idx, data: blobToBase64(bytes), size: bytes.length };
+}
+
+/** A bare DONE tool-step record at row `idx`: a call and nothing else, as a hand edit plants one. */
+export function bareGenericRecord(idx: number, tool_call: JsonObject): JsonObject {
+  return {
+    columns: { idx, step_format: 0, has_subtrajectory: 0 },
+    payload: {
+      type: "CORTEX_STEP_TYPE_GENERIC",
+      status: "CORTEX_STEP_STATUS_DONE",
+      metadata: { tool_call },
+    },
+  };
+}
+
+/** The fixture with its second step's one call stored twice under its id, as agy 1.6.5 stores two calls the model sent under one id. */
+export function withTwinCall(fixture: Conversation): Conversation {
+  const planner = Arr.getUnsafe(fixture.steps, 1);
+  const call = Arr.getUnsafe(planner.payload.planner_response?.tool_calls ?? [], 0);
+  const twin = { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' };
+
+  return setInUnsafe(
+    fixture,
+    ["steps", 1, "payload", "planner_response", "tool_calls"],
+    [call, twin],
+  );
 }
 
 /**

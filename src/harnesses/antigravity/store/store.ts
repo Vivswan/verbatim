@@ -14,14 +14,17 @@ import type {
   Conversation,
   SideRow,
   SideTables,
+  SizedRow,
   StepColumns,
   StepPayload,
   StoredStep,
   TrajectoryRow,
+  UnsizedRow,
 } from "../harness/records.ts";
 import {
   BLOB_COLUMNS,
   SIDE_TABLES,
+  SIZED_TABLE,
   STEP_STATUS_ENUM,
   STEP_TYPE_ENUM,
   STORE_VERSION,
@@ -52,12 +55,19 @@ const INSERT_STEP =
 
 type BlobColumn = (typeof BLOB_COLUMNS)[number];
 type SideTable = (typeof SIDE_TABLES)[number];
+type UnsizedTable = Exclude<SideTable, typeof SIZED_TABLE>;
 
 interface RawSideRow {
   readonly idx: number;
   readonly data: Uint8Array | null;
-  readonly size?: number;
 }
+
+interface RawSizedRow extends RawSideRow {
+  readonly size: number;
+}
+
+/** The raw row a table gives: the sized table's carries its size column. */
+type RawRowOf<T extends SideTable> = T extends typeof SIZED_TABLE ? RawSizedRow : RawSideRow;
 
 interface RawStepRow extends Record<BlobColumn, Uint8Array | null> {
   readonly idx: number;
@@ -163,40 +173,50 @@ function decodeStep(row: RawStepRow, path: string): StoredStep {
   return { columns, payload };
 }
 
-function readSideTable(db: DatabaseSync, table: SideTable): SideRow[] {
-  const rows = db.prepare(`SELECT * FROM ${table} ORDER BY idx`).all() as unknown as RawSideRow[];
+function rawSideRows<T extends SideTable>(db: DatabaseSync, table: T): RawRowOf<T>[] {
+  return db.prepare(`SELECT * FROM ${table} ORDER BY idx`).all() as unknown as RawRowOf<T>[];
+}
 
-  return rows.map((row) => {
-    const side: Mutable<SideRow> = { idx: row.idx };
-    if (row.data !== null) side.data = blobToBase64(row.data);
-    if (row.size !== undefined) side.size = row.size;
+function sideRowOf(row: RawSideRow): SideRow {
+  const side: Mutable<SideRow> = { idx: row.idx };
+  if (row.data !== null) side.data = blobToBase64(row.data);
 
-    return side;
-  });
+  return side;
+}
+
+function readSideTable(db: DatabaseSync, table: UnsizedTable): UnsizedRow[] {
+  return rawSideRows(db, table).map(sideRowOf);
+}
+
+// gen_metadata's size column is NOT NULL, so every row of it carries the count.
+function readSizedTable(db: DatabaseSync): SizedRow[] {
+  return rawSideRows(db, SIZED_TABLE).map((row) => ({
+    ...sideRowOf(row),
+    size: row.size,
+  }));
 }
 
 function readSideTables(db: DatabaseSync): SideTables {
   return {
-    gen_metadata: readSideTable(db, "gen_metadata"),
+    gen_metadata: readSizedTable(db),
     executor_metadata: readSideTable(db, "executor_metadata"),
     parent_references: readSideTable(db, "parent_references"),
     battle_mode_infos: readSideTable(db, "battle_mode_infos"),
   };
 }
 
+function blobOf(row: SideRow): Uint8Array | null {
+  return row.data === undefined ? null : base64ToBlob(row.data);
+}
+
 function insertSideTables(db: DatabaseSync, tables: SideTables): void {
+  const sized = db.prepare(`INSERT INTO ${SIZED_TABLE} (idx, data, size) VALUES (?, ?, ?)`);
+  for (const row of tables[SIZED_TABLE]) sized.run(row.idx, blobOf(row), row.size);
   for (const table of SIDE_TABLES) {
-    const withSize = table === "gen_metadata";
-    const insert = db.prepare(
-      withSize
-        ? `INSERT INTO ${table} (idx, data, size) VALUES (?, ?, ?)`
-        : `INSERT INTO ${table} (idx, data) VALUES (?, ?)`,
-    );
-    for (const row of tables[table]) {
-      const data = row.data === undefined ? null : base64ToBlob(row.data);
-      if (withSize) insert.run(row.idx, data, row.size ?? 0);
-      else insert.run(row.idx, data);
-    }
+    if (table === SIZED_TABLE) continue;
+
+    const insert = db.prepare(`INSERT INTO ${table} (idx, data) VALUES (?, ?)`);
+    for (const row of tables[table]) insert.run(row.idx, blobOf(row));
   }
 }
 

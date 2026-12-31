@@ -5,6 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
+import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import { validate, version } from "uuid";
 import {
@@ -187,6 +188,56 @@ test("a planner whose own record went keeps its result's generator row at the re
       model_name: "probe-model",
     });
     const back = await readTrajectory(written.paths[0] as string);
+    expect(withoutRecords(back.trajectory)).toEqual(withoutRecords(recordless.trajectory));
+  });
+});
+
+// A model step one of whose run actions lost its record is rendered anew, a result per run action in the actions'
+// order; a generator row naming a later action's result row must follow that result to its written position, not
+// move up onto the record-less action's.
+test("a run action whose record went keeps a later result's generator row at that result, not at its own", async () => {
+  const profile = profileFixture();
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const path = join(dir, "later-result-row.db");
+    // The last planner (row 10) calls call_5 and call_6, answered at rows 12 and 11; the row names it and call_6's result.
+    writeConversation(path, {
+      ...fixture,
+      tables: {
+        ...fixture.tables,
+        gen_metadata: [
+          ...fixture.tables.gen_metadata.slice(0, 4),
+          generatorRow(4, [10, 11], {
+            placeholder: "MODEL_PLACEHOLDER_M341",
+            name: "probe-model",
+            response: "probe-model-api",
+          }),
+        ],
+      },
+    });
+    const document = await readTrajectory(path);
+    const recordless = withSteps(document, (steps) => {
+      const planner = Arr.getUnsafe(steps, 8);
+      const actions = planner.actions ?? [];
+      const { extensions: _gone, ...bare } = Arr.getUnsafe(actions, 0);
+      steps[8] = { ...planner, actions: actions.with(0, bare) };
+
+      return steps;
+    });
+    expect(unsupportedFields(recordless.trajectory)).toEqual([]);
+
+    const written = await writeTrajectory(recordless, profile, {
+      home: dir,
+      userHome: dir,
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const out = Arr.getUnsafe(written.paths, 0);
+    const conversation = readConversation(out);
+
+    // call_5's result renders at row 11 without a record; call_6's record follows its action to row 12.
+    expect(generatorIndices(conversation)[4]?.[1]).toEqual([10, 12]);
+    const back = await readTrajectory(out);
     expect(withoutRecords(back.trajectory)).toEqual(withoutRecords(recordless.trajectory));
   });
 });

@@ -2,12 +2,14 @@
 // injects would still produce a valid document; these pin each step kind's ATIF against a hand-authored
 // expectation and every record against the stored step it came from.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
-import { setInManyUnsafe } from "@thi.ng/paths";
+import { getInUnsafe, setInManyUnsafe } from "@thi.ng/paths";
+import { Array as Arr } from "effect";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import type {
   AtifTrajectory,
+  TrajectoryWithSteps,
   VerbatimTrajectoryExtension,
 } from "../../../../src/atif/document/records.ts";
 import {
@@ -19,9 +21,11 @@ import { STORE_VERSION } from "../../../../src/harnesses/antigravity/harness/rec
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { storedRecord } from "../../../../src/harnesses/antigravity/session/retained.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   CONVERSATION,
   EXPECTED_ATIF,
@@ -29,8 +33,12 @@ import {
   fixtureDb,
   withoutRecords,
   withScratch,
+  withTwinCall,
   withTwoNames,
 } from "../harness/shared.ts";
+
+// Every case builds and reads a fixture database, so the file runs under the store cap.
+setDefaultTimeout(STORE_CAP);
 
 // Every record the reader placed, on steps and on actions, back in store order.
 function recordsInOrder(document: AtifTrajectory): unknown[] {
@@ -185,28 +193,7 @@ test("a second result for the same call stays a step of its own with its record,
 });
 
 test("two calls sharing an id take their results by position, the repeat named by its ordinal so ATIF accepts the document, and a call beyond the results stays unanswered", async () => {
-  const fixture = readFixture(CONVERSATION);
-  const planner = fixture.steps[1] as Conversation["steps"][number];
-  const result = fixture.steps[2] as Conversation["steps"][number];
-  const call = planner.payload.planner_response?.tool_calls?.[0];
-  if (call === undefined) throw new Error("the fixture's second step has no call");
-
-  const twin = { ...call, arguments_json: '{"Path":"/home/user/project/other.txt"}' };
-  const shared: Conversation = {
-    ...fixture,
-    steps: [
-      fixture.steps[0] as Conversation["steps"][number],
-      {
-        ...planner,
-        payload: {
-          ...planner.payload,
-          planner_response: { ...planner.payload.planner_response, tool_calls: [call, twin] },
-        },
-      },
-      result,
-      ...fixture.steps.slice(3),
-    ].map((step, idx) => ({ ...step, columns: { ...step.columns, idx } })),
-  };
+  const shared = withTwinCall(readFixture(CONVERSATION));
   const { trajectory } = await withScratch(async (dir) => {
     const path = join(dir, "shared.db");
     writeConversation(path, shared);
@@ -408,6 +395,65 @@ test("a workspace URI that is not a file URL refuses with the database path and 
 
     await expect(readTrajectory(path)).rejects.toThrow(
       `${path}: the conversation's workspace URI "ssh://host/x"`,
+    );
+  });
+});
+
+// The wire drops an empty id or name, and the schema requires neither: a call the reader never turns into an action
+// reads through without them, and the one it does is refused by its place.
+test.each([
+  [
+    "a result step's call, paired by its id alone",
+    ["steps", 2, "payload", "metadata", "tool_call"],
+    { id: "call_1" },
+    (root: TrajectoryWithSteps) => Arr.getUnsafe(Arr.getUnsafe(root.steps, 1).actions ?? [], 0),
+  ],
+  [
+    "a user step's call",
+    ["steps", 0, "payload", "metadata", "tool_call"],
+    { arguments_json: "{}" },
+    (root: TrajectoryWithSteps) => Arr.getUnsafe(root.steps, 0),
+  ],
+  [
+    "a nested generic step's call",
+    ["steps", 2, "payload", "generic_step"],
+    { metadata: { tool_call: { arguments_json: "{}" } } },
+    (root: TrajectoryWithSteps) => Arr.getUnsafe(Arr.getUnsafe(root.steps, 1).actions ?? [], 0),
+  ],
+] as const)("%s reads through without an id or a name", async (_name, path, value, owner) => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const untouched = join(dir, "untouched.db");
+    const planted = join(dir, "planted.db");
+    writeConversation(untouched, fixture);
+    writeConversation(planted, setInManyUnsafe(fixture, [...path], value));
+
+    const [baseline] = (await readTrajectory(untouched)).trajectory.trajectories;
+    const read = await readTrajectory(planted);
+    const [root] = read.trajectory.trajectories;
+    expect(root?.steps.length).toBe(baseline?.steps.length);
+    expect(root?.steps[1]?.actions?.[0]?.output).toEqual(baseline?.steps[1]?.actions?.[0]?.output);
+    // The planted call stands on the record the step or action retained, as the wire gave it back.
+    const record = storedRecord(owner(Arr.getUnsafe(read.trajectory.trajectories, 0)));
+    expect(getInUnsafe(record, [...path.slice(2)])).toEqual(value);
+    // The walk reads the call as the reader did, so the document it read writes back without a refusal.
+    expect(unsupportedFields(read.trajectory)).toEqual([]);
+  });
+});
+
+test("a reply's call without an id is refused by its place", async () => {
+  const fixture = readFixture(CONVERSATION);
+  await withScratch(async (dir) => {
+    const db = join(dir, "no-id.db");
+    writeConversation(
+      db,
+      setInManyUnsafe(fixture, ["steps", 1, "payload", "planner_response", "tool_calls", 0], {
+        name: "read_file",
+      }),
+    );
+
+    await expect(readTrajectory(db)).rejects.toThrow(
+      "step 1: planner_response.tool_calls[0] has no id",
     );
   });
 });

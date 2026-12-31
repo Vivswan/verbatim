@@ -6,11 +6,18 @@
 // bytes as base64, one key per oneof naming the member set, and nothing else.
 
 import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
+import { Result } from "effect";
 import protobuf from "protobufjs";
 import { deepestError } from "../../../shared/ajv.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { encodable } from "../../contract/walk.ts";
-import { BLOB_COLUMNS, SIDE_TABLES, SIZED_TABLE } from "../harness/records.ts";
+import {
+  BLOB_COLUMNS,
+  type ConversationHeader,
+  SIDE_TABLES,
+  SIZED_TABLE,
+  type StoredStep,
+} from "../harness/records.ts";
 import { base64ToBlob, blobToBase64 } from "../session/util.ts";
 import { protoRoot } from "./schema.ts";
 
@@ -199,9 +206,12 @@ function decimalWithin(text: string, low: bigint, high: bigint): boolean {
   return value >= low && value <= high;
 }
 
+/** The kinds of retained record, by the holder the reader hung it on. */
+export type RecordKind = "step" | "header";
+
 interface Validators {
-  readonly step: ValidateFunction;
-  readonly header: ValidateFunction;
+  readonly step: ValidateFunction<StoredStep>;
+  readonly header: ValidateFunction<ConversationHeader>;
 }
 
 let compiled: Validators | undefined;
@@ -224,17 +234,17 @@ function validators(): Validators {
     })
     .addSchema(recordSchema());
   compiled = {
-    step: ajv.compile({ $ref: `${SCHEMA_ID}#/$defs/${STEP_RECORD}` }),
-    header: ajv.compile({ $ref: `${SCHEMA_ID}#/$defs/${HEADER_RECORD}` }),
+    step: ajv.compile<StoredStep>({ $ref: `${SCHEMA_ID}#/$defs/${STEP_RECORD}` }),
+    header: ajv.compile<ConversationHeader>({ $ref: `${SCHEMA_ID}#/$defs/${HEADER_RECORD}` }),
   };
 
   return compiled;
 }
 
 // The deepest error as the reason the refusal carries: the field within the record, and what the schema says of it.
-function reasonOf(errors: readonly ErrorObject[] | null | undefined): string | undefined {
+function reasonOf(errors: readonly ErrorObject[] | null | undefined): string {
   const error = deepestError(errors);
-  if (error === undefined) return undefined;
+  if (error === undefined) return "record: does not match its schema";
 
   const extra = error.params.additionalProperty;
   const where = `${error.instancePath}${typeof extra === "string" ? `/${extra}` : ""}`;
@@ -242,12 +252,26 @@ function reasonOf(errors: readonly ErrorObject[] | null | undefined): string | u
   return `record${where}: ${error.message ?? error.keyword}`;
 }
 
-/** The kinds of retained record, by the holder the reader hung it on. */
-export type RecordKind = "step" | "header";
+// One validator lifted: the record as its type, or the deepest fault the validator reported, read after it ran.
+function heldTo<T>(validate: ValidateFunction<T>): (record: unknown) => Result.Result<T, string> {
+  return Result.liftPredicate(validate, () => reasonOf(validate.errors));
+}
 
-/** Why a value is no record of `kind` the reader gave back, or nothing when it is one in shape. */
-export function recordFault(kind: RecordKind, record: unknown): string | undefined {
-  const validate = validators()[kind];
+/** The value held to `kind`'s schema: the record as its type, or why it is no record the reader gave back. */
+export function checkRecord(kind: "step", record: unknown): Result.Result<StoredStep, string>;
+export function checkRecord(
+  kind: "header",
+  record: unknown,
+): Result.Result<ConversationHeader, string>;
+export function checkRecord(
+  kind: RecordKind,
+  record: unknown,
+): Result.Result<StoredStep | ConversationHeader, string>;
+export function checkRecord(
+  kind: RecordKind,
+  record: unknown,
+): Result.Result<StoredStep | ConversationHeader, string> {
+  const { step, header } = validators();
 
-  return validate(record) ? undefined : reasonOf(validate.errors);
+  return kind === "step" ? heldTo(step)(record) : heldTo(header)(record);
 }

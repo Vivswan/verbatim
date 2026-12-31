@@ -3,10 +3,12 @@
 // drops them and writes the rest, which must come back as given. A case the walk passes is written as it is.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
-import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { getInUnsafe, setInManyUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { Array as Arr } from "effect";
+import { omit, pick } from "es-toolkit";
 import { markedStep } from "../../../../src/atif/document/model.ts";
 import type {
+  Action,
   AtifTrajectory,
   ContentPart,
   Extensible,
@@ -43,11 +45,14 @@ import {
 import { covered } from "../../census/record-census.ts";
 import { edited, keysTo, planted, withoutNamespace } from "../../census/record-contract.ts";
 import {
+  bareGenericRecord,
   CONVERSATION,
   FIXTURES,
   fixtureDb,
   profileFixture,
   withScratch,
+  withSteps,
+  withTwinCall,
   withTwoNames,
 } from "../harness/shared.ts";
 
@@ -1634,3 +1639,312 @@ test("a fresh model step named by a placeholder the rows name twice passes the w
     });
   });
 });
+
+// The role a retained record is judged under is the reader's own pairing of the step's retained records, run over
+// the records the walk keeps once its other drops are in, in the store's order: a record the reader pairs with a
+// call by its id alone needs no name, one it reads as a step of its own needs both, and the walk refuses by path
+// where the reader would throw. Ten documents a placing of the walk's own, keyed by the step's own record, by
+// record identity, taken before the rules and the emptied-record drops, or kept past the records the reader
+// reads, judges otherwise.
+const TOOL_CALL: readonly FieldKey[] = ["payload", "metadata", "tool_call"];
+
+function recordOn(owner: Extensible): JsonObject {
+  const record = owner.extensions?.[VERBATIM]?.record;
+  if (!isJsonObject(record)) throw new Error("the owner carries no record");
+
+  return record;
+}
+
+function withRecordOn<T extends Extensible>(owner: T, record: JsonObject): T {
+  return setInUnsafe(owner, [...RECORD_KEYS], record);
+}
+
+// The record at row `idx` with its own call reduced to the id, as the wire leaves a call whose name was empty.
+function namelessAt(record: JsonObject, idx: number): JsonObject {
+  const id: unknown = getInUnsafe(record, [...TOOL_CALL, "id"]);
+
+  return setInManyUnsafe(record, [...TOOL_CALL], { id }, ["columns", "idx"], idx);
+}
+
+function stepAt(
+  steps: readonly Step[],
+  index: number,
+): Step & { readonly actions: readonly Action[] } {
+  const step = Arr.getUnsafe(steps, index);
+  if (step.actions === undefined) throw new Error(`the fixture's step ${index} holds no actions`);
+
+  return { ...step, actions: step.actions };
+}
+
+function firstAction(step: { readonly actions: readonly Action[] }): Action {
+  return Arr.getUnsafe(step.actions, 0);
+}
+
+// The step's content with its markers replaced: the parts that are not markers, then one marker per id given.
+function withMarkers(step: Step, ids: readonly string[]): Step {
+  const parts = (step.content ?? []).filter((part) => part.type !== "action");
+
+  return {
+    ...step,
+    content: [...parts, ...ids.map((action_id) => ({ type: "action" as const, action_id }))],
+  };
+}
+
+const PAIRINGS: readonly (readonly [
+  string,
+  (steps: readonly Step[]) => Step[],
+  readonly string[],
+])[] = [
+  [
+    "a user step's action records stand alone, so a nameless one goes with the actions a user step cannot hold",
+    (steps) => {
+      const answered = firstAction(stepAt(steps, CALL));
+
+      return steps.with(USER, {
+        ...Arr.getUnsafe(steps, USER),
+        actions: [
+          withRecordOn(
+            { ...answered, action_id: "call_1-copy" },
+            namelessAt(recordOn(answered), 2),
+          ),
+        ],
+      });
+    },
+    [`steps[${USER}].actions`],
+  ],
+  [
+    "a model step whose own record is a user step's opens no window, so a nameless result record is refused",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const answered = firstAction(call);
+      const user = recordOn(Arr.getUnsafe(steps, USER));
+      const own = withRecordOn(call, setInUnsafe(recordOn(call), ["payload"], user.payload));
+
+      return steps.with(CALL, {
+        ...own,
+        actions: [withRecordOn(answered, namelessAt(recordOn(answered), 2))],
+      });
+    },
+    [`steps[${CALL}].actions[0].${RECORD}`],
+  ],
+  [
+    "a reply record among the action records opens a window of its own, so the nameless result it pairs passes",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const next = stepAt(steps, CALL + 1);
+      const errored = firstAction(next);
+      const opener: Action = { action_id: "call_2-reply", name: "read_file" };
+
+      return steps.with(CALL, {
+        ...call,
+        actions: [
+          firstAction(call),
+          withRecordOn(opener, recordOn(next)),
+          withRecordOn({ ...errored, action_id: "call_2-copy" }, namelessAt(recordOn(errored), 4)),
+        ],
+      });
+    },
+    [],
+  ],
+  [
+    "two actions holding one record object are two occurrences: the first pairs, the second stands alone",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const answered = firstAction(call);
+      const shared = namelessAt(recordOn(answered), 2);
+
+      return steps.with(CALL, {
+        ...call,
+        actions: [
+          withRecordOn(answered, shared),
+          withRecordOn({ ...answered, action_id: "call_1-again" }, shared),
+        ],
+      });
+    },
+    [`steps[${CALL}].actions[1].${RECORD}`],
+  ],
+  [
+    "a sibling record the walk drops leaves its call to the nameless result after it, which then pairs",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const answered = firstAction(call);
+      const record = recordOn(answered);
+      const unspelled = setInUnsafe(record, ["payload", "metadata", "created_at", "nanos"], 1e9);
+      // The action whose record goes did not run, so the reader still reads the records left on the step.
+      const unrun = omit(answered, ["output", "start_time", "end_time"]);
+
+      return steps.with(CALL, {
+        ...call,
+        actions: [
+          withRecordOn(unrun, unspelled),
+          withRecordOn({ ...answered, action_id: "call_1-again" }, namelessAt(record, 3)),
+        ],
+      });
+    },
+    [`steps[${CALL}].actions[0].${RECORD}`],
+  ],
+  [
+    "an action the rules drop takes its reply record with it, so the result it answered stands alone, named in the same pass",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const next = stepAt(steps, CALL + 1);
+      const errored = firstAction(next);
+      const opener: Action = { action_id: "call_2-reply", name: "read_file" };
+
+      return steps.with(CALL, {
+        ...withMarkers(call, ["call_1", "call_2-copy"]),
+        actions: [
+          firstAction(call),
+          withRecordOn(opener, recordOn(next)),
+          withRecordOn({ ...errored, action_id: "call_2-copy" }, namelessAt(recordOn(errored), 4)),
+        ],
+      });
+    },
+    [`steps[${CALL}].actions[1]`, `steps[${CALL}].actions[2].${RECORD}`],
+  ],
+  [
+    "an action the rules drop frees the call its record answered, so the nameless result after it pairs and passes",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const answered = firstAction(call);
+
+      return steps.with(CALL, {
+        ...withMarkers(call, ["call_1-again"]),
+        actions: [
+          answered,
+          withRecordOn(
+            { ...answered, action_id: "call_1-again" },
+            namelessAt(recordOn(answered), 3),
+          ),
+        ],
+      });
+    },
+    [`steps[${CALL}].actions[0]`],
+  ],
+  [
+    "a step whose own record goes for an emptied message has no record the reader reads, so a nameless result on it passes",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const answered = firstAction(call);
+      const emptied = setInUnsafe(recordOn(call), ["payload", "metadata", "created_at"], {});
+
+      return steps.with(CALL, {
+        ...withRecordOn(call, emptied),
+        actions: [withRecordOn(answered, namelessAt(recordOn(answered), 2))],
+      });
+    },
+    [`steps[${CALL}].${RECORD}`],
+  ],
+  [
+    "a reply record among the action records that goes for an emptied message leaves its result standing alone, named in the same pass",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const next = stepAt(steps, CALL + 1);
+      const errored = firstAction(next);
+      const opener: Action = { action_id: "call_2-reply", name: "read_file" };
+      const emptied = setInUnsafe(
+        recordOn(next),
+        ["payload", "metadata", "source_trajectory_step_info"],
+        {},
+      );
+
+      return steps.with(CALL, {
+        ...withMarkers(call, ["call_1", "call_2-reply", "call_2-copy"]),
+        actions: [
+          firstAction(call),
+          withRecordOn(opener, emptied),
+          withRecordOn({ ...errored, action_id: "call_2-copy" }, namelessAt(recordOn(errored), 4)),
+        ],
+      });
+    },
+    [`steps[${CALL}].actions[1].${RECORD}`, `steps[${CALL}].actions[2].${RECORD}`],
+  ],
+  [
+    "a reply refused for its own call goes alone: with it gone, the reader reads no record of the step",
+    (steps) => {
+      const call = stepAt(steps, CALL);
+      const answered = firstAction(call);
+      const own = setInUnsafe(recordOn(call), ["payload", "planner_response", "tool_calls", 0], {
+        id: "call_1",
+      });
+
+      return steps.with(CALL, {
+        ...withRecordOn(call, own),
+        actions: [withRecordOn(answered, namelessAt(recordOn(answered), 2))],
+      });
+    },
+    [`steps[${CALL}].${RECORD}`],
+  ],
+];
+
+test.each(PAIRINGS)("%s", async (name, build, refused) => {
+  await withScratch(async (dir) => {
+    const document = edited<Step[]>(
+      await readTrajectory(fixtureDb(dir)),
+      ["trajectories", 0, "steps"],
+      build,
+    );
+    expect(unsupportedFields(document.trajectory).map((field) => field.path)).toEqual([...refused]);
+    expectOnePass(unsupportedFields, document.trajectory, name);
+  });
+});
+
+// agy's reader folds a kept tool step right after a model step into the first call it answers that the written
+// step leaves without a result; the walk judges which calls those are by the ids the store holds them under, not by
+// the names the reader gave the actions (a repeat under a shared id is `call_1#2` in ATIF and `call_1` in the
+// store), so the tool step goes whole and the read-back sees the list the writer writes. The tool step's one action
+// carries its call's id, `call_1` again, as the reader names such a step's action. The first call's own record is
+// absent, or a bare one without an id that the walk refuses first.
+test.each([
+  ["no record", (action: Action): Action => action, []],
+  [
+    "a bare record without an id, refused first",
+    (action: Action): Action =>
+      setInUnsafe(action, [...RECORD_KEYS], bareGenericRecord(2, { name: "read_file" })),
+    [`steps[${CALL}].actions[0].${RECORD}`],
+  ],
+] as const)(
+  "a kept tool step answering a repeat call under a shared id goes whole, judged by the stored id, the first call holding %s",
+  async (_name, withFirst, refused) => {
+    await withScratch(async (dir) => {
+      const path = join(dir, "twin.db");
+      writeConversation(path, withTwinCall(readFixture(CONVERSATION)));
+      const document = await readTrajectory(path);
+      const edited = withSteps(document, (steps) => {
+        const planner = stepAt(steps, CALL);
+        const first = firstAction(planner);
+        const repeat = Arr.getUnsafe(planner.actions, 1);
+        const unrun = (action: Action): Action =>
+          omit(action, ["output", "start_time", "end_time", "extensions"]);
+        // Neither call ran; the repeat holds a bare record the reader pairs with the first call, which leaves the
+        // repeat itself unanswered.
+        const kept: Step = {
+          ...planner,
+          actions: [
+            withFirst(unrun(first)),
+            setInUnsafe(unrun(repeat), [...RECORD_KEYS], bareGenericRecord(3, { id: "call_1" })),
+          ],
+        };
+        // The first call's result record moves to a tool step of its own right after, as the reader reads an
+        // orphan.
+        const orphan: Step = {
+          source: "agent",
+          ...pick(first, ["start_time", "end_time"]),
+          content: [{ type: "action", action_id: first.action_id }],
+          actions: [omit(first, ["extensions"])],
+          extensions: {
+            [VERBATIM]: { record: setInUnsafe(recordOn(first), ["columns", "idx"], 4) },
+          },
+        };
+
+        return steps.toSpliced(CALL, 1, kept, orphan);
+      });
+
+      expect(unsupportedFields(edited.trajectory).map((field) => field.path)).toEqual([
+        ...refused,
+        `steps[${CALL + 1}]`,
+      ]);
+      expectOnePass(unsupportedFields, edited.trajectory, "a kept tool step answering a repeat");
+    });
+  },
+);

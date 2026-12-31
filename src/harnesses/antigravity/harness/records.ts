@@ -139,12 +139,15 @@ export interface ProtoTimestamp {
   readonly nanos?: number;
 }
 
-/** A tool call as agy stores it, with the arguments still JSON text; absent where the call carried none. */
+/** A tool call as agy stores it, with the arguments still JSON text; each field absent where the call carried none, the id and the name too, since the wire drops an empty string. */
 export interface StoredToolCall {
-  readonly id: string;
-  readonly name: string;
+  readonly id?: string;
+  readonly name?: string;
   readonly arguments_json?: string;
 }
+
+/** A stored tool call the reader turns into an action: one holding the id and the name an action needs. */
+export type ActionCall = StoredToolCall & { readonly id: string; readonly name: string };
 
 /** The five counts of agy's usage this plug-in maps, under agy's field names: decimal strings as the codec decodes a uint64, numbers in hand; the input is what remains after the cache (GAPS `token-counts`). */
 export interface UsageCounts<Value> {
@@ -317,11 +320,20 @@ export interface StoredStep {
   readonly payload: StepPayload;
 }
 
-/** A row of one of the tables beside the steps, its blob as base64; `size` is `gen_metadata`'s own column. */
+/** A row of one of the tables beside the steps, its blob as base64; what the sized and the unsized tables' rows share. */
 export interface SideRow {
   readonly idx: number;
   readonly data?: string;
-  readonly size?: number;
+}
+
+/** A row of one of the three unsized tables, which have no size column. */
+export interface UnsizedRow extends SideRow {
+  readonly size?: never;
+}
+
+/** A `gen_metadata` row: its `size` column, the blob's byte count, is never null. */
+export interface SizedRow extends SideRow {
+  readonly size: number;
 }
 
 /** A `gen_metadata` row decoded: the rows of the steps one model call produced, the model it ran on, its usage. */
@@ -346,10 +358,10 @@ export interface StepNames {
 
 /** The four tables beside the steps, kept as read but for `gen_metadata`'s step indices, which follow the written rows; the reader and the derive decode `gen_metadata` for the model names. */
 export interface SideTables {
-  readonly gen_metadata: readonly SideRow[];
-  readonly executor_metadata: readonly SideRow[];
-  readonly parent_references: readonly SideRow[];
-  readonly battle_mode_infos: readonly SideRow[];
+  readonly gen_metadata: readonly SizedRow[];
+  readonly executor_metadata: readonly UnsizedRow[];
+  readonly parent_references: readonly UnsizedRow[];
+  readonly battle_mode_infos: readonly UnsizedRow[];
 }
 
 /**

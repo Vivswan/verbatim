@@ -3,8 +3,9 @@
 // name are fields of the proto (a type the records.ts interfaces drifted from would read nothing), every record
 // the reader emits for both fixtures passes, a 64-bit count stays within the wire's range, and a fault names the
 // field within the record.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
+import { Result } from "effect";
 import type {
   TaskDetails,
   WorkspaceEntry,
@@ -12,13 +13,25 @@ import type {
 import { STEP_STATUS } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import {
-  recordFault,
+  checkRecord,
+  type RecordKind,
   recordSchema,
 } from "../../../../src/harnesses/antigravity/store/record-schema.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FIXTURES, fixtureDb, withScratch } from "../harness/shared.ts";
+
+// The cases that build and read a fixture database run under the store cap.
+setDefaultTimeout(STORE_CAP);
+
+// The fault a value draws against a record kind's schema, or nothing when it is a record: the Result's failure side.
+function faultOf(kind: RecordKind, record: unknown): string | undefined {
+  const checked = checkRecord(kind, record);
+
+  return Result.isFailure(checked) ? checked.failure : undefined;
+}
 
 const VERBATIM = "com.github.vivswan.verbatim";
 
@@ -135,27 +148,27 @@ test("every record the reader emits for both fixtures passes the schema, and a f
     buildFixture(join(FIXTURES, "conversation-shapes.json"), shapes);
     for (const path of [fixtureDb(dir), shapes]) {
       const { header, steps } = recordsOf(await readTrajectory(path));
-      expect(recordFault("header", header), path).toBeUndefined();
+      expect(faultOf("header", header), path).toBeUndefined();
       expect(steps.length, path).toBeGreaterThan(0);
-      for (const record of steps) expect(recordFault("step", record), path).toBeUndefined();
+      for (const record of steps) expect(faultOf("step", record), path).toBeUndefined();
     }
     const { header, steps } = recordsOf(await readTrajectory(shapes));
     const record = structuredClone(steps[0]) as Record<string, Record<string, unknown>>;
     (record.payload as Record<string, unknown>).status = "CORTEX_STEP_STATUS_UNSPECIFIED";
-    expect(recordFault("step", record)).toBe(
+    expect(faultOf("step", record)).toBe(
       "record/payload/status: must be equal to one of the allowed values",
     );
     (record.payload as Record<string, unknown>).status = "CORTEX_STEP_STATUS_DONE";
     (record.columns as Record<string, unknown>).idx = -0;
-    expect(recordFault("step", record)).toBe(
+    expect(faultOf("step", record)).toBe(
       "record/columns/idx: is no number the store gives back as given",
     );
     const head = structuredClone(header) as Record<string, Record<string, unknown>>;
     (head.metadata as Record<string, unknown>).bogus = 1;
-    expect(recordFault("header", head)).toBe(
+    expect(faultOf("header", head)).toBe(
       "record/metadata/bogus: must NOT have additional properties",
     );
-    expect(recordFault("step", "nope")).toBe("record: must be object");
+    expect(faultOf("step", "nope")).toBe("record: must be object");
   });
 });
 
@@ -165,20 +178,20 @@ test("a 64-bit count is held to the wire's range: the last value in range passes
     const head = structuredClone(header) as Record<string, Record<string, unknown>>;
     const stamp = (head.metadata as Record<string, unknown>).created_at as Record<string, unknown>;
     stamp.seconds = "9223372036854775807";
-    expect(recordFault("header", head)).toBeUndefined();
+    expect(faultOf("header", head)).toBeUndefined();
     stamp.seconds = "-9223372036854775808";
-    expect(recordFault("header", head)).toBeUndefined();
+    expect(faultOf("header", head)).toBeUndefined();
     stamp.seconds = "9223372036854775808";
-    expect(recordFault("header", head)).toBe(
+    expect(faultOf("header", head)).toBe(
       'record/metadata/created_at/seconds: must match format "int64"',
     );
     stamp.seconds = "-9223372036854775809";
-    expect(recordFault("header", head)).toBe(
+    expect(faultOf("header", head)).toBe(
       'record/metadata/created_at/seconds: must match format "int64"',
     );
     // A negative zero is no value of a 64-bit integer, so the schema refuses it, not the wire behind it.
     stamp.seconds = "-0";
-    expect(recordFault("header", head)).toBe(
+    expect(faultOf("header", head)).toBe(
       'record/metadata/created_at/seconds: must match pattern "^(0|-?[1-9][0-9]*)$"',
     );
 
@@ -196,13 +209,13 @@ test("a 64-bit count is held to the wire's range: the last value in range passes
       unknown
     >;
     usage.input_tokens = "18446744073709551615";
-    expect(recordFault("step", record)).toBeUndefined();
+    expect(faultOf("step", record)).toBeUndefined();
     usage.input_tokens = "18446744073709551616";
-    expect(recordFault("step", record)).toBe(
+    expect(faultOf("step", record)).toBe(
       'record/payload/metadata/model_usage/input_tokens: must match format "uint64"',
     );
     usage.input_tokens = "-1";
-    expect(recordFault("step", record)).toBe(
+    expect(faultOf("step", record)).toBe(
       'record/payload/metadata/model_usage/input_tokens: must match pattern "^(0|[1-9][0-9]*)$"',
     );
   });

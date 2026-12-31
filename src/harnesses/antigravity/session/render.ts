@@ -12,6 +12,7 @@ import { textOf } from "../../../atif/document/util.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { enumNameOf } from "../harness/end-state.ts";
 import type {
+  ActionCall,
   Conversation,
   GeneratorMetadata,
   KeptHeader,
@@ -22,7 +23,6 @@ import type {
   StepNames,
   StepPayload,
   StoredStep,
-  StoredToolCall,
 } from "../harness/records.ts";
 import {
   type CapturedRequest,
@@ -36,7 +36,7 @@ import {
 } from "../harness/records.ts";
 import { GENERATOR_METADATA, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
 import { modelNameOf, stepNamesOf } from "./read.ts";
-import { capturedOf, readRowsOf, storedRecord, unchangedSinceRead } from "./retained.ts";
+import { capturedOf, type Kept, storedRecord, unchangedSinceRead } from "./retained.ts";
 import { blobToBase64, isoToTimestamp, ran, reasoningOf, tokensOf } from "./util.ts";
 
 /** What a rendering read for its places alone (the walk's read-back, the derive) stamps: any identity, since the comparison sets it aside. */
@@ -61,7 +61,7 @@ export type ExemplarOf = (kind: string) => StoredStep | undefined;
 export interface WrittenPlace {
   readonly first: number;
   readonly records: readonly StoredStep[];
-  readonly retained: readonly StoredStep[] | undefined;
+  readonly retained: Kept | undefined;
 }
 
 /** The stored steps a trajectory's steps become, where each step sits among them, and the side tables beside them with the generator rows' step indices moved to the written rows, those rows decoded. */
@@ -114,8 +114,8 @@ function timesOf(owner: { readonly start_time?: string; readonly end_time?: stri
 }
 
 // A call without arguments stays without the JSON text; `{}` is kept as `{}`.
-function toolCallOf(action: Action): StoredToolCall {
-  const call: Mutable<StoredToolCall> = { id: action.action_id, name: action.name };
+function toolCallOf(action: Action): ActionCall {
+  const call: Mutable<ActionCall> = { id: action.action_id, name: action.name };
   if (action.arguments !== undefined) call.arguments_json = JSON.stringify(action.arguments);
 
   return call;
@@ -324,10 +324,22 @@ function renderedBuilt(
   place: CheckpointPlace,
   lastConfig: JsonObject | undefined,
 ): Built[] {
-  const actions = step.source === "agent" ? (step.actions ?? []) : [];
-  const results = actions.flatMap((action) => (ran(action) ? [resultBuilt(action)] : []));
+  return [builtOf(step, captured, place, lastConfig), ...answeredActions(step).map(resultBuilt)];
+}
 
-  return [builtOf(step, captured, place, lastConfig), ...results];
+// The actions a step rendered anew renders a result for, in their order: a model step's that ran.
+function answeredActions(step: Step): readonly Action[] {
+  return step.source === "agent" ? (step.actions ?? []).filter(ran) : [];
+}
+
+// The read rows of a step rendered anew, position for position with the records `renderedBuilt` renders: its
+// own record's first, then each answered action's, none where the record is gone, so the ones after stay at
+// theirs.
+function renderedRows(step: Step): readonly (number | undefined)[] {
+  return [
+    storedRecord(step)?.columns.idx,
+    ...answeredActions(step).map((action) => storedRecord(action)?.columns.idx),
+  ];
 }
 
 // The exemplar of the kind supplies what the step does not say, one level deep in each of the three sections;
@@ -395,9 +407,9 @@ export function throughWire(conversation: Conversation): Conversation {
 }
 
 // The generator rows name the steps' rows, which the reader takes a step's model name from and the derive its
-// context measure (`readRowsOf`). A step's read rows move to its written rows, kept or rendered anew in their
-// place, so a conversation written back places each generation as before; a read row with no written row behind it
-// (a result the edit removed) goes, a row with the same indices is written byte for byte.
+// context measure. A step's read rows move to its written rows (`placed`, a rendered step's through
+// `renderedRows`), so a conversation written back places each generation as before; a read row with no written
+// row behind it (a result the edit removed) goes, a row with the same indices is written byte for byte.
 function renumbered(
   tables: SideTables,
   generations: readonly (GeneratorMetadata | undefined)[],
@@ -474,15 +486,17 @@ export function withAgentModel(
 }
 
 // A step's records on their way to the store, from `row`: its read rows move to its written rows position for
-// position, into `rows`; the step's name is its own record's, and the records after it are its results, which
-// carry none.
+// position, into `rows` (a kept step's records from their own rows, a rendered one's from the rows its actions'
+// records still hold, each at the position its result renders at); the step's name is its own record's, and the
+// records after it are its results, which carry none.
 function placed(
   step: Step,
   records: readonly StoredStep[],
+  retained: readonly StoredStep[] | undefined,
   row: number,
   rows: Map<number, number[]>,
 ): Outgoing[] {
-  const read = readRowsOf(step);
+  const read = retained?.map((record) => record.columns.idx) ?? renderedRows(step);
 
   return records.map((record, offset) => {
     const from = read[offset];
@@ -510,7 +524,7 @@ export function storedStepsOf(
   const placed_: {
     readonly first: number;
     readonly count: number;
-    readonly retained: StoredStep[] | undefined;
+    readonly retained: Kept | undefined;
   }[] = [];
   const rows = new Map<number, number[]>();
   // The last checkpoint's captured requests (as its record lists them where it is kept) and the user requests
@@ -530,12 +544,12 @@ export function storedStepsOf(
     const retained = unchangedSinceRead(step, kept.names);
     const own = named[index] as Step;
     const records =
-      retained ??
+      retained?.records ??
       renderedBuilt(own, listed, place, lastConfig).map((built) => rendered(built, exemplarOf));
-    outgoing.push(...placed(own, records, place.row, rows));
+    outgoing.push(...placed(own, records, retained?.records, place.row, rows));
     placed_.push({ first: place.row, count: records.length, retained });
     if (step.source === "user") {
-      const entry = capturedEntryOf(textOf(step.content), retained?.[0]);
+      const entry = capturedEntryOf(textOf(step.content), retained?.records[0]);
       if (entry !== undefined) since.push(entry);
       seenUser = true;
     }
