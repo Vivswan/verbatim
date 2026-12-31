@@ -8,6 +8,10 @@
 // its owner's write or execute bit, and two launchers sweeping one dead home at once. And on what it judges a home
 // by, the lock beside it as well as the pid in its name: a sweep in another PID namespace reads every pid as gone,
 // and one removed a live run's home mid-run.
+// Rootless podman keys a pause process to XDG_RUNTIME_DIR, its pid under libpod/tmp there and _PODMAN_PAUSE=1 in its
+// environment (catatonit or podman's own), and the process outlives the directory, so pause processes survived the
+// launcher's cleanup: the launcher's runtime directory is pinned with the end of the process keyed to it, by the run
+// and by the sweep, podman's for that directory alone, the directory compared as bytes.
 import { expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
@@ -18,21 +22,44 @@ import {
   mkdtempDisposableSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import {
+  basename,
+  delimiter,
+  dirname,
+  format,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { lockSync } from "proper-lockfile";
+import { join as shellJoin } from "shlex";
+import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { parse } from "yaml";
 import {
   FOLDER_GROUPS,
   GROUPS,
   HARNESS_GROUPS,
+  PID_NAMESPACE_FILE,
+  RUNTIME_DIRECTORY_FILE,
+  runDirOf,
   sweepStaleHomes,
 } from "../../../scripts/run_tests.ts";
-import { pathsUnder } from "../../../src/shared/fs.ts";
+import { socketPathLength } from "../../../src/harnesses/opencode/launch/launch.ts";
+import { runtimeAbsent } from "../../../src/sandbox/fence/backends/container.ts";
+import { toolAbsent } from "../../../src/sandbox/fence/select/util.ts";
+import { RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
+import { lastLine } from "../../../src/sandbox/process/util.ts";
+import { isMissing, pathsUnder } from "../../../src/shared/fs.ts";
+import { isRunning, stagedPath } from "../../../src/shared/temp.ts";
+import { CAP_SCALE, scaled } from "../../helpers/host/constants.ts";
 import { byteNamesTaken, spelledDirectory } from "../../helpers/host/fs.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
@@ -45,6 +72,10 @@ const SPEC_REPORT = join("tests", "report.spec.ts");
 const E2E_REPORT = join("tests", "e2e", "report.test.ts");
 const FAILING_FILE = join("tests", "failing.test.ts");
 const SLOW_FILE = join("tests", "slow.test.ts");
+const STORE_FILE = join("tests", "store.test.ts");
+// Where the launcher's XDG_DATA_HOME puts a rootless container store, and the entry a run leaves unremovable in it.
+const STORE_UNDER_HOME = join(".local", "share", "containers", "storage");
+const HELD_STORE_ENTRY = join(STORE_UNDER_HOME, "held");
 const SCALE_FILE = "scale.env";
 const FOLDER_GROUP = FOLDER_GROUPS[0] ?? "";
 const HARNESS_GROUP = HARNESS_GROUPS[0] ?? "";
@@ -53,6 +84,58 @@ const FOLDER_REPORT = join("tests", FOLDER_GROUP, "deep", "report.test.ts");
 const HARNESS_REPORT = join("tests", "harnesses", HARNESS_GROUP, "report.test.ts");
 const EXAMPLE_REPORT = join("tests", "harnesses", "example", "report.test.ts");
 const FAKE_HARNESS = "fake-harness";
+const PAUSE_PID = join("libpod", "tmp", "pause.pid");
+// Rootless podman's runtime directory when it is given no usable XDG_RUNTIME_DIR: this name under the temp directory
+// (containers/storage's homedir.GetRuntimeDir), the session of a run that ignored the directory it was given.
+const FALLBACK_RUNTIME = `storage-run-${process.getuid?.() ?? 0}`;
+// The variables that name a caller's container configuration files: the engine's, read by containers/common
+// (pkg/config/new.go), and the storage's, read by containers/storage (types/options.go; the override by the current
+// loader, containers/container-libs' storage/pkg/configfile/parse.go).
+const CONTAINER_CONFIG_VARIABLES = [
+  "CONTAINERS_CONF",
+  "CONTAINERS_CONF_OVERRIDE",
+  "CONTAINERS_STORAGE_CONF",
+  "CONTAINERS_STORAGE_CONF_OVERRIDE",
+] as const;
+// A nested launch's runtime parent: the sandbox's own fallback root, short, since the launcher's runtime directory
+// and a socket under it must fit a Unix socket path; a parent under this run's temp directory is too long for one,
+// and under macOS's /private/tmp a four-digit uid and a five-digit pid leave room for one character of prefix.
+const SHORT_ROOT = "/tmp";
+const SHORT_PARENT_PREFIX = "t";
+// The environment entry podman gives its pause process, catatonit or its own.
+const PAUSE_MARK = "_PODMAN_PAUSE";
+// A process that sleeps under whatever name it is run by: the running bun, through a link of that name, since the
+// kernel names a process by the file it was started as.
+const SLEEPER_ARGS = ["-e", "await Bun.sleep(300_000)"] as const;
+// A wait on a process's end; a loaded box reaps late, so the deadline scales with the run's caps.
+const POLL = { interval: 20, timeout: scaled(2000) };
+// A test that runs the host's podman on fresh stores: each run opens a store and spawns or joins a pause process,
+// and load stretches both.
+const PODMAN_CAP = scaled(60_000);
+// The process cases read /proc, which Linux has; the tier's own assertions run everywhere.
+const PROCFS = process.platform === "linux";
+// The sweep's scratch is named outside ASCII: the launcher compares the runtime directory as bytes, and a text
+// comparison of its UTF-8 against a byte-decoded environment misses such a name.
+const SWEEP_SCRATCH = "verbatim-launcher-test-\u00e9-";
+
+// What the sweep finds in a dead run's pid file: podman's pause process for that home, under either name podman
+// gives it and with the environment newer podman clears to the marker alone, which it ends; or a process without
+// podman's marker, or one keyed to another runtime directory, which it leaves, since a dead run's file may name any
+// process by the time of the sweep.
+const SWEPT_PIDS = [
+  ["podman's own pause process", "podman pause", "marked", true, false],
+  ["catatonit as the pause process", "catatonit", "marked", true, false],
+  [
+    "a pause process whose environment was cleared to the marker",
+    "podman pause",
+    "cleared",
+    true,
+    false,
+  ],
+  ["a pause process whose home is already gone", "podman pause", "marked", false, false],
+  ["a process without podman's marker", "podman pause", "unmarked", true, true],
+  ["a pause process of another runtime directory", "podman pause", "elsewhere", true, true],
+] as const;
 
 // The sweep's cases: what a dead home holds, and the modes that directory or the home's parent may carry.
 
@@ -69,7 +152,8 @@ const LOCKED_MODES = [
   ["no execute bit", 0o600],
 ] as const;
 
-// The parent's mode and whether the home stays: no write bit refuses the removal, no search bit the home's lookup.
+// The parent's mode and whether the home stays: no write bit refuses the removal, no search bit every lookup, the
+// home's runtime-directory record first, so the home is named with that refusal.
 const PARENT_MODES = [
   ["with every owner bit", 0o700, false],
   ["without the owner's write bit", 0o500, true],
@@ -168,6 +252,23 @@ test("fails", () => {
   throw new Error("meant to fail");
 });
 `;
+// A test that leaves a container store under the run's HOME with an entry the launcher cannot remove: a directory
+// without its owner's write bit holding a file, as a store's subordinate-id entries refuse the host user; only in
+// the launch that asks for it by its mark, since every group discovers the file.
+const STORE_TEST = `import { test } from "bun:test";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+test("store", () => {
+  if (process.env.LAUNCHER_STORE_HOLD !== "1") return;
+
+  const held = join(process.env.HOME ?? "", ${JSON.stringify(HELD_STORE_ENTRY)});
+  mkdirSync(held, { recursive: true });
+  writeFileSync(join(held, "layer"), "");
+  chmodSync(held, 0o500);
+});
+`;
+
 const SLOW_TEST = `import { test } from "bun:test";
 
 test("sleeps", async () => {
@@ -175,12 +276,25 @@ test("sleeps", async () => {
 });
 `;
 
+// What the planted probe saw of podman's pause process: podman's exit and last stderr line, then the pid and whether
+// it reads as the pause process when the pid file was read, else what the read said.
+type PauseReport = { exit: number | null; said: string } & (
+  | { pid: number; alive: boolean }
+  | { missing: string }
+);
+
 type Report = {
   file: string;
   env: Record<string, string | undefined>;
   tmpdir: string;
   tools: string[];
   lock: string;
+  runtimeLock: string;
+  pause: PauseReport | undefined;
+  runtime: number | undefined;
+  namespace: string | undefined;
+  storageUnderTmp: string[];
+  record: string | undefined;
 };
 type Launch = {
   code: number;
@@ -190,6 +304,8 @@ type Launch = {
   before: string[];
   kept: string[];
   left: string[];
+  runtime: string;
+  runtimeLeft: string[];
   reports: Report[];
 };
 type Workflow = {
@@ -201,6 +317,12 @@ type LaunchOptions = {
   stdout: "pipe";
   stderr: "pipe";
 };
+// What a launch may add: the scale the launcher is handed, a podman the report test probes (the planted stub with
+// its sleeper, or the host's own), and the store the planted store test leaves unremovable.
+type PodmanMode = "stub" | "real";
+type LaunchChoices = { scale?: string; lanes?: string; podman?: PodmanMode; store?: boolean };
+// A planted sleeper's environment: podman's as it stands, cleared to the marker, without the marker, or another home's.
+type SleeperEnvironment = (typeof SWEPT_PIDS)[number][2];
 // What layHomes laid under tmp: the name the sweep takes, and the hold on the one it leaves, released on dispose.
 type LaidHomes = Disposable & { swept: string };
 type LeftBehind = (typeof LEFT_BEHIND)[number];
@@ -212,18 +334,45 @@ type PlantedHome = { laid: string[]; hold: Disposable | undefined };
 // LAUNCHER_REPORT names, so a run of several files reports each.
 function reportTest(file: string): string {
   return `import { test } from "bun:test";
-import { appendFileSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lastLine } from ${JSON.stringify(relative(dirname(file), join("src", "sandbox", "process", "util.ts")))};
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockSync } from "proper-lockfile";
 
 const KEYS = ["HOME", "TMPDIR", "TMP", "TEMP", "PATH", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-  "XDG_STATE_HOME", "VERBATIM_TEST_LAUNCHER", "VERBATIM_TEST_TIER", "VERBATIM_TEST_CAP_SCALE",
+  "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "BUN_TMPDIR", "VERBATIM_TEST_LAUNCHER", "VERBATIM_TEST_TIER", "VERBATIM_TEST_CAP_SCALE",
   "VERBATIM_THREADS", "LAUNCHER_ENV_FILE_MARK"];
 
-function homeLock() {
+// The pause process the podman on PATH keyed to the runtime directory: how podman's probe exited and the last line
+// it said (the host's podman may exit non-zero under a fresh HOME, its default store, with its pause process spawned
+// all the same), then its pid and whether it is alive now as what it claims to be (the stub's sleeper by its command
+// line, podman's own by its marker; never a reused pid), or what reading either said. The pid file sits under
+// XDG_RUNTIME_DIR, else where rootless podman falls back to, storage-run-<uid> under the temp directory.
+function pauseProcess(mode) {
+  const info = Bun.spawnSync(["podman", "info"], { stderr: "pipe" });
+  const exit = info.exitCode;
+  const said = lastLine(info.stderr.toString());
   try {
-    const release = lockSync(process.env.HOME ?? "", { realpath: false, stale: ${LOCK_WINDOW_MS} });
+    // The pause pid file where the runtime directory given puts it, else where podman's fallback under the temp
+    // directory does when it ignored that directory; both are this run's, and the test ends whichever is found.
+    const dirs = [process.env.XDG_RUNTIME_DIR, join(tmpdir(), "storage-run-" + process.getuid())].filter((dir) => dir);
+    const found = dirs.map((dir) => join(dir, ${JSON.stringify(PAUSE_PID)}))
+      .find((path) => statSync(path, { throwIfNoEntry: false }) !== undefined);
+    if (found === undefined) return { exit, said, missing: "no pause.pid under " + dirs.join(" or ") };
+    const pid = Number.parseInt(readFileSync(found, "utf8"), 10);
+    const alive = mode === "stub"
+      ? readFileSync(\`/proc/\${pid}/cmdline\`, "utf8").includes("Bun.sleep")
+      : readFileSync(\`/proc/\${pid}/environ\`, "latin1").split("\\0").includes("_PODMAN_PAUSE=1");
+    return { exit, said, pid, alive };
+  } catch (error) {
+    return { exit, said, missing: String(error) };
+  }
+}
+
+function lockOn(path) {
+  try {
+    const release = lockSync(path, { realpath: false, stale: ${LOCK_WINDOW_MS} });
     release();
     return "acquired";
   } catch (error) {
@@ -235,9 +384,41 @@ test("report", () => {
   const bin = join(process.env.HOME ?? "", "bin");
   const env = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
   const tools = statSync(bin, { throwIfNoEntry: false }) === undefined ? [] : readdirSync(bin).sort();
-  const report = { file: ${JSON.stringify(file)}, env, tmpdir: tmpdir(), tools, lock: homeLock() };
+  const mode = process.env.LAUNCHER_PODMAN;
+  const pause = mode === "stub" || mode === "real" ? pauseProcess(mode) : undefined;
+  const runtime = statSync(process.env.XDG_RUNTIME_DIR ?? "", { throwIfNoEntry: false })?.mode;
+  let namespace;
+  try {
+    namespace = readFileSync(join(process.env.XDG_RUNTIME_DIR ?? "", ${JSON.stringify(PID_NAMESPACE_FILE)}), "utf8").trim();
+  } catch {}
+  // Rootless podman given no runtime directory falls back to storage-run-<uid> under the temp directory.
+  const storageUnderTmp = readdirSync(tmpdir()).filter((name) => name.startsWith("storage-")).sort();
+  // The runtime directory the launcher recorded in the home, while it is alive.
+  let record;
+  try {
+    record = readFileSync(join(process.env.HOME ?? "", ${JSON.stringify(RUNTIME_DIRECTORY_FILE)}), "utf8").trim();
+  } catch {}
+  const report = { file: ${JSON.stringify(file)}, env, tmpdir: tmpdir(), tools, lock: lockOn(process.env.HOME ?? ""),
+    runtimeLock: lockOn(process.env.XDG_RUNTIME_DIR ?? ""), pause, runtime: runtime === undefined ? undefined : runtime & 0o777,
+    namespace, storageUnderTmp, record };
   appendFileSync(process.env.LAUNCHER_REPORT ?? "", JSON.stringify(report) + "\\n");
 });
+`;
+}
+
+// A stub podman: it keys a sleeper to XDG_RUNTIME_DIR as rootless podman keys its pause process, under podman's name
+// and marker, its pid in podman's file, once per directory, and leaves it running as podman does; it fails where the
+// directory cannot be made, so a run without one reads as podman's failure, never as a pause process.
+function stubPodman(hostbin: string): string {
+  const sleeper = shellJoin([join(hostbin, "podman pause"), ...SLEEPER_ARGS]);
+
+  return `#!/bin/sh
+dir="$XDG_RUNTIME_DIR/libpod/tmp"
+mkdir -p "$dir" || exit 1
+if [ ! -f "$dir/pause.pid" ]; then
+  ${PAUSE_MARK}=1 ${sleeper} </dev/null >/dev/null 2>&1 &
+  echo $! > "$dir/pause.pid"
+fi
 `;
 }
 
@@ -246,7 +427,7 @@ test("report", () => {
 // names, in the example's folder, in a harness's folder, deep in a folder FOLDER_GROUPS names, and in the release
 // tier, and in core a failing file and a slow one, and an env file naming a scale. Returns the PATH to give the
 // launcher: hostbin/, holding a harness, ahead of the caller's own.
-function scratchCheckout(root: string): string {
+function scratchCheckout(root: string, podman = false): string {
   for (const [file, content] of [
     ["bunfig.toml", '[test]\nroot = "tests"\npathIgnorePatterns = ["tests/e2e/**"]\n'],
     ["bunfig.e2e.toml", '[test]\nroot = "tests/e2e"\n'],
@@ -259,6 +440,7 @@ function scratchCheckout(root: string): string {
     [EXAMPLE_REPORT, reportTest(EXAMPLE_REPORT)],
     [FAILING_FILE, FAILING_TEST],
     [SLOW_FILE, SLOW_TEST],
+    [STORE_FILE, STORE_TEST],
   ] as const) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), content);
@@ -273,6 +455,10 @@ function scratchCheckout(root: string): string {
   const hostbin = join(root, "hostbin");
   mkdirSync(hostbin);
   writeFileSync(join(hostbin, FAKE_HARNESS), "#!/bin/sh\n", { mode: 0o755 });
+  if (podman) {
+    symlinkSync(process.execPath, join(hostbin, "podman pause"));
+    writeFileSync(join(hostbin, "podman"), stubPodman(hostbin), { mode: 0o755 });
+  }
 
   return `${hostbin}${delimiter}${process.env.PATH}`;
 }
@@ -289,6 +475,222 @@ function staleHome(root: string, files: number): string {
   for (let n = 0; n < files; n += 1) writeFileSync(join(home, LOCKED, `file-${n}`), "");
 
   return home;
+}
+
+// What a planted sleeper carries, as podman's pause process would: its marker and the runtime directory of `home`,
+// the marker alone, the directory without the marker, or another directory with it.
+function sleeperEnvironment(
+  root: string,
+  home: string,
+  kind: SleeperEnvironment,
+): Record<string, string | undefined> {
+  const own = runDirOf(root, home);
+  if (kind === "cleared") return { [PAUSE_MARK]: "1" };
+
+  if (kind === "unmarked") return { ...process.env, [PAUSE_MARK]: undefined, XDG_RUNTIME_DIR: own };
+
+  const directory = kind === "marked" ? own : join(root, "other-runtime");
+
+  return { ...process.env, [PAUSE_MARK]: "1", XDG_RUNTIME_DIR: directory };
+}
+
+// A sleeper started under `name` through a link in root, its environment as `kind` says; killed on dispose.
+function spawnNamed(root: string, home: string, name: string, kind: SleeperEnvironment) {
+  const link = join(root, name);
+  symlinkSync(process.execPath, link);
+
+  return Bun.spawn([link, ...SLEEPER_ARGS], {
+    env: sleeperEnvironment(root, home, kind),
+    stdio: ["ignore", "ignore", "ignore"],
+    killSignal: "SIGKILL",
+  });
+}
+
+// What a pause process of each kind is known by: the stub's sleeper by its command line, podman's own by the
+// marker podman gives it; a pid that no longer reads as either is another process by now and is left.
+const PAUSE_IDENTITY: Readonly<Record<PodmanMode, (pid: number) => boolean>> = {
+  stub: (pid) => readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(SLEEPER_ARGS[1]),
+  real: (pid) =>
+    readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes("_PODMAN_PAUSE=1"),
+};
+
+// The pid a report names, where it read one.
+function pidOf(pause: PauseReport | undefined): number | undefined {
+  return pause !== undefined && "pid" in pause ? pause.pid : undefined;
+}
+
+// The pause process at `pid` ended when the test ends, whatever the launcher did with it, while it still reads as
+// the kind the test started; a pid the kind no longer holds is left.
+function pauseEnded(pid: number | undefined, mode: PodmanMode): Disposable {
+  return {
+    [Symbol.dispose]: () => {
+      if (pid === undefined) return;
+
+      try {
+        if (PAUSE_IDENTITY[mode](pid)) process.kill(pid, "SIGKILL");
+      } catch {
+        return;
+      }
+    },
+  };
+}
+
+// What one `podman info` under a runtime directory of its own leaves: whether a local rootless pause process was
+// kept (a remote, CONTAINER_HOST, or rootful podman keeps none, and the launcher then has nothing to end), the
+// directory, removed, and the `storage-*` entries under the temp directory after the run, podman's fallback where
+// it ignored the directory given.
+interface LocalPause {
+  readonly kept: boolean;
+  readonly runtime: string;
+  readonly fallback: readonly string[];
+  /** How podman's run exited, and the last line it said: a run that kept no pause process is a successful observation of none only when it exited 0. */
+  readonly exit: number | null;
+  readonly said: string;
+}
+
+// The caller's containers.conf override, if any (an empty variable is none to containers/common's reader), written back with
+// the engine's state paths moved under this run: the state database and volume path under `root`, the temp
+// directory under `runtime`. The caller's other settings stay, remote mode among them, so the mode a probe measures
+// is the mode the launched tests run under.
+function engineOverride(root: string, runtime: string): string {
+  const given = process.env.CONTAINERS_CONF_OVERRIDE;
+  const base = given ? (parseToml(readFileSync(given, "utf8")) as Record<string, unknown>) : {};
+  const engine = (base.engine ?? {}) as Record<string, unknown>;
+  const path = join(root, "containers.conf");
+  writeFileSync(
+    path,
+    stringifyToml({
+      ...base,
+      engine: {
+        ...engine,
+        static_dir: join(root, "state"),
+        volume_path: join(root, "volumes"),
+        tmp_dir: join(runtime, "libpod", "tmp"),
+      },
+    }),
+  );
+  return path;
+}
+
+// The pid a pause pid file names, or none where there is no file.
+function pidFileAt(path: string): number | undefined {
+  try {
+    return Number.parseInt(readFileSync(path, "utf8"), 10);
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+    throw error;
+  }
+}
+
+// Whether `pid` is podman's pause process now; one gone between the pid read and this read is not.
+function isPauseNow(pid: number): boolean {
+  try {
+    return PAUSE_IDENTITY.real(pid);
+  } catch (error) {
+    if (isMissing(error)) return false;
+    throw error;
+  }
+}
+
+function podmanInfoUnderOwnRuntime(root: string): LocalPause {
+  using runtime = mkdtempDisposableSync(join(SHORT_ROOT, SHORT_PARENT_PREFIX));
+  const store = join(root, "store");
+  const conf = join(root, "storage.conf");
+  // The run's own storage.conf, named through CONTAINERS_STORAGE_CONF (podman(1)): the store, the run root under
+  // the runtime directory, and vfs, the driver that needs nothing of the kernel; the caller's storage variables over
+  // it are cleared.
+  writeFileSync(
+    conf,
+    stringifyToml({
+      storage: {
+        driver: "vfs",
+        graphroot: store,
+        rootless_storage_path: store,
+        runroot: join(runtime.path, "containers"),
+      },
+    }),
+  );
+  const info = Bun.spawnSync(["podman", "info"], {
+    env: {
+      ...process.env,
+      XDG_RUNTIME_DIR: runtime.path,
+      CONTAINERS_STORAGE_CONF: conf,
+      CONTAINERS_STORAGE_CONF_OVERRIDE: undefined,
+      STORAGE_DRIVER: undefined,
+      STORAGE_OPTS: undefined,
+      CONTAINERS_CONF_OVERRIDE: engineOverride(root, runtime.path),
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const fallback = readdirSync(tmpdir())
+    .filter((name) => name.startsWith("storage-"))
+    .sort();
+  // The pause process under the directory given or, where podman ignored it, under its fallback: both are this run's
+  // and ended, a fallback process counting as kept so the tests run and show it; podman's /run/user/<uid>, where
+  // usable, is the user's own session and is left alone.
+  let kept = false;
+  for (const dir of [runtime.path, join(tmpdir(), FALLBACK_RUNTIME)]) {
+    const pid = pidFileAt(join(dir, PAUSE_PID));
+    if (pid === undefined) continue;
+    using _ended = pauseEnded(pid, "real");
+    kept = isPauseNow(pid) || kept;
+  }
+
+  return {
+    kept,
+    runtime: runtime.path,
+    fallback,
+    exit: info.exitCode,
+    said: lastLine(info.stderr.toString()),
+  };
+}
+
+// The capability probe: one `podman info` under a runtime directory and a store of its own, both removed.
+function probeLocalPause(): LocalPause {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+  return podmanInfoUnderOwnRuntime(root.path);
+}
+
+// Two readings, apart: the fence's own control on podman (the reading its pick refuses podman by, under this
+// process's environment), and the probe's (whether podman keeps a local pause process here). The probe runs whenever
+// podman is on PATH and /proc is there to read the process by, since the control's own `podman info` keeps one on a
+// host where the pick then refuses podman for its storage, the leak the launcher ends; `pauseSkip` reads the two
+// together.
+const PODMAN_REFUSED: string | undefined = PROCFS
+  ? runtimeAbsent("podman")
+  : "no /proc to read the pause process by";
+const LOCAL_PAUSE = PROCFS && toolAbsent("podman") === undefined ? probeLocalPause() : undefined;
+
+// Why a test that needs a local pause process skips, when it does: no probe (podman off PATH, no /proc), the
+// control's refusal with none kept, else a successful observation of none (a rootful or remote podman) or a failed
+// run, which the probe test reports.
+function pauseSkip(): string | undefined {
+  if (LOCAL_PAUSE === undefined) return PODMAN_REFUSED ?? "podman is not on PATH";
+  if (LOCAL_PAUSE.kept) return undefined;
+  if (PODMAN_REFUSED !== undefined) return PODMAN_REFUSED;
+
+  return LOCAL_PAUSE.exit === 0
+    ? "podman keeps no local pause process under this environment"
+    : `the capability probe's run failed: ${LOCAL_PAUSE.said}`;
+}
+const PAUSE_SKIP = pauseSkip();
+
+// A test's title with why it skips, so the skip line names the reason.
+function skipped(title: string, reason: string | undefined): string {
+  return reason === undefined ? title : `${title} (skipped: ${reason})`;
+}
+
+// The pause pid file in a dead launcher's runtime directory under root, naming `pid`, the directory carrying this
+// process's own PID namespace identity as a launcher of this namespace would have written it.
+function plantPidFile(root: string, home: string, pid: number): void {
+  const file = join(runDirOf(root, home), PAUSE_PID);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${pid}\n`);
+  writeFileSync(
+    join(runDirOf(root, home), PID_NAMESPACE_FILE),
+    `${readlinkSync("/proc/self/ns/pid")}\n`,
+  );
 }
 
 // The lock a live launcher holds on `home`, taken by the library at its default path beside the home; released on
@@ -351,27 +753,50 @@ function modeSet(path: string | Buffer, mode: number): Disposable {
   };
 }
 
+// A caller's container configuration files keep their meaning under the nested launch's own working directory: an
+// absolute spelling stays as given, a relative one takes this process's working directory in front, unnormalized,
+// so a link followed by `..` still resolves on the kernel's side (node:path's resolve folds `..` lexically). An
+// empty value stays as it is: containers/common reads an empty engine variable as none, containers/storage at
+// 5.4.2 reads an empty CONTAINERS_STORAGE_CONF as a path.
+function absoluteContainerConfig(): Record<string, string> {
+  return Object.fromEntries(
+    CONTAINER_CONFIG_VARIABLES.flatMap((name) => {
+      const value = process.env[name];
+      if (!value) return [];
+
+      return [[name, isAbsolute(value) ? value : format({ dir: process.cwd(), base: value })]];
+    }),
+  );
+}
+
 // What a launcher runs under: the scratch checkout as its cwd, the PATH scratchCheckout gave, the checkout's tmp
-// as the OS temp directory, and the marks cleared on the way in, so the report proves the launcher supplied them,
-// not this run's own; the scale and the lane count are the test's own too, never the suite's.
+// as the OS temp directory, a short runtime parent of the launch's own, and the marks cleared on the way in, so the
+// report proves the launcher supplied them, not this run's own; the scale and the lane count are the test's own too,
+// never the suite's. The podman mode tells the report test which podman to probe, in the launches that ask for one
+// alone.
 function launcherOptions(
   root: string,
   path: string,
   report: string,
-  scale?: string,
-  lanes?: string,
+  runtime: string,
+  options: LaunchChoices,
 ): LaunchOptions {
   return {
     cwd: root,
     env: {
       ...process.env,
+      ...absoluteContainerConfig(),
       PATH: path,
       TMPDIR: join(root, "tmp"),
+      BUN_TMPDIR: join(root, "caller-bun-tmp"),
+      XDG_RUNTIME_DIR: runtime,
       LAUNCHER_REPORT: report,
+      LAUNCHER_PODMAN: options.podman,
+      LAUNCHER_STORE_HOLD: options.store === true ? "1" : undefined,
       VERBATIM_TEST_LAUNCHER: undefined,
       VERBATIM_TEST_TIER: undefined,
-      VERBATIM_TEST_CAP_SCALE: scale,
-      VERBATIM_TEST_LANES: lanes,
+      VERBATIM_TEST_CAP_SCALE: options.scale,
+      VERBATIM_TEST_LANES: options.lanes,
       VERBATIM_THREADS: undefined,
     },
     stdout: "pipe",
@@ -411,16 +836,17 @@ function reportsIn(file: string): Report[] {
     .map((line) => JSON.parse(line) as Report);
 }
 
-function launch(root: string, args: readonly string[], scale?: string, lanes?: string): Launch {
-  const path = scratchCheckout(root);
+function launch(root: string, args: readonly string[], options: LaunchChoices = {}): Launch {
+  const path = scratchCheckout(root, options.podman === "stub");
   const tmp = join(root, "tmp");
   using laid = layHomes(tmp);
+  using runtime = mkdtempDisposableSync(join(SHORT_ROOT, SHORT_PARENT_PREFIX));
   const before = pathsUnder(tmp, () => true);
   const kept = before.filter((entry) => entry.split("/")[0] !== laid.swept);
   const report = join(root, "report.json");
   const run = Bun.spawnSync(
     [process.execPath, join(root, LAUNCHER), ...args],
-    launcherOptions(root, path, report, scale, lanes),
+    launcherOptions(root, path, report, runtime.path, options),
   );
 
   return {
@@ -431,21 +857,28 @@ function launch(root: string, args: readonly string[], scale?: string, lanes?: s
     before,
     kept,
     left: pathsUnder(tmp, () => true),
+    // As the kernel resolves it, the form the launcher works under: /tmp is a link into /private on macOS.
+    runtime: realpathSync(runtime.path),
+    runtimeLeft: readdirSync(runtime.path).sort(),
     reports: reportsIn(report),
   };
 }
 
 test.each(TIERS)(
-  "the %s run gets a HOME named after the launcher, its tier's PATH and marks, and leaves every other entry of tmp",
-  (tier, args, file) => {
+  "the %s run gets a HOME named after the launcher, its tier's PATH and marks, and leaves every other entry of tmp and no pause process keyed to its runtime directory",
+  async (tier, args, file) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
-    const run = launch(scratch.path, args);
+    const run = launch(scratch.path, args, { podman: PROCFS ? "stub" : undefined });
     const home = run.reports[0]?.env.HOME ?? "";
+    const runtimeDir = run.reports[0]?.env.XDG_RUNTIME_DIR ?? "";
+    const pause = run.reports[0]?.pause;
+    using _sleeper = pauseEnded(pidOf(pause), "stub");
     const unit = tier === "unit";
 
     expect(run.code).toBe(0);
     expect(run.left).toEqual(run.kept);
-    expect(dirname(home)).toBe(join(scratch.path, "tmp"));
+    // The launcher works under the temp directory as the kernel resolves it.
+    expect(dirname(home)).toBe(realpathSync(join(scratch.path, "tmp")));
     // The sweep keys on this whole shape, and on the lock's name beside it, so the name is pinned whole.
     expect(basename(home)).toMatch(new RegExp(`^verbatim-test-home-${run.pid}-[0-9a-f]{6}$`));
     expect(run.reports).toEqual([
@@ -456,11 +889,15 @@ test.each(TIERS)(
           TMPDIR: join(home, "tmp"),
           TMP: join(home, "tmp"),
           TEMP: join(home, "tmp"),
+          // A bun-built binary reads BUN_TMPDIR before the platform temp directory: a caller's value, handed to the
+          // launch, cannot carry a test's scratch elsewhere.
+          BUN_TMPDIR: join(home, "tmp"),
           PATH: unit ? join(home, "bin") : run.path,
           XDG_CACHE_HOME: join(home, ".cache"),
           XDG_CONFIG_HOME: join(home, ".config"),
           XDG_DATA_HOME: join(home, ".local", "share"),
           XDG_STATE_HOME: join(home, ".local", "state"),
+          XDG_RUNTIME_DIR: expect.any(String),
           VERBATIM_TEST_LAUNCHER: "1",
           VERBATIM_TEST_TIER: tier,
           VERBATIM_TEST_CAP_SCALE: "1",
@@ -468,11 +905,34 @@ test.each(TIERS)(
         },
         tmpdir: join(home, "tmp"),
         tools: unit ? expect.arrayContaining(["bun", "git"]) : [],
-        // The launcher holds the lock while the test runs, under the window a sweep reads it by.
+        // The launcher holds both locks while the test runs, under the window a sweep reads them by.
         lock: "ELOCKED",
+        runtimeLock: "ELOCKED",
+        // The stub's pause process stood while the test ran, the control for its end below.
+        pause: PROCFS
+          ? { exit: 0, said: expect.any(String), pid: expect.any(Number), alive: true }
+          : undefined,
+        // The runtime directory stood private to the run, naming the launcher's PID namespace as the kernel does.
+        runtime: 0o700,
+        namespace: PROCFS ? readlinkSync("/proc/self/ns/pid") : undefined,
+        storageUnderTmp: [],
+        // The home records the runtime directory the test process received, for a sweep under another parent.
+        record: runtimeDir,
       },
     ]);
     expect(run.reports[0]?.tools).not.toContain(FAKE_HARNESS);
+    // The runtime directory: under the parent the launch was given, leaving a socket path under the sandbox's own
+    // directory its room, gone with the run, its pause process ended.
+    expect(dirname(runtimeDir)).toBe(run.runtime);
+    const socket = socketPathLength(join(runtimeDir, `${RUNTIME_PREFIX}XXXXXX`));
+    expect(socket.length).toBeLessThanOrEqual(socket.limit);
+    expect(run.runtimeLeft).toEqual([]);
+    await expect
+      .poll(() => {
+        const pid = pidOf(pause);
+        return pid !== undefined && isRunning(pid);
+      }, POLL)
+      .toBe(false);
   },
 );
 
@@ -523,6 +983,419 @@ test.each(REFUSED_GROUPS)(
   },
 );
 
+test.skipIf(!PROCFS).each(SWEPT_PIDS)(
+  "the sweep of a dead launcher's home ends %s named in its runtime directory's pause pid file, or leaves it, and removes the home and the directory either way",
+  async (_what, name, kind, homeStands, left) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
+    const home = homeStands
+      ? staleHome(scratch.path, 0)
+      : join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
+    await using sleeper = spawnNamed(scratch.path, home, name, kind);
+    plantPidFile(scratch.path, home, sleeper.pid);
+    expect(isRunning(sleeper.pid)).toBe(true);
+
+    sweepStaleHomes(scratch.path, scratch.path);
+
+    await expect.poll(() => isRunning(sleeper.pid), POLL).toBe(left);
+    expect(existsSync(home)).toBe(false);
+    expect(existsSync(runDirOf(scratch.path, home))).toBe(false);
+  },
+);
+
+// How a directory comes to spell `$` once resolved as podman resolves it: the temp directory in its own path or in
+// the target of the link it is given as, or the runtime parent in its path. Returns the two directories as given and
+// the one the refusal names, resolved.
+const DOLLAR_DIRS = [
+  [
+    "a temp directory spelling $ in its path",
+    "temp",
+    (scratch: string) => {
+      const tmp = join(scratch, "tmp$NAME");
+      mkdirSync(tmp);
+
+      return { tmp, runtime: join(scratch, "run"), named: tmp };
+    },
+  ],
+  [
+    "a temp directory spelling $ in the target of the link it is given as",
+    "temp",
+    (scratch: string) => {
+      const target = join(scratch, "target$NAME");
+      const link = join(scratch, "tmp-link");
+      mkdirSync(target);
+      symlinkSync(target, link);
+
+      return { tmp: link, runtime: join(scratch, "run"), named: target };
+    },
+  ],
+  [
+    "a runtime parent spelling $ in its path",
+    "runtime",
+    (scratch: string) => {
+      const tmp = join(scratch, "tmp");
+      const runtime = join(scratch, "run$NAME");
+      mkdirSync(tmp);
+      mkdirSync(runtime);
+
+      return { tmp, runtime, named: runtime };
+    },
+  ],
+] as const;
+
+// containers/storage expands a `$name` in the roots it derives, so a home or runtime directory under such a path
+// could leak files outside it; the launcher refuses the resolved path before the sweep, a home, or a test: a dead
+// home planted under the temp directory stays.
+test.each(DOLLAR_DIRS)(
+  "%s is refused by its resolved name before the sweep, a home, or a test",
+  (_how, what, lay) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const path = scratchCheckout(scratch.path);
+    const { tmp, runtime, named } = lay(scratch.path);
+    mkdirSync(runtime, { recursive: true });
+    const dead = staleHome(realpathSync(tmp), 1);
+    const report = join(scratch.path, "report.json");
+    const options = launcherOptions(scratch.path, path, report, runtime, {});
+
+    const run = Bun.spawnSync(
+      [process.execPath, join(scratch.path, LAUNCHER), `./${UNIT_REPORT}`],
+      {
+        ...options,
+        env: { ...options.env, TMPDIR: tmp },
+      },
+    );
+
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr.toString()).toContain(
+      `the ${what} directory ${realpathSync(named)} spells $`,
+    );
+    expect(readdirSync(realpathSync(tmp))).toEqual([basename(dead)]);
+    expect(readdirSync(runtime)).toEqual([]);
+    expect(reportsIn(report)).toEqual([]);
+  },
+);
+
+// A home the run left unremovable (a container store's entries, which a release build's image pull owns through
+// subordinate ids) is named with the command that removes it, and the runtime directory beside it goes all the same.
+test.skipIf(process.getuid?.() === 0)(
+  "a home holding a container store the run left unremovable is named with podman's command, its runtime directory removed",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const run = launch(scratch.path, [`./${STORE_FILE}`, `./${UNIT_REPORT}`], { store: true });
+    const home = run.reports[0]?.env.HOME ?? "";
+    using _held = modeSet(join(home, HELD_STORE_ENTRY), 0o500);
+
+    expect(run.code).toBe(0);
+    expect(run.stderr).toContain(`home ${home} left behind: `);
+    expect(run.stderr).toContain(
+      "the container store under it is podman's, which `podman unshare rm -rf` removes",
+    );
+    expect(existsSync(home)).toBe(true);
+    expect(run.runtimeLeft).toEqual([]);
+  },
+);
+
+// A runtime parent too long for a socket path is refused by the measured length, like a `$`, before the sweep, a
+// home, or a test: a dead home planted under the temp directory stays. The scratch under this run's temp directory
+// is itself too long for one.
+test("a runtime parent too long for a socket path is refused by the measured length before the sweep, a home, or a test", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+  const path = scratchCheckout(scratch.path);
+  const tmp = join(scratch.path, "tmp");
+  const runtime = join(scratch.path, "run");
+  mkdirSync(tmp);
+  mkdirSync(runtime);
+  const dead = staleHome(realpathSync(tmp), 1);
+  const report = join(scratch.path, "report.json");
+  const { limit } = socketPathLength(runtime);
+
+  const run = Bun.spawnSync(
+    [process.execPath, join(scratch.path, LAUNCHER), `./${UNIT_REPORT}`],
+    launcherOptions(scratch.path, path, report, runtime, {}),
+  );
+
+  expect(run.exitCode).toBe(2);
+  expect(run.stderr.toString()).toMatch(
+    new RegExp(
+      `the runtime directory ${RegExp.escape(realpathSync(runtime))}/vr-\\d+-[0-9a-f]{6} leaves a socket path of \\d+ bytes, past the ${limit} a Unix socket path holds`,
+    ),
+  );
+  expect(readdirSync(realpathSync(tmp))).toEqual([basename(dead)]);
+  expect(readdirSync(runtime)).toEqual([]);
+  expect(reportsIn(report)).toEqual([]);
+});
+
+// Launchers under different temp roots share a runtime parent, and one in a PID namespace of its own reads every
+// pid as gone: a live run's runtime directory is known by the lock its launcher holds beside it, never by its home,
+// which stands under the other launcher's root.
+test("the sweep from another temp root leaves a runtime directory whose lock a launcher holds under a pid it cannot see, its home with it, and removes both once the lock is released", () => {
+  using homes = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+  using runtimes = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+  const home = join(homes.path, `verbatim-test-home-${deadPid()}-abcdef`);
+  const runDir = runDirOf(runtimes.path, home);
+  mkdirSync(home);
+  mkdirSync(runDir);
+  {
+    using _held = heldLock(runDir);
+
+    sweepStaleHomes(homes.path, runtimes.path);
+
+    // The home waits with its runtime directory: its mode repair would run while the pause process stands.
+    expect(existsSync(runDir)).toBe(true);
+    expect(existsSync(home)).toBe(true);
+  }
+
+  sweepStaleHomes(homes.path, runtimes.path);
+
+  expect(existsSync(runDir)).toBe(false);
+  expect(existsSync(home)).toBe(false);
+  expect(readdirSync(runtimes.path)).toEqual([]);
+});
+
+// A home records its runtime directory, so a sweep under another runtime parent (a launcher given another
+// XDG_RUNTIME_DIR) still ends the pause process there before the home goes; without the record that sweep read the
+// directory as absent and removed the home with the process alive.
+test.skipIf(!PROCFS)(
+  "the sweep under another runtime parent ends the pause process where the home's record says it is, then removes both",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
+    using other = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const home = join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
+    await using sleeper = spawnNamed(scratch.path, home, "podman pause", "marked");
+    plantPidFile(scratch.path, home, sleeper.pid);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, RUNTIME_DIRECTORY_FILE), `${runDirOf(scratch.path, home)}\n`);
+
+    sweepStaleHomes(scratch.path, other.path);
+
+    await expect.poll(() => isRunning(sleeper.pid), POLL).toBe(false);
+    expect(existsSync(runDirOf(scratch.path, home))).toBe(false);
+    expect(existsSync(home)).toBe(false);
+  },
+);
+
+// A dead home whose recorded runtime parent is gone (the system's runtime parents go at logout) has nothing of the
+// runtime to clean, so the sweep takes the home; a sweep deferring on the lock's ENOENT left it forever, silently.
+test("the sweep takes a dead home whose recorded runtime parent is gone", () => {
+  using homes = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+  using other = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+  const home = join(homes.path, `verbatim-test-home-${deadPid()}-abcdef`);
+  mkdirSync(home);
+  const gone = join(homes.path, "gone", basename(runDirOf(other.path, home)));
+  writeFileSync(join(home, RUNTIME_DIRECTORY_FILE), `${gone}\n`);
+  using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+  sweepStaleHomes(homes.path, other.path);
+
+  expect(existsSync(home)).toBe(false);
+  expect(write).not.toHaveBeenCalled();
+});
+
+// A record that names no directory of this home's own, or none at all, is no ground to guess on: a derived or a
+// borrowed directory had the sweep remove the home and leave the real one and its pause process behind, or remove a
+// live run's directory; so the home is named with the record and kept, and the directory named is left alone.
+const BAD_RECORDS = [
+  ["names no directory (a launcher killed between truncating and flushing)", () => "  \n"],
+  [
+    "names another run's directory",
+    // A live pid names the directory, so the sweep's own scan of the runtime root keeps it and only the record's
+    // ownership check speaks.
+    (other: string) => `${join(other, `vr-${process.pid}-fedcba`)}\n`,
+  ],
+] as const;
+
+test.each(BAD_RECORDS)(
+  "the sweep names and keeps a dead home whose runtime-directory record %s, the directory named untouched",
+  (_what, record) => {
+    using homes = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    using other = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const home = join(homes.path, `verbatim-test-home-${deadPid()}-abcdef`);
+    mkdirSync(home);
+    const text = record(other.path);
+    const named = text.trim();
+    if (named !== "") mkdirSync(named);
+    writeFileSync(join(home, RUNTIME_DIRECTORY_FILE), text);
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(homes.path, other.path);
+
+    expect(existsSync(home)).toBe(true);
+    if (named !== "") expect(existsSync(named)).toBe(true);
+    expect(write.mock.calls.map(([line]) => String(line))).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `^stale home ${RegExp.escape(home)} left behind: .*names no runtime directory of this home.*\\n`,
+        ),
+      ),
+    ]);
+  },
+);
+
+// A pid is a name inside one PID namespace: a sweeper in another reads a foreign launcher's pause process as gone and
+// would remove the directory with the pid file that names it, so the process would outlive every sweep. The
+// directory records its launcher's namespace, and a sweeper from another leaves it to its own.
+test.skipIf(!PROCFS)(
+  "the sweep leaves a runtime directory another PID namespace's launcher made, its pause process with it",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
+    const home = join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
+    await using sleeper = spawnNamed(scratch.path, home, "podman pause", "marked");
+    plantPidFile(scratch.path, home, sleeper.pid);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(runDirOf(scratch.path, home), PID_NAMESPACE_FILE), "pid:[1]\n");
+
+    sweepStaleHomes(scratch.path, scratch.path);
+
+    expect(isRunning(sleeper.pid)).toBe(true);
+    expect(existsSync(runDirOf(scratch.path, home))).toBe(true);
+    expect(existsSync(home)).toBe(true);
+  },
+);
+
+// The state letter of a process in /proc, "Z" for a zombie, or none when the process is gone.
+function stateOf(pid: number): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+
+    return stat[stat.lastIndexOf(")") + 2];
+  } catch {
+    return undefined;
+  }
+}
+
+// A launcher killed before its parent reaped it keeps its pid as a zombie, which kill(pid, 0) still reaches: a sweep
+// judging the owner by that alone would keep its home and its pause process until the reap. The process's state
+// decides. A child that exits at once under a parent that never reaps it: the shell forks it, prints its pid, and
+// replaces itself with a sleeper, whose inherited children stay unwaited.
+test.skipIf(!PROCFS)(
+  "the sweep takes the home and runtime directory of a launcher left a zombie, ending its pause process",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
+    await using parent = Bun.spawn(
+      [
+        "sh",
+        "-c",
+        '"$0" -e "" & echo $!; exec "$0" -e "await Bun.sleep(300_000)"',
+        process.execPath,
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "ignore", killSignal: "SIGKILL" },
+    );
+    const printed = await parent.stdout.getReader().read();
+    const zombie = Number.parseInt(new TextDecoder().decode(printed.value), 10);
+    await expect.poll(() => stateOf(zombie), POLL).toBe("Z");
+    expect(() => process.kill(zombie, 0)).not.toThrow();
+    const home = join(scratch.path, `verbatim-test-home-${zombie}-abcdef`);
+    mkdirSync(home);
+    await using sleeper = spawnNamed(scratch.path, home, "podman pause", "marked");
+    plantPidFile(scratch.path, home, sleeper.pid);
+
+    sweepStaleHomes(scratch.path, scratch.path);
+
+    await expect.poll(() => isRunning(sleeper.pid), POLL).toBe(false);
+    expect(existsSync(home)).toBe(false);
+    expect(existsSync(runDirOf(scratch.path, home))).toBe(false);
+  },
+);
+
+// A runtime directory whose pid file names no pid is evidence the sweep keeps: the line names the directory, not a
+// home that never stood.
+test.skipIf(!PROCFS)(
+  "a dead launcher's runtime directory whose pause pid file names no pid stays, named on stderr with its own path",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
+    const home = join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
+    const runDir = runDirOf(scratch.path, home);
+    plantPidFile(scratch.path, home, 1);
+    writeFileSync(join(runDir, PAUSE_PID), "not a pid\n");
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(scratch.path, scratch.path);
+
+    expect(write.mock.calls.map(([line]) => String(line))).toEqual([
+      `stale runtime directory ${runDir} left behind: Error: ${PAUSE_PID} under ${runDir} names no pid: not a pid\n\n`,
+    ]);
+    expect(existsSync(join(runDir, PAUSE_PID))).toBe(true);
+  },
+);
+
+// The probe's own podman run honored the runtime directory it was given: nothing of podman's fallback stands under
+// the temp directory. Read apart from whether a pause process was kept, since a podman that fell back leaves its
+// session there and the pid file the probe reads first elsewhere. And a run that kept no pause process past a
+// control that passed is a successful observation of none (a rootful podman) only when podman exited 0: a failed
+// invocation (a rejected configuration) is reported with podman's last line instead of two silent skips; under a
+// control that refused, the skips name the refusal.
+test.skipIf(LOCAL_PAUSE === undefined)(
+  skipped(
+    "the capability probe's podman run leaves nothing of podman's under the temp directory, and kept no pause process only by succeeding past the fence's control",
+    LOCAL_PAUSE === undefined ? PODMAN_REFUSED : undefined,
+  ),
+  () => {
+    expect(LOCAL_PAUSE?.fallback).toEqual([]);
+    if (LOCAL_PAUSE !== undefined && !LOCAL_PAUSE.kept && PODMAN_REFUSED === undefined) {
+      expect(LOCAL_PAUSE.exit, LOCAL_PAUSE.said).toBe(0);
+    }
+  },
+);
+
+// The host's own rootless podman, run by a test under the launcher, keys its pause process to the run's runtime
+// directory, and the launcher ends it with the run; under a launcher that gives podman no runtime directory the
+// process survives in the runner's temp home, blocking the removal of the worktree it was started in.
+test.skipIf(PAUSE_SKIP !== undefined)(
+  skipped("a run that reaches the host's podman leaves no pause process of it behind", PAUSE_SKIP),
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const run = launch(scratch.path, [`./${UNIT_REPORT}`], {
+      podman: "real",
+      scale: String(CAP_SCALE),
+    });
+    const pause = run.reports[0]?.pause;
+    using _ended = pauseEnded(pidOf(pause), "real");
+
+    // Nothing of podman's under the test's temp directory: a launcher setting no XDG_RUNTIME_DIR has rootless podman
+    // fall back to storage-run-<uid> there, which a test's own leftover census then reads.
+    expect(run.reports[0]?.storageUnderTmp, run.stderr).toEqual([]);
+    expect(pause, run.stderr).toEqual({
+      exit: expect.any(Number),
+      said: expect.any(String),
+      pid: expect.any(Number),
+      alive: true,
+    });
+    await expect
+      .poll(() => {
+        const pid = pidOf(pause);
+        return pid !== undefined && isRunning(pid);
+      }, POLL)
+      .toBe(false);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.left).toEqual(run.kept);
+    expect(run.runtimeLeft).toEqual([]);
+  },
+  PODMAN_CAP,
+);
+
+// The regression: a probe sharing a store with a later podman run had that run bring the probe's removed runtime
+// directory back (podman's database restores the store's recorded temp and run roots, libpod/runtime.go
+// mergeDBConfig); each run now names its own store and runtime directory (podman caches its storage driver check
+// under the run root). The store the later run was given, opened under the driver named
+// (containers/storage's `vfs-layers` directory in it), is the control that podman initialized it.
+test.skipIf(PAUSE_SKIP !== undefined)(
+  skipped(
+    "the capability probe's runtime directory stays gone through a later podman run, each under the store it names",
+    PAUSE_SKIP,
+  ),
+  () => {
+    using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const probe = probeLocalPause();
+    using _gone = stagedPath(probe.runtime);
+    const later = podmanInfoUnderOwnRuntime(root.path);
+
+    expect(probe.kept).toBe(true);
+    expect(later.kept).toBe(true);
+    expect(existsSync(join(root.path, "store", "vfs-layers"))).toBe(true);
+    expect(existsSync(probe.runtime)).toBe(false);
+  },
+  PODMAN_CAP,
+);
+
 // Root removes what no mode refuses, so it cannot see either sweep case.
 test.skipIf(process.getuid?.() === 0).each(LOCKED_MODES)(
   "the sweep removes a dead launcher's home whose subdirectory has %s, which rmSync alone refuses, and says nothing",
@@ -532,7 +1405,7 @@ test.skipIf(process.getuid?.() === 0).each(LOCKED_MODES)(
     using _locked = modeSet(join(home, LOCKED), mode);
     using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
-    sweepStaleHomes(scratch.path);
+    sweepStaleHomes(scratch.path, scratch.path);
 
     expect(existsSync(home)).toBe(false);
     expect(write).not.toHaveBeenCalled();
@@ -550,7 +1423,7 @@ test.skipIf(process.getuid?.() === 0 || !BYTE_NAMES)(
     using _locked = modeSet(bytes, 0o000);
     using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
-    sweepStaleHomes(scratch.path);
+    sweepStaleHomes(scratch.path, scratch.path);
 
     expect(existsSync(home)).toBe(false);
     expect(write).not.toHaveBeenCalled();
@@ -566,17 +1439,14 @@ test.skipIf(process.getuid?.() === 0).each(LEFT_UNDER_PARENT)(
     using _parent = modeSet(scratch.path, mode);
     using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
-    sweepStaleHomes(scratch.path);
+    sweepStaleHomes(scratch.path, scratch.path);
 
     expect(readdirSync(scratch.path)).toEqual(stays ? [entry] : []);
+    const named = stays ? [`stale home ${home}`] : [];
     expect(write.mock.calls.map(([line]) => String(line))).toEqual(
-      stays
-        ? [
-            expect.stringMatching(
-              new RegExp(`^stale home ${RegExp.escape(home)} left behind: .*EACCES.*\\n$`),
-            ),
-          ]
-        : [],
+      named.map((what) =>
+        expect.stringMatching(new RegExp(`^${RegExp.escape(what)} left behind: .*EACCES.*\\n$`)),
+      ),
     );
   },
 );
@@ -591,11 +1461,12 @@ test.skipIf(process.getuid?.() === 0)(
     const tmp = join(scratch.path, "tmp");
     const home = staleHome(tmp, RACE_FILES);
     using _locked = modeSet(join(home, LOCKED), 0o000);
+    using runtime = mkdtempDisposableSync(join(SHORT_ROOT, SHORT_PARENT_PREFIX));
     const reports = ["first", "second"].map((name) => join(scratch.path, `${name}.json`));
     const runs = reports.map((report) =>
       Bun.spawn(
         [process.execPath, join(scratch.path, LAUNCHER), `./${UNIT_REPORT}`],
-        launcherOptions(scratch.path, path, report),
+        launcherOptions(scratch.path, path, report, runtime.path, {}),
       ),
     );
     const outputs = await Promise.all(
@@ -630,7 +1501,7 @@ test.each(JUDGED_HOMES)(
     using _hold = planted.hold;
     using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
-    sweepStaleHomes(scratch.path);
+    sweepStaleHomes(scratch.path, scratch.path);
 
     expect(readdirSync(scratch.path).sort()).toEqual(stays ? planted.laid.sort() : []);
     expect(write).not.toHaveBeenCalled();
@@ -647,7 +1518,7 @@ test.each(SCALE_RUNS)(
   "%s: the report sees the scale the launcher resolved and whether the env file loaded, and the slow test runs under bun's default scaled by it",
   (_route, flags, scale, code, report, timeout) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
-    const run = launch(scratch.path, [...flags, `./${UNIT_REPORT}`, `./${SLOW_FILE}`], scale);
+    const run = launch(scratch.path, [...flags, `./${UNIT_REPORT}`, `./${SLOW_FILE}`], { scale });
 
     expect(run.code).toBe(code);
     expect(
@@ -666,7 +1537,7 @@ test.each(LANE_RUNS)(
   "%s: the report sees the host threads the run may use, the host's own divided by the lanes",
   (_route, lanes, threads) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
-    const run = launch(scratch.path, [`./${UNIT_REPORT}`], undefined, lanes);
+    const run = launch(scratch.path, [`./${UNIT_REPORT}`], { lanes });
 
     expect(run.code).toBe(0);
     expect(run.reports.map((entry) => entry.env.VERBATIM_THREADS)).toEqual([threads]);
@@ -678,7 +1549,7 @@ test.each(REFUSED_LANES)(
   "a lane count of %j is refused naming the variable and the value before the sweep, a home, or a test: tmp is as it was",
   (lanes) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
-    const run = launch(scratch.path, [`./${UNIT_REPORT}`], undefined, lanes);
+    const run = launch(scratch.path, [`./${UNIT_REPORT}`], { lanes });
 
     expect(run.code).toBe(2);
     expect(run.stderr).toContain("VERBATIM_TEST_LANES");

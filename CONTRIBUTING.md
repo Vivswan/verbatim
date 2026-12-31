@@ -87,9 +87,23 @@ The managed `ci.yml` also runs the fleet's checks (typography, file size, typos,
 
 The hook runs the file-size one too when `REPO_PLATFORM_DIR` names a clone of [Vivswan/repo-platform](https://github.com/Vivswan/repo-platform) after its own `bun run bootstrap`, which installs the dependencies the check imports; unset or empty, the hook says so in one line and the check is CI's alone. The check lists the index and reads the working tree, so a staged line with an unstaged edit is judged by the edit.
 
-`bun run test` goes through `scripts/run_tests.ts`, which points `HOME`, the temp directory (`TMPDIR`, `TMP`, `TEMP`), and the XDG directories at a scratch directory named `verbatim-test-home-<pid>-*` under the system temp directory and removes it after the run; a bare `bun test` refuses to start.
+`bun run test` goes through `scripts/run_tests.ts`, which points `HOME`, the temp directory (`TMPDIR`, `TMP`, `TEMP`, and `BUN_TMPDIR`, which a bun-built binary reads first), and the XDG cache, config, data and state directories at a scratch directory named `verbatim-test-home-<pid>-*` under the system temp directory and removes it after the run; a bare `bun test` refuses to start.
 
-The launcher holds a `proper-lockfile` lock beside that directory, `<name>.lock`, refreshed every 15 s while the run lasts. A launcher start removes every directory whose pid is gone and whose lock is absent or a minute old.
+`XDG_RUNTIME_DIR` is `vr-<pid>-*` under the system runtime directory, else `/tmp`, short since a Unix socket path holds 108 bytes on Linux and 104 on macOS, the terminator among them, and goes with the home; a run whose socket path still would not fit is refused by name.
+
+Rootless podman keys its session to `XDG_RUNTIME_DIR`, else to `/run/user/<uid>`, else to `storage-run-<uid>` under the temp directory: a pause process holding its user namespace (`catatonit -P` where installed, else podman's own, each carrying `_PODMAN_PAUSE=1`), its pid at `libpod/tmp/pause.pid` there, outliving the directory; newer podman rejoins through stored namespace handles first and falls back to that file.
+
+The launcher ends the pause process keyed to its runtime directory with the home, and the sweep a killed run's, before any mode under the home is repaired: by the pid in that file, only while the process carries podman's marker, and the directory too where its environment still names one (newer podman clears it to the marker alone), compared as bytes.
+
+A home records its runtime directory, so a sweep under another runtime parent still finds it; a home whose runtime directory another sweeper holds, or that stays, waits for the next sweep.
+
+The launcher resolves both roots' links (podman 5.4.2 resolves an explicit `XDG_RUNTIME_DIR`'s and joins the `TMPDIR` fallback as given) and refuses one whose resolved path spells `$` before anything runs: containers/storage as vendored at 5.4.2 expands variables in the run and graph roots it derives (`types/utils.go`; upstream only in the roots `storage.conf` configures), so podman could write outside such a directory.
+
+The runtime directory itself podman 5.4.2 places as spelled (measured).
+
+A production run keeps podman's one session per user where podman puts it, so a run leaves no process of its own. Its store's run root is podman's too: a run root differing from the one its database records is refused at 5.4.2 (upstream rewrites the record only while the database holds no container, pod or volume), and the fence passes none.
+
+The launcher holds a `proper-lockfile` lock beside the `HOME` directory and one beside the runtime directory, `<name>.lock` each, refreshed every 15 s while the run lasts. A launcher start removes every home and runtime directory whose launcher no longer runs (a zombie reads as gone) and whose lock is absent or a minute old; a runtime directory names its launcher's PID namespace, and a sweep from another leaves it alone.
 
 A run killed outright leaves both behind, and they go at the next start past the minute. A live run, its lock refreshed within the minute, keeps its home where every pid reads as gone, a PID namespace of its own.
 

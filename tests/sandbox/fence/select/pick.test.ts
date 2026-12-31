@@ -5,7 +5,7 @@
 // so a production wrapper that breaks on a host where the tool runs fails instead of skipping; none always runs.
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempDisposableSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import which from "which";
@@ -25,7 +25,7 @@ import {
   type RootPlan,
 } from "../../../../src/sandbox/fence/select/records.ts";
 import {
-  firstLine,
+  lastLine,
   packageRoot,
   runCollected,
   SANDBOX_SCRIPTS,
@@ -34,7 +34,7 @@ import {
 import { messageOf } from "../../../../src/shared/error.ts";
 import { within } from "../../../../src/shared/fs.ts";
 import { onPath } from "../../../helpers/host/env.ts";
-import { scripted } from "./fixtures.ts";
+import { scripted, stubRuntime } from "./fixtures.ts";
 
 // The tool's own smoke command, written apart from the production wrap so a broken wrapper fails the probe
 // instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's own
@@ -46,7 +46,8 @@ const SMOKE: ReadonlyMap<string, readonly string[]> = new Map([
   ["podman", ["podman", "image", "inspect", CONTAINER_IMAGE]],
 ]);
 
-// Why a smoke command does not run here, or nothing when it does.
+// Why a smoke command does not run here, with the tool's own last word so the skip names the cause, or nothing when
+// it does.
 function smokeRefusal(smoke: readonly string[]): string | undefined {
   const [command, ...args] = smoke;
   if (command === undefined) return undefined;
@@ -54,11 +55,12 @@ function smokeRefusal(smoke: readonly string[]): string | undefined {
   const result = spawnSync(command, args, { encoding: "utf8" });
   if (result.status === 0) return undefined;
 
-  return `${command}: ${firstLine(result.stderr || result.stdout || String(result.error))}`;
+  return `${command}: ${lastLine(result.stderr || result.stdout || String(result.error))}`;
 }
 
+// The smoke's word first, since the backend's own reason states an exit code alone.
 function toolRefusal(backend: FenceBackend): string | undefined {
-  return backend.absent() ?? smokeRefusal(SMOKE.get(backend.tool) ?? []);
+  return smokeRefusal(SMOKE.get(backend.tool) ?? []) ?? backend.absent();
 }
 
 const BACKENDS: readonly FenceBackend[] = [bwrap, unshare, ...containers];
@@ -162,30 +164,37 @@ test.skipIf(REFUSED_OUTRIGHT === undefined)(
   },
 );
 
-// A runtime whose daemon answers but whose store lacks the image: `info` succeeds, `image inspect` fails.
-const STUB_RUNTIME =
-  '#!/bin/sh\ncase "$1" in info) exit 0 ;; *) echo "stub: $*" >&2; exit 1 ;; esac\n';
+// A runtime is present when its `info` succeeds: a docker client with no daemon exits 1 there, and a probe that
+// trusted its presence on PATH would stop at it; one whose `info` succeeds but whose store lacks the image fails
+// `image inspect` alone.
+const STUB_CASES: readonly [name: string, info: number, reason: string][] = [
+  ["a client whose info fails", 1, "docker info exited 1"],
+  [
+    "a runtime whose info succeeds but lacks the image",
+    0,
+    `image ${CONTAINER_IMAGE} not inspectable under docker (exit 1)`,
+  ],
+];
 
-test("a runtime that answers but lacks the image fails its probe by the image, so auto moves on", async () => {
-  using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
-  const docker = containers.find((backend) => backend.tool === "docker");
-  if (docker === undefined) throw new Error("no docker backend to probe");
+test.each(STUB_CASES)(
+  "%s fails its probe as absent by that reason, so auto moves on",
+  async (_name, info, reason) => {
+    using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
+    const docker = containers.find((backend) => backend.tool === "docker");
+    if (docker === undefined) throw new Error("no docker backend to probe");
 
-  writeFileSync(join(bin.path, "docker"), STUB_RUNTIME);
-  chmodSync(join(bin.path, "docker"), 0o755);
-  const path = process.env.PATH;
-  process.env.PATH = [bin.path, "/bin", "/usr/bin"].join(delimiter);
-  try {
-    const probe = await probeFence(docker);
-
-    expect(probe.works).toBe(false);
-    if (!probe.works) {
-      expect(probe.reason).toBe(`image ${CONTAINER_IMAGE} not inspectable under docker (exit 1)`);
-    }
-  } finally {
-    process.env.PATH = path;
-  }
-});
+    stubRuntime(bin.path, "docker", { info });
+    await onPath([bin.path, "/bin", "/usr/bin"].join(delimiter), async () => {
+      expect(await probeFence(docker)).toEqual({
+        fence: "container",
+        tool: "docker",
+        works: false,
+        kind: "absent",
+        reason,
+      });
+    });
+  },
+);
 
 // A run that claims a path asks a second control of each backend. The answer is measured, never assumed: a backend
 // passing both controls is taken with the claim in its notice; with none, the pick refuses naming every backend's

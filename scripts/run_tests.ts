@@ -15,6 +15,9 @@
 // one lane when unset. A build asking no concurrency sizes its sandbox pool from it, one pool per fence in each
 // process that builds (the test process, each worker of --parallel, and by default each CLI or release binary a
 // test spawns, which a test may clear it for), so each such process holds, per fence, the run's share of the host.
+// XDG_RUNTIME_DIR is the run's too, a short directory under the system runtime directory, else /tmp, since a Unix
+// socket path under it has 108 bytes: rootless podman keys its pause process to it (CONTRIBUTING.md, the paragraphs
+// after the launcher's), so the home goes only once that process, identified as podman's for this directory, has.
 
 import { randomBytes } from "node:crypto";
 import {
@@ -22,18 +25,25 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { Subprocess } from "bun";
 import { lockSync } from "proper-lockfile";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/harness/registry.ts";
+import { socketPathLength } from "../src/harnesses/opencode/launch/launch.ts";
 import { THREADS_VARIABLE } from "../src/profile/build/build.ts";
+import { RUNTIME_PREFIX, runtimeParent } from "../src/sandbox/process/home.ts";
+import { messageOf } from "../src/shared/error.ts";
+import { directoryStandsAt, isMissing, resolvedDirectory } from "../src/shared/fs.ts";
 import { integerOf } from "../src/shared/json.ts";
+import { isRunning, tempVariables } from "../src/shared/temp.ts";
 import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -70,9 +80,32 @@ const UNIT_TOOLS = [
   "taskset",
 ];
 const HOME_PREFIX = "verbatim-test-home-";
+// A run's runtime directory under the runtime root, by the home's own pid and draw, short since a Unix socket path
+// under it has 108 bytes: the sandbox's own directory, named by its prefix and mkdtemp's six characters, and a
+// harness's socket stand under it. Podman's pause pid file sits in the tmpdir podman(1) gives rootless.
+const RUN_PREFIX = "vr-";
+const SAMPLE_SANDBOX_RUNTIME = `${RUNTIME_PREFIX}XXXXXX`;
+const PAUSE_PID = join("libpod", "tmp", "pause.pid");
+/** The file under a runtime directory naming the PID namespace of the launcher that made it (namespaces(7)): a pid podman wrote there means nothing in another, so only a sweeper of the same namespace judges it. */
+export const PID_NAMESPACE_FILE = "pid-namespace";
+/** The file under a home naming the runtime directory its launcher made, so a sweep under another runtime parent finds it. */
+export const RUNTIME_DIRECTORY_FILE = "runtime-directory";
+// Where a rootless container store sits under a home, by the XDG_DATA_HOME the launcher gives it; its entries
+// belong to subordinate ids.
+const STORE_UNDER_HOME = join(".local", "share", "containers", "storage");
+// The environment entry podman gives its pause process; a dead run's file may name another process by the sweep.
+const PAUSE_MARK = "_PODMAN_PAUSE=1";
+// This launcher's PID namespace, as the kernel names it; none where /proc does not stand, where no namespaces part
+// the pids either.
+const PID_NAMESPACE = pidNamespace();
+const RUNTIME_DIR_KEY = "XDG_RUNTIME_DIR=";
+// How long a killed pause process gets to go, polled, before the file it is named in is kept as evidence.
+const END_WAIT_MS = 2_000;
+const END_POLL_MS = 10;
 
 // A home's name: the prefix, the owning launcher's pid, a dash, and the six hex characters drawn at the launch.
 const HOME_NAME = new RegExp(`^${HOME_PREFIX}[1-9]\\d*-[0-9a-f]{6}$`);
+const RUN_NAME = new RegExp(`^${RUN_PREFIX}[1-9]\\d*-[0-9a-f]{6}$`);
 
 // proper-lockfile's default lock path is the locked path with this suffix, so a home's lock stands beside it.
 const LOCK_SUFFIX = ".lock";
@@ -109,6 +142,11 @@ const GROUP_PATH_PREFIXES: ReadonlyMap<string, string> = new Map([
 
 /** The unit tier's groups: core, the folder groups, then one per harness the registry names (the example's are core's). */
 export const GROUPS: readonly string[] = [CORE_GROUP, ...GROUP_PATH_PREFIXES.keys()];
+
+// What a sweep did with a dead launcher's runtime directory, and with a lock it could not take: gone (by this
+// sweeper's hand, or nothing stood there to begin with), deferred to another (a sweeper holding its lock or
+// removing it now, or a launcher of another PID namespace), or failed, named on stderr.
+type SweepOutcome = "gone" | "deferred" | "failed";
 
 /** One launch: the command and its arguments, the tier's environment, and the unit group whose files it runs. */
 interface Run {
@@ -175,35 +213,139 @@ function groupArgs(group: string, home: string): string[] {
   return [`--files-from=${list}`];
 }
 
-// Only ESRCH says the owner is gone: EPERM is a live process of another user, and any other answer keeps the home.
-function isGone(pid: number): boolean {
+// The kernel's name for this process's PID namespace, `pid:[<inode>]` (namespaces(7)); none without /proc.
+function pidNamespace(): string | undefined {
   try {
-    process.kill(pid, 0);
-    return false;
+    return readlinkSync("/proc/self/ns/pid");
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ESRCH";
+    if (isMissing(error)) return undefined;
+
+    throw error;
   }
 }
 
-/** The lock on `home`, held until disposed; throws ELOCKED when another launcher holds it fresh. */
-function heldHome(home: string): Disposable {
-  const release = lockSync(home, HOME_LOCK);
+/** The lock beside `path`, a home or a runtime directory, held until disposed; throws ELOCKED when another launcher holds it fresh. */
+function held(path: string): Disposable {
+  const release = lockSync(path, HOME_LOCK);
 
   return { [Symbol.dispose]: release };
 }
 
-// The homes under root whose owners read as gone, named once each whether the home, its lock, or both stand there.
-// A pid reused by an unrelated process keeps that one home until the run after it.
-function staleHomes(root: string): string[] {
-  const homes = new Set<string>();
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const name = entry.name;
-    const home = name.endsWith(LOCK_SUFFIX) ? name.slice(0, -LOCK_SUFFIX.length) : name;
-    if (!HOME_NAME.test(home) || !entry.isDirectory()) continue;
-    if (isGone(Number.parseInt(home.slice(HOME_PREFIX.length), 10))) homes.add(join(root, home));
+/** The runtime directory of the home at `home`, under `runtimeRoot`: named by the home's own pid and draw. */
+export function runDirOf(runtimeRoot: string, home: string): string {
+  return join(runtimeRoot, `${RUN_PREFIX}${basename(home).slice(HOME_PREFIX.length)}`);
+}
+
+// The home names the directories under root spell, each directory's or lock's name matching `pattern`, read as
+// `home` says.
+function listedHomes(root: string, pattern: RegExp, home: (name: string) => string): string[] {
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) =>
+      entry.name.endsWith(LOCK_SUFFIX) ? entry.name.slice(0, -LOCK_SUFFIX.length) : entry.name,
+    )
+    .filter((name) => pattern.test(name))
+    .map(home);
+}
+
+// The homes under root whose owners read as gone, named once each whether the home, its lock, its runtime
+// directory under runtimeRoot, or any of them stand there. A pid reused by an unrelated process keeps that one home
+// until the run after it.
+function staleHomes(root: string, runtimeRoot: string): string[] {
+  const names = new Set([
+    ...listedHomes(root, HOME_NAME, (name) => name),
+    ...listedHomes(
+      runtimeRoot,
+      RUN_NAME,
+      (name) => `${HOME_PREFIX}${name.slice(RUN_PREFIX.length)}`,
+    ),
+  ]);
+
+  // A launcher its parent has not reaped keeps its pid as a zombie, which a signal still reaches: isRunning reads
+  // the state, and keeps a live process of another user (EPERM) as running.
+  return [...names]
+    .filter((name) => !isRunning(Number.parseInt(name.slice(HOME_PREFIX.length), 10)))
+    .map((name) => join(root, name));
+}
+
+// Whether the launcher that made `runDir` shared this one's PID namespace, by the identity it wrote there: a pid in
+// podman's file is read only then. A directory without the file was abandoned before anything ran under it.
+function namespaceOwns(runDir: string): boolean {
+  let written: string;
+  try {
+    written = readFileSync(join(runDir, PID_NAMESPACE_FILE), "utf8");
+  } catch (error) {
+    if (isMissing(error)) return true;
+
+    throw error;
   }
 
-  return [...homes];
+  return written.trim() === PID_NAMESPACE;
+}
+
+// The pid a runtime directory's pause pid file names, or none when there is no file; a file that names no pid is
+// reported.
+function pausePid(runDir: string): number | undefined {
+  let text: string;
+  try {
+    text = readFileSync(join(runDir, PAUSE_PID), "utf8");
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+
+    throw error;
+  }
+
+  const written = text.trim();
+  if (!/^[1-9]\d*$/.test(written))
+    throw new Error(`${PAUSE_PID} under ${runDir} names no pid: ${text}`);
+
+  return Number(written);
+}
+
+// Whether a running process is podman's pause process for the runtime directory whose pid file named it: podman's
+// marker in its environment, and the directory there when the environment still carries one (newer podman clears it
+// to the marker alone, and the file's place under the directory binds), each compared as bytes, latin1 text
+// standing for them, since a path may spell outside UTF-8. An environment that cannot be read is thrown: a process
+// that is not identified is never signalled.
+function isPauseOf(pid: number, runDir: string): boolean {
+  const environment = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
+  if (!environment.includes(PAUSE_MARK)) return false;
+
+  const directory = environment.find((entry) => entry.startsWith(RUNTIME_DIR_KEY));
+  if (directory === undefined) return true;
+
+  return directory === Buffer.from(`${RUNTIME_DIR_KEY}${runDir}`).toString("latin1");
+}
+
+// SIGKILL, then the process gone before the caller goes on; one still there past the wait is reported.
+function endProcess(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+
+    throw error;
+  }
+
+  const deadline = Date.now() + END_WAIT_MS;
+  while (isRunning(pid)) {
+    if (Date.now() >= deadline) throw new Error(`pause process ${pid} still runs after SIGKILL`);
+
+    Bun.sleepSync(END_POLL_MS);
+  }
+}
+
+// Ends the pause process a runtime directory's pid file names, once it is identified as podman's for that
+// directory, and removes the file after it is gone. A pid no longer running has nothing to end; a process that is
+// another's is left, its file with it; one that cannot be read or ended is thrown, the file kept as evidence.
+function stopPauseProcess(runDir: string): void {
+  const pid = pausePid(runDir);
+  if (pid === undefined || !isRunning(pid)) return;
+
+  if (!isPauseOf(pid, runDir)) return;
+
+  endProcess(pid);
+  rmSync(join(runDir, PAUSE_PID), { force: true });
 }
 
 // rmSync refuses a directory that lost its owner's write or execute bit (a read-only-sandbox test that died
@@ -229,37 +371,154 @@ function isThere(home: string): boolean {
   }
 }
 
-// A home that will not go is named on stderr and left, a lone lock the same, and the run goes on. ELOCKED is a live
-// launcher's lock, held fresh where its pid read as gone, and nothing is said. ENOENT under a home this launcher
-// listed, or a home and its lock both gone by the time the error is read, is another launcher sweeping the same
-// home at once: that one names what it leaves. A lock with no home beside it is a launcher killed between the two;
-// the release takes it.
-function removeStaleHome(home: string): void {
-  try {
-    using _held = heldHome(home);
-    if (!isThere(home)) return;
-    makeRemovable(Buffer.from(home));
-    rmSync(home, { recursive: true, force: true });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    const gone = !isThere(home) && !isThere(`${home}${LOCK_SUFFIX}`);
-    if (code === "ELOCKED" || code === "ENOENT" || gone) return;
+// The line for a directory that stays, with its error; a home holding a rootless container store (one a release
+// build pulled the image into) has entries podman's subordinate ids own, so the line names what removes them.
+function leftBehind(what: string, dir: string, error: unknown): string {
+  const store = directoryStandsAt(join(dir, STORE_UNDER_HOME))
+    ? "; the container store under it is podman's, which `podman unshare rm -rf` removes"
+    : "";
 
-    process.stderr.write(`stale home ${home} left behind: ${String(error)}\n`);
+  return `${what} ${dir} left behind: ${String(error)}${store}\n`;
+}
+
+// Removes each directory on its own, naming on stderr whichever stays.
+function removed(dirs: readonly (readonly [what: string, dir: string])[]): void {
+  for (const [what, dir] of dirs) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (error) {
+      process.stderr.write(leftBehind(what, dir, error));
+    }
   }
 }
 
-/** Removes every home under `root` whose launcher is gone; one that stays is named on stderr with its error. */
-export function sweepStaleHomes(root: string): void {
-  for (const home of staleHomes(root)) removeStaleHome(home);
+// What a failure at `path`'s lock, or under it, means: another sweeper's (ELOCKED is a live launcher's lock, held
+// fresh where its pid read as gone; ENOENT under a path this launcher listed, while the path or its lock stands,
+// is another launcher sweeping it now, which names what it leaves), nothing standing (the path and its lock both
+// gone: nothing to clean, or another sweeper took it all meanwhile), or this sweeper's own failure, to be named.
+function failureAt(error: unknown, path: string): SweepOutcome {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ELOCKED") return "deferred";
+  if (!isThere(path) && !isThere(`${path}${LOCK_SUFFIX}`)) return "gone";
+  if (code === "ENOENT") return "deferred";
+
+  return "failed";
 }
 
-// The home at `path`, removed on dispose. Not mkdtemp, which names a home only once it stands: the lock is taken on
-// the name first, so no sweep reads a home without its lock.
-function madeHome(path: string): Disposable {
+// The runtime directory of the home at `home`: the one its launcher recorded there, when the record is readable,
+// absolute, and this home's own by pid and draw (only its parent may differ); none recorded derives it under
+// `runtimeRoot` (a home killed before the record, or a runtime directory listed without its home); any other
+// record is thrown, for the home to be named and kept, since a guess would leave the real directory and its pause
+// process behind, and another run's directory is not this home's to remove.
+function recordedRunDir(home: string, runtimeRoot: string): string {
+  let text: string;
+  try {
+    text = readFileSync(join(home, RUNTIME_DIRECTORY_FILE), "utf8");
+  } catch (error) {
+    if (isMissing(error)) return runDirOf(runtimeRoot, home);
+
+    throw error;
+  }
+
+  const recorded = text.trim();
+  if (!isAbsolute(recorded) || basename(recorded) !== basename(runDirOf(runtimeRoot, home))) {
+    throw new Error(
+      `${RUNTIME_DIRECTORY_FILE} names no runtime directory of this home: ${JSON.stringify(text)}`,
+    );
+  }
+
+  return recorded;
+}
+
+// A dead launcher's runtime directory: under its lock, its pause process ends and the directory goes, when the
+// launcher shared this PID namespace. A lock that cannot be made beside a directory that is not there is nothing
+// to clean; one another sweeper holds, or a directory gone under it, is that sweeper's.
+function removeStaleRuntime(runDir: string): SweepOutcome {
+  try {
+    using _held = held(runDir);
+    if (!isThere(runDir)) return "gone";
+    if (!namespaceOwns(runDir)) return "deferred";
+
+    stopPauseProcess(runDir);
+    removed([["stale runtime directory", runDir]]);
+
+    return isThere(runDir) ? "failed" : "gone";
+  } catch (error) {
+    const outcome = failureAt(error, runDir);
+    if (outcome === "failed") {
+      process.stderr.write(leftBehind("stale runtime directory", runDir, error));
+    }
+
+    return outcome;
+  }
+}
+
+// A dead launcher's home: under its lock, every mode repaired and the home removed once its runtime directory is
+// gone; while that directory stays, the home is named on stderr and left untouched, since its repair would run
+// with the pause process standing. A lock with no home beside it is a launcher killed between the two; the release
+// takes it.
+function removeStaleHome(home: string, runtimeGone: boolean): void {
+  try {
+    using _held = held(home);
+    if (!isThere(home)) return;
+    if (!runtimeGone) {
+      process.stderr.write(leftBehind("stale home", home, "its runtime directory stays"));
+
+      return;
+    }
+
+    makeRemovable(Buffer.from(home));
+    removed([["stale home", home]]);
+  } catch (error) {
+    if (failureAt(error, home) !== "failed") return;
+
+    process.stderr.write(leftBehind("stale home", home, error));
+  }
+}
+
+/**
+ * Removes every home under `root` whose launcher is gone: its runtime directory first (the one the home records,
+ * else the one under `runtimeRoot`), then the home, so the pause process ends before any mode under the home is
+ * repaired; a home whose runtime directory is another sweeper's waits for that sweeper, and whatever stays is named
+ * on stderr with its error.
+ */
+export function sweepStaleHomes(root: string, runtimeRoot: string): void {
+  for (const home of staleHomes(root, runtimeRoot)) {
+    let runDir: string;
+    try {
+      runDir = recordedRunDir(home, runtimeRoot);
+    } catch (error) {
+      process.stderr.write(leftBehind("stale home", home, error));
+      continue;
+    }
+
+    const runtime = removeStaleRuntime(runDir);
+    if (runtime !== "deferred") removeStaleHome(home, runtime === "gone");
+  }
+}
+
+// The home at `path`; on dispose the pause process keyed to `runDir` ends, then the home and that directory go, and
+// whichever stays is named on stderr and left for the next sweep. Not mkdtemp, which names a home only once it
+// stands: the lock is taken on the name first, so no sweep reads a home without its lock.
+function madeHome(path: string, runDir: string): Disposable {
   mkdirSync(path, { mode: 0o700 });
 
-  return { [Symbol.dispose]: () => rmSync(path, { recursive: true, force: true }) };
+  return {
+    [Symbol.dispose]: () => {
+      try {
+        stopPauseProcess(runDir);
+      } catch (error) {
+        process.stderr.write(leftBehind("home", path, error));
+
+        return;
+      }
+
+      removed([
+        ["home", path],
+        ["runtime directory", runDir],
+      ]);
+    },
+  };
 }
 
 /** The unit tier's whole PATH: one scratch bin holding the running bun and the UNIT_TOOLS found on the host. */
@@ -290,6 +549,7 @@ function threadBudget(): number {
 
 function launcherEnv(
   home: string,
+  runDir: string,
   tier: "unit" | "release",
   threads: number,
 ): Record<string, string> {
@@ -300,16 +560,21 @@ function launcherEnv(
 
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
+  // The runtime directory the user's own, as XDG asks; made here, under the home's disposable, as tmp is, and named
+  // with this launcher's PID namespace before anything runs under it.
+  mkdirSync(runDir, { mode: 0o700 });
+  if (PID_NAMESPACE !== undefined)
+    writeFileSync(join(runDir, PID_NAMESPACE_FILE), `${PID_NAMESPACE}\n`);
+  writeFileSync(join(home, RUNTIME_DIRECTORY_FILE), `${runDir}\n`);
 
   return Object.assign(env, {
     HOME: home,
-    TMPDIR: tmp,
-    TMP: tmp,
-    TEMP: tmp,
+    ...tempVariables(tmp),
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_CONFIG_HOME: join(home, ".config"),
     XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_STATE_HOME: join(home, ".local", "state"),
+    XDG_RUNTIME_DIR: runDir,
     PATH: tier === "unit" ? unitPath(home) : (process.env.PATH ?? ""),
     [LAUNCHER_MARK]: "1",
     [TIER_MARK]: tier,
@@ -319,11 +584,48 @@ function launcherEnv(
   });
 }
 
+// A directory as the kernel resolves it, the directory podman works under: it resolves the runtime directory's
+// links before containers/storage expands a `$name` in the run and graph roots it derives (types/utils.go, as
+// vendored at 5.4.2; upstream expands only the roots storage.conf configures); a resolved name outside UTF-8 has no
+// text for the paths built under it.
+function resolvedDir(given: string, variable: string): string {
+  try {
+    return resolvedDirectory(given, `set ${variable} to a directory whose resolved path is UTF-8`);
+  } catch (error) {
+    return refuse(`the ${variable} directory cannot be used: ${messageOf(error)}`);
+  }
+}
+
 async function runTests(run: Run, threads: number): Promise<number> {
-  sweepStaleHomes(tmpdir());
-  const home = join(tmpdir(), `${HOME_PREFIX}${process.pid}-${randomBytes(3).toString("hex")}`);
-  using _held = heldHome(home);
-  using _made = madeHome(home);
+  // A home or runtime directory under a resolved path that spells `$` would have podman write outside it; the paths
+  // are UTF-8, so the one byte `$` is read exactly. The runtime root is the system runtime directory, else /tmp, as
+  // the sandbox picks it, else the temp root, and the run's directory under it must leave a socket path its room.
+  const root = resolvedDir(tmpdir(), "TMPDIR");
+  const runtimeRoot = resolvedDir(runtimeParent() ?? root, "XDG_RUNTIME_DIR");
+  for (const [what, dir] of [
+    ["temp", root],
+    ["runtime", runtimeRoot],
+  ] as const) {
+    if (dir.includes("$")) {
+      refuse(
+        `the ${what} directory ${dir} spells $, which podman's storage expands; set TMPDIR and XDG_RUNTIME_DIR to paths without it`,
+      );
+    }
+  }
+
+  const home = join(root, `${HOME_PREFIX}${process.pid}-${randomBytes(3).toString("hex")}`);
+  const runDir = runDirOf(runtimeRoot, home);
+  const { length, limit } = socketPathLength(join(runDir, SAMPLE_SANDBOX_RUNTIME));
+  if (length > limit) {
+    refuse(
+      `the runtime directory ${runDir} leaves a socket path of ${length} bytes, past the ${limit} a Unix socket path holds; set XDG_RUNTIME_DIR to a shorter directory`,
+    );
+  }
+
+  sweepStaleHomes(root, runtimeRoot);
+  using _held = held(home);
+  using _heldRun = held(runDir);
+  using _made = madeHome(home, runDir);
   const files = run.group === undefined ? [] : groupArgs(run.group, home);
   let child: Subprocess | undefined;
   const forward = (signal: NodeJS.Signals): void => {
@@ -335,7 +637,7 @@ async function runTests(run: Run, threads: number): Promise<number> {
   try {
     child = Bun.spawn([...run.command, ...TIMEOUT_ARGS, ...run.args, ...files], {
       cwd: REPO_ROOT,
-      env: launcherEnv(home, run.tier, threads),
+      env: launcherEnv(home, runDir, run.tier, threads),
       stdio: ["inherit", "inherit", "inherit"],
     });
     return await child.exited;

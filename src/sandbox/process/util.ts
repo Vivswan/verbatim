@@ -1,7 +1,7 @@
 // What every sandbox module spawns with and resolves scripts by: a spawn that collects both streams and the exit
 // code, the environment a git reading of a tree runs under, the package root, the sandbox's own scripts and the
-// shipped copy of any script, which is dist/ in the published package and src/ on a checkout, the first line of
-// a stream for a diagnostic, and the lock a process waits for on a folder another process holds.
+// shipped copy of any script, which is dist/ in the published package and src/ on a checkout, the first or the
+// last line of a stream for a diagnostic, and the lock a process waits for on a folder another process holds.
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
@@ -239,6 +239,11 @@ export function gitEnvironment(path: string | undefined, home: string): Record<s
 /** The first non-blank line of a stream, or an empty string. */
 export function firstLine(text: string): string {
   return text.split("\n").find((line) => line.trim() !== "") ?? "";
+}
+
+/** The last non-blank line of a stream, or an empty string: where a tool puts its reason after its warnings or a trace. */
+export function lastLine(text: string): string {
+  return text.split("\n").findLast((line) => line.trim() !== "") ?? "";
 }
 
 /**

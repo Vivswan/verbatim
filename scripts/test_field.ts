@@ -56,7 +56,7 @@ import {
   requestHeaders,
 } from "../src/request/records.ts";
 import { runtimeRoot } from "../src/sandbox/process/home.ts";
-import { firstLine, runCollected } from "../src/sandbox/process/util.ts";
+import { firstLine, lastLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
 import { isJsonObject, ownValue } from "../src/shared/json.ts";
@@ -375,11 +375,6 @@ function keyHeaderRefusal(plugin: Harness, endpoint: Endpoint): string | undefin
   if (spelled.includes(endpoint.keyHeader)) return undefined;
 
   return `the ${plugin.name} plug-in sends the key as ${spelled.join(" or ")} alone; --key-header ${endpoint.keyHeader} cannot be sent`;
-}
-
-// Where a harness puts its reason: the last line it printed, after any frame or trace above it.
-function lastLine(text: string): string {
-  return text.split("\n").findLast((line) => line.trim() !== "") ?? "";
 }
 
 // The harness sees this machine's PATH, the step's own temp directory, the plug-in's and the wiring's variables, and

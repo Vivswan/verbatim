@@ -264,14 +264,23 @@ interface Pin {
   readonly id: string;
 }
 
-// The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
-function socketDir(runtimeDir: string): string {
+/** The byte length the shell daemon's socket path has under `runtimeDir`, and the most a Unix socket path holds on this platform: what sizes a runtime directory, the test launcher's as the sandbox's. */
+export function socketPathLength(runtimeDir: string): {
+  readonly length: number;
+  readonly limit: number;
+} {
   const uid = process.geteuid?.() ?? 0;
   const socket = join(runtimeDir, `${SOCKET_CHILD_PREFIX}${uid}`, "x".repeat(SOCKET_FILE_LENGTH));
-  const length = Buffer.byteLength(socket);
-  if (length > SOCKET_PATH_LIMIT) {
+
+  return { length: Buffer.byteLength(socket), limit: SOCKET_PATH_LIMIT };
+}
+
+// The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
+function socketDir(runtimeDir: string): string {
+  const { length, limit } = socketPathLength(runtimeDir);
+  if (length > limit) {
     throw new Error(
-      `the sandbox's runtime directory ${runtimeDir} leaves the shell daemon's socket path ${length} bytes, past the ${SOCKET_PATH_LIMIT} a Unix socket path holds; XDG_RUNTIME_DIR, else /tmp, names it`,
+      `the sandbox's runtime directory ${runtimeDir} leaves the shell daemon's socket path ${length} bytes, past the ${limit} a Unix socket path holds; XDG_RUNTIME_DIR, else /tmp, names it`,
     );
   }
 
