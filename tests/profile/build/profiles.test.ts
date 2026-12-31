@@ -25,12 +25,11 @@ import {
   cacheRoot,
   keptDir,
   PROBE_MODEL,
-  type ProfileFields,
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import { exampleProfile } from "../../helpers/profile/example.ts";
+import { exampleBinary, exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
 
 // The two strings of the overlap test, and how long the first string's build polls for the second string's
 // profile: far over any sandbox under load, so the poll giving up reads as the strings building one after another,
@@ -84,24 +83,33 @@ test.concurrent(
   BUILD_CAP,
 );
 
-// A stored profile under another probe digest or another rules digest is unproven under the current rules, so a
-// plain build builds it afresh, where one under the current digests stands; nothing else in the unit tier drives
-// the build's own reading, so each digest is moved alone.
-const STALE_DIGESTS: readonly [name: string, overrides: Partial<ProfileFields>][] = [
-  ["another probe digest", { probe_digest: "sha256:0" }],
-  ["another rules digest", { rules_digest: "sha256:0" }],
+// A stored profile the keep rule reads as stale: built under another probe or rules digest, or a file of an older
+// build's shape (no rules_digest), which the current build reads as no profile. A plain build replaces each, as `to`
+// and `request` do through profileFor, and the replacement then stands.
+const STALE_SEEDS: readonly [
+  name: string,
+  seed: (root: CacheRoot, harness: { name: string; version: string }) => Promise<unknown>,
+][] = [
+  [
+    "another probe digest",
+    (root, harness) => writeProfile(root, exampleProfile({ harness, probe_digest: "sha256:0" })),
+  ],
+  [
+    "another rules digest",
+    (root, harness) => writeProfile(root, exampleProfile({ harness, rules_digest: "sha256:0" })),
+  ],
+  ["an older build's shape", async (root, harness) => olderProfileFile(root, { harness })],
 ];
 
-test.concurrent.each(STALE_DIGESTS)(
-  "a stored profile built under %s is replaced by a plain build, and the replacement then stands",
-  async (_name, overrides) => {
+test.concurrent.each(STALE_SEEDS)(
+  "a stored profile under %s is replaced by a plain build, and the replacement then stands",
+  async (_name, seed) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
-    const installed = await example.launch.binary();
-    if (installed === undefined) throw new Error("the example binary is not installed");
+    const installed = await exampleBinary();
     const harness = { name: "example", version: installed.version };
     const key = { harness, model: PROBE_MODEL };
-    await writeProfile(root, exampleProfile({ harness, ...overrides }));
+    await seed(root, harness);
 
     const [replaced] = await buildProfiles(example, { name: "example" }, options(root));
     const fresh = await readProfile(root, key);

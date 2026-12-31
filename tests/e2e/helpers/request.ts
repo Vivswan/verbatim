@@ -13,7 +13,11 @@ import {
   type ProfileKey,
   printProfileKey,
 } from "../../../src/profile/store/records.ts";
-import { readProfile, storedProfile } from "../../../src/profile/store/store.ts";
+import {
+  readProfile,
+  storedProfile,
+  UnreadableProfileError,
+} from "../../../src/profile/store/store.ts";
 import type { Collected } from "../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { isJsonObject, type JsonObject, parsedObject } from "../../../src/shared/json.ts";
@@ -84,8 +88,10 @@ export function buildFlags(key: ProfileKey, fence: Fence, rebuild: boolean): str
  * A stored profile built in another fence is built again (the gate's cache is keyed by the fence, so that is a local
  * cache's case); one under the current digest and fence the build itself keeps.
  *
- * The failure: a stored file that is no profile of `key`, the build's own refusal, a build that left no profile to
- * read, or a build that ran with no fence, since the harness could then reach the network.
+ * A stored file the current build does not read as a profile is stale and left to the build, which replaces it.
+ *
+ * The failure: a cache that cannot be read, the build's own refusal, a build that left no profile to read, or a
+ * build that ran with no fence, since the harness could then reach the network.
  */
 export async function builtProfile(
   run: Run,
@@ -98,9 +104,11 @@ export async function builtProfile(
   try {
     stored = await storedProfile(root, key);
   } catch (error) {
-    return {
-      failure: `the cache's file for ${printProfileKey(key)} is not its profile:\n${messageOf(error)}`,
-    };
+    if (!(error instanceof UnreadableProfileError)) {
+      return {
+        failure: `the cache of ${printProfileKey(key)} cannot be read:\n${messageOf(error)}`,
+      };
+    }
   }
 
   const rebuild = stored !== undefined && stored.fence !== fence;

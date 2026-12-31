@@ -151,7 +151,7 @@ function refused(message: string): Collected {
 }
 
 test(
-  "the key is the build's two digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step changed or a rule changed moves the key, a comment of the probe changed does not; a declared provider keys by model@provider, an empty one as none",
+  "the key is both digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step or rule edit moves the key, a probe comment does not; a declared provider keys by model@provider, an empty one as none",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
     const copies = {
@@ -270,7 +270,7 @@ test("every pinned cell's key stays under actions/cache's cap: the longest cell 
   }
 });
 
-test("the refusals name their cause: an unset runner variable, a harness the file does not pin, a string the pin does not list, an undeclared provider, a provider beside the probe name; a fence the tier does not build in, auto or none, is refused with nothing on stdout", async () => {
+test("the refusals name their cause: an unset runner variable, an unpinned harness, an unlisted string, an undeclared provider, a provider beside the probe name; a fence outside the tier's, auto or none, refuses with nothing on stdout", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
   const pins = join(scratch.path, "pins.json");
   writeFileSync(pins, PLANTED);

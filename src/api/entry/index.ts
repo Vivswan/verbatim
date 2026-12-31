@@ -138,6 +138,8 @@ export type {
   RequestSessions,
   SideCall,
   SlotName,
+  StaleKind,
+  Staleness,
   TextFraming,
   UndeclaredSiteGap,
   UnstableRow,

@@ -115,6 +115,7 @@ import type { SuiteTrajectory } from "../probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
 import { underModel } from "../probe/suite/util.ts";
 import {
+  type CacheRoot,
   type ChangedDigests,
   DIGEST_KINDS,
   type DigestKind,
@@ -131,6 +132,7 @@ import {
   type OpenGap,
   type Profile,
   type ProfileFields,
+  type ProfileKey,
   type Prompt,
   profileOf,
   type SideCall,
@@ -140,6 +142,7 @@ import {
   type Variation,
   type VariedText,
 } from "../store/records.ts";
+import { storedProfile, UnreadableProfileError } from "../store/store.ts";
 
 // The placement a suite's files are read at for the digest: any fixed one, so a changed file changes the digest,
 // with no tree on disk (the empty path exists nowhere), so a file whose path follows the tree's own repository
@@ -1171,6 +1174,40 @@ export function staleDigests(profile: Profile, plugin: Digested): ChangedDigests
   const [first, ...rest] = DIGEST_KINDS.filter((kind) => stored[kind] !== now[kind]);
 
   return first === undefined ? undefined : [first, ...rest];
+}
+
+/** What the cache holds under a key as the keep rule reads it: nothing; a profile that stands; a readable profile built under digests that moved; or a file the current build does not read as the key's profile, stale by its shape. */
+export type StoredState =
+  | { readonly state: "absent" }
+  | { readonly state: "standing"; readonly profile: Profile }
+  | { readonly state: "stale"; readonly changed: ChangedDigests; readonly profile: Profile }
+  | { readonly state: "unreadable"; readonly changed: readonly ["shape"] };
+
+/**
+ * The stored profile under `key` as the keep rule reads it: absent where none is stored; standing where it was built
+ * under the plug-in's digests as they are now; stale with the digests that moved; unreadable, stale by its shape,
+ * where the file is no profile the current build reads (an older build's shape, or another key's).
+ */
+export async function storedState(
+  root: CacheRoot,
+  key: ProfileKey,
+  plugin: Digested,
+): Promise<StoredState> {
+  let profile: Profile | undefined;
+  try {
+    profile = await storedProfile(root, key);
+  } catch (error) {
+    if (error instanceof UnreadableProfileError) return { state: "unreadable", changed: ["shape"] };
+    throw error;
+  }
+
+  if (profile === undefined) return { state: "absent" };
+
+  const changed = staleDigests(profile, plugin);
+
+  return changed === undefined
+    ? { state: "standing", profile }
+    : { state: "stale", changed, profile };
 }
 
 // A suite's compact step is missing from its capture where the suite has none, or where a provider that compacts

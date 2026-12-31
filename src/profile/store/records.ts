@@ -36,11 +36,12 @@ export const FIRST_TURN_KEYS: JsonKeys = ["wrapping", "first_turn"];
 /** The two digests a profile is built under, in the order a refusal names them. */
 export const DIGEST_KINDS: readonly DigestKind[] = ["probe", "rules"];
 
-// What each digest covers, as a refusal or a notice names what changed; the declared leaves are the grammar's and
+// What each cause of staleness covers, as a refusal or a notice names what changed; the declared leaves are the grammar's and
 // the launcher's alike.
-const DIGEST_WORDS: Readonly<Record<DigestKind, string>> = {
+const STALE_WORDS: Readonly<Record<StaleKind, string>> = {
   probe: "the probe suites, slot rules or declared leaves",
   rules: "the derive rules",
+  shape: "the profile's shape",
 };
 
 /** An absolute cache root; `cacheRoot` is its only source, so no path function can be handed a relative one. */
@@ -53,8 +54,14 @@ export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
  */
 export type DigestKind = "probe" | "rules";
 
-/** The digests a stored profile was built under that differ from the plug-in's now: one at least, in DIGEST_KINDS order. */
+/** What makes a stored profile stale: a digest it was built under that moved, or its shape, which the current build does not read as a profile. */
+export type StaleKind = DigestKind | "shape";
+
+/** The digests a stored profile was built under that moved: one at least, in DIGEST_KINDS order. */
 export type ChangedDigests = readonly [DigestKind, ...DigestKind[]];
+
+/** Why a stored profile no longer stands: the digests that moved, or its shape alone, where the file is no profile the build reads. */
+export type Staleness = ChangedDigests | readonly ["shape"];
 
 /** The fence a profile was built inside; `none` means the real network was reachable. */
 export type Fence = "bwrap" | "unshare" | "container" | "none";
@@ -397,8 +404,8 @@ export function printUnstableRow(row: UnstableRow): string {
 }
 
 /** What changed since a profile was built, as a refusal or a notice says it: `the derive rules changed`, both kinds joined by `and`. */
-export function changedClause(changed: ChangedDigests): string {
-  return `${changed.map((kind) => DIGEST_WORDS[kind]).join(" and ")} changed`;
+export function changedClause(changed: Staleness): string {
+  return `${[...changed].map((kind) => STALE_WORDS[kind]).join(" and ")} changed`;
 }
 
 /** `value` when it is an absolute path, else nothing. XDG's rule for its variables, applied here to `HOME` too. */

@@ -29,13 +29,14 @@ import {
   keptDir,
   PROBE_MODEL,
   type ProfileFields,
+  profilePath,
 } from "../../../src/profile/store/records.ts";
-import { writeProfile } from "../../../src/profile/store/store.ts";
+import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { nonsenseClaude } from "../../cli/app/nonsense-claude.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { type FolderScope, folderScope, onPath } from "../../helpers/host/env.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import { exampleProfile } from "../../helpers/profile/example.ts";
+import { exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
 
 // Most cases write a store of profiles or probe every harness, so the file runs under the store cap; a build keeps its own.
 setDefaultTimeout(STORE_CAP);
@@ -239,14 +240,60 @@ test(
     const heard = notices.length;
     const again = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
 
+    const path = profilePath(cacheRoot(process.env), {
+      harness: stale.harness,
+      model: PROBE_MODEL,
+    });
     expect(notices[0]).toBe(
-      "the probe suites, slot rules or declared leaves and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding it",
+      `the probe suites, slot rules or declared leaves and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding ${path}`,
     );
     expect(rebuilt.probe_digest).toBe(probeDigest(exampleHarness, PROBE_MODEL));
     expect(rebuilt.rules_digest).toBe(rulesDigest(exampleHarness.name));
     expect(rebuilt.built_at).not.toBe(stale.built_at);
     expect(again).toEqual(rebuilt);
     expect(notices).toHaveLength(heard);
+  },
+  BUILD_CAP,
+);
+
+// A profile file an older build wrote, its shape not the current one (here, no rules_digest), is no profile the
+// current build reads: it is stale by its shape, as a moved digest makes one stale, with no third path. The field
+// tier found every stored profile of the four harnesses refused by `to` and `request` after the rules digest landed.
+test("profileFor refuses a stored file of an older build's shape as stale when no binary is installed, naming the file and the rebuild", async () => {
+  const path = olderProfileFile(cacheRoot(process.env));
+  const settled = {
+    ...(await resolveHarness({ harness: { name: "example" } })),
+    binary: undefined,
+  };
+
+  const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {});
+
+  await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
+  await expect(refusal).rejects.toMatchObject({ changed: ["shape"], path });
+  await expect(refusal).rejects.toThrow(
+    `the profile's shape changed since the profile for example@1.0.0 under the model probe-model at ${path} was built; run \`verbatim profile build example@1.0.0 --model probe-model --rebuild\``,
+  );
+});
+
+test(
+  "profileFor rebuilds a stored file of an older build's shape on first use, the notice naming the file, and the rebuild replaces it",
+  async () => {
+    const path = olderProfileFile(cacheRoot(process.env));
+    const example = await resolveHarness({ harness: { name: "example" } });
+    const notices: string[] = [];
+    const hear = (line: string): void => {
+      notices.push(line);
+    };
+
+    const rebuilt = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
+
+    expect(notices[0]).toBe(
+      `the profile's shape changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding ${path}`,
+    );
+    expect(rebuilt.rules_digest).toBe(rulesDigest(exampleHarness.name));
+    expect(
+      await readProfile(cacheRoot(process.env), { harness: rebuilt.harness, model: PROBE_MODEL }),
+    ).toEqual(rebuilt);
   },
   BUILD_CAP,
 );

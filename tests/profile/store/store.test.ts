@@ -20,6 +20,7 @@ import {
   readProfile,
   storedProfile,
   storedProfiles,
+  UnreadableProfileError,
   writeProfile,
 } from "../../../src/profile/store/store.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
@@ -320,10 +321,12 @@ test.each(CORRUPT)("%s is refused, naming the rebuild command", async (_name, te
 
   const refusal = readProfile(root, KEY);
 
+  await expect(refusal).rejects.toBeInstanceOf(UnreadableProfileError);
   await expect(refusal).rejects.toThrow(message);
   await expect(refusal).rejects.toThrow(
     "verbatim profile build example@1.0.0 --model probe-model --rebuild",
   );
+  await expect(storedProfile(root, KEY)).rejects.toBeInstanceOf(UnreadableProfileError);
   await expect(storedProfile(root, KEY)).rejects.toThrow(message);
 });
 
@@ -452,6 +455,7 @@ test("a key naming the cached file's path under another version is refused on a 
 
   const refusal = readProfile(root, slashed);
 
+  await expect(refusal).rejects.toBeInstanceOf(UnreadableProfileError);
   await expect(refusal).rejects.toThrow(/another harness version/);
   await expect(refusal).rejects.toThrow(
     "verbatim profile build example@1.0.0/ --model probe-model --rebuild",

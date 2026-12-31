@@ -939,7 +939,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {Error} a workspace inside a repository, which the fence does not carry, named with the repository
  * @throws {Error} live with `keepSession`: the directory holds anything, or the store lists no file for the session after the turn
  * @throws {Error} no plug-in, no model call in the live turn, a refusal of a path the document lacks, or no binary to build a profile the
- *   cache lacks (MissingProfileError) or holds from other probe suites, slot rules, declared leaves, or derive rules (StaleProfileError)
+ *   cache lacks (MissingProfileError) or holds from other probe suites, slot rules, declared leaves, or derive rules, or a file the build does not read as a profile (StaleProfileError)
  */
 export async function request(options: RequestOptions): Promise<RequestResult> {
   await using run = await prepare(options, {

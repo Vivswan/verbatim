@@ -9,7 +9,7 @@ import type { Dirent } from "node:fs";
 import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
-import { deepFreeze, difference } from "es-toolkit";
+import { deepFreeze, xor } from "es-toolkit";
 import writeFileAtomic from "write-file-atomic";
 import {
   type HarnessRef,
@@ -22,7 +22,6 @@ import { isMissing } from "../../shared/fs.ts";
 import profileSchema from "./profile.schema.json" with { type: "json" };
 import {
   type CacheRoot,
-  type ChangedDigests,
   changedClause,
   keptDir,
   keyOfFileName,
@@ -31,6 +30,7 @@ import {
   printProfileKey,
   profileKeyOf,
   profilePath,
+  type Staleness,
 } from "./records.ts";
 
 // The cache directories come from the contracts' path functions, asked for a key that names no file.
@@ -77,13 +77,17 @@ export class MissingProfileError extends Error {
   }
 }
 
-/** A stored profile built under other probe suites, slot rules, declared leaves, or derive rules than the current ones, so unproven under them; the message names what changed and the command that rebuilds it. */
+/**
+ * A stored profile that no longer stands: built under other probe suites, slot rules, declared leaves, or derive rules
+ * than the current ones, or a file the current build does not read as a profile; the message names what changed and
+ * the command that rebuilds it.
+ */
 export class StaleProfileError extends Error {
   readonly key: ProfileKey;
   readonly path: string;
-  readonly changed: ChangedDigests;
+  readonly changed: Staleness;
 
-  constructor(key: ProfileKey, path: string, changed: ChangedDigests) {
+  constructor(key: ProfileKey, path: string, changed: Staleness) {
     super(
       `${changedClause(changed)} since the profile for ${describeKey(key)} at ${path} was built; run \`${buildCommand(key, true)}\``,
     );
@@ -94,8 +98,17 @@ export class StaleProfileError extends Error {
   }
 }
 
-function refusal(path: string, key: ProfileKey, why: string): Error {
-  return new Error(`${path} ${why}; run \`${buildCommand(key, true)}\``);
+/** A file at a profile's path the current build does not read as the key's profile: not JSON, off the schema (an older build's shape), or another key's; the message names the file, why, and the command that rebuilds it. */
+export class UnreadableProfileError extends Error {
+  readonly key: ProfileKey;
+  readonly path: string;
+
+  constructor(key: ProfileKey, path: string, why: string) {
+    super(`${path} ${why}; run \`${buildCommand(key, true)}\``);
+    this.name = "UnreadableProfileError";
+    this.key = key;
+    this.path = path;
+  }
 }
 
 // Spans lie inside the text, in order, without overlap: what a JSON Schema cannot say of them.
@@ -116,7 +129,7 @@ function unpairedMembers(profile: Profile): string[] {
   const requests = Object.keys(profile.request.members);
   const sessions = Object.keys(profile.sessions.members);
 
-  return [...difference(requests, sessions), ...difference(sessions, requests)].sort();
+  return xor(requests, sessions).sort();
 }
 
 // A profile is this tool's own output: the schema holds its shape, and the rules below reach across its fields.
@@ -175,11 +188,11 @@ function parsedProfile(text: string, path: string, key: ProfileKey): Profile {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw refusal(path, key, "is not JSON");
+    throw new UnreadableProfileError(key, path, "is not JSON");
   }
 
   const why = malformation(parsed);
-  if (why !== undefined) throw refusal(path, key, why);
+  if (why !== undefined) throw new UnreadableProfileError(key, path, why);
 
   return parsed as Profile;
 }
@@ -204,7 +217,7 @@ async function heldProfile(path: string, handle: FileHandle, key: ProfileKey): P
  *
  * @returns the profile, frozen through, so a caller cannot change what the next read is served
  * @throws {MissingProfileError} the cache holds no profile for it
- * @throws {Error} the file is not a profile of that harness version and model
+ * @throws {UnreadableProfileError} the file is not a profile of that harness version and model
  */
 export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Profile> {
   const path = profilePath(root, key);
@@ -212,7 +225,7 @@ export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Pro
   const profile = await heldProfile(path, handle, key);
 
   const why = mismatch(profile, key);
-  if (why !== undefined) throw refusal(path, key, why);
+  if (why !== undefined) throw new UnreadableProfileError(key, path, why);
 
   return profile;
 }
@@ -220,7 +233,7 @@ export async function readProfile(root: CacheRoot, key: ProfileKey): Promise<Pro
 /**
  * The stored profile of a harness version under a model string, or nothing when the cache holds none.
  *
- * @throws {Error} the file is not a profile of that harness version and model
+ * @throws {UnreadableProfileError} the file is not a profile of that harness version and model
  */
 export async function storedProfile(
   root: CacheRoot,
