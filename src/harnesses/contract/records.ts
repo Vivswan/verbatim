@@ -8,6 +8,7 @@ import { trimEnd } from "es-toolkit";
 import type { Blobs } from "../../atif/document/blobs.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import type { ProbeSuite } from "../../profile/probe/runner/records.ts";
+import type { SuiteMembers } from "../../profile/probe/suite/records.ts";
 import type {
   Exemplars,
   Profile,
@@ -383,6 +384,13 @@ export interface Harness {
    * profile. Absent where the harness sends one shape whatever the provider.
    */
   readonly providers?: readonly HarnessProvider[];
+
+  /**
+   * This harness's own members of the writer's suite, by name: written through it and resumed live by a build after
+   * the shared budget's, sessions in its own row shapes, which no other store carries. The profile keeps each one's
+   * live request under `request.members` by the member's name, for a derive that composes from it.
+   */
+  readonly suite?: SuiteMembers;
 
   /**
    * The slots this harness prints in a request: what the finder marks at the sites `slotSite` declares and a request

@@ -9,7 +9,7 @@ import type { Dirent } from "node:fs";
 import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
-import { deepFreeze } from "es-toolkit";
+import { deepFreeze, difference } from "es-toolkit";
 import writeFileAtomic from "write-file-atomic";
 import {
   type HarnessRef,
@@ -106,6 +106,15 @@ function spansInOrder(profile: Profile): boolean {
   return true;
 }
 
+// The members `request.members` and `sessions.members` do not both name, as the schema holds `compact` to be null
+// in both or in neither: a member's live request and its session come as one.
+function unpairedMembers(profile: Profile): string[] {
+  const requests = Object.keys(profile.request.members);
+  const sessions = Object.keys(profile.sessions.members);
+
+  return [...difference(requests, sessions), ...difference(sessions, requests)].sort();
+}
+
 // A profile is this tool's own output: the schema holds its shape, and the rules below reach across its fields.
 function malformation(value: unknown): string | undefined {
   if (!validateShape(value)) {
@@ -115,6 +124,10 @@ function malformation(value: unknown): string | undefined {
   }
 
   const profile = value as unknown as Profile;
+  const unpaired = unpairedMembers(profile);
+  if (unpaired.length > 0) {
+    return `is not a profile at /sessions/members: ${unpaired.join(", ")} must be under request.members and sessions.members alike`;
+  }
   if (profile.derived_exact !== (profile.gaps.open.length === 0)) {
     return "disagrees with itself on derived_exact";
   }

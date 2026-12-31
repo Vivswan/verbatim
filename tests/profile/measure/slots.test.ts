@@ -115,6 +115,7 @@ const MEASURED = {
       },
     ),
     compact: live({ system: "{home}" }),
+    members: {},
   },
 };
 
@@ -455,7 +456,7 @@ test("fillPrompt fills around the unstable spans and moves them to the filled of
 
 test("fillProfile keeps a property named __proto__ in a measured request body, as a provider body may carry one", () => {
   const extras = JSON.parse('{"__proto__": {"note": "{cwd}"}, "plain": "{cwd}"}') as JsonObject;
-  const profile = { ...MEASURED, request: { turn: live({ extras }), compact: null } };
+  const profile = { ...MEASURED, request: { turn: live({ extras }), compact: null, members: {} } };
 
   const filled = fillProfile(profile, VALUES);
   const filledExtras = filled.request.turn.body.extras as JsonObject;
@@ -505,14 +506,21 @@ test("localDate prints the calendar day of an instant in a zone with two-digit m
   expect(localDate(instant, "Etc/GMT+12")).toBe("2026-01-02");
 });
 
-test("profileSlots is every slot marked in the prompt or anywhere in the measured fields, in rule order", () => {
+test("profileSlots is every slot marked in the prompt or anywhere in the measured fields, a member's live request included, in rule order", () => {
   expect(profileSlots(MEASURED)).toEqual(["cwd", "home", "model", "date", "os"]);
+  // A slot marked in a plug-in member's request alone is the profile's too, so the fill requires its value.
+  expect(
+    profileSlots({
+      ...MEASURED,
+      request: { ...MEASURED.request, members: { echo: live({ note: "under {os-version}" }) } },
+    }),
+  ).toEqual(["cwd", "home", "model", "date", "os", "os-version"]);
   expect(
     profileSlots({
       ...MEASURED,
       tools: [],
       wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
-      request: { turn: live({}), compact: null },
+      request: { turn: live({}), compact: null, members: {} },
     }),
   ).toEqual(["cwd"]);
 });
@@ -544,6 +552,7 @@ test("fillProfile fills every measured field, moves the prompt's spans, and leav
       },
     ),
     compact: live({ system: "/tmp/probe/home" }),
+    members: {},
   });
 });
 
@@ -565,6 +574,7 @@ test("markMeasured marks every measured field in one pass, the prompt's text inc
         body: { model: "probe-model-7" },
       },
       compact: null,
+      members: {},
     },
   };
 
@@ -584,7 +594,7 @@ test("a measured string that already spells a marker is refused by its field pat
   const raw = {
     ...MEASURED,
     prompt: { text: "plain", slots: [] as SlotName[], unstable: [] },
-    request: { turn: live({}), compact: null },
+    request: { turn: live({}), compact: null, members: {} },
     wrapping: { ...MEASURED.wrapping, first_turn: EMPTY_FIRST_TURN },
   };
 
@@ -611,7 +621,7 @@ type Spelling = Harness["slotSite"];
 
 // One set of values for every measured field, as a build whose calls share a placement and a day has.
 function both(values: SlotValues): MarkingValues {
-  return { prompt: values, turn: values, compact: values };
+  return { prompt: values, turn: values, compact: values, members: {} };
 }
 
 // The stored rows of a census: the slot, its spelling, and the leaf, as the profile keeps them.
@@ -624,7 +634,7 @@ function planted(prompt: string, turn: JsonObject): MeasuredFields {
     prompt: { text: prompt, slots: [], unstable: [] },
     tools: [],
     wrapping: NO_WRAPPING,
-    request: { turn: live(turn), compact: null },
+    request: { turn: live(turn), compact: null, members: {} },
   };
 }
 
@@ -683,7 +693,7 @@ test("a site at a wire leaf marks the value in that leaf of a live body alone: a
     metadata: { turn: '{"model":"message","kind":"message"}' },
   };
 
-  expect(markLive(live(body), values, render, "turn")).toEqual(
+  expect(markLive(live(body), values, render, ["turn"])).toEqual(
     live({
       model: "{model}",
       input: [{ type: "message", content: [{ type: "input_text", text: "a message from {cwd}" }] }],
@@ -728,6 +738,7 @@ test("undeclaredSites lists a name value spelled where no site is declared, once
         ],
       }),
       compact: null,
+      members: {},
     },
   };
 
@@ -801,13 +812,14 @@ test("the census reads the harness's own text: a model string equal to a neutral
         client_metadata: { thread_id: session },
       }),
       compact: null,
+      members: {},
     },
   };
   const rows = (model: string, sessionId: string): string[] =>
     undeclaredSites(markMeasured(raw, { model }, declared), both({ model }), declared, {
       prompt: [],
       leaves: [],
-      sessions: { turn: sessionId, compact: null },
+      sessions: { turn: sessionId, compact: null, members: {} },
     }).map((site) => undeclaredSiteGap(site).note);
 
   expect(rows("function", "")).toEqual(['model "function" at tools[*].description']);
@@ -815,6 +827,52 @@ test("the census reads the harness's own text: a model string equal to a neutral
   expect(rows("message", "")).toEqual(['model "message" at request.turn.body.input[*].type']);
   expect(rows("abcd", session)).toEqual([]);
   expect(rows("abcd", "")).toEqual(['model "abcd" at request.turn.body.client_metadata.thread_id']);
+});
+
+// A plug-in member's live request is read under the member's own values and session (`Harness.suite`): a spelling
+// of the member's model value outside the declared sites is a row at the member's leaf, and one inside the
+// member's own session id is none.
+test("the census reads a member's live request under the member's own values and session: a spelling outside the declared sites is a row at the member's leaf, one inside the member's session id is none", () => {
+  const declared = MODEL_ONLY;
+  const session = "0193b4c2-abcd-7000-8000-000000000002";
+  const member = (model: string): LiveRequest =>
+    markLive(live({ model, note: `${model} again`, thread: session }), { model }, declared, [
+      "members",
+      "echo",
+    ]);
+  // The fixed fields are marked first, as a build marks them, and the member's marked request joins after.
+  const fixed = markMeasured(
+    {
+      prompt: { text: "a plain prompt", slots: [], unstable: [] },
+      tools: [],
+      wrapping: NO_WRAPPING,
+      request: { turn: live({ model: "probe" }), compact: null, members: {} },
+    },
+    { model: "probe" },
+    declared,
+  );
+  const marked = (model: string): MeasuredFields => ({
+    ...fixed,
+    request: { ...fixed.request, members: { echo: member(model) } },
+  });
+  const rows = (model: string, sessionId: string): string[] =>
+    undeclaredSites(
+      marked(model),
+      { ...both({ model: "probe" }), members: { echo: { model } } },
+      declared,
+      {
+        prompt: [],
+        leaves: [],
+        sessions: { turn: "", compact: null, members: { echo: sessionId } },
+      },
+    ).map((site) => undeclaredSiteGap(site).note);
+
+  expect(rows("member", "")).toEqual(['model "member" at request.members.echo.body.note']);
+  expect(rows("abcd", session)).toEqual(['model "abcd" at request.members.echo.body.note']);
+  expect(rows("abcd", "")).toEqual([
+    'model "abcd" at request.members.echo.body.note',
+    'model "abcd" at request.members.echo.body.thread',
+  ]);
 });
 
 // Two builds of one harness differ in the tokens its grammar owns: a codex turn id in the metadata string, an
@@ -868,7 +926,7 @@ test.each([
       const sites = undeclaredSites(marked, both({ model }), declared, {
         prompt: [],
         leaves,
-        sessions: { turn: "", compact: null },
+        sessions: { turn: "", compact: null, members: {} },
       });
 
       return sites.map((site) => undeclaredSiteGap(site).note);
@@ -895,25 +953,23 @@ test("the census reads each live body against the values that marked it: a compa
   const marked: MeasuredFields = {
     ...planted("", {}),
     request: {
-      turn: markLive(
-        live({ system: "day 2026-01-02 and 2026-01-02 again" }),
-        turn,
-        declared,
+      turn: markLive(live({ system: "day 2026-01-02 and 2026-01-02 again" }), turn, declared, [
         "turn",
-      ),
+      ]),
       compact: markLive(
         live({ system: "day 2026-01-03 and 2026-01-03 again" }),
         compact,
         declared,
-        "compact",
+        ["compact"],
       ),
+      members: {},
     },
   };
   const rows = (values: MarkingValues): string[] =>
     undeclaredSites(marked, values, declared).map((site) => undeclaredSiteGap(site).note);
 
   expect(marked.request.compact).toEqual(live({ system: "day {date} and 2026-01-03 again" }));
-  expect(rows({ prompt: turn, turn, compact })).toEqual([
+  expect(rows({ prompt: turn, turn, compact, members: {} })).toEqual([
     'date "2026-01-02" at request.turn.body.system',
     'date "2026-01-03" at request.compact.body.system',
   ]);
@@ -948,7 +1004,11 @@ test("a spelling inside one of the prompt's unstable spans is no site: the build
   const stamp = { start: text.indexOf("10:30:00"), end: text.indexOf("10:30:00") + 8 };
 
   expect(notes(marked, { model: "30" }, declared)).toEqual(['model "30" at prompt.text']);
-  const varying = { prompt: [stamp], leaves: [], sessions: { turn: "", compact: null } };
+  const varying = {
+    prompt: [stamp],
+    leaves: [],
+    sessions: { turn: "", compact: null, members: {} },
+  };
 
   expect(undeclaredSites(marked, both({ model: "30" }), declared, varying)).toEqual([
     { name: "model", spelling: "30", leaf: "prompt.text", excerpt: "stamp 10:30:00 then 30 again" },

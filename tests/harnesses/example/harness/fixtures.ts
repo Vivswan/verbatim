@@ -89,6 +89,7 @@ export const LIVE_REQUESTS: LiveRequests = {
       messages: [{ role: "user", content: EXAMPLE_COMPACTION_PROMPT }],
     },
   },
+  members: {},
 };
 
 /** A turn that says `text` and stops. */
@@ -132,6 +133,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       sessions: {
         turn: "session-fixture",
         compact: request.compact === null ? null : "session-fixture-compaction",
+        members: {},
       },
     },
     { slots: [], unstable: [], open: [], unverified: [], settled: [] },

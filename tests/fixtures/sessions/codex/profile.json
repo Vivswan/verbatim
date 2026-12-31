@@ -314,7 +314,8 @@
           "x-codex-turn-metadata": "{\"thread_id\":\"\",\"session_id\":\"\",\"turn_id\":\"\",\"root_turn_id\":\"\",\"installation_id\":\"\",\"window_id\":\"\",\"window_number\":0,\"context_window_id\":\"\",\"turn_started_at_unix_ms\":0,\"model\":\"{model}\",\"reasoning_effort\":\"medium\"}"
         }
       }
-    }
+    },
+    "members": {}
   },
   "exemplars": {
     "session_meta": {
@@ -617,6 +618,7 @@
   "owned_leaves": [],
   "sessions": {
     "turn": "session-codex-fixture",
-    "compact": "session-codex-compaction"
+    "compact": "session-codex-compaction",
+    "members": {}
   }
 }

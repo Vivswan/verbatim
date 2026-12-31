@@ -85,12 +85,13 @@ export const EXAMPLE_FIELDS: ProfileFields = {
       },
     },
     compact: null,
+    members: {},
   },
   exemplars: { user: { type: "user", id: "", text: "" } },
   side_calls: [],
   unstable_leaves: [],
   owned_leaves: [],
-  sessions: { turn: "session-example", compact: null },
+  sessions: { turn: "session-example", compact: null, members: {} },
 };
 
 /** The key of the example's profile: the fixture's version under the probe name, which the built one shares. */

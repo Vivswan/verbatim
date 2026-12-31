@@ -151,12 +151,18 @@ export type LiveRequest = Head & {
 export interface LiveRequests {
   readonly turn: LiveRequest;
   readonly compact: LiveRequest | null;
+  /** A plug-in suite member's live request (`Harness.suite`) by the member's name, marked the same way, for a derive that composes from it. */
+  readonly members: Readonly<Record<string, LiveRequest>>;
 }
 
-/** The session each live request continued, `compact` null where there is no compaction request. */
+/** The keys under `request` naming one live request, and under `sessions` the session it continued: a fixed one's, or a member's by its name. */
+export type RequestKeys = readonly ["turn"] | readonly ["compact"] | readonly ["members", string];
+
+/** The session each live request continued, `compact` null where there is no compaction request, a member's by its name. */
 export interface RequestSessions {
   readonly turn: string;
   readonly compact: string | null;
+  readonly members: Readonly<Record<string, string>>;
 }
 
 /** A call the harness made to the recorder besides the model turn. */

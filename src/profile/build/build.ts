@@ -283,11 +283,30 @@ interface PairedTurn {
   readonly leaves: readonly VariedLeaf[];
 }
 
-/** What one suite member leaves in the profile: its open gaps, and the paths dropped from it, settled. */
+/** A plug-in member's live request, marked under its own call's values, and the session it continued: an entry of the profile's `members` maps. */
+interface MemberRequest {
+  readonly name: string;
+  readonly live: LiveRequest;
+  readonly session: string;
+  /** The slot values of the member's call, which its request was marked with. */
+  readonly values: SlotValues;
+}
+
+/** What one suite member leaves in the profile: its open gaps, the paths dropped from it, settled, and a plug-in's own member's live request. */
 interface MemberGaps {
   readonly open: readonly Gap[];
   readonly settled: readonly Gap[];
+  readonly requests: readonly MemberRequest[];
 }
+
+/** Whose member a trajectory is: the writer's suite's, run on its turn and a compaction, or the plug-in's own (`Harness.suite`), run on its turn alone. */
+type MemberKind = "writer" | "own";
+
+/** How a member's gaps and settled rows name it, by its kind: the writer's suite's as `writer <name>`, the plug-in's own as `member <name>`. */
+export const MEMBER_LABELS: Readonly<Record<MemberKind, string>> = {
+  writer: "writer",
+  own: "member",
+};
 
 /** A captured turn that drew a model call. */
 type AnsweredTurn = CapturedTurn & { readonly first: Answered };
@@ -990,16 +1009,17 @@ async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
   return Object.fromEntries(merged);
 }
 
-/** What the digest reads of a plug-in: its suites and dialect under the model, its slot declaration and rules, and its declared providers. */
+/** What the digest reads of a plug-in: its suites and dialect under the model, its own suite members, its slot declaration and rules, and its declared providers. */
 export type Digested = Pick<
   Plugin,
-  "probe" | "dialect" | "slots" | "slotSite" | "slotRules" | "providers"
+  "probe" | "dialect" | "slots" | "slotSite" | "slotRules" | "providers" | "suite"
 >;
 
 /**
  * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement, the
- * suite trajectories, the slot rules' identity, and the declared providers (a provider whose compaction policy
- * moved has its profile rebuilt). A stored profile under another digest is unproven and is rebuilt on first use.
+ * suite trajectories, the plug-in's own members, the slot rules' identity, and the declared providers (a provider
+ * whose compaction policy moved has its profile rebuilt). A stored profile under another digest is unproven and is
+ * rebuilt on first use.
  */
 export function probeDigest(plugin: Digested, model: string): string {
   const hash = createHash("sha256");
@@ -1013,6 +1033,7 @@ export function probeDigest(plugin: Digested, model: string): string {
       probe,
       dialect: plugin.dialect(model),
       suite: SUITE_TRAJECTORIES,
+      members: plugin.suite ?? {},
       slots: slotIdentity(plugin),
       providers: plugin.providers ?? [],
     }),
@@ -1200,17 +1221,79 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
     .map((entry) => entry.path);
 }
 
-// The writer's suite: each trajectory, naming the build's model, written through the plug-in, continued live by
-// its next turn and a compaction, and derived from the trajectory as written for the turn and as the harness then
-// holds it for the compaction, which is what `request` and `to` do. The paths the writer refused are dropped first
-// and settled once per member, so the turns and the derive judge what was written; any other throw from the writer
-// is this member's open gap, not the build's failure. A member whose field the writer refuses under this profile (a
-// compaction where the profile holds no compacted record) is written less that field, the refusal its settled gap.
-async function writerGaps(
+// The turns a member is judged on: the writer's suite's on its turn and a compaction, a plug-in's own on its turn
+// alone.
+function memberTurns(kind: MemberKind, entry: SuiteTrajectory): readonly Turn[] {
+  return kind === "writer" ? [entry.turn, { type: "compact" }] : [entry.turn];
+}
+
+// A plug-in's own member's live request as the harness sent it on the member's turn, marked under that call's own
+// values as the probe's turn body is, with the session the writer gave the member; none for the writer's suite,
+// whose requests the profile does not keep, or a turn that drew no call.
+function memberRequest(
+  input: BuildInput,
+  name: string,
+  kind: MemberKind,
+  captured: CapturedTurn,
+  session: string,
+): MemberRequest | undefined {
+  if (kind !== "own" || !answered(captured)) return undefined;
+
+  const values = valuesOf(captured, `${MEMBER_LABELS[kind]} ${name}`);
+  const live = markLive(liveOf(captured.first), values, rendererOf(input.plugin), [
+    "members",
+    name,
+  ]);
+
+  return { name, live, session, values };
+}
+
+// `values` with each member's own under `members`, by the member's name.
+function withMemberValues(
+  values: MarkingValues,
+  requests: readonly MemberRequest[],
+): MarkingValues {
+  return {
+    ...values,
+    members: Object.fromEntries(requests.map((member) => [member.name, member.values])),
+  };
+}
+
+// `fields` with each member's live request under `request.members` and its session under `sessions.members`, by
+// the member's name.
+function withMembers<T extends ProfileFields>(fields: T, requests: readonly MemberRequest[]): T {
+  return {
+    ...fields,
+    request: {
+      ...fields.request,
+      members: {
+        ...fields.request.members,
+        ...Object.fromEntries(requests.map((member) => [member.name, member.live])),
+      },
+    },
+    sessions: {
+      ...fields.sessions,
+      members: {
+        ...fields.sessions.members,
+        ...Object.fromEntries(requests.map((member) => [member.name, member.session])),
+      },
+    },
+  };
+}
+
+// One suite member: its trajectory, naming the build's model, written through the plug-in, continued live by its
+// turn (and, for the writer's suite, a compaction), and derived from the trajectory as written for the turn and as
+// the harness then holds it for the compaction, which is what `request` and `to` do. The paths the writer refused
+// are dropped first and settled once per member, so the turns and the derive judge what was written; any other
+// throw from the writer is this member's open gap, not the build's failure. A member whose field the writer refuses
+// under this profile (a compaction where the profile holds no compacted record) is written less that field, the
+// refusal its settled gap.
+async function memberGaps(
   input: BuildInput,
   picked: PickedFence,
   draft: Profile,
   entry: SuiteTrajectory,
+  kind: MemberKind,
 ): Promise<MemberGaps> {
   await using sandbox = await openPickedSandbox(picked, {
     harness: input.plugin,
@@ -1231,9 +1314,9 @@ async function writerGaps(
     // A suite member comes from no store, so it records no request strings and no profile stands beside the draft.
     member = await writeLessRefused(input.plugin, whole, draft, placement, async () => new Map());
   } catch (error) {
-    const note = `writer ${entry.name}: ${messageOf(error)}`;
+    const note = `${MEMBER_LABELS[kind]} ${entry.name}: ${messageOf(error)}`;
 
-    return { open: [{ kind: WRITER_KIND, note }], settled: [] };
+    return { open: [{ kind: WRITER_KIND, note }], settled: [], requests: [] };
   }
 
   const { written, document: given } = member;
@@ -1244,15 +1327,21 @@ async function writerGaps(
   const settled: Gap[] =
     dropped.length === 0
       ? []
-      : [{ kind: ATIF_FIELDS_KIND, note: `writer ${entry.name}: ${dropped.join(", ")}` }];
+      : [
+          {
+            kind: ATIF_FIELDS_KIND,
+            note: `${MEMBER_LABELS[kind]} ${entry.name}: ${dropped.join(", ")}`,
+          },
+        ];
   const open: Gap[] = [];
+  const requests: MemberRequest[] = [];
 
-  for (const turn of [entry.turn, { type: "compact" } as const satisfies Turn]) {
+  for (const turn of memberTurns(kind, entry)) {
     const before =
       turn.type === "user"
         ? given
         : await sessionSnapshot(input.plugin, sandbox.home, written.sessionId, given);
-    const label = `writer ${entry.name} ${turn.type} turn`;
+    const label = `${MEMBER_LABELS[kind]} ${entry.name} ${turn.type} turn`;
     let outcome: Awaited<ReturnType<typeof runTurn>>;
     try {
       outcome = await runTurn(sandbox, turn, written.sessionId, [SUMMARY_TURN], label);
@@ -1267,27 +1356,38 @@ async function writerGaps(
       break;
     }
 
-    open.push(...turnGaps(input, draft, placement, capturedTurn(turn, before, outcome), label));
+    // A plug-in's own member gives the draft its live request before the derive is asked (`Harness.suite`).
+    const captured = capturedTurn(turn, before, outcome);
+    const request = memberRequest(input, entry.name, kind, captured, written.sessionId);
+    if (request !== undefined) requests.push(request);
+    open.push(...turnGaps(input, withMembers(draft, requests), placement, captured, label));
   }
 
-  return { open, settled };
+  return { open, settled, requests };
 }
 
-// The writer's members run at once, as many as the permits admit, and their gaps come back in the suite's order.
+// The members run at once, as many as the permits admit, the writer's suite then the plug-in's own, and their gaps
+// and live requests come back in that order.
 async function suiteGaps(
   input: BuildInput,
   draft: Profile,
   fenced: BuildFence,
 ): Promise<MemberGaps> {
-  const members = await settledInOrder(
-    SUITE_TRAJECTORIES.map((entry) =>
-      underPermit(fenced.pool, () => writerGaps(input, fenced.picked, draft, entry)),
+  const members = await settledInOrder([
+    ...SUITE_TRAJECTORIES.map((entry) =>
+      underPermit(fenced.pool, () => memberGaps(input, fenced.picked, draft, entry, "writer")),
     ),
-  );
+    ...Object.entries(input.plugin.suite ?? {}).map(([name, member]) =>
+      underPermit(fenced.pool, () =>
+        memberGaps(input, fenced.picked, draft, { name, ...member }, "own"),
+      ),
+    ),
+  ]);
 
   return {
     open: members.flatMap((member) => member.open),
     settled: members.flatMap((member) => member.settled),
+    requests: members.flatMap((member) => member.requests),
   };
 }
 
@@ -1404,9 +1504,11 @@ export function markedDraft<T extends MeasuredFields>(
   refuseUnvalued(harness, values.prompt, render, rules);
   const marked = markMeasured(unmarked, values.prompt, render);
   const request: LiveRequests = {
-    turn: markLive(live.turn, values.turn, render, "turn"),
+    turn: markLive(live.turn, values.turn, render, ["turn"]),
     compact:
-      live.compact === null ? null : markLive(live.compact, values.compact, render, "compact"),
+      live.compact === null ? null : markLive(live.compact, values.compact, render, ["compact"]),
+    // A plug-in member's request is marked under its own values as it is captured (`memberRequest`).
+    members: live.members,
   };
   const fields = { ...marked, request };
   refuseUnmarked(harness, fields, values.prompt, render);
@@ -1432,7 +1534,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     tools: firstRequest(first.base).tools ?? [],
     wrapping: reading.wrapping,
     // Each live body is marked in markedDraft under its own call's values, where the day is the call's.
-    request: { turn: { query: "", headers: {}, body: {} }, compact: null },
+    request: { turn: { query: "", headers: {}, body: {} }, compact: null, members: {} },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
     unstable_leaves: lists.unstable,
@@ -1440,6 +1542,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     sessions: {
       turn: first.base.files.sessionId,
       compact: compaction === undefined ? null : compaction.capture.files.sessionId,
+      members: {},
     },
   };
   const lastUser = lastUserTurn(first.base);
@@ -1447,10 +1550,12 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     prompt: valuesOf(firstAnswered(first.base), first.base.suite),
     turn: valuesOf(lastUser, first.base.suite),
     compact: compaction === undefined ? {} : valuesOf(compaction.turn, compaction.capture.suite),
+    members: {},
   };
   const live: LiveRequests = {
     turn: liveOf(lastUser.first),
     compact: compaction === undefined ? null : liveOf(compaction.turn.first),
+    members: {},
   };
   const marked = markedDraft(
     input.plugin.name,
@@ -1519,10 +1624,11 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     render,
   });
   const prompt = fields.prompt;
-  const undeclared = undeclaredGaps(fields, values, render, lists, input.notice);
   const rules = rulesOf(input.plugin);
+  const slotRows = (marked: ProfileFields): Gap[] =>
+    profileSlots(marked).map((name) => ({ kind: name, note: rules[name].note }));
   const known: Gaps = {
-    slots: profileSlots(fields).map((name) => ({ kind: name, note: rules[name].note })),
+    slots: slotRows(fields),
     unstable: [
       ...spanRows(prompt.text, promptNamed, "prompt"),
       ...framing.rows,
@@ -1537,18 +1643,31 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
         input.plugin.probe(input.model),
         compactsRemotely(input.plugin, input.provider),
       ),
-      ...undeclared,
     ],
     settled: [],
   };
   const draft = profileOf(fields, known);
   const members = await suiteGaps(input, draft, fenced);
+  // The undeclared-site census reads the members' live requests too, each under its own values and session.
+  const whole = withMembers(fields, members.requests);
+  const undeclared = undeclaredGaps(
+    whole,
+    withMemberValues(values, members.requests),
+    render,
+    lists,
+    input.notice,
+  );
+
+  // The probe turns are derived against the profile as stored, the members' requests in it.
+  const complete = profileOf(whole, known);
 
   return {
-    profile: profileOf(fields, {
+    profile: profileOf(whole, {
       ...known,
-      open: unique([...probeGaps(input, draft, paired), ...members.open]),
-      unverified: unique(known.unverified),
+      // The slot rows cover the members' requests too, so a slot marked in one alone is reported and required alike.
+      slots: slotRows(whole),
+      open: unique([...probeGaps(input, complete, paired), ...members.open]),
+      unverified: unique([...known.unverified, ...undeclared]),
       settled: unique(members.settled),
     }),
     varied: lists.varied,

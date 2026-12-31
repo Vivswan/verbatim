@@ -335,7 +335,8 @@
           }
         ]
       }
-    }
+    },
+    "members": {}
   },
   "exemplars": {
     "user": {
@@ -572,6 +573,7 @@
   "owned_leaves": [],
   "sessions": {
     "turn": "session-claude-code-fixture",
-    "compact": "session-claude-code-compaction"
+    "compact": "session-claude-code-compaction",
+    "members": {}
   }
 }

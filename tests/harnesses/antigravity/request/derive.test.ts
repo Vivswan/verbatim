@@ -535,7 +535,7 @@ test("the model's display name is marked at the settings change as {model:displa
       { query: "", headers: {}, body: { model: "probe-model" } },
       { model: "probe-model" },
       render,
-      "turn",
+      ["turn"],
     ),
   ).toEqual({ query: "", headers: {}, body: { model: "{model}" } });
   expect(findSlots(sentence("Gemini 4 Neon (High)"), { model: "gemini-4-neon" }, render)).toEqual({

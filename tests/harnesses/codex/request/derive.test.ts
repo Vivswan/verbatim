@@ -1095,11 +1095,11 @@ test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON
 
   const live = (wire: JsonObject): LiveRequest => ({ query: "", headers: {}, body: wire });
   expect(
-    markLive(live(body(accented, "probe-\\u00e9")), { model: accented }, render, "turn"),
+    markLive(live(body(accented, "probe-\\u00e9")), { model: accented }, render, ["turn"]),
   ).toEqual(live(body("{model}", "{model:json}")));
-  expect(markLive(live(body("probe-e", "probe-e")), { model: "probe-e" }, render, "turn")).toEqual(
-    live(body("{model}", "{model:json}")),
-  );
+  expect(
+    markLive(live(body("probe-e", "probe-e")), { model: "probe-e" }, render, ["turn"]),
+  ).toEqual(live(body("{model}", "{model:json}")));
   expect(
     fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: accented }, render),
   ).toBe('{"model":"probe-\\u00e9"}');

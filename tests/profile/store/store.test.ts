@@ -58,7 +58,10 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
   ["a file that is not JSON", "{not json", /is not JSON/],
   [
     "a profile whose request bodies are not objects",
-    JSON.stringify({ ...exampleProfile(), request: { turn: "corrupt", compact: null } }),
+    JSON.stringify({
+      ...exampleProfile(),
+      request: { turn: "corrupt", compact: null, members: {} },
+    }),
     /is not a profile at \/request\/turn/,
   ],
   [
@@ -109,6 +112,22 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
       sessions: { ...exampleProfile().sessions, compact: "session-example-compaction" },
     }),
     /is not a profile at \/sessions\/compact/,
+  ],
+  [
+    "a profile whose member request has no session",
+    JSON.stringify({
+      ...exampleProfile(),
+      request: { ...exampleProfile().request, members: { echo: exampleProfile().request.turn } },
+    }),
+    /is not a profile at \/sessions\/members: echo must be under request.members and sessions.members alike/,
+  ],
+  [
+    "a profile whose member session has no request",
+    JSON.stringify({
+      ...exampleProfile(),
+      sessions: { ...exampleProfile().sessions, members: { echo: "session-example-echo" } },
+    }),
+    /is not a profile at \/sessions\/members: echo must be under request.members and sessions.members alike/,
   ],
   [
     "a profile whose unstable row is the note-only row of old",

@@ -388,7 +388,8 @@
           }
         ]
       }
-    }
+    },
+    "members": {}
   },
   "exemplars": {
     "session_meta": {
@@ -785,6 +786,7 @@
   "owned_leaves": [],
   "sessions": {
     "turn": "session-codex-lite-fixture",
-    "compact": "session-codex-lite-compaction"
+    "compact": "session-codex-lite-compaction",
+    "members": {}
   }
 }

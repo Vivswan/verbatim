@@ -19,14 +19,15 @@ import {
   type JsonObject,
   type JsonValue,
   mapStrings,
+  ownValue,
   stringLeaves,
 } from "../../shared/json.ts";
 import type {
   Gap,
   LiveRequest,
-  LiveRequests,
   ProfileFields,
   Prompt,
+  RequestKeys,
   RequestSessions,
   SlotName,
   SlotSite,
@@ -274,6 +275,8 @@ export interface MarkingValues {
   readonly prompt: SlotValues;
   readonly turn: SlotValues;
   readonly compact: SlotValues;
+  /** Each plug-in member's live request's own, by the member's name (`Harness.suite`). */
+  readonly members: Readonly<Record<string, SlotValues>>;
 }
 
 /** A name slot's value standing outside every declared site: the slot, the spelling found, the leaf pattern, and the text around it, which a build reports and never stores. */
@@ -539,10 +542,14 @@ function sitesOf(values: SlotValues, render: SlotRenderer): PlacedSite[] {
   );
 }
 
-// The wire path of a leaf under a live body, which a site's `at` names: the keys past `request` and the body's
-// name; a leaf of the prompt, the tools, or the wrapping has none.
+// The wire path of a leaf under a live request, which a site's `at` names: the keys past `request` and the
+// request's own (`turn`, `compact`, or `members` and the member's name); a leaf of the prompt, the tools, or the
+// wrapping has none.
 function wirePathOf(keys: JsonKeys): string | undefined {
-  return keys[0] === "request" && keys.length > 2 ? pathOf(keys.slice(2)) : undefined;
+  if (keys[0] !== "request") return undefined;
+  const depth = keys[1] === "members" ? 3 : 2;
+
+  return keys.length > depth ? pathOf(keys.slice(depth)) : undefined;
 }
 
 // The matches of prepared sites in one text, disjoint.
@@ -835,7 +842,7 @@ export function markMeasured<T extends MeasuredFields>(
 }
 
 /**
- * One live request, head and body, marked with the slot values of the placement it was captured in; `name` is the
+ * One live request, head and body, marked with the slot values of the placement it was captured in; `keys` is the
  * request's place in the profile, which a refusal names and a site at a wire leaf is read under.
  *
  * @throws {Error} a string of the request already spells a marker
@@ -844,9 +851,9 @@ export function markLive(
   live: LiveRequest,
   values: SlotValues,
   render: SlotRenderer,
-  name: keyof LiveRequests,
+  keys: RequestKeys,
 ): LiveRequest {
-  return markStrings(live, values, render, ["request", name]);
+  return markStrings(live, values, render, ["request", ...keys]);
 }
 
 // A leaf's text around a spelling, cut where the excerpt's reach ends.
@@ -882,18 +889,27 @@ function undeclaredAt(text: string, spelling: string, taken: readonly Span[]): S
 // body continued, wherever it stands.
 function varyingIn(text: string, keys: JsonKeys, varying: Varying): Span[] {
   if (keys[0] === "prompt") return [...varying.prompt];
-  if (keys[0] !== "request") return [];
+  const at = markedBy(keys);
+  if (at[0] === "prompt") return [];
 
-  const session = keys[1] === "compact" ? varying.sessions.compact : varying.sessions.turn;
-
-  return sessionPlacements(text, session ?? "");
+  return sessionPlacements(text, sessionAt(varying.sessions, at));
 }
 
-// Which values marked a leaf: a live body's own, else the first call's, which the prompt, tools, and wrapping share.
-function markedBy(keys: JsonKeys): keyof MarkingValues {
-  if (keys[0] !== "request") return "prompt";
+/** The session a live request continued, as a profile's `sessions` names it under the request's keys. */
+export function sessionAt(sessions: RequestSessions, keys: RequestKeys): string {
+  if (keys[0] === "members") return ownValue(sessions.members, keys[1]) ?? "";
 
-  return keys[1] === "compact" ? "compact" : "turn";
+  return sessions[keys[0]] ?? "";
+}
+
+// What the text under `keys` was marked as: the prompt's values cover the prompt, the tools, and the wrapping;
+// each live request has its own, a member's under its name.
+function markedBy(keys: JsonKeys): readonly ["prompt"] | RequestKeys {
+  if (keys[0] !== "request") return ["prompt"];
+  if (keys[1] === "compact") return ["compact"];
+  if (keys[1] === "members") return ["members", String(keys[2])];
+
+  return ["turn"];
 }
 
 // Each name slot's value as itself and as each spelling the harness's sites give it, in rule order.
@@ -922,12 +938,24 @@ export function undeclaredSites(
   marked: MeasuredFields,
   values: MarkingValues,
   render: SlotRenderer = sameText,
-  varying: Varying = { prompt: [], leaves: [], sessions: { turn: "", compact: null } },
+  varying: Varying = {
+    prompt: [],
+    leaves: [],
+    sessions: { turn: "", compact: null, members: {} },
+  },
 ): UndeclaredSite[] {
   const spellings = {
     prompt: nameSpellings(values.prompt, render),
     turn: nameSpellings(values.turn, render),
     compact: nameSpellings(values.compact, render),
+    members: new Map(
+      Object.entries(values.members).map(([name, own]) => [name, nameSpellings(own, render)]),
+    ),
+  };
+  const spellingsAt = (keys: JsonKeys): readonly Pick<UndeclaredSite, "name" | "spelling">[] => {
+    const at = markedBy(keys);
+
+    return at[0] === "members" ? (spellings.members.get(at[1]) ?? []) : spellings[at[0]];
   };
   const varied = leafMatcher(varying.leaves);
   const found: UndeclaredSite[] = [];
@@ -937,7 +965,7 @@ export function undeclaredSites(
 
     const leaf = leafPattern(pathOf(keys));
     const taken = [...markerSpans(text), ...varyingIn(text, keys, varying)];
-    for (const { name, spelling } of spellings[markedBy(keys)]) {
+    for (const { name, spelling } of spellingsAt(keys)) {
       const at = undeclaredAt(text, spelling, taken);
       if (at !== undefined) {
         found.push({ name, spelling, leaf, excerpt: around(text, at.start, at.end) });

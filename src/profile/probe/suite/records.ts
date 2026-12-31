@@ -11,3 +11,6 @@ export interface SuiteTrajectory {
   readonly trajectory: AtifTrajectory;
   readonly turn: UserTurn;
 }
+
+/** A plug-in's own suite members (`Harness.suite`) by name, each a trajectory and its turn; one name holds one member. */
+export type SuiteMembers = Readonly<Record<string, Omit<SuiteTrajectory, "name">>>;

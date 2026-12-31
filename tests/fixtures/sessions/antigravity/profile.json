@@ -420,7 +420,8 @@
           }
         ]
       }
-    }
+    },
+    "members": {}
   },
   "exemplars": {
     "trajectory_metadata": {
@@ -481,6 +482,7 @@
   "owned_leaves": [],
   "sessions": {
     "turn": "session-antigravity-fixture",
-    "compact": "session-antigravity-compaction"
+    "compact": "session-antigravity-compaction",
+    "members": {}
   }
 }

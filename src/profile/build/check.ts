@@ -12,8 +12,9 @@ import { atOrUnder } from "../../harnesses/contract/paths.ts";
 import type { Binary, Harness as Plugin } from "../../harnesses/contract/records.ts";
 import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
+import { ownValue } from "../../shared/json.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
-import { undeclaredSiteLeaf } from "../measure/slots.ts";
+import { sessionAt, undeclaredSiteLeaf } from "../measure/slots.ts";
 import {
   grammarOwned,
   leafMatcher,
@@ -30,8 +31,10 @@ import {
 import {
   FIRST_TURN_KEYS,
   type Gap,
+  type LiveRequest,
   type Profile,
   type Prompt,
+  type RequestKeys,
   type RequestSessions,
   type UnstableRow,
 } from "../store/records.ts";
@@ -49,8 +52,10 @@ const SET_ASIDE: readonly (readonly string[])[] = [
 ];
 const OPTIONS = { labels: { before: "stored", after: "rebuilt" } } as const;
 
-// The two live requests, under `request`, each with the session it continued under `sessions`.
-const REQUESTS = ["turn", "compact"] as const satisfies readonly (keyof RequestSessions)[];
+// The live requests under `request` that every profile holds, each with the session it continued under
+// `sessions`; a plug-in member's sits under `members` by its name in both.
+const FIXED = ["turn", "compact"] as const satisfies readonly (keyof RequestSessions)[];
+const MEMBERS = "members" as const satisfies keyof RequestSessions;
 
 // The prompt's text, judged by its own spans.
 const PROMPT_TEXT = "prompt.text";
@@ -86,9 +91,43 @@ interface Sides {
 /** How the builds' lists measure a request leaf: varying past the grammar in one (set aside whole), under the grammar alone (held to it), or in no list (a stored build keeps no list of the leaves no rule named; the rebuild's runs show them). */
 type LeafMeasure = "unowned" | "owned" | "unlisted";
 
-// The live request an entry's path sits under, if any.
-function requestOf(path: string): keyof RequestSessions | undefined {
-  return REQUESTS.find((kind) => path.startsWith(`request.${kind}.`));
+// The live request an entry's keys sit under, if any: a fixed one's, or a member's by its name.
+function requestOf(keys: readonly (string | number)[]): RequestKeys | undefined {
+  const [root, first, second] = keys;
+  if (root !== "request") return undefined;
+  if (first === MEMBERS) return typeof second === "string" ? [MEMBERS, second] : undefined;
+
+  const fixed = FIXED.find((kind) => kind === first);
+
+  return fixed === undefined ? undefined : [fixed];
+}
+
+// The leaf of a request path under its live request: what follows `request.turn.` or `request.members.<name>.`.
+function requestLeafOf(path: string): string | undefined {
+  const keys = path.split(".");
+  const request = requestOf(keys);
+
+  return request === undefined ? undefined : keys.slice(1 + request.length).join(".");
+}
+
+// Every live request both profiles hold: the fixed two, and each member either names.
+function requestsOf(sides: Sides): RequestKeys[] {
+  const names = new Set([
+    ...Object.keys(sides.stored.request[MEMBERS]),
+    ...Object.keys(sides.rebuilt.request[MEMBERS]),
+  ]);
+
+  return [
+    ...FIXED.map((kind): RequestKeys => [kind]),
+    ...[...names].map((name): RequestKeys => [MEMBERS, name]),
+  ];
+}
+
+// A live request in a profile, under the same keys as its session.
+function requestValue(profile: Profile, keys: RequestKeys): LiveRequest | null | undefined {
+  if (keys[0] === MEMBERS) return ownValue(profile.request[MEMBERS], keys[1]);
+
+  return profile.request[keys[0]];
 }
 
 // A body text's offsets against the prompt: negative where the text holds the prompt whole (the system seat, or
@@ -127,7 +166,7 @@ function promptCopy(stored: string, rebuilt: string, prompt: Prompt): boolean {
 function leafMeasured(
   before: string,
   after: string,
-  kind: keyof RequestSessions,
+  keys: RequestKeys,
   sides: Sides,
   measure: LeafMeasure,
 ): boolean {
@@ -136,8 +175,8 @@ function leafMeasured(
   const pairs = placedVariations(
     before,
     after,
-    sessionPlacements(before, sides.stored.sessions[kind] ?? ""),
-    sessionPlacements(after, sides.rebuilt.sessions[kind] ?? ""),
+    sessionPlacements(before, sessionAt(sides.stored.sessions, keys)),
+    sessionPlacements(after, sessionAt(sides.rebuilt.sessions, keys)),
   );
   if (pairs.length === 0) return true;
   if (measure === "owned" && ownedThroughout(before, after, pairs, sides.namer)) return true;
@@ -159,9 +198,9 @@ function unownedLeaves(profile: Profile, varied: readonly string[] = []): string
   return difference([...profile.unstable_leaves, ...varied], profile.owned_leaves);
 }
 
-// The leaves under both live requests, as the lists spell a leaf once for either.
-function requestPaths(leaves: readonly string[]): string[] {
-  return REQUESTS.flatMap((kind) => leaves.map((leaf) => `request.${kind}.${leaf}`));
+// The leaves under every live request both profiles hold, as the lists spell a leaf once for all.
+function requestPaths(requests: readonly RequestKeys[], leaves: readonly string[]): string[] {
+  return requests.flatMap((keys) => leaves.map((leaf) => ["request", ...keys, leaf].join(".")));
 }
 
 // The wire leaves either profile names and the rebuild's two runs varied in, owned by the grammar or not, as the
@@ -178,10 +217,13 @@ function measuredLeaves(sides: Sides): Set<string> {
 // leaf either side measured is measured, and one side's unowned reading sets the leaf aside whatever the other owned.
 function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
   const { stored, rebuilt, varied } = sides;
+  const requests = requestsOf(sides);
   const unowned = leafMatcher(
-    requestPaths([...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]),
+    requestPaths(requests, [...unownedLeaves(stored), ...unownedLeaves(rebuilt, varied)]),
   );
-  const owned = leafMatcher(requestPaths([...stored.owned_leaves, ...rebuilt.owned_leaves]));
+  const owned = leafMatcher(
+    requestPaths(requests, [...stored.owned_leaves, ...rebuilt.owned_leaves]),
+  );
 
   return (path) => {
     if (unowned(path)) return "unowned";
@@ -191,7 +233,7 @@ function leafMeasures(sides: Sides): (path: string) => LeafMeasure {
   };
 }
 
-// Whether a difference is the harness's own, in either live request, by how the builds measured its leaf.
+// Whether a difference is the harness's own, in any live request, by how the builds measured its leaf.
 function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
   const { stored, rebuilt } = sides;
   const measure = leafMeasures(sides);
@@ -206,9 +248,15 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
     // check's.
     if (atOrUnder(entry.keys, FIRST_TURN_KEYS)) return grammarOwned(entry, sides.namer);
 
-    const kind = requestOf(entry.path);
-    if (kind === undefined) return false;
-    if (withinReordered(entry.keys.slice(2), stored.request[kind], rebuilt.request[kind])) {
+    const keys = requestOf(entry.keys);
+    if (keys === undefined) return false;
+    if (
+      withinReordered(
+        entry.keys.slice(1 + keys.length),
+        requestValue(stored, keys),
+        requestValue(rebuilt, keys),
+      )
+    ) {
       return true;
     }
     // A number pair (a creation time in fractional seconds) is judged by its spellings, as the build measured it.
@@ -218,7 +266,7 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
       return false;
     }
 
-    return leafMeasured(before, after, kind, sides, measure(entry.path));
+    return leafMeasured(before, after, keys, sides, measure(entry.path));
   };
 }
 
@@ -274,10 +322,9 @@ function atMeasuredLeaf(gap: Gap, leaves: ReadonlySet<string>): boolean {
   const leaf = undeclaredSiteLeaf(gap);
   if (leaf === undefined) return false;
 
-  return REQUESTS.some(
-    (kind) =>
-      leaf.startsWith(`request.${kind}.`) && leaves.has(leaf.slice(`request.${kind}.`.length)),
-  );
+  const rest = requestLeafOf(leaf);
+
+  return rest !== undefined && leaves.has(rest);
 }
 
 // The unverified rows one side alone holds, a row that moved quiet; an undeclared-site row at a leaf either build

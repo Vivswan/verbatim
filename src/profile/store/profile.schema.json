@@ -127,13 +127,19 @@
     "request": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["turn", "compact"],
+      "required": ["turn", "compact", "members"],
       "properties": {
         "turn": {
           "$ref": "#/$defs/liveRequest"
         },
         "compact": {
           "oneOf": [{ "$ref": "#/$defs/liveRequest" }, { "type": "null" }]
+        },
+        "members": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/liveRequest"
+          }
         }
       }
     },
@@ -176,13 +182,19 @@
     "sessions": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["turn", "compact"],
+      "required": ["turn", "compact", "members"],
       "properties": {
         "turn": {
           "type": "string"
         },
         "compact": {
           "type": ["string", "null"]
+        },
+        "members": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         }
       }
     },

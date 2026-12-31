@@ -137,7 +137,11 @@ test.concurrent(
 function minted(id: string, rows: readonly Partial<UnstableRow>[] = [{}]): Profile {
   return exampleProfile(
     {
-      request: { turn: live({ model: "{model}", metadata: { user_id: id } }), compact: null },
+      request: {
+        turn: live({ model: "{model}", metadata: { user_id: id } }),
+        compact: null,
+        members: {},
+      },
       unstable_leaves: [MINTED_LEAF],
     },
     [],
@@ -161,8 +165,9 @@ function copying(text: string): Profile {
     request: {
       turn: live({ model: "{model}", messages: [{ role: "system", content: text }] }),
       compact: live({ model: "{model}", system: `${text}\n\nWork in {cwd}.\n` }),
+      members: {},
     },
-    sessions: { turn: "session-example", compact: "session-example" },
+    sessions: { turn: "session-example", compact: "session-example", members: {} },
   });
 }
 
@@ -179,10 +184,10 @@ function reminded(file: string, row: boolean): Profile {
 
   return exampleProfile(
     {
-      request: { turn: live(body), compact: live(body) },
+      request: { turn: live(body), compact: live(body), members: {} },
       unstable_leaves: leaves,
       owned_leaves: leaves,
-      sessions: { turn: "session-example", compact: "session-example" },
+      sessions: { turn: "session-example", compact: "session-example", members: {} },
     },
     [],
     [],
@@ -198,8 +203,9 @@ function continued(session: string, account = "account"): Profile {
     request: {
       turn: live({ model: "{model}", metadata: { user_id: JSON.stringify({ account, session }) } }),
       compact: null,
+      members: {},
     },
-    sessions: { turn: session, compact: null },
+    sessions: { turn: session, compact: null, members: {} },
   });
 }
 
@@ -210,8 +216,9 @@ function twoSessions(turn: string, compact: string, carried = turn): Profile {
     request: {
       turn: live({ model: "{model}", metadata: { user_id: carried } }),
       compact: live({ model: "{model}", metadata: { user_id: compact } }),
+      members: {},
     },
-    sessions: { turn, compact },
+    sessions: { turn, compact, members: {} },
   });
 }
 
@@ -222,9 +229,10 @@ function stamped(session: string, stamp: string): Profile {
     request: {
       turn: live({ model: "{model}", metadata: { user_id: `sid=${session};stamp=${stamp}` } }),
       compact: null,
+      members: {},
     },
     unstable_leaves: [MINTED_LEAF],
-    sessions: { turn: session, compact: null },
+    sessions: { turn: session, compact: null, members: {} },
   });
 }
 
@@ -247,7 +255,7 @@ function identified(leaf: string, id: string, prefix: string): LiveRequest {
 // measured every variation there as the grammar's, or saw one it does not name beside it.
 function marked(leaf: string, id: string, owned: boolean, prefix = "req="): Profile {
   return exampleProfile({
-    request: { turn: identified(leaf, id, prefix), compact: null },
+    request: { turn: identified(leaf, id, prefix), compact: null, members: {} },
     unstable_leaves: [leaf],
     owned_leaves: owned ? [leaf] : [],
   });
@@ -309,6 +317,7 @@ function seated(prompt: Prompt, content: string): Profile {
     request: {
       turn: live({ model: "{model}", messages: [{ role: "system", content }] }),
       compact: null,
+      members: {},
     },
   });
 }
@@ -350,6 +359,7 @@ test("a body text that is a piece of the prompt inside its span is not judged by
       request: {
         turn: live({ model: "{model}", messages: [{ role: "user", content }] }),
         compact: null,
+        members: {},
       },
     });
 
@@ -376,6 +386,28 @@ test("each body masks the session it continued, not the other body's: a turn bod
       (entry) => entry.path,
     ),
   ).toEqual(["request.turn.body.metadata.user_id"]);
+});
+
+// A plug-in member's live request under `request.members` continued a session of its own, named under `sessions.members`.
+function withMember(profile: Profile, session: string, carried = session): Profile {
+  return {
+    ...profile,
+    request: {
+      ...profile.request,
+      members: { inline: live({ model: "{model}", metadata: { user_id: carried } }) },
+    },
+    sessions: { ...profile.sessions, members: { inline: session } },
+  };
+}
+
+test("a member's live request masks the session it continued like the two fixed requests: two builds' member sessions are no drift, a member request naming the turn's session is drift at its own path", () => {
+  const one = withMember(twoSessions(ONE, TWO), THREE);
+  expect(profileDrift(one, withMember(twoSessions(FOUR, FOUR), FOUR), example).entries).toEqual([]);
+  expect(
+    profileDrift(one, withMember(twoSessions(FOUR, FOUR), THREE, FOUR), example).entries.map(
+      (entry) => entry.path,
+    ),
+  ).toEqual(["request.members.inline.body.metadata.user_id"]);
 });
 
 test("an unowned measured leaf is the harness's own whatever the grammar owns: a per-home value no rule names (a device id) is no drift at a leaf either profile names or the rebuild's runs varied in, and drift at one neither did", () => {
@@ -429,7 +461,11 @@ test.each(LOCATIONS)(
 test("a changed query is drift of the request's query leaf", () => {
   const queried = (query: string): Profile =>
     exampleProfile({
-      request: { turn: live({ model: "{model}" }, { query, headers: {} }), compact: null },
+      request: {
+        turn: live({ model: "{model}" }, { query, headers: {} }),
+        compact: null,
+        members: {},
+      },
     });
   const paths = (stored: Profile, rebuilt: Profile): string[] =>
     profileDrift(stored, rebuilt, MINTING_NAMER).entries.map((entry) => entry.path);
@@ -562,6 +598,7 @@ function resulted(blocks: readonly JsonObject[]): Profile {
     request: {
       turn: live({ model: "{model}", messages: [{ role: "user", content: [...blocks] }] }),
       compact: null,
+      members: {},
     },
   });
 }
@@ -686,7 +723,7 @@ test("the body's own lists keep their order: two input items swapped are drift, 
   });
   const turn = (input: readonly JsonObject[]): Profile =>
     exampleProfile({
-      request: { turn: live({ model: "{model}", input: [...input] }), compact: null },
+      request: { turn: live({ model: "{model}", input: [...input] }), compact: null, members: {} },
     });
   const user = item("user", "First.");
   const reply = item("assistant", "Done.");
@@ -726,6 +763,7 @@ test("the body's own lists keep their order: two input items swapped are drift, 
       request: {
         turn: live({ model: "{model}", input: [user], tools: [...tools] }),
         compact: null,
+        members: {},
       },
     });
 

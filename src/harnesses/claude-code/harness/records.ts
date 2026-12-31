@@ -26,6 +26,8 @@ export const SYNTHETIC_KIND = "synthetic";
 export const LAST_PROMPT_KIND = "last-prompt";
 /** The exemplar kind of a sidechain's meta file. */
 export const SUBAGENT_META_KIND = "subagent-meta";
+/** The plug-in's suite member whose live body the profile keeps under `request.members`: a resume with tool search off, every tool inline. */
+export const INLINE_TOOLS_MEMBER = "inline-tools";
 
 /** The variable the harness reads its config directory from; sessions live under it. */
 export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";

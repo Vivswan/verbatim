@@ -294,7 +294,8 @@
         "stream": true,
         "max_tokens": 3000
       }
-    }
+    },
+    "members": {}
   },
   "exemplars": {
     "schema": {
@@ -460,6 +461,7 @@
   "owned_leaves": [],
   "sessions": {
     "turn": "session-opencode-fixture",
-    "compact": "session-opencode-compaction"
+    "compact": "session-opencode-compaction",
+    "members": {}
   }
 }

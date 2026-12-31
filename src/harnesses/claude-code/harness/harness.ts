@@ -13,6 +13,7 @@ import {
 } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { shellRule } from "../launch/shell.ts";
+import { suite } from "../launch/suite.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
@@ -50,6 +51,7 @@ export const harness: Harness = {
     exemplars,
   },
   probe: () => PROBE,
+  suite,
   slots: ["cwd", "home", "model", "date", "os", "os-version", "shell", "git", "token-budget"],
   slotRules: { shell: shellRule },
   placementPaths,

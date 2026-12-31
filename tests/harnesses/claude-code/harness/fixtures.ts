@@ -876,7 +876,7 @@ export function systemTurnsProfile(
     },
   };
 
-  return { ...fixture, request: { turn, compact } };
+  return { ...fixture, request: { turn, compact, members: fixture.request.members } };
 }
 
 /**

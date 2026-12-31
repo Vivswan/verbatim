@@ -7,6 +7,7 @@
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/repo/gaps_rows.ts.
 import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
+import { MEMBER_LABELS } from "../../../src/profile/build/build.ts";
 import {
   type Gap,
   type Profile,
@@ -17,9 +18,13 @@ import { isPath } from "../atif/dropped.ts";
 import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "./gaps_rows.ts";
 import { type Verdict, verdict } from "./verdict.ts";
 
-// The kind the build settles a member's dropped paths under, and its note: the member, then the paths, one at least.
+// The kind the build settles a member's dropped paths under, and its note: the member under its kind's label, then
+// the paths, one at least.
 const ATIF_FIELDS = "atif-fields";
-const NOTE = /^writer (?<member>\S+): (?<paths>.+)$/s;
+const NOTE = new RegExp(
+  `^(?:${Object.values(MEMBER_LABELS).join("|")}) (?<member>\\S+): (?<paths>.+)$`,
+  "s",
+);
 const PATH_SEPARATOR = ", ";
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CLAUSE = /[;:]/;

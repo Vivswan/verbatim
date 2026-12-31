@@ -115,6 +115,7 @@ import {
   SNAPSHOT_KIND,
   type Snapshot,
   snapshotOf,
+  TOOL_SEARCH,
   toolListOf,
   toolSetOf,
 } from "./tools.ts";
@@ -414,12 +415,14 @@ function recordsAutoMode(trajectory: TrajectoryWithSteps): boolean {
 }
 
 // A session the harness itself opened carries its attachment rows; one verbatim wrote has none, and the harness
-// opens it afresh, so the derive opens it the same way.
+// opens it afresh, so the derive opens it the same way. A prompt_snapshot row alone counts for nothing: a
+// hand-authored session carrying one opened afresh, every context piece, the date and the attribution sent
+// (fable; GAPS `prompt-snapshot`).
 function harnessOpened(trajectory: TrajectoryWithSteps): boolean {
   return trajectory.steps.some((step) => {
-    const record = recordOf(step);
+    const row = recordOf(step)?.entries[0]?.row;
 
-    return record?.entries[0]?.row.type === "attachment";
+    return row?.type === "attachment" && attachmentOf(step)?.type !== SNAPSHOT_KIND;
   });
 }
 
@@ -1543,30 +1546,41 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
   );
 }
 
+// With tool search off the opening sends no deferred-tools piece (the inline-tools member under fable; GAPS
+// `inline-tools`), so the derive leaves the piece out. A session whose rows also list deferred tools in a
+// deferred_tools_delta row (a listing that moved while tool search was on) has an opening no capture shows under
+// tool search off: refused by name, rather than a withdrawal composed for a piece that is not sent (GAPS
+// `inline-switch`).
+function refuseDeltasUnderInline(trajectory: TrajectoryWithSteps): void {
+  const deltas = attachmentsOf(trajectory.steps, DEFERRED_DELTA_KIND);
+  if (deltas.length === 0) return;
+
+  throw new Error(
+    `the session's rows carry a ${DEFERRED_DELTA_KIND} row and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries with tool search off after the deferred listing moved is unmeasured (GAPS inline-switch); run with --live`,
+  );
+}
+
 /** The resume's tools: the inline resume where the row turned tool search off, and the list with the own tools it adds. */
 interface ResumeInputs {
   readonly inline: InlineResume | undefined;
   readonly resume: ResumeTools;
 }
 
-// The tools the resume sends under the row, the tools the session loaded through ToolSearch, and the listing: a
-// dropped MCP tool the session loaded refuses (`refuseDroppedLoaded`), as does an own tool the row lacks on a
-// compaction turn or under another layout than the system turns (`refuseAdditionUnmeasured`).
+// The tools the resume sends under the row, the tools the session loaded through ToolSearch, the listing, and
+// the profile's member requests, whose inline-tools member supplies the binary's own definitions with tool search
+// off: a dropped MCP tool the session loaded refuses (`refuseDroppedLoaded`).
 function resumeOf(
   main: TrajectoryWithSteps,
   tools: JsonValue | undefined,
+  members: LiveRequests["members"],
   snapshot: Snapshot | undefined,
   deferred: DeferredListing,
-  turn: Turn,
-  layout: Layout,
 ): ResumeInputs {
   const loaded = loadedToolsOf(main);
   refuseDroppedLoaded(snapshot, loaded);
   const inline = inlineResumeOf(tools, snapshot);
-  const resume = toolListOf(tools, snapshot, inline, loaded, deferred);
-  refuseAdditionUnmeasured(resume.added, turn, layout);
 
-  return { inline, resume };
+  return { inline, resume: toolListOf(tools, snapshot, inline, loaded, deferred, members) };
 }
 
 /** The body under the turn's effort, and the per-turn control the composer replays where the body carries one. */
@@ -1642,7 +1656,9 @@ export function deriveRequest(
   // deferred listing as the settings leave it.
   const pieces = openingPieces(turnMessages, layout);
   const deferred = deferredListingOf(pieces, settings);
-  const { inline, resume } = resumeOf(main, body.tools, snapshot, deferred, turn, layout);
+  const { inline, resume } = resumeOf(main, body.tools, exemplars.members, snapshot, deferred);
+  refuseAdditionUnmeasured(resume.added, turn, layout);
+  if (inline !== undefined) refuseDeltasUnderInline(main);
   const inputs: TurnInputs = {
     turn,
     situation: situationOf(main),
@@ -1652,7 +1668,7 @@ export function deriveRequest(
     exemplars,
     messages: turnMessages,
     layout,
-    pieces,
+    pieces: inline === undefined ? pieces : pieces.filter((piece) => piece.kind !== "deferred"),
     deferred,
     placement,
     slots,

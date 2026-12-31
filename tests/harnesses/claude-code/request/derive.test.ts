@@ -2318,6 +2318,7 @@ test("enableWorkflows false takes the Workflow tool out at an opening and a reop
                   tools: turnRequest.body.tools ?? [],
                 },
               },
+        members: lab.profile.request.members,
       },
     };
     const under = (document: SessionDocument, turn: Turn): string[] =>

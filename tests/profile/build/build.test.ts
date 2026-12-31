@@ -61,7 +61,14 @@ import {
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
+import type { SuiteMembers } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
+import {
+  agentStep,
+  compactionStep,
+  document,
+  userStep,
+} from "../../../src/profile/probe/suite/util.ts";
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import {
   type FirstTurnFraming,
@@ -450,6 +457,52 @@ const WRITER_CASES: readonly WriterCase[] = [
     asked: ASKED,
   },
 ];
+
+// A plug-in's own suite member (`Harness.suite`): a compacted exchange under a name of its own, which the build
+// writes through the plug-in (the count it refuses settled under the member's label), resumes on its user turn
+// alone, and keeps the live request of under `request.members` by its name, marked like the turn body, with its
+// written session under `sessions.members`; the derive is judged against the draft holding it, so an exact example
+// stays exact with the member.
+const OWN_MEMBER: SuiteMembers[string] = {
+  trajectory: document("probe-echo", [
+    userStep("Say hello."),
+    agentStep("Hello."),
+    compactionStep("Summary: a greeting.", 7),
+    userStep("Continue."),
+    agentStep("Continuing."),
+  ]),
+  turn: { type: "user", text: "What changed?" },
+};
+// The one path the example refuses of the member, its count, settled under the member's own label.
+const OWN_SETTLED = { kind: "atif-fields", note: "member echo: steps[2].compaction.tokens_before" };
+
+test.concurrent(
+  "a plug-in's own suite member is written, resumed on its turn alone, and its live request kept under request.members with its session under sessions.members; the digest moves with it",
+  async () => {
+    const { plugin, derived } = loggedPlugin(() => {});
+    const own: Harness = { ...plugin, suite: { echo: OWN_MEMBER } };
+
+    const profile = await buildProfile(input(own));
+
+    expect(profile.derived_exact).toBe(true);
+    expect(profile.gaps.open).toEqual([]);
+    expect(profile.gaps.settled).toEqual([SETTLED, OWN_SETTLED]);
+    expect(settledFieldVerdicts(profile, refusedBullets("example")).map((row) => row.ok)).toEqual([
+      true,
+      true,
+    ]);
+    expect(Object.keys(profile.request.members)).toEqual(["echo"]);
+    expect(profile.request.members.echo?.body).toMatchObject({ model: "{model}" });
+    expect(Object.keys(profile.sessions.members)).toEqual(["echo"]);
+    expect(profile.sessions.members.echo).not.toBe("");
+    expect(profile.sessions.members.echo).not.toBe(profile.sessions.turn);
+    expect(derived.filter((ask) => ask.id === "probe-echo").map((ask) => ask.turn)).toEqual([
+      "user",
+    ]);
+    expect(probeDigest(own, PROBE_MODEL)).not.toBe(probeDigest(plugin, PROBE_MODEL));
+  },
+  BUILD_CAP,
+);
 
 // In every case the example's own refusal settles after-compaction's count, never opening the member, and the
 // turns run on the reduced member: the user turn derives from the member less the count, and the compaction from
@@ -1359,11 +1412,11 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
     shell: "zsh",
     git: "true",
   };
-  const marking = { prompt: values, turn: values, compact: values };
+  const marking = { prompt: values, turn: values, compact: values, members: {} };
   // The draft as the build holds it before the live bodies are marked: the live texts, an empty request.
   const unmarked = (live: Profile): Profile => ({
     ...live,
-    request: { turn: { query: "", headers: {}, body: {} }, compact: null },
+    request: { turn: { query: "", headers: {}, body: {} }, compact: null, members: {} },
   });
   const live = fillProfile(stored, values, render);
   const marked = markedDraft("claude-code", unmarked(live), live.request, marking, render, rules);
@@ -1385,7 +1438,7 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
       "claude-code",
       unmarked(live),
       live.request,
-      { prompt: withoutGit, turn: withoutGit, compact: withoutGit },
+      { prompt: withoutGit, turn: withoutGit, compact: withoutGit, members: {} },
       render,
       rules,
     ),

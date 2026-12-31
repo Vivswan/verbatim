@@ -12,8 +12,10 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
+import type { LiveRequests } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records.ts";
+import { INLINE_TOOLS_MEMBER } from "../harness/records.ts";
 import { resultPlanOf } from "../store/retained.ts";
 import {
   isMcpName,
@@ -33,7 +35,8 @@ export const SNAPSHOT_KIND = "prompt_snapshot";
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 
 // The tool whose presence in a snapshot row keeps tool search on at the resume; without it every tool goes inline, no `caller` and one beta fewer (GAPS `tool-order`).
-const TOOL_SEARCH = "ToolSearch";
+/** The tool the string carries for tool search; a snapshot row without it turns tool search off (GAPS `tool-order`). */
+export const TOOL_SEARCH = "ToolSearch";
 const RECORD_KIND = "deferred_tools_record";
 // The flag on a tool the resume sends deferred: a loaded tool's record entry carries it, an own tool the row lacks gets it (GAPS `tool-order`).
 const DEFER_LOADING = "defer_loading";
@@ -197,7 +200,8 @@ export function snapshotOf(
 
   const prompt = sections.join(SECTION_SEPARATOR);
   const { tools } = latest;
-  if (tools === undefined) {
+  // An empty list reads as no tools: the string's own, tool search on (a hand-authored row under fable).
+  if (tools === undefined || (Array.isArray(tools) && tools.length === 0)) {
     return { prompt, tools: undefined, mcp: [], servers: new Set(), dropped: new Set() };
   }
 
@@ -482,33 +486,49 @@ export function inlineResumeOf(
     : undefined;
 }
 
+// The binary's own definitions of the tools it sends inline, by name: the profile's inline-tools member request
+// (`Harness.suite`), none where the profile keeps no such member.
+function memberToolsOf(
+  members: LiveRequests["members"],
+): ReadonlyMap<string, JsonObject> | undefined {
+  const member = members[INLINE_TOOLS_MEMBER];
+  if (member === undefined) return undefined;
+
+  const tools = Array.isArray(member.body.tools) ? member.body.tools : [];
+
+  return new Map(tools.flatMap((tool) => (isNamedTool(tool) ? [[tool.name, tool] as const] : [])));
+}
+
 // The tool list as the harness sends it with tool search off (measured under fable and sonnet-5-5, GAPS
 // `tool-order`): the string's own tools but ToolSearch and the placeholder, and every name of its deferred listing,
-// in name order, each the row's definition, then the row's MCP tools the config file keeps in name order (GAPS
-// `mcp-row-tool`); a tool the row names beyond those is dropped. A name the row lacks refuses: an own tool's
-// absence there is unmeasured, and a deferred tool's definition no profile keeps.
-function inlineTools({ own, named, mcp }: InlineResume, listing: readonly string[]): JsonObject[] {
-  const ownNames = own.flatMap((tool) =>
-    tool.name === DEFERRED_TOOL_PLACEHOLDER || tool.name === TOOL_SEARCH ? [] : [tool.name],
-  );
-  const rowNames = [...named.keys()];
-  const missingOwn = difference(ownNames, rowNames);
-  if (missingOwn.length > 0) {
+// in name order, each the row's definition, the binary's own for a name the row lacks (an own tool among them,
+// GAPS `inline-own-tool`), which the profile's member request holds, then the row's MCP tools the config file
+// keeps in name order (GAPS `mcp-row-tool`); a tool the row names beyond those is dropped. A profile without the
+// member refuses, as does a name neither holds.
+function inlineTools(
+  { own, named, mcp }: InlineResume,
+  listing: readonly string[],
+  member: ReadonlyMap<string, JsonObject> | undefined,
+): JsonObject[] {
+  if (member === undefined) {
     throw new Error(
-      `the session's latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH} and ${missingOwn.join(", ")} of the model string's own tools; what the harness sends then is unmeasured (GAPS inline-own-tool); run with --live`,
+      `the session's latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}, so the harness sends every tool inline as its own definition, and the profile keeps no ${INLINE_TOOLS_MEMBER} member with those definitions (GAPS inline-tools); run with --live`,
     );
   }
 
+  const ownNames = own.flatMap((tool) =>
+    tool.name === DEFERRED_TOOL_PLACEHOLDER || tool.name === TOOL_SEARCH ? [] : [tool.name],
+  );
   const definitions: JsonObject[] = [];
   const missing: string[] = [];
   for (const name of union(ownNames, listing).toSorted()) {
-    const definition = named.get(name);
+    const definition = named.get(name) ?? member.get(name);
     if (definition === undefined) missing.push(name);
     else definitions.push(definition);
   }
   if (missing.length > 0) {
     throw new Error(
-      `the session's latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}, so the harness sends every tool inline, and lacks ${missing.join(", ")} of the string's deferred tools, whose definitions no profile keeps (GAPS tool-order); run with --live`,
+      `the session's latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}, so the harness sends every tool inline, and lacks ${missing.join(", ")}, which the profile's ${INLINE_TOOLS_MEMBER} member lacks too (GAPS tool-order); run with --live`,
     );
   }
 
@@ -522,8 +542,11 @@ export function toolListOf(
   inline: InlineResume | undefined,
   loaded: readonly NamedTool[],
   deferred: DeferredListing,
+  members: LiveRequests["members"],
 ): ResumeTools {
-  if (inline !== undefined) return { tools: inlineTools(inline, deferred.listing), added: [] };
+  if (inline !== undefined) {
+    return { tools: inlineTools(inline, deferred.listing, memberToolsOf(members)), added: [] };
+  }
 
   return resumeTools(tools, snapshot, loaded, new Set(deferred.names));
 }

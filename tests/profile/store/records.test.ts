@@ -43,12 +43,13 @@ const FIELDS: ProfileFields = {
   request: {
     turn: { query: "", headers: {}, body: { model: "example-model", messages: [] } },
     compact: null,
+    members: {},
   },
   exemplars: {},
   side_calls: [],
   unstable_leaves: [],
   owned_leaves: [],
-  sessions: { turn: "session-fixture", compact: null },
+  sessions: { turn: "session-fixture", compact: null, members: {} },
 };
 const CLOSED: Gaps<readonly []> = {
   slots: [],

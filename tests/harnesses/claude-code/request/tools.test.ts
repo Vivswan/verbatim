@@ -36,6 +36,8 @@ import {
   CONTEXT_PIECES,
   CONTROL,
   conversation,
+  DEFERRED_HEADING,
+  DEFERRED_NAMES,
   derive,
   FULL_SESSION,
   FULL_TREE,
@@ -215,6 +217,12 @@ test("the prompt block and the named tools come from the latest prompt_snapshot 
       "Reads, as the snapshot says.",
       "Runs, as the snapshot says.",
     ]);
+    // An empty tools list reads as a row without tools (measured: the string's own, tool search on, nothing added).
+    const emptied = deriveRequest(toolRow([]), ownProfile, turn, placement, {});
+    expect(toolLines(emptied)).toEqual(
+      toolLines(deriveRequest(read, ownProfile, turn, placement, {})),
+    );
+    expect(toolLines(emptied).some((line) => line.endsWith("(deferred)"))).toBe(false);
     // A row lacking both own tools draws each deferred at its place after the row's leading extra.
     const lackingBoth = deriveRequest(
       toolRow([snapshotTool("Grep", "Searches.")]),
@@ -532,7 +540,7 @@ function withCallers(row: StoreRow): StoreRow {
 // on any tool_use block, where the control row keeps the string's list and the callers the store wrote.
 test(
   "a snapshot row without ToolSearch sends the own tools and the deferred listing inline in name order with the row's definitions and no caller on a tool_use block; " +
-    "a name the row lacks, or the placeholder named, refuses; with ToolSearch kept an own tool the row lacks rides deferred at its place",
+    "the member's definition for a name the row lacks; a profile without the member, or a name neither holds, refuses; with ToolSearch kept an own tool the row lacks rides deferred at its place",
   async () => {
     await withScratch(async (home) => {
       const { placement, rowOf } = await snapshotRowFixture(home, withCallers);
@@ -547,7 +555,7 @@ test(
         ownTool("Write"),
       ]);
       const betas = "example-beta-2026-01-01,advanced-tool-use-2025-11-20,fixture-beta-2026-02-02";
-      const own = {
+      const bare = {
         ...searchOn,
         request: {
           ...searchOn.request,
@@ -557,8 +565,24 @@ test(
           },
         },
       };
-      const requestOf = (names: readonly string[]): Request =>
-        deriveRequest(rowOf(names), own, turn, placement, {});
+      // The profile's inline-tools member request: the binary's own definition of every tool it sends inline.
+      const memberTool = (name: string): JsonObject => ({
+        name,
+        description: `${name}, as the member says.`,
+        input_schema: { type: "object", properties: {} },
+      });
+      const memberOf = (names: readonly string[]): Profile => ({
+        ...bare,
+        request: {
+          ...bare.request,
+          members: {
+            "inline-tools": { query: "", headers: {}, body: { tools: names.map(memberTool) } },
+          },
+        },
+      });
+      const own = memberOf(["Agent", "Bash", "WebFetch", "Write"]);
+      const requestOf = (names: readonly string[], under: Profile = own): Request =>
+        deriveRequest(rowOf(names), under, turn, placement, {});
       // Each tool_call's `caller` key: its value where the key is present, "absent" where the block has none.
       const callers = (request: Request): JsonValue[] =>
         (request.messages ?? []).flatMap((message) =>
@@ -590,13 +614,34 @@ test(
       expect(on.headers["anthropic-beta"]).toBe(betas);
       expect(off.headers["anthropic-beta"]).toBe("example-beta-2026-01-01,fixture-beta-2026-02-02");
 
-      expect(() => requestOf(["Write", "Bash", "Agent"])).toThrow(
-        "lacks ToolSearch, so the harness sends every tool inline, and lacks WebFetch",
+      // A name the row lacks, deferred or own, comes from the member request as the binary's own (a planted row
+      // without ToolSearch and Write under fable); a profile without the member, or a name neither holds, refuses.
+      const memberLine = (name: string): string => `${name}: ${name}, as the member says.`;
+      expect(toolLines(requestOf(["Write", "Bash", "Agent"]))).toEqual([
+        rowLine("Agent"),
+        rowLine("Bash"),
+        memberLine("WebFetch"),
+        rowLine("Write"),
+      ]);
+      expect(toolLines(requestOf(["WebFetch", "Bash", "Agent"]))).toEqual([
+        rowLine("Agent"),
+        rowLine("Bash"),
+        rowLine("WebFetch"),
+        memberLine("Write"),
+      ]);
+      // A profile without the member refuses the tool-search-off resume whether or not the row holds every name.
+      expect(() => requestOf(["Write", "Bash", "Agent"], bare)).toThrow(
+        "the profile keeps no inline-tools member",
+      );
+      expect(() =>
+        requestOf(["Write", "WebFetch", "AskUserQuestion", "Bash", "Agent"], bare),
+      ).toThrow("the profile keeps no inline-tools member");
+      expect(() => requestOf(["Write", "Bash", "Agent"], memberOf(["Agent"]))).toThrow(
+        "lacks WebFetch, which the profile's inline-tools member lacks too",
       );
       expect(() =>
         requestOf(["Agent", "Bash", "DeferredToolPlaceholder", "WebFetch", "Write"]),
       ).toThrow("names DeferredToolPlaceholder");
-      expect(() => requestOf(["WebFetch", "Bash", "Agent"])).toThrow("lacks ToolSearch and Write");
       // With ToolSearch kept in the row and the string alike, a row lacking an own tool draws it deferred at its place
       // and the system turn announces it with its block (GAPS tool-order), so a suppression keyed on ToolSearch fails here.
       const kept = requestOf(["ToolSearch", "Bash", "Agent"]);
@@ -783,10 +828,24 @@ test(
         rowLine(zeta),
       ]);
       // With tool search off (a row without ToolSearch where the string's own tools have it) the kept tools follow the
-      // inline list in name order, the row's definitions, and `other`'s drops the same way (fable, GAPS mcp-row-tool).
-      const searchOn = withTools(
+      // inline list in name order, the row's definitions, and `other`'s drops the same way (fable, GAPS mcp-row-tool);
+      // the profile keeps the inline-tools member, as a built one does (GAPS inline-tools).
+      const searchable = withTools(
         ["Agent", "Bash", "ToolSearch", "DeferredToolPlaceholder", "Write"].map(ownTool),
       );
+      const searchOn: Profile = {
+        ...searchable,
+        request: {
+          ...searchable.request,
+          members: {
+            "inline-tools": {
+              query: "",
+              headers: {},
+              body: { tools: ["Agent", "Bash", "WebFetch", "Write"].map(ownTool) },
+            },
+          },
+        },
+      };
       expect(sent(["Write", zeta, "WebFetch", "Agent", alpha, "Bash", delta], searchOn)).toEqual(
         ["Agent", "Bash", "WebFetch", "Write", alpha, zeta].map(rowLine),
       );
@@ -925,6 +984,107 @@ test(
     });
   },
 );
+
+// A session whose only attachment row is a prompt_snapshot opens afresh (a fenced resume of a hand-authored session
+// under fable: every context piece, the date and the attribution reminder came), and with tool search off the
+// deferred-tools piece is left out (the same session with a row naming no tool of the string's; a row keeping tool
+// search on the control).
+test("a session with a prompt_snapshot row alone opens afresh; with tool search off the opening has no deferred-tools piece, with it on the piece stays", async () => {
+  await withScratch((scratch) => {
+    const { placement } = placementsUnder(scratch);
+    const turn = { type: "user", text: "Say it again." } as const;
+    const base = systemTurnsProfile([...CONTEXT_PIECES, PIECES.date]);
+    const ownNames = ["Agent", "Bash", "ToolSearch", "DeferredToolPlaceholder", "Write"];
+    const memberTool = (name: string): JsonObject => ({
+      name,
+      description: `${name}, as the member says.`,
+      input_schema: { type: "object", properties: {} },
+    });
+    const own: Profile = {
+      ...base,
+      request: {
+        ...base.request,
+        turn: {
+          ...base.request.turn,
+          body: { ...base.request.turn.body, tools: ownNames.map(ownTool) },
+        },
+        members: {
+          "inline-tools": {
+            query: "",
+            headers: {},
+            body: { tools: ["Agent", "Bash", "WebFetch", "WebSearch", "Write"].map(memberTool) },
+          },
+        },
+      },
+    };
+    const snapshotRow = (tools: readonly JsonObject[]): Step =>
+      attachmentStep("00000000-0000-4000-8000-0000000000a1", {
+        type: "prompt_snapshot",
+        systemPrompt: ["Prompt."],
+        tools: [...tools],
+      });
+    const snapshotOnly = (tools: readonly JsonObject[]): SessionDocument =>
+      suiteDocument("snapshot-only-doc", [
+        userStep("Say hello."),
+        snapshotRow(tools),
+        agentStep("Hello."),
+      ]);
+    const unknown = snapshotTool("verbatim_unknown_tool", "Unknown, as the row says.");
+    const systemTurnOf = (request: Request): string | undefined =>
+      texts((request.messages ?? []).at(-1))[0];
+
+    const off = deriveRequest(snapshotOnly([unknown]), own, turn, placement, {});
+    expect(texts((off.messages ?? []).at(-2))[0]).toStartWith("<system-reminder>\nAttribution");
+    expect(systemTurnOf(off)).toBe(
+      [PIECES.environment, PIECES.model, PIECES.agents, PIECES.skills, PIECES.date].join("\n\n"),
+    );
+    expect(toolLines(off)).toEqual(
+      ["Agent", "Bash", "WebFetch", "WebSearch", "Write"].map(
+        (name) => `${name}: ${name}, as the member says.`,
+      ),
+    );
+
+    const onRow = ownNames
+      .filter((name) => name !== "DeferredToolPlaceholder")
+      .map((name) => snapshotTool(name, `${name}, as the row says.`));
+    const on = deriveRequest(snapshotOnly(onRow), own, turn, placement, {});
+    expect(systemTurnOf(on)).toBe(
+      [
+        PIECES.environment,
+        PIECES.model,
+        PIECES.deferred,
+        PIECES.agents,
+        PIECES.skills,
+        PIECES.date,
+      ].join("\n\n"),
+    );
+
+    // A deferred_tools_delta row beside a tool-search-off row: the opening after the listing moved is unmeasured,
+    // so the derive refuses by name. With tool search on the row reads as the harness's own opening, so the turn
+    // continues: the listing cut to the names the row has not listed, then the agents and skills listings.
+    const withDelta = (tools: readonly JsonObject[]): SessionDocument =>
+      suiteDocument("snapshot-delta-doc", [
+        userStep("Say hello."),
+        attachmentStep("00000000-0000-4000-8000-0000000000a3", {
+          type: "deferred_tools_delta",
+          addedNames: ["WebFetch"],
+          removedNames: [],
+        }),
+        snapshotRow(tools),
+        agentStep("Hello."),
+      ]);
+    expect(() => deriveRequest(withDelta([unknown]), own, turn, placement, {})).toThrow(
+      "what the opening carries with tool search off after the deferred listing moved is unmeasured",
+    );
+    expect(systemTurnOf(deriveRequest(withDelta(onRow), own, turn, placement, {}))).toBe(
+      [
+        [DEFERRED_HEADING, ...DEFERRED_NAMES.filter((name) => name !== "WebFetch")].join("\n"),
+        PIECES.agents,
+        PIECES.skills,
+      ].join("\n\n"),
+    );
+  });
+});
 
 // A tool loaded during the session through ToolSearch rides the resume's tool list (three probe suites the harness
 // ran itself in the fence, each read back and resumed under fable, one under sonnet-5-5; the field tier's real

@@ -97,6 +97,9 @@ export function renderProfile(profile: Profile): string {
     "\nrequest\n",
     row("turn", liveLine(profile.request.turn)),
     row("compact", profile.request.compact === null ? "none" : liveLine(profile.request.compact)),
+    ...Object.entries(profile.request.members).map(([name, live]) =>
+      row(`members.${name}`, liveLine(live)),
+    ),
     "\nexemplars\n",
     row("kinds", Object.keys(profile.exemplars).join(", ") || "-"),
     `\nside_calls (${profile.side_calls.length})\n`,
