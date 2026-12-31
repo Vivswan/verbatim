@@ -1,6 +1,6 @@
 // The nightly's pin bump. The artifacts under the first argument are one folder per job of the release tier at the
 // newest release, each holding one file named for the job's harness with the version the job was green at, empty
-// where it was not; a harness resolves when every job its pin names (its own and one per string) reported, and
+// where it was not; a harness resolves when every job its pin names (its own and one per string and route) reported, and
 // every one was green at one version. Under the repository root, the second argument, each resolved version moves
 // the harness's pin, its plug-in's verified-version.json, its README.md version cell, its GAPS.md verified-version
 // row, and its authored fixture profiles together. Every edit is computed before one file is written, so a place
@@ -22,6 +22,7 @@ import { isPresent } from "../src/shared/fs.ts";
 import { authoredProfilePaths } from "../tests/helpers/profile/fixtures.ts";
 import { gapsPagePath, verifiedVersion } from "../tests/helpers/repo/gaps_rows.ts";
 import {
+  cellsOf,
   type Family,
   type Pin,
   pinnedModels,
@@ -133,12 +134,14 @@ function held(expected: number, versions: readonly string[]): string | undefined
 }
 
 // The versions the artifacts resolve, in name order so the pins file and the moved list read the same on every
-// runner: a pinned harness whose every job (its own and one per string) was green at one version. A harness no pin
-// names has no jobs to compare with, a pinned one with no verdict at all reported none, and a red, missing, or
-// disagreeing job holds the pin, each named on stderr, since a green job alone must not move a pin another job of
-// the same harness holds.
+// runner: a pinned harness whose every job (its catalog cells: its own and one per string and route) was green at
+// one version. A harness no pin names has no jobs to compare with, a pinned one with no verdict at all reported
+// none, and a red, missing, or disagreeing job holds the pin, each named on stderr, since a green job alone must not
+// move a pin another job of the same harness holds.
 function resolvedIn(directory: string, pins: readonly Pin[]): [string, string][] {
-  const expected = new Map(pins.map((pin) => [pin.plugin.name, 1 + pinnedModels(pin).length]));
+  const expected = new Map(
+    pins.map((pin) => [pin.plugin.name, cellsOf(pin, pinnedModels(pin)).length]),
+  );
   const readings = readingsIn(directory);
   const names = union([...expected.keys()], [...readings.keys()]).sort((a, b) =>
     a.localeCompare(b),

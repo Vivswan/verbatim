@@ -11,13 +11,14 @@
 // same law) and resumed by `request --live`, the cross member; every gap kind the profile reports must have a row
 // under that harness in GAPS.md, and every path it settled must be a field that harness's `atif-fields` row says
 // the store refuses. Each model string the pin lists beyond the probe name gets the listed string's run
-// (tests/e2e/helpers/listed.ts), a test of its own here and a job of its own in CI; VERBATIM_E2E_MODEL names one
-// run or every one. What ran, what differed, and the seconds each step took go to the job summary, one headline per
+// (tests/e2e/helpers/listed.ts) under the launcher's own route and under each provider identity the plug-in
+// declares, a test of its own here and a job of its own in CI; VERBATIM_E2E_MODEL and VERBATIM_E2E_PROVIDER name
+// one run or every one. What ran, what differed, and the seconds each step took go to the job summary, one headline per
 // profile. A binary the tier cannot have is judged by the helper's one rule (`disposition`), the subject's and a
 // source's alike. The reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing
 // subject's through bun's own failure output.
 //
-// The six variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
+// The variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
 // under the launcher's scratch HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts
 // refuses any other HOME).
 
@@ -43,12 +44,12 @@ import { renderDiff } from "../../../src/profile/measure/diff.ts";
 import { type ProbeCapture, runProbe } from "../../../src/profile/probe/runner/run.ts";
 import { LONG } from "../../../src/profile/probe/suite/long.ts";
 import {
-  modelFileName,
+  keyFileName,
   openUnder,
   PROBE_MODEL,
   type Profile,
   type ProfileKey,
-  printModel,
+  printKeyModel,
 } from "../../../src/profile/store/records.ts";
 import type { ScriptedTurn } from "../../../src/recorder/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
@@ -69,7 +70,7 @@ import { pathWith } from "../../helpers/host/env.ts";
 import { NORMALIZED_ORIGIN, rewrittenRepository } from "../../helpers/host/git.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
 import { ownFieldsOf } from "../../helpers/repo/gaps_rows.ts";
-import type { Pin } from "../../helpers/repo/pins.ts";
+import { keyOfCell, type Pin } from "../../helpers/repo/pins.ts";
 import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, type Unfetched, unfetchedTest } from "../helpers/binary.ts";
 import {
@@ -106,7 +107,7 @@ import {
   BINARIES,
   CACHE,
   CI,
-  modelRuns,
+  cellRuns,
   PINS,
   SCRATCH,
   SUBJECT,
@@ -765,14 +766,7 @@ const SUBJECTS = await subjectsOf(PINS, BINARIES);
 // The subjects this run proves: the one the variable names, else every pin; every other pin is a source of the
 // cross member, its binary resolved all the same.
 const RUNS =
-  SUBJECT === undefined || SUBJECT === ""
-    ? SUBJECTS
-    : SUBJECTS.filter((subject) => subject.plugin.name === SUBJECT);
-if (RUNS.length === 0) {
-  throw new Error(
-    `VERBATIM_E2E_HARNESS names ${SUBJECT}, which tests/e2e/release/pins.json does not pin`,
-  );
-}
+  SUBJECT === undefined ? SUBJECTS : SUBJECTS.filter((subject) => subject.plugin.name === SUBJECT);
 
 // The verdict on the host after a run: no entry the build and the turns added, against the listing taken before.
 function hostVerdict(before: readonly string[]): Verdict {
@@ -842,19 +836,19 @@ async function harnessRun(
   publishOutput(subject.plugin.name, subject.binary.version);
 }
 
-// One string the pin lists, its run alone, under a work directory and a summary of its own, the host held the same.
-async function modelRun(subject: Ready, title: string, model: string): Promise<void> {
+// One string the pin lists under one route, its run alone, under a work directory and a summary of its own, the host
+// held the same.
+async function modelRun(subject: Ready, title: string, key: ProfileKey): Promise<void> {
   const timings: Timing[] = [];
   const cli = timedCli({ PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE }, timings);
-  const work = join(SCRATCH, "work", title, "models", modelFileName(model));
-  const heading = `${title} under ${printModel(model)}`;
+  const work = join(SCRATCH, "work", title, "models", keyFileName(key));
+  const heading = `${title} under ${printKeyModel(key)}`;
   const verdicts: Verdict[] = [];
   const profiles: Profile[] = [];
   const host = hostEntries();
   try {
     const listed = await listedModelRun({
-      harness: { name: subject.plugin.name, version: subject.binary.version },
-      model,
+      key,
       cli,
       build: (key) => built(key, cli, CACHE),
       member: LONG,
@@ -878,9 +872,10 @@ for (const subject of RUNS) {
     continue;
   }
 
-  // One test per run the process is under: the harness's own under the probe name, and one per listed string.
-  for (const model of modelRuns(subject)) {
-    if (model === PROBE_MODEL) {
+  // One test per cell the process is under: the harness's own under the probe name, and one per listed string and
+  // route.
+  for (const cell of cellRuns(subject)) {
+    if (cell.model === PROBE_MODEL) {
       test(
         `${title}: profile build under a fence and a second build that agrees, the round trips, request in its three modes on each member, the placement runs, the cross member, its rows on its gaps page, and the host left as it was`,
         () =>
@@ -894,9 +889,10 @@ for (const subject of RUNS) {
       continue;
     }
 
+    const key = keyOfCell(cell, subject.binary.version);
     test(
-      `${title} under ${printModel(model)}: an exact build inside a fence, the long member's write and check under the string, its rows on its gaps page, and the host left as it was`,
-      () => modelRun(subject, title, model),
+      `${title} under ${printKeyModel(key)}: an exact build inside a fence, the long member's write and check under the string, its rows on its gaps page, and the host left as it was`,
+      () => modelRun(subject, title, key),
       HARNESS_TIMEOUT_MS,
     );
   }

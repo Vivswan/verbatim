@@ -3,7 +3,7 @@
 #
 # The checks job runs the release tier at each harness's newest release with the provider check, the release-gate
 # job runs it at the pinned versions (docs/all-green.md, "The release-gate hook"), both under every model string the
-# pins list, one job per harness and string; the pins job moves the pins, each plug-in's verified version with its
+# pins list, one job per harness, string and route; the pins job moves the pins, each plug-in's verified version with its
 # own, of every harness whose every job was green at the newest release into one pull request. The report job files
 # one label-deduplicated tracking issue on a red night and closes it on a green one (docs/modules/nightly.md).
 name: Nightly

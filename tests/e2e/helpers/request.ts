@@ -64,9 +64,22 @@ export function neutralRequest(text: string): JsonObject | undefined {
   return neutral ? value : undefined;
 }
 
+/** The flags of the `profile build` that makes `key`'s profile exist inside `fence`, under the key's provider where it names one, built again when `rebuild`: the one command the gate and its helper tests build with. */
+export function buildFlags(key: ProfileKey, fence: Fence, rebuild: boolean): string[] {
+  return [
+    printHarnessRef(key.harness),
+    "--model",
+    key.model,
+    ...(key.provider === undefined ? [] : ["--provider", key.provider]),
+    ...(rebuild ? ["--rebuild"] : []),
+    "--fence",
+    fence,
+  ];
+}
+
 /**
- * The profile `verbatim profile build` makes exist under `key` through `run` inside the fence `fence` names, read
- * back from `cache`.
+ * The profile `verbatim profile build` makes exist under `key` through `run` inside the fence `fence` names and
+ * under the key's provider where it names one, read back from `cache`.
  *
  * A stored profile built in another fence is built again (the gate's cache is keyed by the fence, so that is a local
  * cache's case); one under the current digest and fence the build itself keeps.
@@ -90,9 +103,8 @@ export async function builtProfile(
     };
   }
 
-  const flags = [printHarnessRef(key.harness), "--model", key.model, "--fence", fence];
-  if (stored !== undefined && stored.fence !== fence) flags.push("--rebuild");
-  const outcome = await run("profile build", ...flags);
+  const rebuild = stored !== undefined && stored.fence !== fence;
+  const outcome = await run("profile build", ...buildFlags(key, fence, rebuild));
   const failure = refusal("profile build", outcome);
   if (failure !== undefined) return { failure };
 

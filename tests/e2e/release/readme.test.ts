@@ -1,8 +1,8 @@
 // README.md's harness table, held to the measurement: the `request` cell of each pinned harness says derived is
 // served exactly when every profile built at that pin is exact (tests/helpers/repo/readme.ts), one per model string
-// the pin lists after the probe name. Each profile is the one harness.test.ts builds into the cache, read back
-// through `profile build`, which builds it where this file runs first; a build that ran with no fence is refused, as
-// there.
+// the pin lists after the probe name and per route (the launcher's own, and each provider identity the plug-in
+// declares). Each profile is the one harness.test.ts builds into the cache, read back through `profile build`, which
+// builds it where this file runs first; a build that ran with no fence is refused, as there.
 //
 // The cell is judged against the profiles this process built. A run under the probe name, one job of the release
 // gate, holds the probe name's profile alone, which can show a served claim false and nothing else; a whole run holds
@@ -10,37 +10,23 @@
 // verdict already requires that profile exact, and a served cell says nothing more of it.
 //
 // A binary the tier cannot have is judged by the helper's one rule, as harness.test.ts judges its subject, the line
-// in the test's name either way. The six variables that shape a run are read once in tests/e2e/helpers/tier.ts.
+// in the test's name either way. The variables that shape a run are read once in tests/e2e/helpers/tier.ts.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
-import {
-  PROBE_MODEL,
-  type Profile,
-  type ProfileKey,
-  printProfileKey,
-} from "../../../src/profile/store/records.ts";
+import { PROBE_MODEL, type Profile, printProfileKey } from "../../../src/profile/store/records.ts";
 import { scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
-import type { Pin } from "../../helpers/repo/pins.ts";
+import { type Cell, keyOfCell, type Pin } from "../../helpers/repo/pins.ts";
 import { requestCellVerdict } from "../../helpers/repo/readme.ts";
 import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
 import { publishSummary } from "../helpers/report.ts";
 import { builtProfile, verbatimIn } from "../helpers/request.ts";
-import {
-  BINARIES,
-  CACHE,
-  CI,
-  MODEL,
-  modelRuns,
-  PINS,
-  SUBJECT,
-  tierFence,
-} from "../helpers/tier.ts";
+import { BINARIES, CACHE, CI, cellRuns, MODEL, PINS, SUBJECT, tierFence } from "../helpers/tier.ts";
 
 const README = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
 const FENCE = await tierFence();
@@ -70,19 +56,19 @@ function summaryOf(title: string, results: readonly Verdict[]): string {
   return `${lines.join("\n")}\n`;
 }
 
-// Every model string's profile made to exist in the cache (whichever file built it) and read, then the cell judged
-// once against all of them; a string whose profile could not be had is a verdict of its own, and the cell goes
+// Every cell's profile made to exist in the cache (whichever file built it) and read, then the README cell judged
+// once against all of them; a cell whose profile could not be had is a verdict of its own, and the README cell goes
 // unjudged, since the evidence is short.
 async function cellVerdicts(
   title: string,
-  harness: ProfileKey["harness"],
-  models: readonly string[],
+  version: string,
+  cells: readonly Cell[],
 ): Promise<Verdict[]> {
   const env = { PATH: pathWith(join(BINARIES, title)), XDG_CACHE_HOME: CACHE };
   const verdicts: Verdict[] = [];
   const profiles: Profile[] = [];
-  for (const model of models) {
-    const key = { harness, model };
+  for (const cell of cells) {
+    const key = keyOfCell(cell, version);
     const built = await builtProfile(verbatimIn(env), key, CACHE, FENCE);
     if (built.profile === undefined) {
       verdicts.push(
@@ -114,11 +100,10 @@ for (const pin of subjects()) {
     continue;
   }
 
-  const harness = { name: plugin.name, version: resolution.binary.version };
   test(
     `${title}: README.md's request cell follows ${EVERY ? "every profile built at the pin" : "the profile built under the probe name"}`,
     async () => {
-      const results = await cellVerdicts(title, harness, modelRuns(pin));
+      const results = await cellVerdicts(title, resolution.binary.version, cellRuns(pin));
       publishSummary({ markdown: summaryOf(title, results), measurements: [] });
 
       expect(

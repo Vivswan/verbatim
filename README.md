@@ -257,7 +257,7 @@ GAPS.md records what the builds measured, and each harness's `open` list there h
 
 The `version` cell is the version the plug-in is verified at: the one its shapes were measured at, which the release tier runs (tests/e2e/release/pins.json) and the CLI's refusals and notices name (`the verified version is <name>@<version>`), so a caller never reads GAPS.md for it; the nightly's bump moves it with the pin.
 
-The `request` cell above follows that measurement: the release tier builds each harness's profiles at its verified version, under the probe name and under each string its `models` cell lists, one job each, and a job fails when the cell says derived is served and its profile is not exact.
+The `request` cell above follows that measurement: the release tier builds each harness's profiles at its verified version, under the probe name, under each string its `models` cell lists, and under each provider identity the plug-in declares per string, one job each, and a job fails when the cell says derived is served and its profile is not exact.
 
 The reverse, a cell saying off while every profile is exact, is held by a whole run of the tier, which has every profile at once.
 

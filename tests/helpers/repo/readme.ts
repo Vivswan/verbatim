@@ -1,5 +1,5 @@
 // README.md's harness table, and the promises it makes: a harness's `request` cell says derived is served exactly
-// when every profile the tier builds at its pin is exact (the probe name's and each listed string's), `--live`
+// when every profile the tier builds at its pin is exact (the probe name's and each listed string's per route), `--live`
 // standing either way, its `models` cell lists the strings the tier builds beyond the probe name, which the pins
 // hold, and its `version` cell names the version the plug-in is verified at, which the registry census holds to the
 // plug-in and the pins bump moves. Each cell is one grammar: the request cell one slot, "[`--live`; derived
@@ -17,7 +17,7 @@ import { toString as textOf } from "mdast-util-to-string";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { printHarnessRef } from "../../../src/harnesses/contract/records.ts";
 import type { Profile, Span } from "../../../src/profile/store/records.ts";
-import { printModel, printProfileKey } from "../../../src/profile/store/records.ts";
+import { printKeyModel, printProfileKey } from "../../../src/profile/store/records.ts";
 import { gapsPagePath } from "./gaps_rows.ts";
 import type { ModelsReading } from "./pins.ts";
 import { kinds, type Verdict, verdict } from "./verdict.ts";
@@ -151,7 +151,7 @@ function cellOf(table: HarnessTable | undefined, name: string, label: string): C
 function expected(profiles: readonly [Profile, ...Profile[]]): { slot: string; because: string } {
   const inexact = profiles.filter((profile) => !profile.derived_exact);
   if (inexact.length === 0) {
-    const models = profiles.map((profile) => printModel(profile.model)).join(", ");
+    const models = profiles.map((profile) => printKeyModel(profile)).join(", ");
 
     return {
       slot: SERVED,
@@ -217,7 +217,7 @@ function cellFailure(
 
 /**
  * One verdict: ok when the harness's `request` cell, in the grammar and linking its gaps page, agrees with
- * `profiles`: with `every` they are every profile built at the pin, one per model string, and the cell says derived
+ * `profiles`: with `every` they are every profile built at the pin, one per model string and route, and the cell says derived
  * served exactly when all are exact; without, they are a part of them, and the cell may not say served while one is
  * inexact, an off cell saying nothing a part can judge.
  */

@@ -1,19 +1,24 @@
 // The release gate's matrix is the pins file's families, computed by one script the matrix job runs: the job's own
 // `run:` text, executed here as a step runs (a POSIX shell, since the unit tier's PATH holds sh and not bash, and the
-// step's output file), must write what the script prints for the committed pins file; a moved pins path, a renamed
-// script, or a redirect the step gets wrong shows nowhere else before a release. The script itself is held on
-// planted files: a good one prints the two lines (the probe name first per harness, then each family's release
-// string, or every string) and nothing else, one off the grammar refuses by name under its path, and a wrong call
-// prints the usage.
+// step's output file), must write what the script prints for the committed pins file, and the e2e job's env must
+// bind each cell key to the variable the tier reads it from; a moved pins path, a renamed script, a redirect the
+// step gets wrong, or a selector bound to another key or variable (which leaves every provider job on the launcher's
+// route in silence) shows nowhere else before a release. The script
+// itself is held on planted files, one plug-in declaring a provider and one declaring none: a good one prints the two
+// lines (the probe name first per harness, then each family's release string, or every string, each string once
+// under the launcher's own route and once under each declared provider) and the fan-out on stderr, one off the
+// grammar refuses by name under its path, and a wrong call prints the usage.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { invert, mapValues, pick } from "es-toolkit";
 import { parse } from "yaml";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { CELL_VARIABLES } from "../../helpers/repo/pins.ts";
 
 // Every case runs the script as a bun child, which loads the registry and every plug-in.
 setDefaultTimeout(CLI_CAP);
@@ -22,21 +27,26 @@ const SCRIPT = join(REPO_ROOT, "scripts", "pins_matrix.ts");
 const PINS_PATH = "tests/e2e/release/pins.json";
 const WORKFLOW = join(REPO_ROOT, ".github", "workflows", "release-gate.yml");
 const MATRIX_STEP = "pins";
+const E2E_JOB = "e2e";
+// The expression the e2e job's env reads a cell's key with; the key is what it captures.
+const MATRIX_KEY = /^\$\{\{\s*matrix\.([a-z]+)\s*\}\}$/;
+// The opencode plug-in declares no provider, the example one (`example-provider`), so the example's strings fan out
+// per route and opencode's do not.
+const PROVIDER = "example-provider";
 const PLANTED = JSON.stringify({
   opencode: {
     version: "2.6.7",
-    models: {
-      claude: { release: "claude-opus-5", nightly: ["claude-sonnet-5"] },
-      gpt: { release: "gpt-6", nightly: [] },
-    },
+    models: { claude: ["claude-opus-5", "claude-sonnet-5"], gpt: ["gpt-6"] },
   },
-  example: { version: "1.0.0", models: {} },
+  example: { version: "1.0.0", models: { example: ["example-string", "example-other"] } },
 });
 const PLANTED_RELEASE = [
   { harness: "opencode", model: PROBE_MODEL },
   { harness: "opencode", model: "claude-opus-5" },
   { harness: "opencode", model: "gpt-6" },
   { harness: "example", model: PROBE_MODEL },
+  { harness: "example", model: "example-string" },
+  { harness: "example", model: "example-string", provider: PROVIDER },
 ];
 const PLANTED_CATALOG = [
   { harness: "opencode", model: PROBE_MODEL },
@@ -44,11 +54,29 @@ const PLANTED_CATALOG = [
   { harness: "opencode", model: "claude-sonnet-5" },
   { harness: "opencode", model: "gpt-6" },
   { harness: "example", model: PROBE_MODEL },
+  { harness: "example", model: "example-string" },
+  { harness: "example", model: "example-string", provider: PROVIDER },
+  { harness: "example", model: "example-other" },
+  { harness: "example", model: "example-other", provider: PROVIDER },
 ];
+const PLANTED_FAN_OUT =
+  "pins_matrix: release 6 jobs (opencode 3, example 3)\npins_matrix: catalog 9 jobs (opencode 4, example 5)\n";
 
-/** What the release gate's yaml holds of the matrix: the matrix job's steps, the one with the step id among them. */
+/** What the release gate's yaml holds of the matrix: the matrix job's steps, the one with the step id among them, and the e2e job's env, which binds the cells' keys. */
 interface Workflow {
-  jobs: { matrix: { steps: { id?: string; run?: string }[] } };
+  jobs: {
+    matrix: { steps: { id?: string; run?: string }[] };
+    e2e: { env: Record<string, string> };
+  };
+}
+
+// What an e2e job's env binds the tier's variables to: the cell key each one's value names, none for a value that
+// is no matrix expression.
+function bindings(env: Record<string, string>): Record<string, string | undefined> {
+  return mapValues(
+    pick(env, Object.values(CELL_VARIABLES)),
+    (value) => MATRIX_KEY.exec(value)?.[1],
+  );
 }
 
 function matrix(...args: string[]): Promise<Collected> {
@@ -58,7 +86,7 @@ function matrix(...args: string[]): Promise<Collected> {
   });
 }
 
-test("a planted file prints the release runs and the catalog runs, one key each, in the file's order", async () => {
+test("a planted file prints the release cells and the catalog cells, one key each, in the file's order, each string once per route, and the fan-out per matrix and harness on stderr", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-matrix-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, PLANTED);
@@ -68,7 +96,7 @@ test("a planted file prints the release runs and the catalog runs, one key each,
   expect(printed).toEqual({
     code: 0,
     stdout: `release=${JSON.stringify(PLANTED_RELEASE)}\ncatalog=${JSON.stringify(PLANTED_CATALOG)}\n`,
-    stderr: "",
+    stderr: PLANTED_FAN_OUT,
   });
 });
 
@@ -100,7 +128,7 @@ test("a file off the grammar refuses by name under its path, and a wrong call pr
   });
 });
 
-test("release-gate.yml's matrix step, run as a step runs, writes to the step's output file what the script prints for the committed pins file", async () => {
+test("release-gate.yml's matrix step, run as a step runs, writes to the step's output file what the script prints for the committed pins file, the fan-out going to its log", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-matrix-"));
   const workflow = parse(readFileSync(WORKFLOW, "utf8")) as Workflow;
   const step = workflow.jobs.matrix.steps.find((entry) => entry.id === MATRIX_STEP);
@@ -115,8 +143,25 @@ test("release-gate.yml's matrix step, run as a step runs, writes to the step's o
     matrix(join(REPO_ROOT, PINS_PATH)),
   ]);
 
-  expect(run).toEqual({ code: 0, stdout: "", stderr: "" });
   expect(printed.code).toBe(0);
   expect(printed.stdout).not.toBe("");
+  expect(printed.stderr).toMatch(/^pins_matrix: release \d+ jobs \(/);
+  expect(run).toEqual({ code: 0, stdout: "", stderr: printed.stderr });
   expect(readFileSync(output, "utf8")).toBe(printed.stdout);
+});
+
+// The e2e job binds each variable the tier reads a cell key from to that key (its own steps' variables, `HARNESS`,
+// are its business): a selector on another key, or left unbound, leaves the tier on its default on every job, in
+// silence. The control is the real env with the provider selector disconnected (its expression moved to a variable
+// the tier does not read, the selector left empty), through the same comparison.
+test("release-gate.yml's e2e job binds each cell key to the variable the tier reads it from; the control, the provider selector disconnected, fails the same comparison", () => {
+  const env = (parse(readFileSync(WORKFLOW, "utf8")) as Workflow).jobs[E2E_JOB].env;
+  const disconnected = {
+    ...env,
+    [CELL_VARIABLES.provider]: "",
+    UNUSED: env[CELL_VARIABLES.provider] ?? "",
+  };
+
+  expect(bindings(env)).toEqual(invert(CELL_VARIABLES));
+  expect(bindings(disconnected)).not.toEqual(invert(CELL_VARIABLES));
 });

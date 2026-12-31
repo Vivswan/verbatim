@@ -1,7 +1,8 @@
 # Runs this repository's release acceptance tier: the release tier's tests, each harness tests/e2e/release/pins.json
 # names proved against its real binary, one job for the harness's own run under the probe name (each other pinned
-# harness's session converted into it, tests/e2e/release/harness.test.ts) and one job per model string the run proves
-# beyond it: each family's release string, or under `catalog` every string the pins list. The managed ci.yml calls it
+# harness's session converted into it, tests/e2e/release/harness.test.ts) and one job per model string and route the
+# run proves beyond it: each family's release string, or under `catalog` every string the pins list, each under the
+# launcher's own route and once more under each provider identity the plug-in declares. The managed ci.yml calls it
 # on the release PR and on a dispatch, where all-green blocks on it; the nightly calls it on the schedule, at the pinned
 # versions and again at latest, and post-green.yml calls it once per pins file (docs/all-green.md, "The release-gate
 # hook").
@@ -25,7 +26,7 @@ on:
         type: boolean
         default: false
       catalog:
-        description: Run one job per model string the pins list instead of one per family's release string.
+        description: Run one job per model string and route the pins list instead of one per family's release string and route.
         type: boolean
         default: false
       cache:
@@ -51,11 +52,12 @@ jobs:
       - id: pins
         run: bun run --silent pins:matrix tests/e2e/release/pins.json >> "$GITHUB_OUTPUT"
 
-  # One job per run the matrix names: a harness under the probe name is the subject the test proves whole, the other
+  # One job per cell the matrix names: a harness under the probe name is the subject the test proves whole, the other
   # pinned harnesses the sources of its cross member, their binaries fetched beside the subject's; a harness under a
-  # string builds under it and checks the long member. Ten run at a time. The fence is named: the container backend
-  # on the hosted runner, whose profile build pulls node:24 itself. The binaries and the profile cache sit under
-  # the runner's temp, where the provider step finds them after the test.
+  # string builds under it and checks the long member, under the provider identity the cell names where it names one
+  # (a cell without the key reads it as the empty string, the launcher's own route). Ten run at a time. The fence is
+  # named: the container backend on the hosted runner, whose profile build pulls node:24 itself. The binaries and the
+  # profile cache sit under the runner's temp, where the provider step finds them after the test.
   e2e:
     needs: [matrix]
     strategy:
@@ -69,6 +71,7 @@ jobs:
       HARNESS: ${{ matrix.harness }}
       VERBATIM_E2E_HARNESS: ${{ matrix.harness }}
       VERBATIM_E2E_MODEL: ${{ matrix.model }}
+      VERBATIM_E2E_PROVIDER: ${{ matrix.provider }}
       VERBATIM_E2E_FENCE: container
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +85,7 @@ jobs:
           echo "VERBATIM_E2E_CACHE=$RUNNER_TEMP/verbatim-cache" >> "$GITHUB_ENV"
 
       # The pins file stays whole, since the cross member converts each other pinned harness's session into this one;
-      # the job's harness and run are named by the two variables above. At latest its pin's version alone reads
+      # the job's harness, run and route are named by the three variables above. At latest its pin's version alone reads
       # `latest`, which the test resolves to the newest release, its strings staying listed; the sources stay at their
       # pins, so what this job proves of them is what the pins file says.
       #
@@ -120,7 +123,8 @@ jobs:
           restore-keys: harness-binaries-${{ runner.os }}-${{ runner.arch }}-
 
       # Each job's profile, restored under the key the script prints: the runner, the fence, the harness and its pin,
-      # the model string and the build's probe digest, so a changed probe source misses and a changed page hits. A
+      # the model string with its route and the build's probe digest, so a changed probe source misses and a changed
+      # page hits. A
       # miss builds it in the tier and saves it when the job is green; a hit leaves it for the tier, which judges it
       # as a built one (the probe name's check builds once more and compares). Never an artifact: the profile holds
       # the harness's prompt and tools. A latest run has no pin to key by, and the nightly asks for none, so both
@@ -128,7 +132,7 @@ jobs:
       - name: What names this job's profile in the cache
         id: profile
         if: ${{ inputs.cache && !inputs.latest }}
-        run: XDG_CACHE_HOME="$VERBATIM_E2E_CACHE" bun run --silent profile:cache-key tests/e2e/release/pins.json "$HARNESS" "$VERBATIM_E2E_MODEL" "$VERBATIM_E2E_FENCE" >> "$GITHUB_OUTPUT"
+        run: XDG_CACHE_HOME="$VERBATIM_E2E_CACHE" bun run --silent profile:cache-key tests/e2e/release/pins.json "$HARNESS" "$VERBATIM_E2E_MODEL" "$VERBATIM_E2E_FENCE" "$VERBATIM_E2E_PROVIDER" >> "$GITHUB_OUTPUT"
       - name: The profile under that key, restored, or saved when the job is green
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: ${{ inputs.cache && !inputs.latest }}

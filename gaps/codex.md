@@ -4,7 +4,7 @@ Measured by the profile build of codex-cli 0.180.0 (a row measured on 0.179.0 bu
 
 A profile is built under the model string and, for a trajectory whose agent names the built-in `openai` provider, under that provider too (the plug-in's one declared provider), the build's runs going through `openai_base_url`; `request` reads the provider's profile for such a trajectory, `to` the launcher's own (`openai-provider`, `remote-compaction`).
 
-The release gate's pins build the launcher's own profile of each pinned string alone; the `openai` profile of a string builds on first use, or ahead by `profile build --provider openai`.
+The release gate's matrix builds each family's release string under the launcher's own route and under `openai`, its catalog matrix every pinned string the same way, one job each; elsewhere the `openai` profile of a string builds on first use, or ahead by `profile build --provider openai`.
 
 ### slots
 

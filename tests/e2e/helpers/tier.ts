@@ -1,4 +1,4 @@
-// The release tier's environment, read once for every file of the tier: the six variables of a run, each with its
+// The release tier's environment, read once for every file of the tier: the seven variables of a run, each with its
 // default, the pins, and the fence the tier's runs open. The fence choice is read as the CLI's own --fence reads it,
 // so a wrong name is refused when the first file loads, before any binary is found or fetched, where the CLI's own
 // refusal would come after both.
@@ -6,6 +6,8 @@
 //   VERBATIM_E2E_HARNESS    the one pinned harness a run is the subject of; absent, every pin
 //   VERBATIM_E2E_MODEL      the one run of the subject: the probe name for the harness's own, a string its pin lists
 //                           for that string's; absent, the harness's own run and every string's
+//   VERBATIM_E2E_PROVIDER   the provider identity a string's run goes under, one the subject's plug-in declares;
+//                           absent, the launcher's own route (and, with no run named, every declared one's too)
 //   VERBATIM_E2E_FENCE      the fence choice; auto when absent, container on a hosted runner
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
@@ -15,6 +17,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
 import { once } from "es-toolkit";
+import { declaredProvider } from "../../../src/api/profile/harnesses.ts";
 import { fenceOption } from "../../../src/cli/app/util.ts";
 import {
   type Binary,
@@ -25,13 +28,22 @@ import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { type Fence, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { messageOf } from "../../../src/shared/error.ts";
-import { type Pin, pinForRun, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
+import {
+  CELL_VARIABLES,
+  type Cell,
+  cellsOf,
+  listedRun,
+  type Pin,
+  pinnedHarness,
+  pinnedModels,
+  pinsOf,
+} from "../../helpers/repo/pins.ts";
 import { disposition, resolveBinary, unfetchedTest } from "./binary.ts";
 
 const HOME = process.env.HOME ?? "";
 const PINS_FILE = join(import.meta.dir, "..", "release", "pins.json");
 const PINS_PATH = "tests/e2e/release/pins.json";
-// An empty variable is an absent one, as the other five are read.
+// An empty variable is an absent one, as the others are read.
 const FENCE_GIVEN = process.env.VERBATIM_E2E_FENCE;
 
 /** What a proof outside the harness test runs with: the tier's fence, the harness's pin, and its binary at that pin. */
@@ -47,42 +59,56 @@ function givenDir(variable: string): string | undefined {
   return value === undefined || value === "" ? undefined : resolve(value);
 }
 
-// The subject is held to the pins here, before any fence work, so a misspelled name refuses rather than skipping
-// every proof in silence; the probe name is every pin's run, so the rule asks for the pin alone.
-function subjectOf(name: string | undefined, pins: readonly Pin[]): string | undefined {
+// The subject's pin is held to the pins here, before any fence work, so a misspelled name refuses rather than
+// skipping every proof in silence; none when no subject is named.
+function subjectPinOf(name: string | undefined, pins: readonly Pin[]): Pin | undefined {
   if (name === undefined || name === "") return undefined;
   try {
-    pinForRun(pins, name, PROBE_MODEL, PINS_PATH);
+    return pinnedHarness(pins, name, PINS_PATH);
   } catch (error) {
-    throw new Error(`VERBATIM_E2E_HARNESS: ${messageOf(error)}`, { cause: error });
+    throw new Error(`${CELL_VARIABLES.harness}: ${messageOf(error)}`, { cause: error });
   }
-
-  return name;
 }
 
 // The run is held to the subject's pin the same way: a string is one harness's, so it names the subject, and the
 // pin lists it; the probe name is every harness's own run.
-function modelOf(
-  model: string | undefined,
-  subject: string | undefined,
-  pins: readonly Pin[],
-): string | undefined {
+function modelOf(model: string | undefined, subject: Pin | undefined): string | undefined {
   if (model === undefined || model === "" || model === PROBE_MODEL) {
     return model === "" ? undefined : model;
   }
   if (subject === undefined) {
     throw new Error(
-      `VERBATIM_E2E_MODEL names ${model} with no VERBATIM_E2E_HARNESS; a string's run is one harness's`,
+      `${CELL_VARIABLES.model} names ${model} with no ${CELL_VARIABLES.harness}; a string's run is one harness's`,
     );
   }
 
   try {
-    pinForRun(pins, subject, model, PINS_PATH);
+    return listedRun(subject, model, PINS_PATH);
   } catch (error) {
-    throw new Error(`VERBATIM_E2E_MODEL: ${messageOf(error)}`, { cause: error });
+    throw new Error(`${CELL_VARIABLES.model}: ${messageOf(error)}`, { cause: error });
+  }
+}
+
+// A provider's run is one listed string's under one of its harness's declared identities: the probe name's run is
+// the harness's own under the launcher's route alone, so a provider named beside it, or with no string's run,
+// refuses at load; the identity itself is held to the plug-in's declarations as `profile build --provider` holds it.
+function providerOf(
+  provider: string | undefined,
+  subject: Pin | undefined,
+  model: string | undefined,
+): string | undefined {
+  if (provider === undefined || provider === "") return undefined;
+  if (subject === undefined || model === undefined || model === PROBE_MODEL) {
+    throw new Error(
+      `${CELL_VARIABLES.provider} names ${provider} with no listed string's run; a provider's run is one string's under one harness`,
+    );
   }
 
-  return model;
+  try {
+    return declaredProvider(subject.plugin, provider);
+  } catch (error) {
+    throw new Error(`${CELL_VARIABLES.provider}: ${messageOf(error)}`, { cause: error });
+  }
 }
 
 /** The fence choice the tier's runs open: VERBATIM_E2E_FENCE as the CLI's --fence reads it, auto when absent or empty. */
@@ -100,11 +126,17 @@ export const CI = process.env.CI === "true";
 /** The pins, as tests/e2e/release/pins.json holds them (the version `latest` where the release gate rewrote the subject's). */
 export const PINS: readonly Pin[] = pinsOf(readFileSync(PINS_FILE, "utf8"));
 
+// The subject's pin, resolved once for the three selectors.
+const SUBJECT_PIN = subjectPinOf(process.env[CELL_VARIABLES.harness], PINS);
+
 /** The one pinned harness the run is the subject of, or every pin when the variable is absent or empty. */
-export const SUBJECT = subjectOf(process.env.VERBATIM_E2E_HARNESS, PINS);
+export const SUBJECT = SUBJECT_PIN?.plugin.name;
 
 /** The one run of the subject: the probe name, or a string the subject's pin lists; every run when the variable is absent or empty. */
-export const MODEL = modelOf(process.env.VERBATIM_E2E_MODEL, SUBJECT, PINS);
+export const MODEL = modelOf(process.env[CELL_VARIABLES.model], SUBJECT_PIN);
+
+/** The provider identity the string's run goes under, one the subject's plug-in declares; the launcher's own route when the variable is absent or empty. */
+export const PROVIDER = providerOf(process.env[CELL_VARIABLES.provider], SUBJECT_PIN, MODEL);
 
 /** Where a run's scratch lives, under the launcher's HOME. */
 export const SCRATCH = join(HOME, "e2e");
@@ -116,15 +148,21 @@ export const BINARIES = givenDir("VERBATIM_E2E_BINARIES") ?? join(SCRATCH, "bina
 export const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
 
 /**
- * The model strings this process runs a pin under: every one when no variable names a run; the probe name alone
- * when it is named; a listed string for the subject alone, since a string's run is one harness's, so no other pin
- * is run under it.
+ * The cells this process runs a pin under: none for a pin other than the subject's, where one is named; else every
+ * cell when no run is named, the probe name's alone when it is named, and a listed string's under the provider
+ * named or the launcher's own route.
  */
-export function modelRuns(pin: Pin): string[] {
-  if (MODEL === undefined) return [PROBE_MODEL, ...pinnedModels(pin)];
-  if (MODEL === PROBE_MODEL || pin.plugin.name === SUBJECT) return [MODEL];
+export function cellRuns(pin: Pin): Cell[] {
+  const harness = pin.plugin.name;
+  if (SUBJECT !== undefined && harness !== SUBJECT) return [];
+  if (MODEL === undefined) return cellsOf(pin, pinnedModels(pin));
+  if (MODEL === PROBE_MODEL) return [{ harness, model: MODEL }];
 
-  return [];
+  return [
+    PROVIDER === undefined
+      ? { harness, model: MODEL }
+      : { harness, model: MODEL, provider: PROVIDER },
+  ];
 }
 
 /**
