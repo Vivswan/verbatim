@@ -31,10 +31,13 @@ import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import {
   configuredHomePaths,
+  configuredSettings,
   homeConfig,
 } from "../../../../src/harnesses/codex/request/settings.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
+import { makeHome } from "../../../../src/sandbox/process/home.ts";
+import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
@@ -202,29 +205,31 @@ test("configuredPaths binds an absolute compaction prompt file from where it sta
   writeFileSync(join(prompts, "compact.md"), "Summarize.\n");
   writeFileSync(join(tree, "prompts", "compact.md"), "Summarize.\n");
   symlinkSync(join(target, "sub"), join(prompts, "link"));
+  // The launcher's placement: the laid tree stands for the workspace, the homes where they are.
+  const laid = { ...roots, tree };
 
-  expect(launch.configuredPaths(roots)).toEqual([]);
+  expect(launch.configuredPaths(laid)).toEqual([]);
 
   writeFileSync(config, 'model = "example-model"\n');
-  expect(launch.configuredPaths(roots)).toEqual([]);
+  expect(launch.configuredPaths(laid)).toEqual([]);
 
   for (const relative of ["prompts/compact.md", "~/prompts/compact.md"]) {
     writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(relative)}\n`);
-    expect(launch.configuredPaths(roots)).toEqual([]);
+    expect(launch.configuredPaths(laid)).toEqual([]);
   }
 
   // Through the link, `..` would reach the target's directory of that name; collapsed first, as Codex collapses
   // it, it is the file beside the link, and the preflight that refuses a directory reads the same path.
   const spelled = `${prompts}/link/../compact.md`;
   writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(spelled)}\n`);
-  expect(launch.configuredPaths(roots)).toEqual([
+  expect(launch.configuredPaths(laid)).toEqual([
     { from: join(realpathSync(home), "prompts", "compact.md"), at: join(prompts, "compact.md") },
   ]);
   expect(configuredHomePaths(homeConfig(placement))).toEqual([]);
 
   const inside = `${workspace}/prompts/missing/../compact.md`;
   writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(inside)}\n`);
-  expect(launch.configuredPaths(roots)).toEqual([]);
+  expect(launch.configuredPaths(laid)).toEqual([]);
   expect(configuredHomePaths(homeConfig({ ...roots, tree }))).toEqual([]);
 
   // A harness home inside the claim: the fence shows the laid tree at the claim whole and lays the home elsewhere,
@@ -246,10 +251,67 @@ test("configuredPaths binds an absolute compaction prompt file from where it sta
     config,
     `experimental_compact_prompt_file = ${JSON.stringify(join(prompts, "missing.md"))}\n`,
   );
-  expect(launch.configuredPaths(roots)).toEqual([]);
+  expect(launch.configuredPaths(laid)).toEqual([]);
+
+  // A prompt outside the workspace that this host's link carries into it: the fence shows the laid tree at the
+  // claim, so the tree's copy is the source, and a prompt the tree lacks is none, as the fenced Codex finds it.
+  symlinkSync(join(workspace, "prompts", "shared.md"), join(prompts, "into-shared.md"));
+  symlinkSync(join(workspace, "prompts", "private.md"), join(prompts, "into-private.md"));
+  writeFileSync(join(workspace, "prompts", "shared.md"), "host\n");
+  writeFileSync(join(workspace, "prompts", "private.md"), "host\n");
+  writeFileSync(join(tree, "prompts", "shared.md"), "laid\n");
+  for (const [name, bound] of [
+    [
+      "into-shared.md",
+      [
+        {
+          from: join(realpathSync(tree), "prompts", "shared.md"),
+          at: join(prompts, "into-shared.md"),
+        },
+      ],
+    ],
+    ["into-private.md", []],
+  ] as const) {
+    writeFileSync(
+      config,
+      `experimental_compact_prompt_file = ${JSON.stringify(join(prompts, name))}\n`,
+    );
+    expect(launch.configuredPaths(laid)).toEqual(bound);
+  }
 
   writeFileSync(config, "= broken\n");
-  expect(() => launch.configuredPaths(roots)).toThrow(`${config}:1:1 is not TOML`);
+  expect(() => launch.configuredPaths(laid)).toThrow(`${config}:1:1 is not TOML`);
+});
+
+// A link inside the workspace's source tree that reaches outside it: the placement lays the copy of what it
+// reaches at the link's place, so the derive reads that copy before the tree is laid and after, never the host's
+// file beside the claim that the link's text would name spelled under the claim.
+test("the compaction prompt behind a link out of the workspace's source is the copy the placement lays, before and after the tree is laid", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const real = realpathSync(scratch.path);
+  const source = join(real, "source", "work");
+  const claimed = join(real, "claimed", "work");
+  const home = join(real, "home");
+  mkdirSync(source, { recursive: true });
+  mkdirSync(claimed, { recursive: true });
+  mkdirSync(home);
+  writeFileSync(join(real, "source", "prompt.md"), "SOURCE\n");
+  writeFileSync(join(real, "claimed", "prompt.md"), "CLAIM\n");
+  symlinkSync(join("..", "prompt.md"), join(source, "link.md"));
+  writeFileSync(
+    join(home, "config.toml"),
+    `experimental_compact_prompt_file = ${JSON.stringify(join(claimed, "link.md"))}\n`,
+  );
+  const before = { home, userHome: real, workspace: claimed, tree: source };
+
+  expect(configuredSettings(homeConfig(before)).compactPrompt).toBe("SOURCE");
+
+  const lay = await placementLayout(harness, before);
+  await using laid = await makeHome("apart", harness.launch.homeUnder, lay, claimed);
+  expect(readFileSync(join(laid.paths.tree, "link.md"), "utf8")).toBe("SOURCE\n");
+  expect(configuredSettings(homeConfig({ ...before, tree: laid.paths.tree })).compactPrompt).toBe(
+    "SOURCE",
+  );
 });
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, the recorder's key in the variable env_key names, and names both homes", async () => {

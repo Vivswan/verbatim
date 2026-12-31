@@ -16,7 +16,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { writable } from "empathic/access";
 import type { Fence } from "../../../../src/profile/store/records.ts";
 import { AUTO_ORDER, probeFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import { planFor, treesFor } from "../../../../src/sandbox/fence/select/plan.ts";
@@ -27,7 +26,7 @@ import type {
 } from "../../../../src/sandbox/fence/select/records.ts";
 import { packageRoot, runCollected } from "../../../../src/sandbox/process/util.ts";
 import { SANDBOX_CAP } from "../../../helpers/host/constants.ts";
-import { CLAIM, HOST_REFUSALS } from "../../process/fixtures.ts";
+import { CLAIM, HOST_REFUSALS, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
 
 setDefaultTimeout(SANDBOX_CAP);
 
@@ -43,9 +42,6 @@ const REMADE_WRITE: Readonly<Record<Fence, string>> = {
   container: "EROFS",
   none: "",
 };
-// A writable directory under an entry bwrap remakes (`--dev`), for a configured file there: Linux's shared-memory
-// tmpfs; a host without one has no such case to show.
-const OUTSIDE_ENTRY = ["/dev/shm"].find(writable);
 // The bundle's directory under the scratch root, where a run has verbatim's own package stand.
 const BUNDLE_DIR = "package";
 
@@ -176,7 +172,7 @@ for (const backend of AUTO_ORDER) {
 
     // The control: the backend's own probes without the configured mount decide whether the host lets it fence a
     // claim at all; a host refusal there is the reading.
-    const alone = await probeFence(backend, placing([]));
+    const alone = await probeFence(backend, { placing: placing([]) });
     if (!alone.works && alone.kind === "absent") return;
     if (!alone.works && HOST_REFUSALS.has(alone.kind)) {
       expect(alone).toMatchObject({ fence: backend.name, tool: backend.tool, works: false });
@@ -189,7 +185,7 @@ for (const backend of AUTO_ORDER) {
     }
     if (!alone.works) throw new Error(`a control broke under ${backend.tool}: ${refusalOf(alone)}`);
 
-    const withMount = await probeFence(backend, placing(configured));
+    const withMount = await probeFence(backend, { placing: placing(configured) });
     if (!withMount.works) {
       throw new Error(
         `${backend.tool} fences the claim alone but not with a read-only mount: ${refusalOf(withMount)}`,

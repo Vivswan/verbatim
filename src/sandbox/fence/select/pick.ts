@@ -26,6 +26,7 @@ import { describeCheck, fenceHolds, parseNetworkCheck } from "../control/network
 import { parsePlacementReading, placementMismatch } from "../control/placement.ts";
 import { onOneLine, planFor, treesFor } from "./plan.ts";
 import {
+  type Asking,
   BINDINGS,
   type FailedFence,
   type FailureKind,
@@ -80,12 +81,17 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Fail
   writeFileSync(marker, MARKER_TEXT);
   const mounts = placing.mounts(scratch.path);
   mkdirSync(mounts.bundle.at, { recursive: true });
-  const planned = planFor({
-    at: placing.at,
-    tree,
-    root: scratch.path,
-    ...treesFor(backend.name, mounts),
-  });
+  let planned: ReturnType<typeof planFor>;
+  try {
+    planned = planFor({
+      at: placing.at,
+      tree,
+      root: scratch.path,
+      ...treesFor(backend.name, mounts),
+    });
+  } catch (error) {
+    return { kind: "no-plan", reason: `the plan could not read this host: ${messageOf(error)}` };
+  }
   if ("refused" in planned) return { kind: "no-plan", reason: planned.refused };
   if (binding === "host") {
     const entry = planned.entry;
@@ -105,13 +111,18 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Fail
     }
   }
 
-  const argv = backend.wrap({
-    script: shippedScript(SANDBOX_SCRIPTS.place),
-    args: [marker],
-    cwd: placing.at,
-    plan: planned,
-    mounts,
-  });
+  let argv: readonly string[];
+  try {
+    argv = backend.wrap({
+      script: shippedScript(SANDBOX_SCRIPTS.place),
+      args: [marker],
+      cwd: placing.at,
+      plan: planned,
+      mounts,
+    });
+  } catch (error) {
+    return { kind: "no-plan", reason: messageOf(error) };
+  }
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {
     result = await runCollected(argv, { cwd: tree, env: controlEnv() });
@@ -147,18 +158,34 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Fail
 }
 
 /** Run the controls inside one backend; the result says whether the backend can be trusted here, and with a claim, whether it shows a tree there. */
-export async function probeFence(backend: FenceBackend, placing?: Placing): Promise<FenceProbe> {
+export async function probeFence(backend: FenceBackend, asking?: Asking): Promise<FenceProbe> {
   const absent = backend.absent();
   if (absent !== undefined) return failed(backend, "absent", absent);
 
-  // The network control claims nothing and has no temp root, so the bundle stands where it is.
+  // The network control claims nothing; a run with no claim has its configured paths bound by the backend alone,
+  // so the control's program carries the run's mounts over a scratch root laid like the run's, and a backend that
+  // refuses them is passed over here, not thrown at the run; the program starts in the bundle's mount point, which
+  // both bindings carry (a runtime refuses a workdir nothing stands at). A probe asked with nothing runs bare. The
+  // scratch root's tree is not laid: a configured path whose lookup reaches a link inside the laid tree is planned
+  // here as reaching nothing there, where the run's own plan reads the tree it lays.
   const root = packageRoot();
-  const argv = backend.wrap({
-    script: shippedScript(SANDBOX_SCRIPTS.check),
-    args: [],
-    cwd: root,
-    mounts: { writable: [], readOnly: [], configured: [], bundle: { from: root, at: root } },
-  });
+  using scratch = asking?.mounts === undefined ? undefined : tempRoot(PLACEMENT_PREFIX);
+  const mounts =
+    asking?.mounts === undefined || scratch === undefined
+      ? { writable: [], readOnly: [], configured: [], bundle: { from: root, at: root } }
+      : asking.mounts(scratch.path);
+  mkdirSync(mounts.bundle.at, { recursive: true });
+  let argv: readonly string[];
+  try {
+    argv = backend.wrap({
+      script: shippedScript(SANDBOX_SCRIPTS.check),
+      args: [],
+      cwd: mounts.bundle.at,
+      mounts,
+    });
+  } catch (error) {
+    return failed(backend, "no-plan", messageOf(error));
+  }
   let result: Awaited<ReturnType<typeof runCollected>>;
   try {
     result = await runCollected(argv, { cwd: root, env: controlEnv() });
@@ -190,7 +217,8 @@ export async function probeFence(backend: FenceBackend, placing?: Placing): Prom
     return failed(backend, "broken", `under ${backend.tool}, ${describeCheck(check)}`);
   }
 
-  const unplaced = placing === undefined ? undefined : await unplacedBy(backend, placing);
+  const unplaced =
+    asking?.placing === undefined ? undefined : await unplacedBy(backend, asking.placing);
   if (unplaced !== undefined) return failed(backend, unplaced.kind, unplaced.reason);
 
   return { fence: backend.name, tool: backend.tool, works: true };
@@ -199,11 +227,11 @@ export async function probeFence(backend: FenceBackend, placing?: Placing): Prom
 /** The first backend passing every control asked, with every probe on the way; else none, every probe failed. */
 export async function firstWorking(
   candidates: readonly FenceBackend[],
-  placing: Placing | undefined,
+  asking?: Asking,
 ): Promise<FirstWorking> {
   const failed: FailedFence[] = [];
   for (const backend of candidates) {
-    const probe = await probeFence(backend, placing);
+    const probe = await probeFence(backend, asking);
     if (probe.works) return { working: backend, probes: [...failed, probe] };
 
     failed.push(probe);
@@ -221,8 +249,9 @@ export async function firstWorking(
 export async function pickFence(
   choice: FenceChoice,
   notice: (line: string) => void,
-  placing?: Placing,
+  asking?: Asking,
 ): Promise<PickedFence> {
+  const placing = asking?.placing;
   if (choice === "none") {
     if (placing !== undefined) {
       throw new Error(
@@ -235,7 +264,7 @@ export async function pickFence(
   }
 
   const candidates = choice === "auto" ? AUTO_ORDER : AUTO_ORDER.filter((b) => b.name === choice);
-  const found = await firstWorking(candidates, placing);
+  const found = await firstWorking(candidates, asking);
   if (found.working !== undefined) {
     const { working, probes } = found;
     const at = placing === undefined ? "" : `, the workspace at ${placing.at}`;

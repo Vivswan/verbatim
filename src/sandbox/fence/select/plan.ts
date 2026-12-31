@@ -11,7 +11,15 @@ import { isDeepStrictEqual } from "node:util";
 import { maxBy, memoize, partition, sortBy, uniq, uniqBy } from "es-toolkit";
 import which from "which";
 import type { Fence } from "../../../profile/store/records.ts";
-import { linkHolders, rebased, walkedPath, within } from "../../../shared/fs.ts";
+import {
+  fencedView,
+  HOST_VIEW,
+  isStanding,
+  linkHolders,
+  rebased,
+  resolvePath,
+  within,
+} from "../../../shared/fs.ts";
 import {
   BINDINGS,
   type Binding,
@@ -40,6 +48,13 @@ const SYSTEM_ENTRIES: ReadonlySet<string> = new Set([
 const LIB_ENTRY = /^lib(32|64|x32)?$/;
 /** Why no plan holds a configured spelling: one reaching its place through a link no tree the fence shows carries. */
 export const LINK_OUTSIDE = "is a link outside every tree the fence shows";
+/**
+ * Why no plan holds a link under an entry the fence makes that leads into the claim or to a directory above it:
+ * nothing carries it inside, a bind of its target would stand the host's tree over the laid one, and only the
+ * fence's whole mount table could say what stands there; refused until that view reads it.
+ */
+export const CROSSES_CLAIM =
+  "is a link under an entry the fence makes into the claim or a directory above it, which nothing carries";
 /** Why no plan holds a mount at the root of an entry the fence remakes, a configured or searched path spelled or carried there: a bind there would stand over the fresh entry whole, the host's view in place of the fence's. */
 export const AT_FRESH_ROOT = "is the root of an entry the fence makes fresh";
 /** The control characters, C0 and C1, and the line separators: a NUL cannot reach a spawn, and no cwd a harness prints on one line holds the rest. */
@@ -49,13 +64,16 @@ export const CONTROL_CHARACTER = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 /** What a fence makes fresh, where every path the run needs is bound back: the whole root of an image of its own, or, over the host's tree, the claim's top-level entry and the host entries the backend remakes, listed. */
 export type Fresh = "root" | readonly string[];
 
-// The host entries a fence over the host's tree remakes besides the claim's: bwrap mounts a new /dev (`--dev`),
-// so nothing of the host's stands under it inside (its `--proc` binds the host's procfs through, the pid namespace
-// being the host's); unshare's prelude leaves the host's root as it is. An image's fence has the whole root fresh.
+// The entries a fence remakes besides the claim's, which no bind may cover: bwrap mounts a new /dev (`--dev`), the
+// entries it makes there (the device nodes null, zero, full, random, urandom and tty, the fd and stream links,
+// core, shm, pts, ptmx, console) all that stands under it inside (its
+// `--proc` binds the host's procfs through, the pid namespace being the host's); unshare's prelude leaves the host's
+// root as it is; a container's runtime mounts its own /dev, /proc and /sys over the image's, the rest of the root
+// fresh whole.
 const REMADE: Readonly<Record<Fence, readonly string[]>> = {
   bwrap: ["/dev"],
   unshare: [],
-  container: [],
+  container: ["/dev", "/proc", "/sys"],
   none: [],
 };
 
@@ -94,6 +112,9 @@ export interface PlanRefusal {
 
 /** The mounts as they will stand, or the configured spelling no tree the fence shows carries, as the refusal spells it. */
 type Standing = { readonly mounts: PlanMount[] } | PlanRefusal;
+
+/** The mounts once the links are followed, or the link the fence cannot show, as the refusal spells it. */
+type Moved = { readonly mounts: readonly PlanMount[] } | PlanRefusal;
 
 // A PATH entry as a rebind: the real directory it is, as the kernel walks it, bound at the entry's own spelling
 // (a link's absolute text would be walked from the fresh root inside the fence and reach nothing there); nothing
@@ -147,44 +168,75 @@ function onceAt<T extends Rebind>(rebinds: readonly T[]): T[] {
   return uniqBy(rebinds, (rebind) => rebind.at).filter((rebind) => rebind.at !== sep);
 }
 
-// The real place a host path reaches, through the shared walk, or nothing where it reaches no directory or file.
-function realAt(path: string): string | undefined {
-  const placed = walkedPath(path, () => false);
-
-  return placed !== undefined && (placed.kind === "directory" || placed.kind === "file")
-    ? placed.real
-    : undefined;
+/** A run's claim as the plan reads it: the path the workspace is claimed at, and the laid tree the fence shows there. */
+export interface Claimed {
+  readonly at: string;
+  readonly tree: string;
 }
 
-// The real places one plan reads, each path walked once: a tree's source, a configured spelling's place, a shown
-// path's. `planFor` and `mountTable` each make one over `realAt` and pass it down.
-type RealAt = (path: string) => string | undefined;
+// The one reader of this host a plan makes, each path walked once, as the fence's kernel would walk it: over the
+// fenced view of the claim (`fencedView`), where the claim's ancestors are directories whatever this host holds
+// there and the laid tree stands at the claim, so a walk never enters this host's directory there (absent, a link,
+// or closed to this user). `real` is the place a path reaches, as the fence spells it: a host path, a directory the
+// fence makes above the claim, or a place under the claim, where a walk ending short in the laid tree still names
+// the claim's place (the tree a plan is made for may not stand yet); nothing where it reaches no directory or file.
+// `links` is the links on its way, `passed` the host directories it entered, `climbed` the directories a `..` left.
+// `planFor`, `mountTable` and `remadeTable` each make one.
+interface Host {
+  readonly real: (path: string) => string | undefined;
+  readonly links: (path: string) => readonly string[];
+  readonly passed: (path: string) => readonly string[];
+  readonly climbed: (path: string) => readonly string[];
+}
+
+function host(claim: Claimed | undefined): Host {
+  const view = claim === undefined ? HOST_VIEW : fencedView(claim.at, claim.tree);
+  const placed = memoize((path: string) => resolvePath(path, view));
+  const real = (path: string): string | undefined => {
+    const walk = placed(path);
+    if (isStanding(walk)) return walk.path;
+
+    return (walk.kind === "missing" || walk.kind === "dangling") && walk.layer === "laid"
+      ? walk.path
+      : undefined;
+  };
+
+  return {
+    real,
+    links: (path) => placed(path).links.map((link) => link.path),
+    passed: (path) =>
+      placed(path)
+        .passed.filter((place) => place.layer === "host")
+        .map((place) => place.path),
+    climbed: (path) => placed(path).climbed.map((place) => place.path),
+  };
+}
 
 // A tree at its own path as a mount. Its source is the real place the path reaches on this host, read through the
 // plan's one reader. A tree spelled through a link (an npm launcher's optional package at the link pnpm lays) is
 // then a mount like a configured spelling. A path nothing stands at keeps its spelling as its source.
-function ownTree(path: string, readOnly: boolean, real: RealAt): PlanMount {
-  return { from: real(path) ?? path, at: path, readOnly };
+function ownTree(path: string, readOnly: boolean, host: Host): PlanMount {
+  return { from: host.real(path) ?? path, at: path, readOnly };
 }
 
 // Whether a spelling reaches its place through a link on its path on this host: the real place it reaches differs
 // from it. A spelling nothing stands at on this host reaches nothing through a link.
-function throughLink(mount: PlanMount, real: RealAt): boolean {
-  const place = real(mount.at);
+function throughLink(mount: PlanMount, host: Host): boolean {
+  const place = host.real(mount.at);
 
   return place !== undefined && place !== mount.at;
 }
 
-// Whether `other` stands above `mount`'s path.
-function holds(other: PlanMount, mount: PlanMount): boolean {
-  return other.at !== mount.at && within(other.at, mount.at);
+// Whether `other` stands above the path `at`.
+function holds(other: PlanMount, at: string): boolean {
+  return other.at !== at && within(other.at, at);
 }
 
 // The nearest mount above `mount`'s path, the deepest of those holding it; the one whose tree the kernel inside
 // the fence reaches the path through.
 function nearestHolder(mounts: readonly PlanMount[], mount: PlanMount): PlanMount | undefined {
   return maxBy(
-    mounts.filter((other) => holds(other, mount)),
+    mounts.filter((other) => holds(other, mount.at)),
     (other) => other.at.length,
   );
 }
@@ -194,10 +246,10 @@ function nearestHolder(mounts: readonly PlanMount[], mount: PlanMount): PlanMoun
 // nothing. A tree of the other mode shows a different view, and the mount stays (a writable cache under a read-only
 // home, a read-only path under the writable cache); a tree further up never decides, the nearest one standing
 // between.
-function shownBy(cover: PlanMount, mount: PlanMount, real: RealAt): boolean {
+function shownBy(cover: PlanMount, mount: PlanMount, host: Host): boolean {
   if (cover.readOnly !== mount.readOnly) return false;
 
-  return real(rebased(mount.at, cover.at, cover.from)) === mount.from;
+  return host.real(rebased(mount.at, cover.at, cover.from)) === mount.from;
 }
 
 // Each path once, the writable mount winning where two name one path, since the run writes through it (picked off
@@ -229,30 +281,72 @@ function depth(mount: PlanMount): number {
 // inside the fence meets this host's links. A mount kept at a spelling through a link (a PATH link under no bound
 // tree) is a directory inside and carries nothing. A spelling the fence does not make is carried by the host's own
 // tree, bound through, so it moves too; its real place under the fresh entry is then bound, where the tmpfs would
-// hide it. A moved mount may come to carry another spelling, so the moves
-// repeat until none is left; the count of mounts bounds the passes. One moved to the root, or into the claim's way,
-// stands nowhere and carries nothing.
+// hide it. A host directory the lookup enters and leaves again on its way (one before a `..` in a link's text),
+// which the fence makes and nothing carries, is bound at its own path too, since the kernel inside must enter it;
+// the directories above the spelling, above the place reached and above each link on the way are the prelude's to
+// make, as the parents of what stands there, and the fence's own roots (the entry, a remade /dev) are never bound.
+// A hop is a directory inside, so a way that leaves the hop's target by `..` (the target's parent on this host,
+// the hop's parent inside) reaches nowhere there, and the hop is refused. A moved mount may come
+// to carry another spelling, so the moves repeat until none is left, the growing list bounding the passes. One
+// moved to the root, or into the claim's way, stands nowhere and carries nothing.
 function offLinks(
   mounts: readonly PlanMount[],
-  claim: string | undefined,
-  real: RealAt,
+  claim: Claimed | undefined,
+  host: Host,
   made: (at: string) => boolean,
-): readonly PlanMount[] {
+  roots: readonly string[],
+): Moved {
   let current = mounts;
-  for (let pass = 0; pass <= mounts.length; pass += 1) {
-    const carriers = current.filter((mount) => !throughLink(mount, real));
-    const carried = (mount: PlanMount): boolean =>
-      !made(mount.at) || carriers.some((other) => holds(other, mount));
-    const moved = current.map((mount) =>
-      throughLink(mount, real) && carried(mount) ? { ...mount, at: mount.from } : mount,
-    );
-    const next = apartFrom(claim, moved).filter((mount) => mount.at !== sep);
-    if (isDeepStrictEqual(next, current)) return next;
+  // The passes end at a fixed point; each productive one moves a mount to a real place, where it rests, or adds a
+  // hop's mount, so the growing list bounds them.
+  for (let pass = 0; pass <= current.length; pass += 1) {
+    const carriers = current.filter((mount) => !throughLink(mount, host));
+    // A path under the claim is the laid tree's, which the fence binds whole: carried, never a hop (its input: a
+    // link the placement lays inside the workspace, `a/l -> ../b`, on a carried link's way with a `..` after it).
+    const carried = (at: string): boolean =>
+      !made(at) ||
+      (claim !== undefined && within(claim.at, at)) ||
+      carriers.some((other) => holds(other, at));
+    let refused: string | undefined;
+    const moved = current.flatMap((mount) => {
+      if (!throughLink(mount, host) || !carried(mount.at)) return [mount];
+
+      // A link on the way that the fence makes and nothing carries would be missing inside, the chain broken
+      // there: what that link reaches stands at the link's path, as the host's link before it expects; so does a
+      // host directory the way enters and leaves. A bind there is a directory, whose `..` is the parent of the
+      // link's path, where this host's link has the parent of its target: a way that leaves the link's target by
+      // `..` reaches nowhere inside, and the link is refused. The fence's own roots are never hops. The mount
+      // itself moves to the place its spelling reaches, where the laid tree stands for one under the claim; a hop
+      // leading into the claim's way is left to `standing`, which refuses it.
+      const place = host.real(mount.at) ?? mount.at;
+      const links = host.links(mount.at);
+      const passed = host
+        .passed(mount.at)
+        .filter((dir) => ![mount.at, place, ...links].some((below) => within(dir, below)));
+      const hops = uniq([...links, ...passed]).filter(
+        (hop) => made(hop) && !carried(hop) && !roots.includes(hop),
+      );
+      const climbed = host.climbed(mount.at);
+      const left = hops.find((hop) => {
+        const target = host.real(hop);
+
+        return target !== undefined && target !== hop && climbed.includes(target);
+      });
+      if (left !== undefined) refused ??= `${left} ${LINK_OUTSIDE}`;
+
+      return [
+        { ...mount, at: place },
+        ...hops.map((hop) => ({ from: host.real(hop) ?? hop, at: hop, readOnly: mount.readOnly })),
+      ];
+    });
+    if (refused !== undefined) return { refused };
+    const next = apartFrom(claim?.at, moved).filter((mount) => mount.at !== sep);
+    if (isDeepStrictEqual(next, current)) return { mounts: next };
 
     current = next;
   }
 
-  return current;
+  return { mounts: current };
 }
 
 // The mounts as they will stand, in mount order: the trees given and each configured path's source at its
@@ -263,25 +357,37 @@ function offLinks(
 // nearest tree holding it shows left out; ancestors first, since a mount made over a path covers every earlier
 // mount under it. Links inside a bound tree are shown as this host has them, never followed.
 function standing(
-  claim: string | undefined,
+  claim: Claimed | undefined,
   trees: readonly PlanMount[],
   configured: readonly Rebind[],
   made: (at: string) => boolean,
-  real: RealAt,
+  roots: readonly string[],
+  host: Host,
 ): Standing {
-  const binds = apartFrom(claim, configured).map((rebind) => mount(rebind, true));
+  const binds = apartFrom(claim?.at, configured).map((rebind) => mount(rebind, true));
   const spelled = new Set(binds.map((bind) => bind.at));
-  const moved = offLinks(eachPathOnce([...trees, ...binds]), claim, real, made);
+  const off = offLinks(eachPathOnce([...trees, ...binds]), claim, host, made, roots);
+  if ("refused" in off) return off;
+  const moved = off.mounts;
   const unreachable = moved.find(
-    (each) => spelled.has(each.at) && made(each.at) && throughLink(each, real),
+    (each) => spelled.has(each.at) && made(each.at) && throughLink(each, host),
   );
   if (unreachable !== undefined) return { refused: `${unreachable.at} ${LINK_OUTSIDE}` };
+  // A mount whose source is the claim's inside, or a directory above the claim (one the fence makes, or the host's,
+  // which holds the host's copy of the workspace), would stand the wrong tree at its path.
+  const crossing = moved.find(
+    (each) =>
+      claim !== undefined &&
+      each.at !== each.from &&
+      (within(claim.at, each.from) || within(each.from, claim.at)),
+  );
+  if (crossing !== undefined) return { refused: `${crossing.at} ${CROSSES_CLAIM}` };
 
   const table = eachPathOnce(moved);
   const shown = table.filter((each) => {
     const nearest = nearestHolder(table, each);
 
-    return nearest === undefined || !shownBy(nearest, each, real);
+    return nearest === undefined || !shownBy(nearest, each, host);
   });
 
   return { mounts: sortBy(shown, [depth]) };
@@ -292,22 +398,25 @@ function standing(
  * written and read, and each configured path's source read-only at its spelling (every source its real place; a
  * spelling through a link at that place where a bound tree carries the link), less a path the claim holds or that
  * holds the claim; each path once, the writable mount winning at one path; a mount the nearest tree holding it
- * shows left out; ancestors first.
+ * shows left out; ancestors first. A mount at the runtime's own /dev, /proc or /sys, which it mounts over the
+ * image's, is the refusal, thrown.
  *
  * @throws {Error} a configured spelling is a link no tree the fence shows carries; a run with a claim met the
  *   plan's refusal first, so this is a run without one
  */
 export function mountTable(
   mounts: Omit<FenceMounts, "bundle">,
-  claim: string | undefined,
+  claim: Claimed | undefined,
 ): PlanMount[] {
-  const real: RealAt = memoize(realAt);
+  const seen = host(claim);
   const trees = [
-    ...mounts.writable.map((path) => ownTree(path, false, real)),
-    ...mounts.readOnly.map((path) => ownTree(path, true, real)),
+    ...mounts.writable.map((path) => ownTree(path, false, seen)),
+    ...mounts.readOnly.map((path) => ownTree(path, true, seen)),
   ];
-  const table = standing(claim, trees, mounts.configured, () => true, real);
+  const table = standing(claim, trees, mounts.configured, () => true, REMADE.container, seen);
   if ("refused" in table) throw new Error(table.refused);
+  const atRoot = atFreshRoot(table.mounts, REMADE.container);
+  if (atRoot !== undefined) throw new Error(atRoot.refused);
 
   return table.mounts;
 }
@@ -359,7 +468,7 @@ function atFreshRoot(
  */
 export function remadeTable(fence: Fence, configured: readonly Rebind[]): PlanMount[] {
   const made = (path: string): boolean => REMADE[fence].some((remade) => within(remade, path));
-  const table = standing(undefined, [], configured, made, memoize(realAt));
+  const table = standing(undefined, [], configured, made, REMADE[fence], host(undefined));
   if ("refused" in table) throw new Error(table.refused);
   const atRoot = atFreshRoot(table.mounts, REMADE[fence]);
   if (atRoot !== undefined) throw new Error(atRoot.refused);
@@ -413,10 +522,10 @@ export function planFor(input: PlanInput): RootPlan | PlanRefusal {
     return { refused: `its top-level entry ${entry} is one the host's root provides` };
   }
 
-  const real: RealAt = memoize(realAt);
+  const seen = host({ at, tree });
   const own = [
-    ...once(input.needed.map((path) => resolve(path))).map((path) => ownTree(path, false, real)),
-    ...once(input.readOnly.map((path) => resolve(path))).map((path) => ownTree(path, true, real)),
+    ...once(input.needed.map((path) => resolve(path))).map((path) => ownTree(path, false, seen)),
+    ...once(input.readOnly.map((path) => resolve(path))).map((path) => ownTree(path, true, seen)),
   ];
   const overlap = overlapping(at, own);
   if (overlap !== undefined) return overlap;
@@ -424,9 +533,9 @@ export function planFor(input: PlanInput): RootPlan | PlanRefusal {
   // A lookup reads, so a searched tree is read-only, and one a read-only configured tree shows needs no mount.
   const trees = [...own, ...apartFrom(at, input.searched).map((rebind) => mount(rebind, true))];
   const { fresh } = input;
-  const made = (path: string): boolean =>
-    fresh === "root" || [entry, ...fresh].some((remade) => within(remade, path));
-  const table = standing(at, trees, input.configured, made, real);
+  const roots = fresh === "root" ? [sep] : [entry, ...fresh];
+  const made = (path: string): boolean => roots.some((remade) => within(remade, path));
+  const table = standing({ at, tree }, trees, input.configured, made, roots, seen);
   if ("refused" in table) return table;
   const atRoot = fresh === "root" ? undefined : atFreshRoot(table.mounts, fresh);
   if (atRoot !== undefined) return atRoot;

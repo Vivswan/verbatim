@@ -14,7 +14,7 @@
 // betas switch, the attribution strings, and the workflows switch.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { attempt } from "es-toolkit";
@@ -997,6 +997,87 @@ test("every documented variable is read or refused by name as the census says; a
       deviceId: "",
       directories: [],
     });
+  });
+});
+
+// A harness home inside the claimed workspace: the fence shows the laid tree at the claim whole and lays the home
+// apart, so an additional directory spelled under that home is the tree's there, not the host home's; one the
+// tree lacks is listed by nothing inside, and the derive lists nothing for it either.
+test("an additional directory under a harness home nested in the workspace is read from the laid tree, not the host home", async () => {
+  await withScratch((scratch) => {
+    const workspace = join(scratch, "work");
+    const home = join(workspace, ".cfg");
+    const tree = join(scratch, "tree");
+    const placement = { home, userHome: scratch, workspace, tree };
+    const docs = join(home, "docs");
+    mkdirSync(docs, { recursive: true });
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ permissions: { additionalDirectories: [docs] } }),
+    );
+
+    expect(requestSettings(placement).directories).toEqual([]);
+
+    mkdirSync(join(tree, ".cfg", "docs"), { recursive: true });
+    expect(requestSettings(placement).directories).toEqual([docs]);
+
+    // A link into the workspace whose place neither tree holds dangles inside, and is refused by name as a
+    // dangling link is, never dropped in silence.
+    const gone = join(scratch, "gone-link");
+    symlinkSync(join(workspace, "gone"), gone);
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ permissions: { additionalDirectories: [gone] } }),
+    );
+    expect(() => requestSettings(placement)).toThrow("a dangling link");
+
+    // A child missing after a link's target that both trees hold is a missing path, as the kernel has it: listed by
+    // nothing, refused by nothing.
+    const docsLink = join(scratch, "docs-link");
+    symlinkSync(join(workspace, ".cfg", "docs"), docsLink);
+    const listed = (entries: string[]): readonly string[] => {
+      writeFileSync(
+        join(home, "settings.json"),
+        JSON.stringify({ permissions: { additionalDirectories: entries } }),
+      );
+
+      return requestSettings(placement).directories;
+    };
+    expect(listed([join(docsLink, "missing")])).toEqual([]);
+
+    // A link reaching the tree through another link, its own target missing there, dangles, where the same missing
+    // name on the entry's own path is a missing path; made in the tree, both are listed.
+    const outer = join(scratch, "outer");
+    symlinkSync(join(docsLink, "gone"), outer);
+    expect(() => listed([outer])).toThrow("a dangling link");
+    mkdirSync(join(tree, ".cfg", "docs", "gone"));
+    expect(listed([outer, join(docsLink, "gone")])).toEqual([outer, join(docsLink, "gone")]);
+
+    // A name missing before a `..` on a link's way ends the walk there, the link dangling, never the `..` taken
+    // over it; with that directory made, the link reaches the tree's directory. A `.` or `..` after a link enters
+    // the workspace is walked in the tree.
+    const ref = join(scratch, "ref");
+    symlinkSync(`${scratch}/missing/../work/.cfg/docs`, ref);
+    expect(() => listed([ref])).toThrow("a dangling link");
+    mkdirSync(join(scratch, "missing"));
+    expect(listed([ref])).toEqual([ref]);
+    const dotted = join(scratch, "dotted");
+    symlinkSync(`${workspace}/./.cfg/../.cfg/docs`, dotted);
+    expect(listed([dotted])).toEqual([dotted]);
+
+    // A link to the claim's parent, absent on this host: the fence makes a fresh directory there, so the entry is
+    // listed as a directory; the launch hands the plan the same link, which refuses it where no tree carries it.
+    const alias = join(scratch, "alias");
+    symlinkSync(join(scratch, "gone", "work"), alias);
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ permissions: { additionalDirectories: [alias] } }),
+    );
+    expect(
+      requestSettings({ ...placement, workspace: join(scratch, "gone", "work", "deep") })
+        .directories,
+    ).toEqual([alias]);
   });
 });
 

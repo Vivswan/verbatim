@@ -8,7 +8,7 @@ import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isDirectorySync, rebased } from "../../../shared/fs.ts";
+import { fencedView, isDirectorySync, resolvePath } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import type { HomePath, HomeRoot, Placement, Roots, Turn } from "../../contract/records/records.ts";
@@ -1525,17 +1525,16 @@ function skillsTable(config: HomeConfig): SkillsTable {
   };
 }
 
-/** Where the compaction prompt file is read, where the placement lays it, and the opening every refusal about it shares. */
-interface PromptFile {
-  /** The file as the derivation reads it. */
-  readonly path: string;
-
-  /** Its place under a root for the placement to lay; none for an absolute path, read where it stands. */
-  readonly placed: HomePath | undefined;
-
-  /** The refusal's opening, naming the key and its value. */
-  readonly sets: string;
-}
+/**
+ * Where the compaction prompt file is read, where the placement lays it, and the opening every refusal about it
+ * shares (`sets`, naming the key and its value). A relative one is laid under a root (`placed`) and read there
+ * (`path`); an absolute one is read where its fenced lookup finds a file, none where it finds no file, which the
+ * read then refuses.
+ */
+type PromptFile = { readonly sets: string } & (
+  | { readonly path: string; readonly placed: HomePath }
+  | { readonly path: string | undefined; readonly placed: undefined }
+);
 
 // Where `experimental_compact_prompt_file` points, as Codex resolves it (`resolve_path_against_base`, `utils/absolute-path`).
 // The text's normalized form decides whether it stays under its root: a final-path predicate (is-path-inside, `within`
@@ -1547,23 +1546,22 @@ interface PromptFile {
 //   ../x, ., ./sub/.., ~, ~/..    -> refused by name: the root itself, or above it, which the sandbox lays nothing of
 function promptFileOf(config: HomeConfig, file: string): PromptFile {
   const sets = `${config.path} sets ${COMPACT_PROMPT_FILE_KEY} = ${spelled(file)}`;
-  const prompt = isAbsolute(file)
-    ? { path: inFence(config.placement, resolve(file)), placed: undefined, sets }
-    : placedPromptFile(config, sets, file);
-  if (isDirectorySync(prompt.path)) {
-    throw new Error(
+  const aDirectory = (): Error =>
+    new Error(
       `${sets}, a directory; Codex reads a file there and stops before any turn, so no request is sent`,
     );
+  if (!isAbsolute(file)) {
+    const prompt = placedPromptFile(config, sets, file);
+    if (isDirectorySync(prompt.path)) throw aDirectory();
+
+    return prompt;
   }
 
-  return prompt;
-}
+  const { workspace, tree } = config.placement;
+  const placed = resolvePath(resolve(file), fencedView(workspace, tree));
+  if (placed.kind === "directory") throw aDirectory();
 
-// An absolute path as Codex opens it inside the fence, where the laid tree stands at the workspace whole and the
-// homes are laid elsewhere: one under the workspace is the tree's, a home nested inside the workspace included
-// (`laidPath` keeps such a home's own path for the files the derive reads from the home); any other as it is.
-function inFence(placement: Placement, path: string): string {
-  return rebased(path, trimEnd(placement.workspace, sep) || sep, placement.tree);
+  return { path: placed.kind === "file" ? placed.hostPath : undefined, placed: undefined, sets };
 }
 
 // A relative prompt file under its root: the user home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
@@ -1573,7 +1571,11 @@ function inFence(placement: Placement, path: string): string {
 // name's character on Unix.
 //
 // untildify expands `~` against os.homedir(), the running user's, never the placement's user home.
-function placedPromptFile(config: HomeConfig, sets: string, file: string): PromptFile {
+function placedPromptFile(
+  config: HomeConfig,
+  sets: string,
+  file: string,
+): Extract<PromptFile, { readonly placed: HomePath }> {
   const tilde = file === "~" || file.startsWith("~/") || file.startsWith(`~${sep}`);
   const root: HomeRoot = tilde ? "userHome" : "home";
   const base = tilde ? config.placement.userHome : dirname(config.path);
@@ -1611,7 +1613,7 @@ function compactPromptFile(config: HomeConfig, file: string | undefined): string
   if (file === undefined) return undefined;
 
   const { path, sets } = promptFileOf(config, file);
-  const read = strictText(path, `${sets}: the file`);
+  const read = path === undefined ? undefined : strictText(path, `${sets}: the file`);
   if (read === undefined) {
     throw new Error(
       `${sets}, which cannot be read; Codex stops before any turn, so no request is sent`,

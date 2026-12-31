@@ -366,13 +366,15 @@ async function pickOver(
   options: SandboxOptions,
   binary: Binary,
 ): Promise<Awaited<ReturnType<typeof pickFence>>> {
-  if (options.workspaceAt === undefined) return pickFence(options.fence, options.notice);
-
   using runtime = runtimeRoot();
-  const at = options.workspaceAt;
   const mounts = (scratch: string) => mountsFor(scratch, runtime.path, binary, options.configured);
+  const at = options.workspaceAt;
 
-  return await pickFence(options.fence, options.notice, { at, mounts });
+  return await pickFence(
+    options.fence,
+    options.notice,
+    at === undefined ? { mounts } : { placing: { at, mounts } },
+  );
 }
 
 // The temp tree made and seeded under the picked fence, with the binary already canonical; `claim` is the path the

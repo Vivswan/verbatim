@@ -21,14 +21,8 @@ import type { SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { compact, keyBy, mapValues, memoize, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
-import { type Placed, walkedPath, within } from "../../../shared/fs.ts";
-import {
-  childrenOf,
-  fieldPath,
-  isJsonObject,
-  jsonFileOf,
-  spelledField,
-} from "../../../shared/json.ts";
+import { fencedView, type Placed, resolvePath, walkedPath, within } from "../../../shared/fs.ts";
+import { childrenOf, fieldPath, isJsonObject, jsonFileOf, spelledField } from "../../../shared/json.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
@@ -829,22 +823,17 @@ function refusedDirectory(setting: DirectoriesSetting, entry: string): string {
   return `${refusedBy({ name: DIRECTORIES_PATH, file: setting.file })} with ${JSON.stringify(entry)}`;
 }
 
-/**
- * Where the kernel places an additional directory's path, each link read before it is followed and no name under
- * the automount root looked up (`halted` there, the path itself under it included, as the harness starts without
- * looking such a path up); nothing for a path the kernel cannot walk. The one walk the derive and the launch share.
- */
-export function placedDirectory(path: string): Placed | undefined {
-  if (within(AUTOMOUNT_ROOT, path)) return { real: path, kind: "halted" };
-
-  return walkedPath(path, (real) => within(AUTOMOUNT_ROOT, real));
+/** Whether a path lies under the automount root, where no name is looked up (the walk halts, the reader refuses). */
+export function underAutomount(path: string): boolean {
+  return within(AUTOMOUNT_ROOT, path);
 }
 
-// What the harness prints of one resolved entry, by what stands where the derive reads it, the placement's tree
-// for one under the workspace (fenced openings of 2.1.353, one shape per capture): a directory as the entry, a
-// path missing anywhere nothing. The configured path and every name the walk reads are held off the automount
-// root, each link read before it is followed; what no capture measured refuses by name: a network path, a
-// dangling link (its target missing or under a file), a loop of links, or a file at the path.
+// What the harness prints of one resolved entry, by what stands where the fenced harness's lookup lands (the
+// placement's tree under the workspace, this host elsewhere; fenced openings of 2.1.353, one shape per capture): a
+// directory as the entry, a path missing anywhere nothing. The configured path and every name the walk reads are
+// held off the automount root, each link read before it is followed; what no capture measured refuses by name: a
+// network path, a dangling link (its target missing or under a file), a file at the path, or a path no walk opens
+// (a loop of links, a name or path too long, a link text outside UTF-8).
 function printedDirectory(
   setting: DirectoriesSetting,
   placement: Placement,
@@ -854,10 +843,11 @@ function printedDirectory(
     new Error(
       `${refusedDirectory(setting, entry)}, ${what}, unmeasured (GAPS settings-files); run with --live`,
     );
-  if (within(AUTOMOUNT_ROOT, entry)) throw refused(NETWORK_PATH);
-
-  const placed = placedDirectory(laidPath(placement, entry));
-  if (placed === undefined) throw refused("a path the kernel cannot walk");
+  const placed = resolvePath(
+    entry,
+    fencedView(placement.workspace, placement.tree),
+    underAutomount,
+  );
   switch (placed.kind) {
     case "directory":
       return entry;
@@ -869,6 +859,10 @@ function printedDirectory(
       throw refused("a dangling link, its target missing or under a file");
     case "file":
       throw refused("a file where a directory was named");
+    case "unopenable":
+      throw refused(
+        "a path no walk opens (a loop of links, a name or path too long, a link text outside UTF-8)",
+      );
   }
 }
 

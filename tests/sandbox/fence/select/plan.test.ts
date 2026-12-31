@@ -8,14 +8,15 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, sep } from "node:path";
-import { writable } from "empathic/access";
 import {
   AT_FRESH_ROOT,
+  CROSSES_CLAIM,
   LINK_OUTSIDE,
   mountTable,
   onOneLine,
@@ -27,6 +28,7 @@ import {
 import type { Rebind } from "../../../../src/sandbox/fence/select/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
+import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -43,26 +45,7 @@ const OUTSIDE_CLAIM = join(OUTSIDE_HOME, "example", "project");
 // The hand-written fixtures of the plain tests stand under their own entries, apart from the scratch's.
 const ROOT = "/tmp/verbatim-sandbox-abc";
 const TREE = `${ROOT}/workspace`;
-// Whether a claim beside the scratch is one the plan holds at all: a temp directory under an entry the host's root
-// provides (/dev/shm, /run) leaves the link tests nothing to show, and they skip by name.
-const CLAIMABLE = !(
-  "refused" in
-  planFor({
-    at: LINKED_CLAIM,
-    tree: LINKED_TREE,
-    root: LINKED_ROOT,
-    needed: [],
-    readOnly: [],
-    searched: [],
-    configured: [],
-    fresh: [],
-  })
-);
 const NEEDED = [ROOT, "/opt/harness", "/home/user/.cache/verbatim", "/home/user/.bun/bin/bun"];
-
-// A writable directory under another top-level entry, for a link the fence does not make: Linux's shared-memory
-// tmpfs; a host without one has no case to show.
-const OUTSIDE_ENTRY = ["/dev/shm"].find(writable);
 
 // The link tests spell their configured paths as this host has them, under the claim's entry (the scratch sits
 // under the temp directory, the claim under its top-level entry): a configured spelling is a host path whose real
@@ -241,6 +224,432 @@ test.skipIf(!CLAIMABLE)(
     expect(() => remadeTable("bwrap", configured)).toThrow(`/dev ${AT_FRESH_ROOT}`);
     expect(plan({ ...input, configured })).toMatchObject({ rebind: [] });
     expect(remadeTable("unshare", configured)).toEqual([]);
+  },
+);
+
+// A configured link outside every entry the fence makes may reach its place through a second link under the fresh
+// entry: the host's tree carries the first, the tmpfs would hold nothing at the second, so what the second reaches
+// stands at its path, and the chain resolves inside as it does on this host; a link under a bound tree is that
+// tree's and gets no bind of its own.
+test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
+  "a configured link whose chain crosses the fresh entry has each link there bound with what it reaches, so the chain resolves inside",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? sep, "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const archive = join(real, "archive", "prompt.md");
+    const middle = join(real, "links", "current.md");
+    const first = join(realpathSync(outside.path), "current.md");
+    mkdirSync(dirname(archive), { recursive: true });
+    mkdirSync(dirname(middle), { recursive: true });
+    writeFileSync(archive, "");
+    symlinkSync(archive, middle);
+    symlinkSync(middle, first);
+    const input = { at: LINKED_CLAIM, tree: LINKED_TREE, root: LINKED_ROOT, needed: [LINKED_ROOT] };
+
+    expect(plan({ ...input, configured: [{ from: archive, at: first }] })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: archive, at: archive, readOnly: true },
+        { from: archive, at: middle, readOnly: true },
+      ],
+    });
+    // The middle link under a bound tree is shown by that tree as this host has it, so nothing stands in for it.
+    expect(
+      plan({
+        ...input,
+        readOnly: [join(real, "links")],
+        configured: [{ from: archive, at: first }],
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: join(real, "links"), at: join(real, "links"), readOnly: true },
+        { from: archive, at: archive, readOnly: true },
+      ],
+    });
+  },
+);
+
+// A container runtime mounts its own /dev, /proc and /sys over the image's, so a bind at one of them, spelled or
+// carried there, is refused by the image binding's table as bwrap's own /dev is by the plan.
+test("the image binding's mount table refuses a configured path at the runtime's own /dev, /proc or /sys by name", () => {
+  for (const own of ["/dev", "/proc", "/sys"]) {
+    expect(() =>
+      mountTable({ writable: [], readOnly: [], configured: [{ from: own, at: own }] }, undefined),
+    ).toThrow(`${own} ${AT_FRESH_ROOT}`);
+  }
+  expect(
+    mountTable(
+      { writable: [], readOnly: [], configured: [{ from: "/dev/shm/x", at: "/dev/shm/x" }] },
+      undefined,
+    ),
+  ).toEqual([{ from: "/dev/shm/x", at: "/dev/shm/x", readOnly: true }]);
+});
+
+// A chain from outside the fresh entry through a link under it into the claim: the middle link stands in no bound
+// tree and the tmpfs holds nothing there, and only the fence's whole mount table could say what stands at its
+// target in the laid tree, so the plan refuses it by name, with the claim on this host or gone from it; the middle
+// link under a bound tree is that tree's and the chain resolves inside.
+test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
+  "a chain crossing the fresh entry into the claim through a link nothing carries is refused by name; under a bound tree it resolves",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? sep, "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "project");
+    const tree = join(real, "tree");
+    const middle = join(real, "links", "current.md");
+    const first = join(realpathSync(outside.path), "current.md");
+    mkdirSync(join(claim, "docs"), { recursive: true });
+    mkdirSync(join(tree, "docs"), { recursive: true });
+    mkdirSync(dirname(middle), { recursive: true });
+    writeFileSync(join(claim, "docs", "prompt.md"), "host");
+    writeFileSync(join(tree, "docs", "prompt.md"), "laid");
+    symlinkSync(join(claim, "docs", "prompt.md"), middle);
+    symlinkSync(middle, first);
+    const configured: Rebind[] = [{ from: join(tree, "docs", "prompt.md"), at: first }];
+    const input = { at: claim, tree, root: LINKED_ROOT, needed: [LINKED_ROOT], configured };
+
+    expect(plan(input)).toEqual({ refused: `${middle} ${CROSSES_CLAIM}` });
+    expect(plan({ ...input, readOnly: [dirname(middle)] })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: dirname(middle), at: dirname(middle), readOnly: true },
+      ],
+    });
+    rmSync(claim, { recursive: true });
+    expect(plan(input)).toEqual({ refused: `${middle} ${CROSSES_CLAIM}` });
+  },
+);
+
+// The plan walks this host as the fence's kernel would and never enters the claim's own directory: a claim whose
+// parent this user cannot open is planned all the same, where a walk into it would meet EACCES. Each link reaches
+// the place under the claim where the laid tree stands, a tree not laid yet (the plan is made before it) included,
+// and is left out there: the one outside the fresh entry carried by the host's tree, the one under the entry by
+// the read-only tree holding it, which binds alone.
+test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
+  "a claim whose parent this user cannot open is planned without the walk entering it, its links into the claim left out",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? sep, "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "closed", "project");
+    const carrier = join(real, "carrier");
+    const link = join(realpathSync(outside.path), "into.md");
+    const under = join(carrier, "into.md");
+    mkdirSync(claim, { recursive: true });
+    mkdirSync(carrier);
+    symlinkSync(join(claim, "prompt.md"), link);
+    symlinkSync(join(claim, "prompt.md"), under);
+    chmodSync(join(real, "closed"), 0o000);
+    try {
+      expect(
+        plan({
+          at: claim,
+          tree: LINKED_TREE,
+          root: LINKED_ROOT,
+          needed: [LINKED_ROOT],
+          readOnly: [carrier],
+          configured: [
+            { from: join(LINKED_TREE, "prompt.md"), at: link },
+            { from: join(LINKED_TREE, "prompt.md"), at: under },
+          ],
+        }),
+      ).toMatchObject({
+        rebind: [
+          { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+          { from: carrier, at: carrier, readOnly: true },
+        ],
+      });
+    } finally {
+      chmodSync(join(real, "closed"), 0o700);
+    }
+  },
+);
+
+// A host link at an ancestor of the claim (a session directory linked to its real place): inside the fence the
+// fresh entry's directory stands there, so a configured link spelled through it reaches the laid tree at the claim,
+// where it moves and is dropped, in either order of the list, while the host's place behind the link binds as
+// itself; this host's own walk of the link ends behind the link. The link's directory unbound, the link is one
+// nothing carries.
+test.skipIf(!CLAIMABLE)(
+  "a configured link through a host link at the claim's ancestor reaches the laid tree, not the host's place behind the link, in either order",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const session = join(real, "session");
+    const claim = join(session, "project");
+    const tree = join(real, "tree");
+    const home = join(real, "home");
+    const behind = join(real, "actual", "project", "docs");
+    const link = join(home, "link");
+    mkdirSync(behind, { recursive: true });
+    mkdirSync(join(tree, "docs"), { recursive: true });
+    mkdirSync(home);
+    symlinkSync(join(real, "actual"), session);
+    symlinkSync(join(claim, "docs"), link);
+    const configured: Rebind[] = [
+      { from: home, at: home },
+      { from: join(tree, "docs"), at: link },
+      { from: behind, at: behind },
+    ];
+    const input = { at: claim, tree, root: LINKED_ROOT, needed: [LINKED_ROOT] };
+    const expected = {
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: home, at: home, readOnly: true },
+        { from: behind, at: behind, readOnly: true },
+      ],
+    };
+
+    expect(realpathSync.native(link)).toBe(behind);
+    expect(plan({ ...input, configured })).toMatchObject(expected);
+    expect(plan({ ...input, configured: configured.toReversed() })).toMatchObject(expected);
+    expect(plan({ ...input, configured: configured.slice(1) })).toEqual({
+      refused: `${link} ${LINK_OUTSIDE}`,
+    });
+  },
+);
+
+// A carried link whose text enters a host directory under the entry and leaves it again (a `..` after it): the
+// kernel inside must enter that directory too, which the tmpfs lacks, so the plan binds it at its own path; a text
+// that passes no such directory binds none. The directories above the spelling and above the place reached are the
+// prelude's to make, never bound.
+test.skipIf(!CLAIMABLE)(
+  "a host directory a carried link's text enters and leaves is bound at its own path",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "session", "work");
+    const tree = join(real, "tree");
+    const carrier = join(real, "carrier");
+    const detour = join(real, "detour");
+    mkdirSync(join(claim, "docs"), { recursive: true });
+    mkdirSync(join(tree, "docs"), { recursive: true });
+    mkdirSync(carrier);
+    mkdirSync(detour);
+    symlinkSync("../detour/../session/work/docs", join(carrier, "via"));
+    symlinkSync("../session/work/docs", join(carrier, "direct"));
+    const input = {
+      at: claim,
+      tree,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+      readOnly: [carrier],
+    };
+    const configured = (name: string): Rebind[] => [
+      { from: join(tree, "docs"), at: join(carrier, name) },
+    ];
+
+    expect(plan({ ...input, configured: configured("via") })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: carrier, at: carrier, readOnly: true },
+        { from: detour, at: detour, readOnly: true },
+      ],
+    });
+    expect(plan({ ...input, configured: configured("direct") })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: carrier, at: carrier, readOnly: true },
+      ],
+    });
+  },
+);
+
+// A link on a carried link's way that nothing carries is bound as a directory at its own path, so a `..` right
+// after it is the parent of the link's path inside, where this host's link has the parent of its target: a way
+// that leaves the target by `..` reaches nowhere inside and the link is refused by name; one that descends into the
+// target resolves through the bind.
+test.skipIf(!CLAIMABLE)(
+  "a carried link's way that climbs out of an uncarried link's target by dot-dot is refused; one descending into it resolves",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "session", "work");
+    const tree = join(real, "tree");
+    const carrier = join(real, "carrier");
+    const target = join(real, "deep", "target");
+    mkdirSync(claim, { recursive: true });
+    mkdirSync(tree);
+    mkdirSync(carrier);
+    mkdirSync(join(target, "inner"), { recursive: true });
+    writeFileSync(join(real, "deep", "marker"), "");
+    symlinkSync(target, join(real, "mid"));
+    symlinkSync("../mid/../marker", join(carrier, "climbing"));
+    symlinkSync("../mid/inner", join(carrier, "descending"));
+    const input = {
+      at: claim,
+      tree,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+      readOnly: [carrier],
+    };
+    const configured = (name: string, from: string): Rebind[] => [
+      { from, at: join(carrier, name) },
+    ];
+
+    expect(realpathSync.native(join(carrier, "climbing"))).toBe(join(real, "deep", "marker"));
+    expect(
+      plan({ ...input, configured: configured("climbing", join(real, "deep", "marker")) }),
+    ).toEqual({ refused: `${join(real, "mid")} ${LINK_OUTSIDE}` });
+    expect(
+      plan({ ...input, configured: configured("descending", join(target, "inner")) }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: carrier, at: carrier, readOnly: true },
+        { from: target, at: join(real, "mid"), readOnly: true },
+        { from: join(target, "inner"), at: join(target, "inner"), readOnly: true },
+      ],
+    });
+  },
+);
+
+// The fence's own roots are never hops: a carried link's text that enters the remade /dev or the entry and leaves
+// it by `..` passes through what the fence makes fresh, and no bind stands over the root for it.
+test.skipIf(!CLAIMABLE)(
+  "a carried link's way through a remade root or the entry binds nothing over the root",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "session", "work");
+    const tree = join(real, "tree");
+    const carrier = join(real, "carrier");
+    mkdirSync(join(claim, "docs"), { recursive: true });
+    mkdirSync(join(tree, "docs"), { recursive: true });
+    mkdirSync(carrier);
+    symlinkSync(`/dev/..${real}/session/work/docs`, join(carrier, "via-dev"));
+    symlinkSync(`${ENTRY}/..${real}/session/work/docs`, join(carrier, "via-entry"));
+    const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
+    const input = {
+      at: claim,
+      tree,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+      readOnly: [carrier],
+      fresh: remade,
+    };
+    const expected = {
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: carrier, at: carrier, readOnly: true },
+      ],
+    };
+
+    for (const name of ["via-dev", "via-entry"]) {
+      expect(realpathSync.native(join(carrier, name))).toBe(join(claim, "docs"));
+      expect(
+        plan({ ...input, configured: [{ from: join(tree, "docs"), at: join(carrier, name) }] }),
+      ).toMatchObject(expected);
+    }
+  },
+);
+
+// A link on a carried link's way, under the entry and carried by nothing, that leads to a directory above the
+// claim: the fence makes that directory fresh (an absent one, or a link on this host), or the host's stands there
+// with its own copy of the workspace; a bind of either at the link's path would stand the wrong tree under it, so
+// the plan refuses the link by name, as it refuses one leading into the claim.
+test.skipIf(!CLAIMABLE)(
+  "a link nothing carries leading to a directory above the claim is refused by name, fresh or the host's",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const tree = join(real, "tree");
+    const carrier = join(real, "carrier");
+    mkdirSync(join(tree, "docs"), { recursive: true });
+    mkdirSync(carrier);
+    mkdirSync(join(real, "parent", "work", "docs"), { recursive: true });
+    symlinkSync("../mid/work/docs", join(carrier, "chain"));
+    const configured: Rebind[] = [{ from: join(tree, "docs"), at: join(carrier, "chain") }];
+    const input = {
+      tree,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+      readOnly: [carrier],
+      configured,
+    };
+    const refused = { refused: `${join(real, "mid")} ${CROSSES_CLAIM}` };
+
+    symlinkSync("session", join(real, "mid"));
+    expect(plan({ ...input, at: join(real, "session", "work") })).toEqual(refused);
+    rmSync(join(real, "mid"));
+    symlinkSync("parent", join(real, "mid"));
+    expect(plan({ ...input, at: join(real, "parent", "work") })).toEqual(refused);
+  },
+);
+
+// A configured link to a directory the fence makes fresh above the claim (its parent, absent on this host): the
+// launcher names the fresh directory's own spelling as the source, which the plan drops where a bound tree carries
+// the link (the fence's directory stands there inside) and refuses where none does.
+test.skipIf(!CLAIMABLE)(
+  "a configured link to a fresh directory above the claim is dropped where carried and refused where not",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const session = join(real, "session");
+    const home = join(real, "home");
+    const alias = join(home, "alias");
+    mkdirSync(home);
+    symlinkSync(session, alias);
+    const input = {
+      at: join(session, "work"),
+      tree: LINKED_TREE,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+    };
+    const toFresh: Rebind = { from: session, at: alias };
+
+    expect(plan({ ...input, configured: [{ from: home, at: home }, toFresh] })).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: home, at: home, readOnly: true },
+      ],
+    });
+    expect(plan({ ...input, configured: [toFresh] })).toEqual({
+      refused: `${alias} ${LINK_OUTSIDE}`,
+    });
+  },
+);
+
+// A link the placement lays inside the workspace is the laid tree's, bound whole at the claim: a carried link's
+// way through it, a `..` after it included, resolves inside as the kernel resolves it, so the plan binds nothing
+// for the laid link and refuses nothing; a link on the way outside the claim that nothing carries still refuses
+// (the climbing test above).
+test.skipIf(!CLAIMABLE)(
+  "a carried link's way through a link inside the laid tree, a dot-dot after it, binds nothing for the laid link",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "claimed", "work");
+    const tree = join(real, "tree");
+    const home = join(real, "home");
+    mkdirSync(claim, { recursive: true });
+    mkdirSync(join(tree, "a"), { recursive: true });
+    mkdirSync(join(tree, "b"));
+    mkdirSync(home);
+    writeFileSync(join(tree, "x"), "");
+    symlinkSync("../b", join(tree, "a", "l"));
+    symlinkSync(`${claim}/a/l/../x`, join(home, "via"));
+
+    expect(
+      plan({
+        at: claim,
+        tree,
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        configured: [
+          { from: home, at: home },
+          { from: join(tree, "x"), at: join(home, "via") },
+        ],
+      }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: home, at: home, readOnly: true },
+      ],
+    });
   },
 );
 
@@ -582,7 +991,12 @@ test.skipIf(!CLAIMABLE)(
         { from: shared, at: shared, readOnly: true },
       ],
     });
-    expect(mountTable({ writable: [], readOnly: [], configured }, LINKED_CLAIM)).toEqual([
+    expect(
+      mountTable(
+        { writable: [], readOnly: [], configured },
+        { at: LINKED_CLAIM, tree: LINKED_TREE },
+      ),
+    ).toEqual([
       { from: docs, at: docs, readOnly: true },
       { from: archive, at: archive, readOnly: true },
       { from: shared, at: shared, readOnly: true },
@@ -905,9 +1319,12 @@ test.skipIf(!CLAIMABLE)(
     ).toEqual({
       refused,
     });
-    expect(() => mountTable({ writable: [], readOnly: [], configured }, LINKED_CLAIM)).toThrow(
-      refused,
-    );
+    expect(() =>
+      mountTable(
+        { writable: [], readOnly: [], configured },
+        { at: LINKED_CLAIM, tree: LINKED_TREE },
+      ),
+    ).toThrow(refused);
     expect(
       plan({
         at: OUTSIDE_CLAIM,
@@ -1034,7 +1451,7 @@ test.skipIf(!CLAIMABLE)(
             { from: archive, at: join(docs, "current") },
           ],
         },
-        LINKED_CLAIM,
+        { at: LINKED_CLAIM, tree: LINKED_TREE },
       ),
     ).toEqual([
       { from: archive, at: archive, readOnly: false },
@@ -1174,7 +1591,7 @@ test("the image binding's mount table: the trees at their place, the configured 
     ],
   };
 
-  expect(mountTable(mounts, at)).toEqual([
+  expect(mountTable(mounts, { at, tree: TREE })).toEqual([
     { from: ROOT, at: ROOT, readOnly: false },
     { from: "/opt/verbatim", at: "/opt/verbatim", readOnly: true },
     { from: "/srv/docs", at: "/home/user/docs", readOnly: true },

@@ -16,10 +16,19 @@ import { execaSync } from "execa";
 import which from "which";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { EXECUTABLE_MODE, errorCode, isFile, type Placed, within } from "../../../shared/fs.ts";
+import {
+  EXECUTABLE_MODE,
+  errorCode,
+  fencedView,
+  type Halt,
+  isFile,
+  isStanding,
+  resolvePath,
+  within,
+} from "../../../shared/fs.ts";
 import { extractTarball, latestVersion, npmRegistry } from "../../../shared/npm.ts";
 import { tempRoot, tempVariables } from "../../../shared/temp.ts";
-import type { Binary, Endpoint } from "../records/records.ts";
+import type { Binary, Endpoint, Placement } from "../records/records.ts";
 import type { Launch } from "./harness.ts";
 
 const PACKAGE_DIR = "package";
@@ -298,25 +307,27 @@ async function fetchBinary(spec: NpmLaunchSpec, version: string, into: string): 
 
 /**
  * A path the launch's configuration names, as the fence shows it: at its spelling normalized (a `..` collapsed
- * before any link is followed), from the real place `walk` reaches. Nothing under the workspace (as a trajectory
- * claims it, a trailing separator kept), which is the laid tree's and is never looked up on this host, where the
- * workspace may be a claim this host cannot open; nothing where the walk reaches no directory or file, which the
- * harness finds nothing at either.
+ * before any link is followed), from the host path backing what its fenced lookup reaches (`fencedView`) when that
+ * is one of the `kinds`: a host path as it stands, the laid tree's copy where the lookup enters the workspace. A
+ * directory the fence makes fresh above the claim has no host place: its own spelling stands as the source, which
+ * the plan drops where a bound tree carries the link and refuses where none does. Nothing under the workspace (as
+ * a trajectory claims it), which is the laid tree's and is never looked up on this host; nothing where the lookup
+ * reaches none of the kinds. `halt` is the caller's stop for the walk, the path under it refused by the harness
+ * without a lookup.
  */
 export function configuredRebind(
-  workspace: string,
+  placement: Placement,
   spelled: string,
-  walk: (path: string) => Placed | undefined,
+  kinds: readonly ("directory" | "file")[] = ["directory", "file"],
+  halt: Halt = () => false,
 ): Rebind | undefined {
   const at = resolve(spelled);
-  if (within(trimEnd(workspace, sep) || sep, at)) return undefined;
+  if (within(trimEnd(placement.workspace, sep) || sep, at)) return undefined;
 
-  const placed = walk(at);
-  if (placed === undefined || (placed.kind !== "directory" && placed.kind !== "file")) {
-    return undefined;
-  }
+  const placed = resolvePath(at, fencedView(placement.workspace, placement.tree), halt);
+  if (!isStanding(placed) || !kinds.includes(placed.kind)) return undefined;
 
-  return { from: placed.real, at };
+  return { from: placed.hostPath ?? placed.path, at };
 }
 
 /** The `binary`, `latest`, and `fetch` of a harness npm publishes, from what `spec` says about it. */

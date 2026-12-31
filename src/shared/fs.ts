@@ -5,6 +5,7 @@
 // take none from a file; the asynchronous `isDirectory` raises it as any other failure.
 import { isUtf8 } from "node:buffer";
 import {
+  accessSync,
   constants,
   copyFileSync,
   type Dirent,
@@ -24,6 +25,9 @@ import { up } from "empathic/walk";
 
 /** The kernel's limit on symlink hops in one path resolution, 40 on Linux, which every walk here mirrors. */
 const MAX_LINK_HOPS = 40;
+// The kernel's limit on a whole pathname, NUL included (PATH_MAX, 4096 on Linux): one as long is refused before any
+// name of it is read.
+const PATH_MAX = 4096;
 // A walk nobody halts, the default for the walks that place a path.
 const NEVER_HALTED = (): boolean => false;
 
@@ -128,159 +132,452 @@ export function within(ancestor: string, path: string): boolean {
 export function rebased(path: string, from: string, to: string): string {
   return within(from, path) ? join(to, relative(from, path)) : path;
 }
-// What sits at a real directory plus one name: its entry, nothing, or a name the kernel can never open.
-function entryAt(path: string): Stats | "missing" | "unopenable" {
+/** Which tree of a view holds an entry: this host's, a directory the fence makes fresh, or the laid tree the fence shows at the workspace. */
+export type Layer = "host" | "fresh" | "laid";
+
+/**
+ * A place in a view: its path as the view spells it, the layer holding it, and the host path backing it (the path
+ * itself on the host, its place under the laid tree); a directory the fence makes fresh has no host path, nothing
+ * on this host standing for it.
+ */
+export type Place = { readonly path: string } & (
+  | { readonly layer: "host" | "laid"; readonly hostPath: string }
+  | { readonly layer: "fresh"; readonly hostPath?: undefined }
+);
+
+/** A link a walk read: its place, and the text the walk followed (as written on this host; as the placement lays a link in the tree). */
+export type Link = Place & { readonly target: string };
+
+/** What no walk opens: a loop of links, a name or a path too long for the kernel, a link text outside UTF-8 (EILSEQ, which no path string carries), an empty path, a NUL byte. */
+export type UnopenableCode = "ELOOP" | "ENAMETOOLONG" | "EILSEQ" | "ENOENT" | "EINVAL";
+
+/** What one name holds in a view: a directory, a file, a link, nothing, or a name no walk opens. */
+export type Entry =
+  | (Place & { readonly kind: "directory" | "file" | "missing" })
+  | (Link & { readonly kind: "symlink" })
+  | (Place & { readonly kind: "unopenable"; readonly code: "ENAMETOOLONG" | "EILSEQ" });
+
+/** Whether a walk stops before reading the name at this view path, so a tree the caller refuses is never looked up. */
+export type Halt = (path: string) => boolean;
+
+/**
+ * A mount namespace as a walk reads it, one name at a time: the root, and the entry at each path one name under a
+ * directory the walk reached there. This host's is `HOST_VIEW`; a fenced run's, the host with the fence's fresh
+ * directories and the laid tree over it, is `fencedView`.
+ */
+export interface View {
+  readonly root: Place;
+  /** The entry at `path`, one name under the directory `parent`, which the walk reached in this view; `halt` is the walk's, for a view that walks this host to read an entry. */
+  readonly entry: (parent: Place, path: string, halt: Halt) => Entry;
+}
+
+/** The kernel's code for a walk that stopped short: nothing at a name, a name under a file, a trailing separator over one. */
+export type StopCode = "ENOENT" | "ENOTDIR";
+
+interface Walked {
+  /** The links the walk read on its way, in order. */
+  readonly links: readonly Link[];
+  /** The directories the walk entered on its way, in order, one a `..` left included; not the root, nor the directory a relative walk starts in. */
+  readonly passed: readonly Place[];
+  /** The directories a `..` left, in order, each the one the walk stood in as it took the `..`. */
+  readonly climbed: readonly Place[];
+  /** The names left unwalked where the walk stopped short, a link's target's first; none for a walk that took every name. */
+  readonly rest: readonly string[];
+}
+
+/**
+ * Where a walk of a path ended in a view, as the kernel walks it (path_resolution(7)): a directory or a file
+ * standing at its end; a name of the path's own missing, or under a file (`missing`); a name of a link's target
+ * missing or under a file, that link dangling (`dangling`); a name the caller halted it before (`halted`); a path
+ * no walk opens (`unopenable`).
+ */
+export type ResolvedPath =
+  | (Walked & Place & { readonly kind: "directory" | "file" })
+  | (Walked & Place & { readonly kind: "missing"; readonly code: StopCode })
+  | (Walked & Place & { readonly kind: "dangling"; readonly code: StopCode; readonly link: Link })
+  | (Walked & { readonly path: string; readonly kind: "halted" })
+  | (Walked & {
+      readonly path: string;
+      readonly kind: "unopenable";
+      readonly code: UnopenableCode;
+    });
+
+/** Whether something the kernel can open stands where the walk ended: a directory or a file, not a missing or dangling name nor a halt. */
+export function isStanding(
+  placed: ResolvedPath,
+): placed is Extract<ResolvedPath, { readonly kind: "directory" | "file" }> {
+  return placed.kind === "directory" || placed.kind === "file";
+}
+
+// A place this host holds, the path itself backing it: the root, and each name under a reached host directory.
+function hostPlace(path: string): Place {
+  return { path, layer: "host", hostPath: path };
+}
+
+// The places of `directory` and every directory above it on this host, the root first, where a walk started in it
+// finds the parent a `..` names.
+function hostTrail(directory: string): Place[] {
+  return up(directory).toReversed().map(hostPlace);
+}
+
+// Whether this user may search the directory at `hostPath`: look a name up in it, `.` and `..` included, which the
+// kernel refuses in one closed to the user (EACCES); a directory that is not there refuses nothing.
+function searchable(hostPath: string): boolean {
   try {
-    return lstatSync(path, { throwIfNoEntry: false }) ?? "missing";
+    accessSync(hostPath, constants.X_OK);
+
+    return true;
   } catch (error) {
-    if (errorCode(error) === "ENAMETOOLONG") return "unopenable";
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "EACCES") return false;
+    if (code === "ENOENT") return true;
 
     throw error;
   }
 }
 
-// What a walk finds: a directory or a file at its end, a name of the path missing anywhere along it (under a file
-// too), a link whose own target is missing or runs through a file (`dangling`), or a name the caller halted it before.
-type Kind = "directory" | "file" | "missing" | "dangling" | "halted";
+// What this host holds at `hostPath`, read without following a link there, placed at `path` in `layer`: a name
+// the kernel can never open is said so, as is a link whose text no path string carries; what the file system
+// refuses for another reason (permission, I/O) is thrown.
+function hostEntry(path: string, layer: "host" | "laid", hostPath: string): Entry {
+  let stats: Stats | undefined;
+  try {
+    stats = lstatSync(hostPath, { throwIfNoEntry: false });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENAMETOOLONG") throw error;
 
-interface Walk {
-  real: string;
-  kind: Kind;
-  hops: number;
-  /** The real directory holding each link the walk passed, in order. */
-  readonly holders: string[];
-  /** The names still to walk in each open frame, the path's own first, then each link's target inside it. */
-  readonly frames: number[];
-  /** Whether the walk stops before reading a name at this real path, so a tree the caller refuses is never looked up. */
-  readonly halt: (real: string) => boolean;
-}
-
-/** Where a walk ended: the real path reached and what stands there. */
-export interface Placed {
-  readonly real: string;
-  readonly kind: Kind;
-}
-
-// One plain name applied to the real directory the walk reached: an entry moves the walk onto it, a missing name
-// places the walk there, and a link hands back its target's names to be walked next, from the root for an absolute
-// target. A name the kernel can never open, or a link past the hop limit, ends the walk with nothing; a name the
-// caller halts at is not looked up.
-function step(walk: Walk, name: string): readonly string[] | undefined {
-  const candidate = walk.real === sep ? `${sep}${name}` : `${walk.real}${sep}${name}`;
-  if (walk.halt(candidate)) {
-    walk.real = candidate;
-    walk.kind = "halted";
-    return [];
+    return { path, layer, hostPath, kind: "unopenable", code: "ENAMETOOLONG" };
+  }
+  if (stats === undefined) return { path, layer, hostPath, kind: "missing" };
+  if (!stats.isSymbolicLink()) {
+    return { path, layer, hostPath, kind: stats.isDirectory() ? "directory" : "file" };
   }
 
-  const entry = entryAt(candidate);
-  if (entry === "unopenable") return undefined;
+  const text = readlinkSync(hostPath, { encoding: "buffer" });
+  if (!isUtf8(text)) return { path, layer, hostPath, kind: "unopenable", code: "EILSEQ" };
 
-  if (entry === "missing") {
-    walk.real = candidate;
-    // A name of a link's own target missing is the link dangling; one of the path's own is the path missing.
-    walk.kind = walk.frames.length > 1 ? "dangling" : "missing";
-    return [];
+  return { path, layer, hostPath, kind: "symlink", target: text.toString() };
+}
+
+/** This host as the kernel walks it: every name read where it stands. */
+export const HOST_VIEW: View = {
+  root: hostPlace(sep),
+  entry: (_parent, path) => hostEntry(path, "host", path),
+};
+
+// Whether a directory this user may search stands at `path` on this host, no link followed: what the fence keeps
+// when it makes the claim's ancestors (a link, a file, nothing, or a directory closed to this user is replaced by a
+// fresh directory).
+function searchableDirectoryAt(path: string): boolean {
+  try {
+    return (lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false) && searchable(path);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "EACCES" || code === "ENAMETOOLONG") return false;
+
+    throw error;
   }
+}
 
-  if (entry.isSymbolicLink()) {
-    walk.hops += 1;
-    if (walk.hops > MAX_LINK_HOPS) return undefined;
+// Whether a regular file stands at the resolved host path `path`: what a placement copies, where a fifo, a socket
+// or a device is laid as nothing.
+function regularFileAt(path: string): boolean {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
 
-    walk.holders.push(walk.real);
-    const target = readlinkSync(candidate).split(sep);
-    if (target[0] === "") {
-      walk.real = sep;
-      target.shift();
+// The real path of `path`, or `path` as spelled where nothing stands to resolve.
+function realOrSpelled(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * A fenced run's view of this host, the claim of `workspace` (read normalized, as the fence claims it) showing the
+ * laid `tree` there: a path under the workspace is the tree's at the same place, the workspace itself the tree
+ * (never this host's directory there, which may be absent, a link, or closed to this user), a link in the tree read
+ * as the placement lays it; an ancestor of the workspace is a directory whatever this host holds there, this host's
+ * where a directory this user may search stands (its other entries the host's), else one the fence makes fresh,
+ * holding the claim's next name alone; every other path is this host's.
+ */
+export function fencedView(workspace: string, tree: string): View {
+  const root = resolve(workspace);
+  let real: string | undefined;
+  const treeReal = (): string => (real ??= realOrSpelled(tree));
+  const laid = (path: string): Place => ({
+    path,
+    layer: "laid",
+    hostPath: rebased(path, root, tree),
+  });
+  const fresh = (path: string): Place => ({ path, layer: "fresh" });
+  // What a link in the tree at `place` is laid as, by where the walk of its own host path ended (`laidEntry`).
+  const laidLink = (place: Place, reached: ResolvedPath): Entry => {
+    if (!isStanding(reached) || (reached.kind === "file" && !regularFileAt(reached.path))) {
+      return { ...place, kind: "missing" };
+    }
+    if (within(treeReal(), reached.path)) {
+      return { ...place, kind: "symlink", target: rebased(reached.path, treeReal(), root) };
     }
 
-    return target;
-  }
+    return { path: place.path, layer: "laid", hostPath: reached.path, kind: reached.kind };
+  };
+  // The tree's entry at `path`: what stands there, a link as the placement lays it (the link's own host path
+  // walked whole, as the placement's realpath walks it, every hop on the way counted toward the kernel's limit, the
+  // walk's halt kept): one reaching a directory or a regular file in the tree is the same link, spelled to its
+  // target's place in the view; one reaching either outside is the copy of what it reaches; one halted keeps its
+  // text, for the walk to halt on; one reaching nothing, nothing the kernel opens, or what is never laid (a fifo,
+  // a socket) is nothing, as the placement lays nothing for it.
+  const laidEntry = (path: string, halt: Halt): Entry => {
+    const backing = rebased(path, root, tree);
+    const entry = hostEntry(path, "laid", backing);
+    if (entry.kind !== "symlink") return entry;
 
-  walk.real = candidate;
-  walk.kind = entry.isDirectory() ? "directory" : "file";
+    const reached = walked(HOST_VIEW, [HOST_VIEW.root], backing, halt);
+    if (reached.kind === "halted") return entry;
+    if (reached.kind === "unopenable" && reached.code !== "ELOOP") {
+      return {
+        ...laid(path),
+        kind: "unopenable",
+        code: reached.code === "EILSEQ" ? "EILSEQ" : "ENAMETOOLONG",
+      };
+    }
 
-  return [];
-}
-
-// One name of the path applied to the walk: nothing for an empty name or `.`, the real parent for `..`, else the
-// entry at it, a link's target names coming back to be walked next.
-function advance(walk: Walk, name: string): readonly string[] | undefined {
-  if (name === "" || name === ".") return [];
-  if (name === "..") {
-    walk.real = dirname(walk.real);
-    return [];
-  }
-
-  return step(walk, name);
-}
-
-// Whether a walk took every name, its frames all consumed; one stopped short has names left in a frame.
-function completed(walk: Walk): boolean {
-  return walk.frames.length === 1 && walk.frames[0] === 0;
-}
-
-// A walk stopped at a file with names left: the kernel reports ENOTDIR for a name under a file, which for the
-// path's own names is a missing path and for a link's target names is the link dangling.
-function stoppedAtFile(walk: Walk): Walk {
-  if (walk.kind === "file") walk.kind = walk.frames.length > 1 ? "dangling" : "missing";
-
-  return walk;
-}
-
-// One name taken off the frame it belongs to, the frames emptied by it closed; a link's target opens a frame of its
-// own over the rest.
-function consume(walk: Walk, linked: readonly string[]): void {
-  const top = walk.frames.length - 1;
-  walk.frames[top] = (walk.frames[top] ?? 0) - 1;
-  if (linked.length > 0) walk.frames.push(linked.length);
-  while (walk.frames.length > 1 && walk.frames[walk.frames.length - 1] === 0) walk.frames.pop();
-}
-
-// Where the filesystem would place `path`, walked from the real directory `start` one name at a time as the kernel
-// walks it: `.` is nothing, `..` is the real parent, and a name after a file or a missing name ends the walk as
-// missing, with names unwalked. Only the split on the separator is lexical. What the filesystem refuses for other
-// reasons (permission, I/O) is thrown.
-//
-// path.resolve and is-path-inside (path.relative) read `link/..` as the link's own parent, where the kernel reaches
-// the target's parent.
-// realpathSync.native walks a whole path at once, so it can neither stop at `halt` nor name the directories the
-// links pass through.
-function walked(
-  start: string,
-  path: string,
-  halt: (real: string) => boolean = NEVER_HALTED,
-): Walk | undefined {
-  const names = path.split(sep);
-  if (names[0] === "") names.shift();
-  const walk: Walk = {
-    real: path.startsWith(sep) ? sep : start,
-    kind: "directory",
-    hops: 0,
-    holders: [],
-    frames: [names.length],
-    halt,
+    return laidLink(laid(path), reached);
   };
 
-  for (let index = 0; index < names.length; index += 1) {
-    if (walk.kind !== "directory") return stoppedAtFile(walk);
+  return {
+    root: root === sep ? laid(sep) : hostPlace(sep),
+    entry(parent, path, halt) {
+      if (path === root) return { ...laid(path), kind: "directory" };
+      if (within(root, path)) return laidEntry(path, halt);
+      if (within(path, root)) {
+        return parent.layer !== "fresh" && searchableDirectoryAt(path)
+          ? { ...hostPlace(path), kind: "directory" }
+          : { ...fresh(path), kind: "directory" };
+      }
+      if (parent.layer === "fresh") return { ...fresh(path), kind: "missing" };
 
-    const linked = advance(walk, names[index] ?? "");
-    if (linked === undefined) return undefined;
-
-    consume(walk, linked);
-    names.splice(index + 1, 0, ...linked);
-  }
-
-  return walk;
+      return hostEntry(path, "host", path);
+    },
+  };
 }
 
-// Where the filesystem would place `path`, walked from the real directory `start`: the walk's end, or nothing for
-// a walk that stopped short.
-function placedBy(start: string, path: string): string | undefined {
-  const walk = walked(start, path);
+// The names of `path` as the kernel takes them: the empty name before an absolute path's root and one between two
+// separators nothing, a trailing separator one empty name, which asks a directory of what stands before it.
+function namesOf(path: string): string[] {
+  const names = path.split(sep).filter((name) => name !== "");
 
-  return walk !== undefined && completed(walk) ? walk.real : undefined;
+  return path.length > 1 && path.endsWith(sep) ? [...names, ""] : names;
+}
+
+// The names still to take in one frame of a walk: the path's own, or a link's target's, opened by that link.
+interface Frame {
+  left: number;
+  readonly link: Link | undefined;
+}
+
+// A walk in progress: where it stands and what stands there, the directories from the root down to the one it
+// stands in (the parent a `..` names, in the view's own coordinates), the names still to take (a link's target's
+// spliced ahead of the rest), the frames those names belong to, the links read, and the directories entered.
+interface Walk {
+  here: Place & { readonly kind: "directory" | "file" };
+  readonly dirs: Place[];
+  readonly names: string[];
+  readonly frames: Frame[];
+  readonly links: Link[];
+  readonly passed: Place[];
+  readonly climbed: Place[];
+}
+
+// The name at the front of the walk taken off its frame, the frames it empties closed; the path's own stays open.
+function take(walk: Walk): void {
+  walk.names.shift();
+  const top = walk.frames.at(-1);
+  if (top !== undefined) top.left -= 1;
+  while (walk.frames.length > 1 && walk.frames.at(-1)?.left === 0) walk.frames.pop();
+}
+
+// The place alone of an entry or a link: its path, layer and host path, without what stands there.
+function placeOf(place: Place): Place {
+  return place.layer === "fresh"
+    ? { path: place.path, layer: "fresh" }
+    : { path: place.path, layer: place.layer, hostPath: place.hostPath };
+}
+
+// What a walk carries out: its links, the directories it entered and left upward, the names it left.
+function carried(walk: Walk): Walked {
+  return { links: walk.links, passed: walk.passed, climbed: walk.climbed, rest: walk.names };
+}
+
+// A walk stopped short at `place`: a name of a link's target, while a link's frame is open, is that link dangling;
+// a name of the path's own is the path missing.
+function stopped(walk: Walk, place: Place, code: StopCode): ResolvedPath {
+  const link = walk.frames.length > 1 ? walk.frames.at(-1)?.link : undefined;
+
+  return link === undefined
+    ? { ...placeOf(place), kind: "missing", code, ...carried(walk) }
+    : { ...placeOf(place), kind: "dangling", code, link, ...carried(walk) };
+}
+
+// The walk moved into the directory `dirs` ends in.
+function enter(walk: Walk, dirs: readonly Place[]): void {
+  walk.dirs.splice(0, walk.dirs.length, ...dirs);
+  walk.here = { ...(dirs.at(-1) ?? walk.here), kind: "directory" };
+}
+
+// A link read: its target's names opened as a frame of their own, walked from the root for an absolute target and
+// from the link's directory for a relative one; a link past the kernel's hop limit ends the walk, one with no text
+// dangles.
+function follow(walk: Walk, view: View, link: Link): ResolvedPath | undefined {
+  walk.links.push(link);
+  if (walk.links.length > MAX_LINK_HOPS) {
+    take(walk);
+
+    return { path: link.path, kind: "unopenable", code: "ELOOP", ...carried(walk) };
+  }
+  if (link.target === "") {
+    walk.names.shift();
+
+    return { ...placeOf(link), kind: "dangling", code: "ENOENT", link, ...carried(walk) };
+  }
+
+  take(walk);
+  const names = namesOf(link.target);
+  if (link.target.startsWith(sep)) enter(walk, [view.root]);
+  if (names.length > 0) walk.frames.push({ left: names.length, link });
+  walk.names.unshift(...names);
+
+  return undefined;
+}
+
+// `.` or `..` taken where the walk stands: a lookup in that directory, which the kernel refuses where this user
+// may not search it (EACCES, thrown as the access check throws it), a directory the fence makes fresh searched by all.
+function searched(here: Place): void {
+  if (here.layer === "fresh") return;
+  if (!searchable(here.hostPath)) accessSync(here.hostPath, constants.X_OK);
+}
+
+// A dot name taken where the walk stands, a directory: `.` looks it up there, `..` moves to the parent in the
+// view's coordinates, either refused where this user may not search the directory. The walk's end when the parent
+// is a path the caller halts at.
+function dotted(walk: Walk, name: string, halt: Halt): ResolvedPath | undefined {
+  searched(walk.here);
+  take(walk);
+  if (name === "..") {
+    walk.climbed.push(placeOf(walk.here));
+    enter(walk, walk.dirs.length > 1 ? walk.dirs.slice(0, -1) : walk.dirs);
+  }
+
+  return halt(walk.here.path)
+    ? { path: walk.here.path, kind: "halted", ...carried(walk) }
+    : undefined;
+}
+
+// One name of the walk taken: an empty name asks a directory of where the walk stands; a dot name is looked up
+// there (`dotted`); another name is halted before it is read, or read in the view and the walk moved onto what
+// stands there, a link's target opened ahead. The walk's end when the name ends it.
+function step(walk: Walk, view: View, halt: Halt): ResolvedPath | undefined {
+  const name = walk.names[0] ?? "";
+  if (walk.here.kind === "file") return stopped(walk, walk.here, "ENOTDIR");
+  if (name === "") {
+    take(walk);
+
+    return undefined;
+  }
+  if (name === "." || name === "..") return dotted(walk, name, halt);
+
+  const path = walk.here.path === sep ? `${sep}${name}` : `${walk.here.path}${sep}${name}`;
+  if (halt(path)) {
+    walk.names.shift();
+
+    return { path, kind: "halted", ...carried(walk) };
+  }
+  const entry = view.entry(walk.here, path, halt);
+  switch (entry.kind) {
+    case "unopenable":
+      walk.names.shift();
+
+      return { path, kind: "unopenable", code: entry.code, ...carried(walk) };
+    case "missing":
+      walk.names.shift();
+
+      return stopped(walk, entry, "ENOENT");
+    case "symlink":
+      return follow(walk, view, { ...placeOf(entry), target: entry.target });
+    default:
+      take(walk);
+      walk.here = { ...placeOf(entry), kind: entry.kind };
+      if (entry.kind === "directory") {
+        walk.dirs.push(placeOf(entry));
+        walk.passed.push(placeOf(entry));
+      }
+
+      return undefined;
+  }
+}
+
+// Why the kernel refuses a pathname whole, before any name of it is read: empty, a NUL byte (which node refuses
+// for it), or as long as its limit; nothing for one it reads.
+function refusedWhole(path: string): UnopenableCode | undefined {
+  if (path === "") return "ENOENT";
+  if (path.includes("\0")) return "EINVAL";
+
+  return Buffer.byteLength(path) >= PATH_MAX ? "ENAMETOOLONG" : undefined;
+}
+
+// `path` walked in `view` as the kernel walks it, from the root for an absolute path and from the directory
+// `trail` ends in for a relative one (`trail` being that directory's places from the root down): each name read
+// in the view before the next, a link's target walked where the link stands, `..` the parent in the view's own
+// coordinates, and the walk ended at the first name it cannot take. Only the split on the separator is lexical; a
+// path the kernel refuses whole (empty, a NUL byte, as long as its limit) is refused before any name is read.
+function walked(view: View, trail: readonly Place[], path: string, halt: Halt): ResolvedPath {
+  const whole = refusedWhole(path);
+  if (whole !== undefined) {
+    return { path, kind: "unopenable", code: whole, links: [], passed: [], climbed: [], rest: [] };
+  }
+
+  const names = namesOf(path);
+  const dirs = path.startsWith(sep) ? [view.root] : [...trail];
+  const walk: Walk = {
+    here: { ...(dirs.at(-1) ?? view.root), kind: "directory" },
+    dirs,
+    names,
+    frames: [{ left: names.length, link: undefined }],
+    links: [],
+    passed: [],
+    climbed: [],
+  };
+  if (halt(walk.here.path)) return { path: walk.here.path, kind: "halted", ...carried(walk) };
+
+  while (walk.names.length > 0) {
+    const end = step(walk, view, halt);
+    if (end !== undefined) return end;
+  }
+
+  return { ...walk.here, ...carried(walk) };
+}
+
+/**
+ * Where the kernel would place the absolute `path` in `view`, walked from the root one name at a time as
+ * path_resolution(7) walks it, each link read before it is followed: what stands at its end, or where and how it
+ * stopped short (`ResolvedPath`). `halt` stops the walk before the name at any view path it refuses is read, the
+ * kind then `halted`.
+ *
+ * @throws {Error} the file system refuses a lookup for a reason no result names: a directory closed to this user on the way, an I/O failure
+ */
+export function resolvePath(path: string, view: View, halt: Halt = NEVER_HALTED): ResolvedPath {
+  return walked(view, [view.root], path, halt);
+}
+
+// Whether a walk took every name: one that stopped short, was halted, or met a name no walk opens did not.
+function complete(placed: ResolvedPath): boolean {
+  return placed.kind !== "halted" && placed.kind !== "unopenable" && placed.rest.length === 0;
 }
 
 /**
@@ -288,23 +585,9 @@ function placedBy(start: string, path: string): string | undefined {
  * target before a `..` after it), one per link in order; nothing for a path the kernel cannot walk.
  */
 export function linkHolders(path: string): string[] {
-  const walk = walked(sep, path);
+  const placed = resolvePath(path, HOST_VIEW);
 
-  return walk !== undefined && completed(walk) ? walk.holders : [];
-}
-
-/**
- * Where the filesystem would place the absolute `path`, walked from the root as the kernel walks it, each link read
- * before it is followed: the real path reached and what stands there (a name of the path missing anywhere, a file
- * on the way included, is a missing path; a link whose own target is missing or runs through a file is dangling);
- * nothing for a path the kernel
- * cannot walk (a loop of links, a name it can never open). `halt` stops the walk before any name under a real path
- * it refuses is looked up, the kind then `halted`.
- */
-export function walkedPath(path: string, halt: (real: string) => boolean): Placed | undefined {
-  const walk = walked(sep, path, halt);
-
-  return walk === undefined ? undefined : { real: walk.real, kind: walk.kind };
+  return complete(placed) ? placed.links.map((link) => dirname(link.path)) : [];
 }
 
 /**
@@ -313,13 +596,11 @@ export function walkedPath(path: string, halt: (real: string) => boolean): Place
  * missing one, a loop of links, a name the kernel can never open, and a path with a NUL byte are all nothing.
  */
 export function realInside(root: string, path: string): string | undefined {
-  if (path === "" || path.includes("\0")) return undefined;
-
   const realRoot = realpathSync.native(root);
-  const placed = placedBy(realRoot, path);
+  const placed = walked(HOST_VIEW, hostTrail(realRoot), path, NEVER_HALTED);
 
-  return placed !== undefined && placed !== realRoot && within(realRoot, placed)
-    ? placed
+  return complete(placed) && placed.path !== realRoot && within(realRoot, placed.path)
+    ? placed.path
     : undefined;
 }
 

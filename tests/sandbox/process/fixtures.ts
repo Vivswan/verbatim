@@ -3,11 +3,15 @@
 // reason the host gave. The TMPDIR scope that makes "nothing left behind" a readable fact is
 // tests/helpers/host/env.ts's; a plain scratch directory is `mkdtempDisposableSync`, which both runtimes supply.
 
+import { realpathSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writable } from "empathic/access";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { AUTO_ORDER, firstWorking } from "../../../src/sandbox/fence/select/pick.ts";
+import { planFor } from "../../../src/sandbox/fence/select/plan.ts";
 import type {
   FailedFence,
   FenceBackend,
@@ -23,6 +27,24 @@ export const CLAIM = "/home/example/project";
 
 /** The kinds of failure a host gives: nothing to run, or a control it would not give what it needs. A claim with no plan, or a control that broke, is a reading to investigate, never a host's refusal. */
 export const HOST_REFUSALS: ReadonlySet<FailedFence["kind"]> = new Set(["absent", "refused"]);
+
+/** Whether a claim beside the temp directory is one the plan holds at all: a temp directory under an entry the host's root provides (/dev/shm, /run) leaves the link cases nothing to show, and they skip by name. */
+export const CLAIMABLE = !(
+  "refused" in
+  planFor({
+    at: join(realpathSync(tmpdir()), "example", "project"),
+    tree: join(realpathSync(tmpdir()), "example", "tree"),
+    root: join(realpathSync(tmpdir()), "example", "root"),
+    needed: [],
+    readOnly: [],
+    searched: [],
+    configured: [],
+    fresh: [],
+  })
+);
+
+/** A writable directory under another top-level entry than the temp directory's, one bwrap remakes (`--dev`): Linux's shared-memory tmpfs; none on a host without one, which has no such case to show. */
+export const OUTSIDE_ENTRY = ["/dev/shm"].find(writable);
 
 /** The fence auto picks here shows a tree at the claim: which fence, and its tool. */
 export interface ClaimShown {
@@ -75,7 +97,7 @@ export async function measuredClaim(
 ): Promise<MeasuredClaim> {
   using runtime = runtimeRoot();
   const placing = { at, mounts: (root: string) => mountsFor(root, runtime.path, binary, []) };
-  const found = await firstWorking(candidates, placing);
+  const found = await firstWorking(candidates, { placing });
   const raised = unmeasured(found.probes);
   if (raised.length > 0) {
     const listed = raised.map((p) => `${p.fence} (${p.tool}) ${p.kind}: ${p.reason}`).join("\n  ");

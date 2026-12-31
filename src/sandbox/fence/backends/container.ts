@@ -80,7 +80,8 @@ function bind(source: string, target: string, readOnly: boolean): readonly strin
 // bundle is bound after the table, at its own path under the temp tree.
 function bindFlags(program: FencedProgram): readonly string[] {
   const { mounts } = program;
-  const claim = program.plan === undefined ? undefined : program.cwd;
+  const claim =
+    program.plan === undefined ? undefined : { at: program.cwd, tree: program.plan.tree };
 
   return [
     ...mountTable(mounts, claim).flatMap((mount) => bind(mount.from, mount.at, mount.readOnly)),

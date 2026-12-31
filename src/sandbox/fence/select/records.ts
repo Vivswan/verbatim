@@ -131,6 +131,15 @@ export interface Placing {
   mounts(root: string): FenceMounts;
 }
 
+/**
+ * What a pick is asked for a run: a claim with its placing, whose mounts carry the configured paths; or no claim,
+ * with the mounts a run over a temp root needs, which the network control's program carries so a backend that
+ * refuses them (a path under an entry it remakes) is passed over by `auto` rather than thrown at the run.
+ */
+export type Asking =
+  | { readonly placing: Placing; readonly mounts?: undefined }
+  | { readonly placing?: undefined; readonly mounts: (root: string) => FenceMounts };
+
 /** What a pick settled on: the backend to run through, which shows the laid tree at the claim when a run made one, and every probe that led there. */
 export interface PickedFence {
   readonly backend: FenceBackend;

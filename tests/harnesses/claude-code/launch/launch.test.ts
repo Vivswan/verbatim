@@ -358,14 +358,17 @@ async function withStubOnPath<T>(script: string, body: () => Promise<T>): Promis
 // kernel walks to at its normalized spelling: a `..` is collapsed before a link beside it is followed, so
 // `link/../x` is the sibling of the link, not of its target (the gaps row holds the harness's own order
 // unverified); a link to a directory keeps its spelling; a trailing separator goes; a relative entry, a
-// non-string, a missing path, and a path under a file are none. An entry under the workspace is the laid tree's
-// and is never looked up on this host, where a claim's parent may be closed to this user.
-test("configuredPaths binds the user file's absolute additional directories from where the kernel places them at their normalized spelling; none for a relative entry, a non-string, a missing path, one under the workspace, or a skipped file", async () => {
+// non-string, a missing path, a file at the path (which the derive refuses by name), and a path under a file are
+// none. An entry under the workspace is the laid tree's and is never looked up on this host, where a claim's parent
+// may be closed to this user; one this host's links carry into the workspace is bound from the laid tree's copy,
+// which the fence shows there, and is none where the tree lacks it.
+test("configuredPaths binds absolute additional directories at their spelling, a link into the workspace from the tree's copy; a relative entry, a non-string, a file, a missing path, one under the workspace, or a skipped file is none", async () => {
   await withScratch(async (dir) => {
     const home = join(dir, "home");
     const closed = join(dir, "closed");
+    const tree = join(dir, "tree");
     // The workspace as a trajectory claims it, a trailing separator kept, holds its entries all the same.
-    const roots = { home, userHome: dir, workspace: `${join(closed, "work")}/` };
+    const roots = { home, userHome: dir, workspace: `${join(closed, "work")}/`, tree };
     const settings = join(home, "settings.json");
     const real = realpathSync(dir);
     const docs = join(dir, "docs");
@@ -374,8 +377,16 @@ test("configuredPaths binds the user file's absolute additional directories from
     mkdirSync(join(docs, "notes"), { recursive: true });
     mkdirSync(join(work, "x"), { recursive: true });
     mkdirSync(join(closed, "work", "docs"), { recursive: true });
+    // The host's workspace holds `private` where the tree lacks it: a lookup read on the host would bind it.
+    mkdirSync(join(closed, "work", "private"), { recursive: true });
+    mkdirSync(join(tree, "shared"), { recursive: true });
     writeFileSync(join(work, "prompt.md"), "");
     symlinkSync(docs, join(work, "docs-link"));
+    // Two links into the claimed workspace: the tree holds `shared`, the host's workspace alone `private`. A third to the claim's parent,
+    // which the fence makes fresh when this user cannot open it: its own spelling is the source, for the plan.
+    symlinkSync(join(closed, "work", "shared"), join(work, "into-shared"));
+    symlinkSync(join(closed, "work", "private"), join(work, "into-private"));
+    symlinkSync(closed, join(work, "alias"));
 
     expect(configuredPaths(roots)).toEqual([]);
 
@@ -395,6 +406,9 @@ test("configuredPaths binds the user file's absolute additional directories from
       join(work, "prompt.md", "under-a-file"),
       join(closed, "work", "docs"),
       join(dir, "docs"),
+      join(work, "into-shared"),
+      join(work, "into-private"),
+      join(work, "alias"),
     ];
     writeFileSync(settings, JSON.stringify({ permissions: { additionalDirectories } }));
     // The closed directory stands in for a claim's parent this user cannot open: the entry under the workspace is
@@ -405,8 +419,9 @@ test("configuredPaths binds the user file's absolute additional directories from
       expect(configuredPaths(roots)).toEqual([
         { from: join(real, "docs"), at: join(work, "docs-link") },
         { from: join(real, "work", "x"), at: join(work, "x") },
-        { from: join(real, "work", "prompt.md"), at: join(work, "prompt.md") },
         { from: join(real, "docs"), at: join(dir, "docs") },
+        { from: join(real, "tree", "shared"), at: join(work, "into-shared") },
+        { from: closed, at: join(work, "alias") },
       ]);
     } finally {
       chmodSync(closed, 0o700);

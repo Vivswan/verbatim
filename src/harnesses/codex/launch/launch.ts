@@ -31,7 +31,7 @@ import { outputFile } from "fs-extra/esm";
 import { stringify as stringifyToml } from "smol-toml";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { isFileSync, walkedPath } from "../../../shared/fs.ts";
+import { isFileSync } from "../../../shared/fs.ts";
 import type {
   CompactInput,
   EnvInput,
@@ -48,7 +48,7 @@ import {
   npmLaunch,
   type PlatformPackage,
 } from "../../contract/harness/launch.ts";
-import type { Roots } from "../../contract/records/records.ts";
+import type { Placement, Roots } from "../../contract/records/records.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
@@ -377,11 +377,11 @@ export const launch: Launch = {
   // turn, walked as the kernel walks it (Codex collapses a `..` first, as the normalized spelling does); nothing
   // where nothing stands, which stops Codex on the host and in the fence alike. A relative one is laid under its
   // home by `placementPaths`.
-  configuredPaths(roots: Roots): readonly Rebind[] {
-    const file = homeTable(roots)?.[COMPACT_PROMPT_FILE_KEY];
+  configuredPaths(placement: Placement): readonly Rebind[] {
+    const file = homeTable(placement)?.[COMPACT_PROMPT_FILE_KEY];
     if (typeof file !== "string" || !isAbsolute(file)) return [];
 
-    const bind = configuredRebind(roots.workspace, file, (path) => walkedPath(path, () => false));
+    const bind = configuredRebind(placement, file);
 
     return bind === undefined ? [] : [bind];
   },

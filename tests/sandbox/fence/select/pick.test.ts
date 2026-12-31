@@ -5,7 +5,15 @@
 // so a production wrapper that breaks on a host where the tool runs fails instead of skipping; none always runs.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempDisposableSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import which from "which";
@@ -14,7 +22,7 @@ import { CONTAINER_IMAGE, containers } from "../../../../src/sandbox/fence/backe
 import { NONE_UNPLACED, none } from "../../../../src/sandbox/fence/backends/none.ts";
 import { unshare } from "../../../../src/sandbox/fence/backends/unshare.ts";
 import { firstWorking, pickFence, probeFence } from "../../../../src/sandbox/fence/select/pick.ts";
-import { onOneLine } from "../../../../src/sandbox/fence/select/plan.ts";
+import { CROSSES_CLAIM, onOneLine } from "../../../../src/sandbox/fence/select/plan.ts";
 import {
   type FenceBackend,
   type FencedProgram,
@@ -35,9 +43,12 @@ import { messageOf } from "../../../../src/shared/error.ts";
 import { within } from "../../../../src/shared/fs.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
-import { scripted, stubRuntime } from "./fixtures.ts";
+import { stubRuntime } from "./fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
+
+import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
+import { scripted } from "./fixtures.ts";
 
 // The tool's own smoke command, written apart from the production wrap so a broken wrapper fails the probe
 // instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's own
@@ -217,9 +228,9 @@ const CLAIMING = {
 test("none asked for a claim refuses it by name, with no notice", async () => {
   const notices: string[] = [];
 
-  await expect(pickFence("none", (line) => notices.push(line), CLAIMING)).rejects.toThrow(
-    `--fence none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
-  );
+  await expect(
+    pickFence("none", (line) => notices.push(line), { placing: CLAIMING }),
+  ).rejects.toThrow(`--fence none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`);
   expect(notices).toEqual([]);
 });
 
@@ -228,7 +239,7 @@ test("auto asked for a claim: a backend passing both controls is taken with the 
   let picked: PickedFence | undefined;
   let refusal: unknown;
   try {
-    picked = await pickFence("auto", (line) => notices.push(line), CLAIMING);
+    picked = await pickFence("auto", (line) => notices.push(line), { placing: CLAIMING });
   } catch (error) {
     refusal = error;
   }
@@ -324,7 +335,7 @@ test.skipIf(NO_MOUNT_REFUSAL !== undefined)(
   `unshare on a PATH without mount: the prelude names the missing program and exits 127 before any mount, and the probe is absent, not refused${NO_MOUNT_SKIPPED}`,
   async () => {
     await withOnly(NO_MOUNT_PROGRAMS, async () => {
-      const probe = await probeFence(unshare, CLAIMING);
+      const probe = await probeFence(unshare, { placing: CLAIMING });
 
       expect(probe).toEqual({
         fence: "unshare",
@@ -354,12 +365,174 @@ test("a backend whose network control reads an outbound route fails its probe as
   expect(log).toEqual(["leaky:network"]);
 });
 
+// A backend's own table may refuse a configured path (bwrap's fresh /dev under a run with no claim, the container's
+// runtime entries): the refusal is the probe's, with the plan's own words, and `auto` passes on to the next backend
+// rather than throwing it at the run; a claimed run's placement control reads the same refusal.
+test("a backend whose program refuses the configured paths fails its probe with the plan's reason as no-plan, and the next is taken, with and without a claim", async () => {
+  const log: string[] = [];
+  const refusing = (tool: string): FenceBackend => {
+    const inner = scripted(tool, log, { places: true });
+    return {
+      ...inner,
+      wrap: (program) => {
+        if (program.mounts.configured.length > 0)
+          throw new Error("/dev is the root of an entry the fence makes fresh");
+        return inner.wrap(program);
+      },
+    };
+  };
+  const second = scripted("second", log, { places: true });
+  const configured = [{ from: "/dev", at: "/dev" }];
+  const mounts = (root: string) => ({
+    writable: [root],
+    readOnly: [],
+    configured,
+    bundle: { from: packageRoot(), at: join(root, "package") },
+  });
+  // The claimless control's program carries the run's own mounts, the writable scratch root among them, so a
+  // backend judging the configured paths against the run's trees reads them as the run would, and starts in the
+  // bundle's mount point, which stands in the control's scratch where a runtime checks the workdir.
+  const seeing = {
+    ...scripted("seeing", log, { places: true }),
+    wrap: (program: FencedProgram) => {
+      if (program.mounts.writable.length === 0)
+        throw new Error("no trees in the control's program");
+      // The program starts in the bundle's mount point, which the control lays and both bindings carry.
+      if (program.cwd !== program.mounts.bundle.at) throw new Error(`started in ${program.cwd}`);
+      return scripted("seeing", log, { places: true }).wrap(program);
+    },
+  };
+  const seen = await firstWorking([seeing], {
+    mounts: (root) => ({ ...mounts(root), configured: [] }),
+  });
+  expect(seen.working).toBe(seeing);
+
+  const unclaimed = await firstWorking([refusing("first"), second], { mounts });
+  expect(unclaimed.working).toBe(second);
+  expect(unclaimed.probes[0]).toEqual({
+    fence: "container",
+    tool: "first",
+    works: false,
+    kind: "no-plan",
+    reason: "/dev is the root of an entry the fence makes fresh",
+  });
+
+  const claimed = await firstWorking([refusing("third"), second], {
+    placing: { ...CLAIMING, mounts: (root: string) => ({ ...CLAIMING.mounts(root), configured }) },
+  });
+  expect(claimed.working).toBe(second);
+  expect(claimed.probes[0]).toMatchObject({ tool: "third", works: false, kind: "no-plan" });
+  // Without a claim the controls stop at the network one; with one, the refusing backend's network control passes
+  // and its placement control throws before any command runs.
+  expect(log).toEqual([
+    "seeing:network",
+    "second:network",
+    "third:network",
+    "second:network",
+    "second:placement",
+  ]);
+});
+
+// The plan reads this host as the fence's kernel would, the claim's own ancestors fresh directories it never
+// enters; a configured link whose walk meets a directory this user cannot open elsewhere throws EACCES there, and
+// the placement control reads that as the probe's no-plan, so the pick goes on to the next backend rather than
+// aborting the run.
+test.skipIf(!CLAIMABLE)(
+  "a placement control whose plan cannot read this host fails its probe as no-plan with the reason, and no backend is taken while every plan refuses",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pick-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "project");
+    const link = join(real, "into.md");
+    mkdirSync(claim);
+    mkdirSync(join(real, "closed", "deep"), { recursive: true });
+    symlinkSync(join(real, "closed", "deep", "prompt.md"), link);
+    const log: string[] = [];
+    const first = scripted("first", log, { places: true });
+    const second = scripted("second", log, { places: true });
+    const placing = {
+      at: claim,
+      mounts: (root: string) => ({
+        writable: [root],
+        readOnly: [],
+        configured: [{ from: join(root, "tree", "prompt.md"), at: link }],
+        bundle: { from: packageRoot(), at: join(root, "package") },
+      }),
+    };
+    try {
+      chmodSync(join(real, "closed"), 0o000);
+      let denied = false;
+      try {
+        statSync(link);
+      } catch (error) {
+        denied = (error as NodeJS.ErrnoException).code === "EACCES";
+      }
+      if (!denied) {
+        console.log("skip: this process reads through a mode-000 directory, so no walk is denied");
+        return;
+      }
+      const { working, probes } = await firstWorking([first, second], { placing });
+      expect(working).toBeUndefined();
+      expect(probes.map((probe) => (probe.works ? "works" : probe.kind))).toEqual([
+        "no-plan",
+        "no-plan",
+      ]);
+      expect(probes[0]).toMatchObject({
+        reason: expect.stringContaining("the plan could not read this host: EACCES"),
+      });
+    } finally {
+      chmodSync(join(real, "closed"), 0o700);
+    }
+  },
+);
+
+// A configured link crossing the fresh entry into the claim through a link nothing carries: the plan refuses it,
+// and the placement control of a fence over the host's tree reads that as the probe's no-plan before any program
+// runs, so no backend is asked to bind a source the control's scratch tree lacks.
+test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
+  "a configured link crossing the fresh entry into the claim fails a host fence's probe as no-plan with the plan's words, its network control run and its placement control never started",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pick-test-"));
+    using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? "/", "verbatim-pick-test-"));
+    const real = realpathSync(scratch.path);
+    const claim = join(real, "project");
+    const middle = join(real, "links", "current.md");
+    const first = join(realpathSync(outside.path), "current.md");
+    mkdirSync(join(claim, "docs"), { recursive: true });
+    mkdirSync(join(real, "links"), { recursive: true });
+    symlinkSync(join(claim, "docs", "prompt.md"), middle);
+    symlinkSync(middle, first);
+    const log: string[] = [];
+    const hostFence: FenceBackend = {
+      ...scripted("over-host", log, { places: true }),
+      name: "unshare",
+    };
+    const placing = {
+      at: claim,
+      mounts: (root: string) => ({
+        writable: [root],
+        readOnly: [],
+        configured: [{ from: join(root, "tree", "docs", "prompt.md"), at: first }],
+        bundle: { from: packageRoot(), at: join(root, "package") },
+      }),
+    };
+
+    const probe = await probeFence(hostFence, { placing });
+    expect(probe).toMatchObject({
+      works: false,
+      kind: "no-plan",
+      reason: `${middle} ${CROSSES_CLAIM}`,
+    });
+    expect(log).toEqual(["over-host:network"]);
+  },
+);
+
 test("a backend failing the placement control fails its probe with the reason and its kind, and the next passing both controls is taken, every control having run", async () => {
   const log: string[] = [];
   const first = scripted("first", log, { places: false });
   const second = scripted("second", log, { places: true });
 
-  const { working, probes } = await firstWorking([first, second], CLAIMING);
+  const { working, probes } = await firstWorking([first, second], { placing: CLAIMING });
 
   expect(working).toBe(second);
   expect(probes).toEqual([
@@ -380,7 +553,7 @@ test("with no backend passing the placement control none works, each probe carry
   const first = scripted("first", log, { places: false });
   const second = scripted("second", log, { places: false });
 
-  const { working, probes } = await firstWorking([first, second], CLAIMING);
+  const { working, probes } = await firstWorking([first, second], { placing: CLAIMING });
 
   expect(working).toBeUndefined();
   expect(probes.map((probe) => probe.tool)).toEqual(["first", "second"]);
@@ -417,7 +590,7 @@ test("a claim at the package root, or under it, launches the placement control o
   };
 
   for (const at of [packaged, `${packaged}/.worktrees/t1`]) {
-    const { working, probes } = await firstWorking([watching], { ...placing, at });
+    const { working, probes } = await firstWorking([watching], { placing: { ...placing, at } });
 
     expect(working).toBe(watching);
     expect(probes).toEqual([{ fence: "container", tool: "places", works: true }]);
@@ -438,7 +611,9 @@ test("a claim no plan holds launches no placement control: the backend fails its
   const log: string[] = [];
   const only = scripted("only", log, { places: true });
 
-  const { working, probes } = await firstWorking([only], { ...CLAIMING, at: "/usr/local/project" });
+  const { working, probes } = await firstWorking([only], {
+    placing: { ...CLAIMING, at: "/usr/local/project" },
+  });
 
   expect(working).toBeUndefined();
   expect(probes).toEqual([
@@ -473,7 +648,9 @@ test("a placement control that cannot start, or exits non-zero, fails the backen
   };
   const places = scripted("places", log, { places: true });
 
-  const { working, probes } = await firstWorking([unstartable, failing, places], CLAIMING);
+  const { working, probes } = await firstWorking([unstartable, failing, places], {
+    placing: CLAIMING,
+  });
 
   expect(working).toBe(places);
   expect(probes[0]).toMatchObject({
@@ -503,7 +680,7 @@ test("a backend whose network control cannot start fails its probe with the reas
   };
   const second = scripted("second", log, { places: true });
 
-  const { working, probes } = await firstWorking([broken, second], CLAIMING);
+  const { working, probes } = await firstWorking([broken, second], { placing: CLAIMING });
 
   expect(working).toBe(second);
   expect(probes[0]).toMatchObject({
@@ -518,7 +695,9 @@ test("a backend whose network control cannot start fails its probe with the reas
 test("a claim holding a control character is spelled on one line in the refusal", async () => {
   let refusal = "";
   try {
-    await pickFence("none", () => {}, { ...CLAIMING, at: "/home/example/project\u0085x" });
+    await pickFence("none", () => {}, {
+      placing: { ...CLAIMING, at: "/home/example/project\u0085x" },
+    });
   } catch (error) {
     refusal = messageOf(error);
   }
