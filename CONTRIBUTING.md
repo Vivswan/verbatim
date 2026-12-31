@@ -79,6 +79,8 @@ On a loaded machine, `VERBATIM_TEST_CAP_SCALE=<n>` multiplies by `<n>`, for that
 
 Every cap a test sets goes through it: a constant of `tests/helpers/host/constants.ts` or `tests/helpers/profile/constants.ts`, or `scaled` around a file's own figure. A bare number as a test's timeout is the defect, since the scale cannot reach it.
 
+`biome/no_literal_timeout.ts`, a JavaScript plugin, refuses that number under `tests/`: a literal, arithmetic of literals, or a name declared to one, as the options of `test`, `it`, or a hook, in the `timeout` member of those options, or as `setDefaultTimeout`'s argument. A number that is the test's stimulus takes `// biome-ignore lint/plugin/noLiteralTimeout: <reason>` on the line above it, and biome refuses the comment without a reason.
+
 Unset or empty reads as 1, and any other value must decode to a positive finite number or the run is refused before a test runs. The launcher reads the variable once and hands the resolved scale to every test, so it belongs in the launcher's own environment, never only in an env file forwarded to bun.
 
 ## Commits

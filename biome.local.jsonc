@@ -38,6 +38,11 @@
       "path": "./biome/no_readline.grit",
       "includes": ["src/**"],
       "resolutionKind": "config"
+    },
+    {
+      "path": "./biome/no_literal_timeout.ts",
+      "includes": ["tests/**"],
+      "resolutionKind": "config"
     }
   ],
   "overrides": [

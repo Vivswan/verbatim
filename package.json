@@ -48,6 +48,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
+    "@biomejs/runtime": "2.6.12",
     "@commander-js/extra-typings": "15.1.0",
     "@opencode/core": "2.6.7",
     "@opencode/schema": "2.6.7",
@@ -95,8 +96,8 @@
     "p-memoize": "9.0.0",
     "p-retry": "9.0.0",
     "package-directory": "8.2.0",
-    "proper-lockfile": "4.1.2",
     "parse-package-name": "1.0.0",
+    "proper-lockfile": "4.1.2",
     "protobufjs": "8.8.1",
     "rfc4648": "1.5.4",
     "saxes": "6.0.0",
