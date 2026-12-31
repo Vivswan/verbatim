@@ -83,18 +83,14 @@
         }
       }
     },
-    // The contract's harness.ts imports walk.ts and records.ts, and neither imports it back: a runtime cycle among
-    // them would load, so the rule holds the direction, scoped to the contract since biome calls it computationally
-    // expensive. Type-only edges stay out (the rule's default).
+    // The contract's and the claude-code plug-in's import graphs have no cycle, runtime or type-only: a runtime cycle
+    // would load, either kind hides which module owns the concept its two ends share, and a type import is a
+    // dependency a reader follows, so the rule names a new one at both ends. Under the contract, harness.ts imports
+    // walk.ts and records.ts and neither imports it back; two type-only cycles hid there under the rule's default
+    // until the contract's nouns and its plug-in half were split. The scope is these folders since biome calls the
+    // rule computationally expensive.
     {
-      "includes": ["src/harnesses/contract/**"],
-      "linter": { "rules": { "suspicious": { "noImportCycles": "error" } } }
-    },
-    // The claude-code plug-in's import graph has no cycle: one would load, and hide which module owns the concept its
-    // two ends share, so the rule names a new one at both ends. Type-only edges count too, since a type import is a
-    // dependency a reader follows. The scope is one folder since biome calls the rule computationally expensive.
-    {
-      "includes": ["src/harnesses/claude-code/**"],
+      "includes": ["src/harnesses/contract/**", "src/harnesses/claude-code/**"],
       "linter": {
         "rules": {
           "suspicious": {
