@@ -8,15 +8,18 @@ import { rulesDigest } from "../../../src/harnesses/contract/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
-import { UNDECLARED_SITE_KIND } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import {
   type Gap,
   type LiveRequest,
+  memberNameOf,
   type Profile,
   type Prompt,
   profileOf,
+  UNDECLARED_SITE_KIND,
+  type UndeclaredSiteGap,
   type UnstableRow,
+  type UnverifiedGap,
 } from "../../../src/profile/store/records.ts";
 import type { Tool } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
@@ -403,9 +406,17 @@ function withMember(profile: Profile, session: string, carried = session): Profi
     ...profile,
     request: {
       ...profile.request,
-      members: { inline: live({ model: "{model}", metadata: { user_id: carried } }) },
+      members: {
+        [memberNameOf("inline", "the test's members")]: live({
+          model: "{model}",
+          metadata: { user_id: carried },
+        }),
+      },
     },
-    sessions: { ...profile.sessions, members: { inline: session } },
+    sessions: {
+      ...profile.sessions,
+      members: { [memberNameOf("inline", "the test's members")]: session },
+    },
   };
 }
 
@@ -562,7 +573,7 @@ test("a row and a leaf one build alone measured are no drift either way where th
 });
 
 // A profile with its unverified rows replaced, its shape decided again by its open list.
-function withUnverified(profile: Profile, unverified: readonly Gap[]): Profile {
+function withUnverified(profile: Profile, unverified: readonly UnverifiedGap[]): Profile {
   return profileOf(profile, { ...profile.gaps, unverified });
 }
 
@@ -571,13 +582,17 @@ function withUnverified(profile: Profile, unverified: readonly Gap[]): Profile {
 function censused(
   row: boolean,
   leaf: boolean,
-  note = 'model "notes" at request.turn.body.messages[*].content',
+  site: UnverifiedGap = {
+    kind: UNDECLARED_SITE_KIND,
+    note: 'model "notes" at request.turn.body.messages[*].content',
+    wire: { request: ["turn"], leaf: "body.messages[*].content" },
+  },
 ): Profile {
   const wrapping: Gap = {
     kind: "wrapping",
     note: "fewer than two distinct tool results to read a framing from",
   };
-  const listed: Gap[] = row ? [wrapping, { kind: UNDECLARED_SITE_KIND, note }] : [wrapping];
+  const listed: UnverifiedGap[] = row ? [wrapping, site] : [wrapping];
 
   return withUnverified(reminded("notes.txt", leaf), listed);
 }
@@ -592,8 +607,46 @@ test("an undeclared-site row one build alone lists at a leaf the other measured 
   expect(paths(censused(true, false), censused(false, false))).toEqual(["gaps.unverified[1]"]);
   expect(paths(censused(false, false), censused(true, false))).toEqual(["gaps.unverified[1]"]);
   expect(
-    paths(censused(true, false, 'model "notes" at prompt.text'), censused(false, true)),
+    paths(
+      censused(true, false, { kind: UNDECLARED_SITE_KIND, note: 'model "notes" at prompt.text' }),
+      censused(false, true),
+    ),
   ).toEqual(["gaps.unverified[1]"]);
+  // A row under a member is read by its typed wire leaf, never by its printed path: with members `a` and `a.body`
+  // the path `request.members.a.body.body.messages[*].content` reads as `a` with a leaf no build measured to any
+  // split of the text, while the row names its request (`a.body`) and leaf, so a leaf the other build measured as
+  // varying is no drift under `a.body` either.
+  const paired = (profile: Profile): Profile => ({
+    ...profile,
+    request: {
+      ...profile.request,
+      members: {
+        [memberNameOf("a", "the test's members")]: live({ model: "{model}" }),
+        [memberNameOf("a.body", "the test's members")]: live({ model: "{model}" }),
+      },
+    },
+    sessions: {
+      ...profile.sessions,
+      members: {
+        [memberNameOf("a", "the test's members")]: "session-a",
+        [memberNameOf("a.body", "the test's members")]: "session-a-body",
+      },
+    },
+  });
+  const underMember: UndeclaredSiteGap = {
+    kind: UNDECLARED_SITE_KIND,
+    note: 'model "notes" at request.members.a.body.body.messages[*].content',
+    wire: {
+      request: ["members", memberNameOf("a.body", "the test's members")],
+      leaf: "body.messages[*].content",
+    },
+  };
+  expect(paths(paired(censused(true, false, underMember)), paired(censused(false, true)))).toEqual(
+    [],
+  );
+  expect(paths(paired(censused(true, false, underMember)), paired(censused(false, false)))).toEqual(
+    ["gaps.unverified[1]"],
+  );
   const other: Gap = { kind: "compaction", note: "fresh: the suite has no compact step" };
   const listed = censused(true, false);
   const rows = listed.gaps.unverified;

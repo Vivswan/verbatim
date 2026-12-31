@@ -2,7 +2,6 @@
 // person reads it.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
-  type Gap,
   type LiveRequest,
   type OpenGap,
   type Profile,
@@ -14,6 +13,7 @@ import {
   type TextPart,
   type Tool,
   type UnstableRow,
+  type UnverifiedGap,
 } from "../../api/entry/index.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, type FlagsOf, harnessArgument, modelOption, providerOption } from "../app/util.ts";
@@ -54,7 +54,7 @@ function section(label: string, lines: readonly string[]): string {
   return lines.map((line, index) => row(index === 0 ? label : "", line)).join("");
 }
 
-function gapRows(label: string, gaps: readonly Gap[]): string {
+function gapRows(label: string, gaps: readonly UnverifiedGap[]): string {
   return section(
     label,
     gaps.map((gap) => `${gap.kind}: ${gap.note}`),

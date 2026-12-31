@@ -19,23 +19,25 @@ import {
   ownValue,
   stringLeaves,
 } from "../../shared/json.ts";
-import type {
-  Gap,
-  LiveRequest,
-  ProfileFields,
-  Prompt,
-  RequestKeys,
-  RequestSessions,
-  SlotName,
-  SlotSite,
-  SlotSites,
-  Span,
+import {
+  type LiveRequest,
+  memberNameOf,
+  type ProfileFields,
+  type Prompt,
+  type RequestKeys,
+  type RequestSessions,
+  type SlotName,
+  type SlotSite,
+  type SlotSites,
+  type Span,
+  UNDECLARED_SITE_KIND,
+  type UndeclaredSiteGap,
+  type WireLeaf,
+  wireKey,
+  wireLeafPathOf,
 } from "../store/records.ts";
 import { pathOf } from "./diff.ts";
 import { leafMatcher, leafPattern, occurrences, sessionPlacements } from "./unstable.ts";
-
-/** The kind of the unverified row a build adds where a name slot's value stands outside every declared site. */
-export const UNDECLARED_SITE_KIND = "undeclared-site";
 
 /** The shared rule of every slot; the record's key type holds it complete, and its key order is the slots' order. */
 export const SLOT_RULES: SlotRules = {
@@ -160,8 +162,6 @@ const sameText = (_name: SlotName, value: string): SlotSites => [{ before: "", t
 const MARKER = new RegExp(`\\{(${SLOT_NAMES.join("|")})(?::([a-z][a-z-]*))?\\}`, "g");
 // How much of a leaf's text an undeclared-site row keeps on either side of the spelling.
 const EXCERPT_AROUND = 20;
-// The leaf at the end of an undeclared-site row's note, after the spelling in its quotes.
-const UNDECLARED_LEAF = / at (?<leaf>\S+)$/;
 // Where the digest's path samples sit: a root already resolved on this platform, so a plug-in that resolves a path
 // spells the same site from any directory (a POSIX root takes the current drive on Windows; a UNC root has none).
 const DIGEST_ROOT = platform() === "win32" ? "\\\\digest\\share\\" : "/digest/";
@@ -284,6 +284,8 @@ export interface UndeclaredSite {
   readonly spelling: string;
   readonly leaf: string;
   readonly excerpt: string;
+  /** The leaf under its live request where the site is a wire leaf; none for the prompt, the tools, or the wrapping. */
+  readonly wire: WireLeaf | undefined;
 }
 
 /** A profile prompt with its slots filled, the unstable spans moved to the filled text's offsets. */
@@ -905,8 +907,10 @@ export function sessionAt(sessions: RequestSessions, keys: RequestKeys): string 
 // each live request has its own, a member's under its name.
 function markedBy(keys: JsonKeys): readonly ["prompt"] | RequestKeys {
   if (keys[0] !== "request") return ["prompt"];
-  if (keys[1] === "compact") return ["compact"];
-  if (keys[1] === "members") return ["members", String(keys[2])];
+  if (keys[1] === "compact" || keys[1] === "process") return [keys[1]];
+  if (keys[1] === "members") {
+    return ["members", memberNameOf(String(keys[2]), "the profile's request.members")];
+  }
 
   return ["turn"];
 }
@@ -964,22 +968,42 @@ export function undeclaredSites(
     if (wire !== undefined && varied(wire)) return text;
 
     const leaf = leafPattern(pathOf(keys));
+    const under = markedBy(keys);
+    const wired =
+      under[0] === "prompt" || wire === undefined
+        ? undefined
+        : { request: under, leaf: wireLeafPathOf(leafPattern(wire)) };
     const taken = [...markerSpans(text), ...varyingIn(text, keys, varying)];
     for (const { name, spelling } of spellingsAt(keys)) {
       const at = undeclaredAt(text, spelling, taken);
       if (at !== undefined) {
-        found.push({ name, spelling, leaf, excerpt: around(text, at.start, at.end) });
+        found.push({
+          name,
+          spelling,
+          leaf,
+          excerpt: around(text, at.start, at.end),
+          wire: wired,
+        });
       }
     }
 
     return text;
   });
 
-  // The first leaf of a pattern keeps the row; then rule order, spelling, and leaf as strings, so two profiles
-  // store the same rows whatever order their bodies' keys were walked in.
-  const first = uniqBy(found, (row) => `${row.name}\n${row.spelling}\n${row.leaf}`);
+  // The first leaf of a pattern keeps the row; then rule order, spelling, leaf, and the wire leaf as strings (two
+  // printed paths may agree where a member's name holds a dot), so two profiles store the same rows whatever order
+  // their bodies' keys were walked in.
+  const first = uniqBy(
+    found,
+    (row) => `${row.name}\n${row.spelling}\n${row.leaf}\n${wireKey(undeclaredSiteGap(row))}`,
+  );
 
-  return sortBy(first, [(row) => SLOT_NAMES.indexOf(row.name), "spelling", "leaf"]);
+  return sortBy(first, [
+    (row) => SLOT_NAMES.indexOf(row.name),
+    "spelling",
+    "leaf",
+    (row) => wireKey(undeclaredSiteGap(row)),
+  ]);
 }
 
 /**
@@ -987,18 +1011,12 @@ export function undeclaredSites(
  * since the text around a spelling may carry the harness's own variation (a minted id), which would read as drift
  * between a stored profile and its rebuild.
  */
-export function undeclaredSiteGap(site: UndeclaredSite): Gap {
+export function undeclaredSiteGap(site: UndeclaredSite): UndeclaredSiteGap {
   return {
     kind: UNDECLARED_SITE_KIND,
     note: `${site.name} ${JSON.stringify(site.spelling)} at ${site.leaf}`,
+    ...(site.wire === undefined ? {} : { wire: site.wire }),
   };
-}
-
-/** The leaf pattern an undeclared-site row names, read back from the row; nothing for a row of another kind. */
-export function undeclaredSiteLeaf(gap: Gap): string | undefined {
-  if (gap.kind !== UNDECLARED_SITE_KIND) return undefined;
-
-  return UNDECLARED_LEAF.exec(gap.note)?.groups?.leaf;
 }
 
 /**

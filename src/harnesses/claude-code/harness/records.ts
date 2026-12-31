@@ -4,6 +4,7 @@
 // bookkeeping between them. Every row keeps keys this file does not name, so each shape is open-ended.
 
 import { join } from "node:path";
+import { memberNameOf } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type HomePath, isDefaultLayout, type Placement } from "../../contract/records.ts";
 import verified from "./verified-version.json" with { type: "json" };
@@ -31,7 +32,7 @@ export const LAST_PROMPT_KIND = "last-prompt";
 /** The exemplar kind of a sidechain's meta file. */
 export const SUBAGENT_META_KIND = "subagent-meta";
 /** The plug-in's suite member whose live body the profile keeps under `request.members`: a resume with tool search off, every tool inline. */
-export const INLINE_TOOLS_MEMBER = "inline-tools";
+export const INLINE_TOOLS_MEMBER = memberNameOf("inline-tools", "the claude-code suite");
 
 /** The variable the harness reads its config directory from; sessions live under it. */
 export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";

@@ -43,6 +43,7 @@ import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/registr
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { leafCoverage } from "../../../src/profile/measure/unstable.ts";
 import type { LiveRequest } from "../../../src/profile/store/records.ts";
+import { memberNameOf } from "../../../src/profile/store/records.ts";
 import { KEY_HEADERS, type KeyHeader } from "../../../src/request/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
@@ -321,6 +322,18 @@ test("every spelling is seen, a cross-harness mention included; unrelated names,
     "sandbox/run.ts names opencode",
     "sandbox/run.ts names antigravity",
   ]);
+});
+
+// A plug-in's own suite members are named at registration, so an empty name fails here and never after a live turn.
+test("every registered plug-in's suite names each member, as the profile's members maps key them", () => {
+  for (const plugin of HARNESSES) {
+    for (const name of Object.keys(plugin.suite ?? {})) {
+      expect(() => memberNameOf(name, `${plugin.name}'s suite`)).not.toThrow();
+    }
+  }
+  expect(() => memberNameOf("", "the example's suite")).toThrow(
+    "the example's suite names a member without a name",
+  );
 });
 
 test("no two registered plug-ins share a name, or the CLI would pick one silently", () => {

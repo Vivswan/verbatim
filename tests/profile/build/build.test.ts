@@ -65,7 +65,6 @@ import {
   rendererOf,
   rulesOf,
   type SlotValues,
-  UNDECLARED_SITE_KIND,
   unmarkedPrintedSlots,
 } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer, UUID_PATTERN } from "../../../src/profile/measure/unstable.ts";
@@ -82,11 +81,13 @@ import {
 import { WITH_SUBAGENT } from "../../../src/profile/probe/suite/with-subagent.ts";
 import {
   type FirstTurnFraming,
+  memberNameOf,
   type NamedSpan,
   type OpenGap,
   openUnder,
   PROBE_MODEL,
   type Profile,
+  UNDECLARED_SITE_KIND,
   type Variation,
 } from "../../../src/profile/store/records.ts";
 import type { History } from "../../../src/request/records.ts";
@@ -659,10 +660,14 @@ test.concurrent(
       ),
     ).toEqual([true, true]);
     expect(Object.keys(profile.request.members)).toEqual(["echo"]);
-    expect(profile.request.members.echo?.body).toMatchObject({ model: "{model}" });
+    expect(profile.request.members[memberNameOf("echo", "the test's members")]?.body).toMatchObject(
+      { model: "{model}" },
+    );
     expect(Object.keys(profile.sessions.members)).toEqual(["echo"]);
-    expect(profile.sessions.members.echo).not.toBe("");
-    expect(profile.sessions.members.echo).not.toBe(profile.sessions.turn);
+    expect(profile.sessions.members[memberNameOf("echo", "the test's members")]).not.toBe("");
+    expect(profile.sessions.members[memberNameOf("echo", "the test's members")]).not.toBe(
+      profile.sessions.turn,
+    );
     expect(derived.filter((ask) => ask.id === "probe-echo").map((ask) => ask.turn)).toEqual([
       "user",
     ]);

@@ -117,18 +117,24 @@ export type {
   InexactProfile,
   LiveRequest,
   LiveRequests,
+  MemberName,
   OpenGap,
   OpenHistory,
   Profile,
   ProfileFields,
   ProfileKey,
   Prompt,
+  RequestKeys,
   RequestSessions,
   SideCall,
   SlotName,
   Span,
   TextFraming,
+  UndeclaredSiteGap,
   UnstableRow,
+  UnverifiedGap,
+  WireLeaf,
+  WireLeafPath,
   Wrapping,
 } from "../../profile/store/records.ts";
 export {
@@ -139,6 +145,7 @@ export {
   printModel,
   printProfileKey,
   printUnstableRow,
+  UNDECLARED_SITE_KIND,
 } from "../../profile/store/records.ts";
 export { MissingProfileError, StaleProfileError } from "../../profile/store/store.ts";
 export type {

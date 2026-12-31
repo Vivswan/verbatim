@@ -11,6 +11,7 @@ import type { Action, Step } from "../../../../src/atif/document/records.ts";
 import {
   type AssistantRow,
   configFileOf,
+  INLINE_TOOLS_MEMBER,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
@@ -664,7 +665,11 @@ test(
         request: {
           ...bare.request,
           members: {
-            "inline-tools": { query: "", headers: {}, body: { tools: names.map(memberTool) } },
+            [INLINE_TOOLS_MEMBER]: {
+              query: "",
+              headers: {},
+              body: { tools: names.map(memberTool) },
+            },
           },
         },
       });
@@ -928,7 +933,7 @@ test(
         request: {
           ...searchable.request,
           members: {
-            "inline-tools": {
+            [INLINE_TOOLS_MEMBER]: {
               query: "",
               headers: {},
               body: { tools: ["Agent", "Bash", "WebFetch", "Write"].map(ownTool) },
@@ -1014,7 +1019,22 @@ test(
       ).toThrow(
         `the session loaded ${alpha} through ToolSearch from an MCP server the config file no longer names, and its latest prompt_snapshot row lacks ToolSearch`,
       );
-      configureMcpServers(placement, "example");
+      // Both at once: the delta row's refusal comes first, as the guard reads it first.
+      expect(() =>
+        sent(
+          ["Write", "WebFetch", "Agent", "Bash"],
+          searchOn,
+          turn,
+          withStepBeforeLast(
+            loadedThrough([alpha]),
+            attachmentStep("00000000-0000-4000-8000-0000000000c3", {
+              type: "deferred_tools_delta",
+              addedNames: ["WebFetch"],
+              removedNames: [],
+            }),
+          ),
+        ),
+      ).toThrow("the session's rows carry a deferred_tools_delta row");
       // The control row under the file: no tool of the server is in the row or the deferred listing, so the request
       // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
       configureMcpServers(placement, "example");
@@ -1079,7 +1099,7 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
           body: { ...base.request.turn.body, tools: ownNames.map(ownTool) },
         },
         members: {
-          "inline-tools": {
+          [INLINE_TOOLS_MEMBER]: {
             query: "",
             headers: {},
             body: { tools: ["Agent", "Bash", "WebFetch", "WebSearch", "Write"].map(memberTool) },

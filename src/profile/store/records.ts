@@ -196,9 +196,29 @@ export interface LiveRequests {
   readonly process: LiveRequest | null;
 }
 
+declare const MEMBER_NAME: unique symbol;
+
+/** A suite member's name on the keys naming its live request, never empty; `memberNameOf` is its one source, which the schema's `propertyNames` and the plug-in census back at the maps. */
+export type MemberName = string & { readonly [MEMBER_NAME]: true };
+
+/**
+ * `name` as a member's name, where it is one; `source` is what spelled it (a plug-in's suite, a diff entry's keys,
+ * a profile's members map), which the refusal names.
+ *
+ * @throws {Error} the name is empty, which no suite declares and the profile's schema refuses
+ */
+export function memberNameOf(name: string, source: string): MemberName {
+  if (name === "") throw new Error(`${source} names a member without a name`);
+
+  return name as MemberName;
+}
+
 /** The keys under `request` naming one live request, and under `sessions` the session it continued: a fixed one's, or a member's by its name. */
 export type RequestKeys =
-  readonly ["turn"] | readonly ["compact"] | readonly ["process"] | readonly ["members", string];
+  | readonly ["turn"]
+  | readonly ["compact"]
+  | readonly ["process"]
+  | readonly ["members", MemberName];
 
 /** The session each live request continued, `compact` and `process` null where there is no such request, a member's by its name. */
 export interface RequestSessions {
@@ -214,10 +234,51 @@ export interface SideCall {
   readonly path: string;
 }
 
-/** One row of GAPS.md: what kind of gap, and what the probe saw. */
+/** A wire leaf's path pattern from the live request's root: under its body, one of its headers, or the query, the grammar the schema's `leafPattern` spells. */
+export type WireLeafPath = `body.${string}` | `headers.${string}` | "query";
+
+/**
+ * `path` as a wire leaf's path, where it is one.
+ *
+ * @throws {Error} the path stands under none of the three roots
+ */
+export function wireLeafPathOf(path: string): WireLeafPath {
+  if (path === "query" || path.startsWith("body.") || path.startsWith("headers.")) {
+    return path as WireLeafPath;
+  }
+
+  throw new Error(`${path} is no wire leaf: one stands under the body, a header, or the query`);
+}
+
+/** A wire leaf under one live request: the request's keys and the leaf's path pattern under it (`body.messages[*].content`). */
+export interface WireLeaf {
+  readonly request: RequestKeys;
+  readonly leaf: WireLeafPath;
+}
+
+/** One row of GAPS.md: what kind of gap, and what the probe saw; it carries no wire leaf, which an undeclared-site row under unverified alone does. */
 export interface Gap {
   readonly kind: string;
   readonly note: string;
+  readonly wire?: undefined;
+}
+
+/** The kind of the unverified row a build adds where a name slot's value stands outside every declared site. */
+export const UNDECLARED_SITE_KIND = "undeclared-site";
+
+/** An undeclared-site row, under unverified alone: the kind and note, with the wire leaf typed where the site is one, which the check reads; the note spells it for the reader. */
+export interface UndeclaredSiteGap {
+  readonly kind: typeof UNDECLARED_SITE_KIND;
+  readonly note: string;
+  readonly wire?: WireLeaf;
+}
+
+/** An unverified row: a gap of any kind, or an undeclared-site row with its wire leaf. */
+export type UnverifiedGap = Gap | UndeclaredSiteGap;
+
+/** A wire leaf's key: the request's keys and the leaf, which two printed paths may share where a member's name holds a dot; nothing for a row without one. */
+export function wireKey(gap: UnverifiedGap): string {
+  return gap.wire === undefined ? "" : `${gap.wire.request.join(".")} ${gap.wire.leaf}`;
 }
 
 /** The history an open row decides: one of the two, or `both` where the shape does not enter (a writer's failure). */
@@ -245,7 +306,7 @@ export interface Gaps<Open extends readonly OpenGap[] = readonly OpenGap[]> {
   readonly slots: readonly Gap[];
   readonly unstable: readonly UnstableRow[];
   readonly open: Open;
-  readonly unverified: readonly Gap[];
+  readonly unverified: readonly UnverifiedGap[];
   readonly settled: readonly Gap[];
 }
 
@@ -313,7 +374,7 @@ export function profileOf(fields: ProfileFields, gaps: Gaps): Profile {
 }
 
 /** The kinds of a gap list, each once, in the list's order: what a line on a profile's open or settled gaps names. */
-export function gapKinds(gaps: readonly Gap[]): readonly string[] {
+export function gapKinds(gaps: readonly UnverifiedGap[]): readonly string[] {
   return uniq(gaps.map((gap) => gap.kind));
 }
 

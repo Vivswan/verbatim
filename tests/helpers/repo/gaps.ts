@@ -9,10 +9,10 @@
 import { fieldKeys } from "../../../src/harnesses/contract/paths.ts";
 import { MEMBER_LABELS } from "../../../src/profile/build/build.ts";
 import {
-  type Gap,
   type Profile,
   printUnstableRow,
   type UnstableRow,
+  type UnverifiedGap,
 } from "../../../src/profile/store/records.ts";
 import { isPath } from "../atif/dropped.ts";
 import { LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "./gaps_rows.ts";
@@ -80,7 +80,7 @@ interface FieldNames {
 }
 
 // What a row says, as a verdict quotes it: a gap's note, an unstable row's place and excerpt.
-function noteOf(gap: Gap | UnstableRow): string {
+function noteOf(gap: UnverifiedGap | UnstableRow): string {
   return "note" in gap ? gap.note : printUnstableRow(gap);
 }
 

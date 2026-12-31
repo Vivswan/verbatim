@@ -41,6 +41,7 @@ import {
   unvaluedPrintedSlots,
 } from "../../../src/profile/measure/slots.ts";
 import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
+import { memberNameOf } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -518,7 +519,12 @@ test("profileSlots is every slot marked in the prompt or anywhere in the measure
   expect(
     profileSlots({
       ...MEASURED,
-      request: { ...MEASURED.request, members: { echo: live({ note: "under {os-version}" }) } },
+      request: {
+        ...MEASURED.request,
+        members: {
+          [memberNameOf("echo", "the test's members")]: live({ note: "under {os-version}" }),
+        },
+      },
     }),
   ).toEqual(["cwd", "home", "model", "date", "os", "os-version"]);
   expect(
@@ -774,24 +780,28 @@ test("undeclaredSites lists a name value spelled where no site is declared, once
       spelling: "example",
       leaf: "prompt.text",
       excerpt: "You are the example harness in {cwd}. S...",
+      wire: undefined,
     },
     {
       name: "model",
       spelling: "example",
       leaf: "request.turn.body.messages[*].content",
       excerpt: "the example harness again",
+      wire: { request: ["turn"], leaf: "body.messages[*].content" },
     },
     {
       name: "model",
       spelling: "example",
       leaf: "tools[*].description",
       excerpt: "Read a file; an example path. Dated 2026-01...",
+      wire: undefined,
     },
     {
       name: "date",
       spelling: "2026-01-02",
       leaf: "tools[*].description",
       excerpt: "...example path. Dated 2026-01-02, example.",
+      wire: undefined,
     },
   ]);
   expect(notes(listed, values, declared)).toEqual([
@@ -839,6 +849,60 @@ test("the census reads the harness's own text: a model string equal to a neutral
   expect(rows("abcd", "")).toEqual(['model "abcd" at request.turn.body.client_metadata.thread_id']);
 });
 
+// The process request's row names the process request, as the compaction's names the compaction: the census reads
+// the request by its keys, so the row's typed leaf and the check's reading agree.
+test("the census names a process request's row as the process request's", () => {
+  const declared = MODEL_ONLY;
+  const fixed = markMeasured(
+    {
+      prompt: { text: "a plain prompt", slots: [], unstable: [] },
+      tools: [],
+      wrapping: NO_WRAPPING,
+      request: {
+        turn: live({ model: "probe" }),
+        compact: null,
+        process: live({ model: "probe", note: "probe again" }),
+        members: {},
+      },
+    },
+    { model: "probe" },
+    declared,
+  );
+  const rows = undeclaredSites(
+    fixed,
+    { ...both({ model: "probe" }), process: { model: "probe" } },
+    declared,
+  );
+
+  expect(rows.map((site) => [site.leaf, site.wire])).toEqual([
+    ["request.process.body.note", { request: ["process"], leaf: "body.note" }],
+  ]);
+  const [row] = rows;
+  expect(row === undefined ? undefined : undeclaredSiteGap(row).wire).toEqual({
+    request: ["process"],
+    leaf: "body.note",
+  });
+});
+
+// A member without a name has no row to carry: the census refuses it by name before a row is written.
+test("the census refuses a member without a name", () => {
+  const nameless: MeasuredFields = {
+    prompt: { text: "a plain prompt", slots: [], unstable: [] },
+    tools: [],
+    wrapping: NO_WRAPPING,
+    request: {
+      turn: live({ model: "probe" }),
+      compact: null,
+      process: null,
+      members: { "": live({ model: "probe", note: "probe again" }) },
+    },
+  };
+
+  expect(() =>
+    undeclaredSites(nameless, { ...both({ model: "probe" }), members: {} }, MODEL_ONLY),
+  ).toThrow("the profile's request.members names a member without a name");
+});
+
 // A plug-in member's live request is read under the member's own values and session (`Harness.suite`): a spelling
 // of the member's model value outside the declared sites is a row at the member's leaf, and one inside the
 // member's own session id is none.
@@ -848,7 +912,7 @@ test("the census reads a member's live request under the member's own values and
   const member = (model: string): LiveRequest =>
     markLive(live({ model, note: `${model} again`, thread: session }), { model }, declared, [
       "members",
-      "echo",
+      memberNameOf("echo", "the test's members"),
     ]);
   // The fixed fields are marked first, as a build marks them, and the member's marked request joins after.
   const fixed = markMeasured(
@@ -863,17 +927,28 @@ test("the census reads a member's live request under the member's own values and
   );
   const marked = (model: string): MeasuredFields => ({
     ...fixed,
-    request: { ...fixed.request, members: { echo: member(model) } },
+    request: {
+      ...fixed.request,
+      members: { [memberNameOf("echo", "the test's members")]: member(model) },
+    },
   });
   const rows = (model: string, sessionId: string): string[] =>
     undeclaredSites(
       marked(model),
-      { ...both({ model: "probe" }), members: { echo: { model } } },
+      {
+        ...both({ model: "probe" }),
+        members: { [memberNameOf("echo", "the test's members")]: { model } },
+      },
       declared,
       {
         prompt: [],
         leaves: [],
-        sessions: { turn: "", compact: null, process: null, members: { echo: sessionId } },
+        sessions: {
+          turn: "",
+          compact: null,
+          process: null,
+          members: { [memberNameOf("echo", "the test's members")]: sessionId },
+        },
       },
     ).map((site) => undeclaredSiteGap(site).note);
 
@@ -1022,7 +1097,13 @@ test("a spelling inside one of the prompt's unstable spans is no site: the build
   };
 
   expect(undeclaredSites(marked, both({ model: "30" }), declared, varying)).toEqual([
-    { name: "model", spelling: "30", leaf: "prompt.text", excerpt: "stamp 10:30:00 then 30 again" },
+    {
+      name: "model",
+      spelling: "30",
+      leaf: "prompt.text",
+      excerpt: "stamp 10:30:00 then 30 again",
+      wire: undefined,
+    },
   ]);
   expect(
     undeclaredSites(

@@ -119,6 +119,8 @@ import {
   type Gaps,
   type LiveRequest,
   type LiveRequests,
+  type MemberName,
+  memberNameOf,
   type NamedSpan,
   type OpenGap,
   type Profile,
@@ -126,7 +128,9 @@ import {
   type Prompt,
   profileOf,
   type SideCall,
+  type UndeclaredSiteGap,
   type UnstableRow,
+  type UnverifiedGap,
   type Variation,
   type VariedText,
 } from "../store/records.ts";
@@ -298,7 +302,7 @@ interface PairedTurn {
 
 /** A plug-in member's live request, marked under its own call's values, and the session it continued: an entry of the profile's `members` maps. */
 interface MemberRequest {
-  readonly name: string;
+  readonly name: MemberName;
   readonly live: LiveRequest;
   readonly session: string;
   /** The slot values of the member's call, which its request was marked with. */
@@ -1156,7 +1160,7 @@ function compactionGaps(
   return gaps;
 }
 
-function unique<T extends Gap>(gaps: readonly T[]): T[] {
+function unique<T extends UnverifiedGap>(gaps: readonly T[]): T[] {
   return uniqWith(gaps, isEqual);
 }
 
@@ -1342,18 +1346,17 @@ function memberTurns(kind: MemberKind, entry: SuiteTrajectory): readonly Turn[] 
 }
 
 // A plug-in's own member's live request as the harness sent it on the member's turn, marked under that call's own
-// values as the probe's turn body is, with the session the writer gave the member; none for the writer's suite,
-// whose requests the profile does not keep, or a turn that drew no call.
+// values as the probe's turn body is, with the session the writer gave the member; none for a turn that drew no
+// call. The writer's suite never passes through it, so its names are minted nowhere.
 function memberRequest(
   input: BuildInput,
-  name: string,
-  kind: MemberKind,
+  name: MemberName,
   captured: CapturedTurn,
   session: string,
 ): MemberRequest | undefined {
-  if (kind !== "own" || !answered(captured)) return undefined;
+  if (!answered(captured)) return undefined;
 
-  const values = valuesOf(captured, `${MEMBER_LABELS[kind]} ${name}`);
+  const values = valuesOf(captured, `${MEMBER_LABELS.own} ${name}`);
   const live = markLive(liveOf(captured.first), values, rendererOf(input.plugin), [
     "members",
     name,
@@ -1472,7 +1475,15 @@ async function memberGaps(
 
     // A plug-in's own member gives the draft its live request before the derive is asked (`Harness.suite`).
     const captured = capturedTurn(turn, before, outcome);
-    const request = memberRequest(input, entry.name, kind, captured, written.sessionId);
+    const request =
+      kind === "own"
+        ? memberRequest(
+            input,
+            memberNameOf(entry.name, `${input.plugin.name}'s suite`),
+            captured,
+            written.sessionId,
+          )
+        : undefined;
     if (request !== undefined) requests.push(request);
     open.push(
       ...turnGaps(input, withMembers(draft, requests), placement, captured, label, "resumed"),
@@ -1517,7 +1528,7 @@ function undeclaredGaps(
   render: SlotRenderer,
   lists: LeafLists,
   notice: BuildInput["notice"],
-): Gap[] {
+): UndeclaredSiteGap[] {
   const varying: Varying = {
     prompt: fields.prompt.unstable,
     leaves: [...lists.unstable, ...lists.varied],

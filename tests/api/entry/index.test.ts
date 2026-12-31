@@ -75,6 +75,7 @@ import {
   type MissingModelError,
   type MissingToolsError,
   type MissingToolsSource,
+  type MemberName,
   type OpenGap,
   openUnder,
   profileBuild,
@@ -120,7 +121,22 @@ import {
   type Workspace,
   writeAtif,
   type WriteAtifOptions,
+  type RequestKeys,
+  type UndeclaredSiteGap,
+  UNDECLARED_SITE_KIND,
+  type UnverifiedGap,
+  type WireLeaf,
+  type WireLeafPath,
 } from "@vivswan/verbatim";
+
+export const rows = {
+  site: (gap: UnverifiedGap): gap is UndeclaredSiteGap => gap.kind === UNDECLARED_SITE_KIND,
+  wire: (gap: UnverifiedGap): WireLeaf | undefined => gap.wire,
+  leaf: (wire: WireLeaf): WireLeafPath => wire.leaf,
+  keys: (wire: WireLeaf): RequestKeys => wire.request,
+  member: (wire: WireLeaf): MemberName | undefined =>
+    wire.request[0] === "members" ? wire.request[1] : undefined,
+};
 
 export const wrapped = {
   to: (options: ToOptions) => to(options),

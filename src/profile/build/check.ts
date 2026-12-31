@@ -15,7 +15,7 @@ import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { ownValue } from "../../shared/json.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
-import { sessionAt, undeclaredSiteLeaf } from "../measure/slots.ts";
+import { sessionAt } from "../measure/slots.ts";
 import {
   declaredPaths,
   grammarOwned,
@@ -32,13 +32,15 @@ import {
 } from "../measure/unstable.ts";
 import {
   FIRST_TURN_KEYS,
-  type Gap,
   type LiveRequest,
+  memberNameOf,
   type Profile,
   type Prompt,
   type RequestKeys,
   type RequestSessions,
   type UnstableRow,
+  type UnverifiedGap,
+  wireKey,
 } from "../store/records.ts";
 import { type Concurrency, measureProfile, withinReordered } from "./build.ts";
 
@@ -97,22 +99,18 @@ type LeafMeasure = "unowned" | "owned" | "unlisted";
 function requestOf(keys: readonly (string | number)[]): RequestKeys | undefined {
   const [root, first, second] = keys;
   if (root !== "request") return undefined;
-  if (first === MEMBERS) return typeof second === "string" ? [MEMBERS, second] : undefined;
+  if (first === MEMBERS) {
+    return typeof second === "string"
+      ? [MEMBERS, memberNameOf(second, "the profile diff's entry")]
+      : undefined;
+  }
 
   const fixed = FIXED.find((kind) => kind === first);
 
   return fixed === undefined ? undefined : [fixed];
 }
 
-// The leaf of a request path under its live request: what follows `request.turn.` or `request.members.<name>.`.
-function requestLeafOf(path: string): string | undefined {
-  const keys = path.split(".");
-  const request = requestOf(keys);
-
-  return request === undefined ? undefined : keys.slice(1 + request.length).join(".");
-}
-
-// Every live request both profiles hold: the fixed two, and each member either names.
+// Every live request both profiles hold: the fixed ones, and each member either names, once.
 function requestsOf(sides: Sides): RequestKeys[] {
   const names = new Set([
     ...Object.keys(sides.stored.request[MEMBERS]),
@@ -121,7 +119,9 @@ function requestsOf(sides: Sides): RequestKeys[] {
 
   return [
     ...FIXED.map((kind): RequestKeys => [kind]),
-    ...[...names].map((name): RequestKeys => [MEMBERS, name]),
+    ...[...names].map(
+      (name): RequestKeys => [MEMBERS, memberNameOf(name, "the profile's request.members")],
+    ),
   ];
 }
 
@@ -285,8 +285,8 @@ function rowKey(row: UnstableRow): string {
   return `${row.kind}\n${row.where}`;
 }
 
-function gapKey(gap: Gap): string {
-  return `${gap.kind}\n${gap.note}`;
+function gapKey(gap: UnverifiedGap): string {
+  return `${gap.kind}\n${gap.note}\n${wireKey(gap)}`;
 }
 
 // The rows of one list that one side alone holds, by key, each at its own index, the rows `own` says are the
@@ -327,15 +327,11 @@ function rowDrift(
   return oneSided(["gaps", "unstable"], stored, rebuilt, rowKey, (row) => kinds.has(row.kind));
 }
 
-// Whether an undeclared-site row one side alone holds names a request leaf either build measured as varying: that
-// build's two runs agreed on text the other's did not, so the row is its reading of the harness's own variation.
-function atMeasuredLeaf(gap: Gap, leaves: ReadonlySet<string>): boolean {
-  const leaf = undeclaredSiteLeaf(gap);
-  if (leaf === undefined) return false;
-
-  const rest = requestLeafOf(leaf);
-
-  return rest !== undefined && leaves.has(rest);
+// Whether an undeclared-site row one side alone holds names a wire leaf either build measured as varying (its
+// typed leaf, never its printed path, which a member's name may make ambiguous): that build's two runs agreed on
+// text the other's did not, so the row is its reading of the harness's own variation.
+function atMeasuredLeaf(gap: UnverifiedGap, leaves: ReadonlySet<string>): boolean {
+  return gap.wire !== undefined && leaves.has(gap.wire.leaf);
 }
 
 // The unverified rows one side alone holds, a row that moved quiet; an undeclared-site row at a leaf either build

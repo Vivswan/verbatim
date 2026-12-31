@@ -151,6 +151,49 @@ const CORRUPT: readonly [name: string, text: string, message: RegExp][] = [
     /is not a profile at \/sessions\/members: echo must be under request.members and sessions.members alike/,
   ],
   [
+    "a profile whose member has no name",
+    JSON.stringify({
+      ...exampleProfile(),
+      request: { ...exampleProfile().request, members: { "": exampleProfile().request.turn } },
+      sessions: { ...exampleProfile().sessions, members: { "": "session-example-nameless" } },
+    }),
+    /is not a profile at \/request\/members/,
+  ],
+  [
+    "a profile whose settled row carries a wire leaf, which an undeclared-site row alone has",
+    JSON.stringify({
+      ...exampleProfile(),
+      gaps: {
+        ...exampleProfile().gaps,
+        settled: [
+          {
+            kind: "atif-fields",
+            note: "writer fresh: steps[0].end_time",
+            wire: { request: ["turn"], leaf: "body.model" },
+          },
+        ],
+      },
+    }),
+    /is not a profile at \/gaps\/settled\/0/,
+  ],
+  [
+    "a profile whose undeclared-site row names a member request without the member's name",
+    JSON.stringify({
+      ...exampleProfile(),
+      gaps: {
+        ...exampleProfile().gaps,
+        unverified: [
+          {
+            kind: "undeclared-site",
+            note: 'model "x" at request.members.echo.body.model',
+            wire: { request: ["members"], leaf: "body.model" },
+          },
+        ],
+      },
+    }),
+    /is not a profile at \/gaps\/unverified\/0\/wire\/request: must NOT have fewer than 2 items/,
+  ],
+  [
     "a profile whose unstable row is the note-only row of old",
     JSON.stringify({
       ...exampleProfile(),
