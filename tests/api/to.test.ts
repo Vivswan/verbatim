@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { pick } from "es-toolkit";
+import { omit, pick } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import {
   type AtifTrajectory,
@@ -91,9 +91,9 @@ function onStep(
 /** The records with the meta line's `meta` replaced by `meta`. */
 function withMeta(records: JsonObject[], meta: JsonObject | undefined): JsonObject[] {
   const [header, ...rest] = records;
-  const { meta: _meta, ...bare } = header as JsonObject;
+  const first = header as JsonObject;
 
-  return [meta === undefined ? bare : { ...bare, meta }, ...rest];
+  return [meta === undefined ? omit(first, ["meta"]) : { ...first, meta }, ...rest];
 }
 
 // One fault per case, so the first error Ajv names is the same from either spelling; Ajv promises no order among
@@ -101,7 +101,7 @@ function withMeta(records: JsonObject[], meta: JsonObject | undefined): JsonObje
 const MALFORMED: readonly Malformed[] = [
   {
     name: "no meta",
-    object: ({ meta: _meta, ...rest }) => rest as unknown as AtifTrajectory,
+    object: (document) => omit(document, ["meta"]) as unknown as AtifTrajectory,
     file: (records) => withMeta(records, undefined),
   },
   {
@@ -122,8 +122,8 @@ const MALFORMED: readonly Malformed[] = [
   },
   {
     name: "an events document with no schema version",
-    object: ({ meta: _meta, ...rest }) =>
-      ({ ...rest, meta: { document_type: "events" } }) as unknown as AtifTrajectory,
+    object: (document) =>
+      ({ ...document, meta: { document_type: "events" } }) as unknown as AtifTrajectory,
     file: (records) => withMeta(records, { document_type: "events" }),
   },
   {
