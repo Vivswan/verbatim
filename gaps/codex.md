@@ -101,6 +101,7 @@ Codex sends no system prompt, so the two runs' comparison has no prompt text; wh
 - `git` the environment context inside a git repository: the source writes no git line there, and the turn metadata's `workspaces` map, filled by an asynchronous git discovery (`turn_metadata.rs`), is unmeasured
 - `token-budget` no budget line appears in any block at this version: the `token_budget` feature is off by default (`features/src/lib.rs`), and `model_context_window` rides in events alone
 - `web-search` `web_search = "disabled"` in config.toml stands in for `-c web_search=disabled`: both reach the one `web_search` setting (`config_toml.rs`), the flag at a higher layer, which only a project config.toml would tell apart
+- `undeclared-site` the environment context's `<timezone>` element, and under `gpt-6.3-astra` the clock tool's description, print the fence root's zone (`Etc/UTC` in the gate's container, the host's under bwrap), so on a host whose own zone is UTC the timezone slot's value stands at `body.input[*].content[*].text` and `body.input[*].tools[*].tools[*].description` with no declared site; the text is cloned from the probe (0.180.0)
 
 ### settled
 

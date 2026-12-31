@@ -46,6 +46,7 @@ The 1.6.4 build of 2026-12-27 fetched the binary (the manifest named 1.6.4 and i
 - `rule-locations` the derive reads every rule and skill location measured (`rule-files`, `skills`); unread, since no probe laid them: `.agents/rules.json` and `.agents/skills.json` registrations, versioned skill folders, and plugin rules and skills under `~/.gemini/config/plugins`; a rule or skill at one of those is in the live prompt and not the derived one
 - `gateway-url` agy appends `/v1/chat/completions` to `AGY_LLM_GATEWAY_URL` whatever path it carries, as the field pass measured, so the field script ends the URL with `#` and the suffix lands in the fragment while the provider's `/chat/completions` route is hit as given; the fragment rule is one gateway's measurement, documented by no page
 - `laid-mirror` `lay` copies the transcript mirror `brain/<id>/` beside the laid database when the file has one; whether agy resumes a laid conversation without the mirror, or rewrites it, is unmeasured
+- `undeclared-site` the `user-agent` header spells the platform as `os_type=linux`, so the os slot's value stands at `headers.user-agent` of the turn and the compaction with no declared site; agy prints its own platform word there and the derive clones it from the probe (1.6.6, container and bwrap)
 
 ### settled
 
