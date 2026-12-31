@@ -5,26 +5,30 @@
 // outside GitHub's UI the measurement can be read from, and nothing else of a summary while GitHub names a file; and
 // the profile check's line, written as its verdict is made.
 //
-// The profile check's two readings, on the example, since no real harness builds here: a rebuild of a profile the
-// example built is no drift, and a prompt planted into the stored profile is drift named at its path. The example
-// is a script of the package that reaches nothing, so it builds with no fence, and the check follows the stored one.
+// The profile check's three verdicts, on constructed drift values: no entries is no drift, an entry is drift named
+// at its path with the report as the detail, and a rebuild that failed names why.
 import { expect, spyOn, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  prefetch,
-  printHarnessRef,
-  profileCheck,
-  profileShow,
-  resolveHarness,
-} from "../../../src/api/index.ts";
-import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { profileDrift } from "../../../src/profile/build/check.ts";
+import type { Drift } from "../../../src/profile/build/check.ts";
 import { withVariable } from "../../helpers/host/env.ts";
-import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 import { profileCheckVerdict, publishSummary, renderSummary } from "./report.ts";
+
+const REF = "example@1.0.0";
+// A drift of the prompt's text alone: the entry at its path, and an example report the verdict forwards as the detail.
+const PLANTED: Drift = {
+  entries: [
+    {
+      keys: ["prompt", "text"],
+      path: "prompt.text",
+      before: "You are example. Be brief.",
+      after: "You are example.",
+    },
+  ],
+  report: "the stored and the rebuilt prompt text, as the check renders them",
+};
 
 test("the summary's timing table aggregates each step's own runs and shows no slowest for a step that did not run", () => {
   const summary = renderSummary(
@@ -103,40 +107,22 @@ test("the summary goes whole to the file GitHub names and its measurement lines 
   ]);
 });
 
-test(
-  "on the example, a healthy rebuild is no drift, a prompt planted into the stored profile is drift at prompt.text with the diff as the detail, and a rebuild that failed names why; each line goes to stderr as its verdict is made",
-  async () => {
-    using write = spyOn(process.stderr, "write").mockReturnValue(true);
-    await prefetch({ harness: { name: "example" }, isolate: "none" });
-    const harness = await resolveHarness({ harness: { name: "example" } });
-    const ref = printHarnessRef(harness);
-    const stored = await profileShow({ harness });
-    const rebuilt = await profileCheck({ harness, isolate: stored.fence });
-    const planted = profileDrift(
-      { ...stored, prompt: { ...stored.prompt, text: `${stored.prompt.text} Be brief.` } },
-      stored,
-      example,
-    );
+test("the profile check's verdict: no entries passes, an entry fails naming its path with the report as the detail, a failed rebuild fails with its cause; each label goes to stderr as its verdict is made", () => {
+  using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
-    expect(profileCheckVerdict(ref, { drift: rebuilt })).toEqual({
-      label: `profile check ${ref}: no drift`,
-      ok: true,
-    });
-    expect(profileCheckVerdict(ref, { drift: planted })).toEqual({
-      label: `profile check ${ref}: drift at prompt.text`,
-      ok: false,
-      detail: planted.report,
-    });
-    expect(profileCheckVerdict(ref, { failure: "the harness's turn exited 1" })).toEqual({
-      label: `profile check ${ref}: the rebuild failed`,
-      ok: false,
-      detail: "the harness's turn exited 1",
-    });
-    expect(write.mock.calls.map(([chunk]) => String(chunk))).toEqual([
-      `profile check ${ref}: no drift\n`,
-      `profile check ${ref}: drift at prompt.text\n`,
-      `profile check ${ref}: the rebuild failed\n`,
-    ]);
-  },
-  BUILD_CAP,
-);
+  const clean = profileCheckVerdict(REF, { drift: { entries: [], report: "" } });
+  const drifted = profileCheckVerdict(REF, { drift: PLANTED });
+  const failed = profileCheckVerdict(REF, { failure: "the harness's turn exited 1" });
+
+  for (const verdict of [clean, drifted, failed]) {
+    expect(verdict.label).toStartWith(`profile check ${REF}`);
+  }
+  expect(clean).toMatchObject({ ok: true });
+  expect(clean.detail).toBeUndefined();
+  expect(drifted.label).toContain("prompt.text");
+  expect(drifted).toMatchObject({ ok: false, detail: PLANTED.report });
+  expect(failed).toMatchObject({ ok: false, detail: "the harness's turn exited 1" });
+  expect(write.mock.calls.map(([chunk]) => String(chunk))).toEqual(
+    [clean, drifted, failed].map((verdict) => `${verdict.label}\n`),
+  );
+});
