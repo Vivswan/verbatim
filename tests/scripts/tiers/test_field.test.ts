@@ -9,14 +9,16 @@
 // The example harness stands in for the shipped harnesses against a local provider stub behind a path prefix, the one
 // endpoint a unit test may post to; the stub takes the key under one header alone, as a gateway may require.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
-import { outputFileSync } from "fs-extra/esm";
+import { outputFileSync, outputJsonSync, readJsonSync } from "fs-extra/esm";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
+import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
+import { CONFIG_PATH, OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
 import { binaryDir, cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
@@ -26,15 +28,20 @@ import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
 import { sessionOnlyFile } from "../../harnesses/example/harness/fixtures.ts";
 import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";
 import {
+  buildStore,
   droppedConfigurationLine,
   fixtureStore,
   MALFORMED_PROJECT_CONFIGURATION,
   profileUnder,
+  type RowsFixture,
+  type SchemaFixture,
   SESSION_MODEL,
+  fixture as storeFixture,
 } from "../../harnesses/opencode/harness/store.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { unreachableRegistry } from "../../helpers/host/npm.ts";
+import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { EXAMPLE_KEY, type SuiteFixture } from "../../helpers/profile/example.ts";
 
@@ -825,6 +832,108 @@ test.each([
     expect(record?.steps).toMatchObject(steps);
     if (real === undefined) expect(record?.real).toBeUndefined();
     else expect(record?.real).toMatchObject(real);
+  },
+  BUILD_CAP,
+);
+
+// The fixture rows claim a workspace that is not on this machine, which a resume names and runs nothing under, so
+// they claim `workspace` instead: the project's worktree and each session's directory.
+function claiming(rows: RowsFixture, workspace: string): RowsFixture {
+  return {
+    ...rows,
+    project: (rows.project ?? []).map((row) => ({ ...row, worktree: workspace })),
+    session_v2: (rows.session_v2 ?? []).map((row) => ({ ...row, directory: workspace })),
+  };
+}
+
+// The field resume composed the harness's environment apart from the fence's, so a user-home configuration's
+// `{env:USER}` token read the account under the derive (runEnvironmentOf) and nothing under the resume's launch:
+// the file the launch wrote carried "" where the derived request carried the account, and an entry named by the
+// token was not found. The account, the zone and the shell are named for the run, so no host's stands in an
+// assertion. The binary is a node program planted in a cache of the test's own, since the real harness never runs
+// here: it keeps the file the launch wrote and the environment it started with, and answers nothing, so the resume
+// row reads no reply.
+test(
+  "the resume's launch substitutes a user-home configuration under the account the derive substitutes under, and the harness starts with the account, zone and shell the fence hands",
+  async () => {
+    const account = "example-user";
+    const zone = "Pacific/Auckland";
+    const shell = "/bin/sh";
+    using cache = cacheScope();
+    const planted = profileUnder(SESSION_MODEL);
+    await writeProfile(cache.root, planted);
+    const root = join(fx.work, "resume-environment");
+    const workspace = join(root, "workspace");
+    mkdirSync(workspace, { recursive: true });
+    const store = buildStore(
+      join(root, "store"),
+      storeFixture<SchemaFixture>("schema.json"),
+      claiming(storeFixture<RowsFixture>("session.json"), workspace),
+    );
+    const userHome = join(root, "user-home");
+    outputJsonSync(join(userHome, CONFIG_PATH), {
+      providers: { [OWN_PROVIDER]: { headers: { "X-User": `{env:${USER_VARIABLE}}` } } },
+    });
+    const written = join(root, "written.json");
+    const started = join(root, "started.json");
+    const folder = binaryDir(cache.root, planted.harness);
+    const binary = join("bin", planted.harness.name);
+    outputFileSync(
+      join(folder, binary),
+      [
+        "#!/usr/bin/env node",
+        'const { copyFileSync, writeFileSync } = require("node:fs");',
+        `copyFileSync(process.env.OPENCODE_CONFIG, ${JSON.stringify(written)});`,
+        `writeFileSync(${JSON.stringify(started)}, JSON.stringify(process.env));`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    outputJsonSync(join(folder, "binary.json"), { path: binary, version: planted.harness.version });
+    seen.length = 0;
+    const registry = await unreachableRegistry();
+
+    const outcome = await withVariable(USER_VARIABLE, account, () =>
+      withVariable("TZ", zone, () =>
+        withVariable("SHELL", shell, () =>
+          withVariable(NPM_REGISTRY_VARIABLE, registry, () =>
+            run([
+              planted.harness.name,
+              store,
+              "--workspace",
+              workspace,
+              "--user-home",
+              userHome,
+              ...endpointFlags(),
+              "--json",
+            ]),
+          ),
+        ),
+      ),
+    );
+
+    expect(outcome.code).toBe(1);
+    const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
+    expect(record?.steps).toMatchObject({ to: { outcome: "ok" }, derived: { outcome: "ok" } });
+    expect(record?.real).toMatchObject({
+      resume: { outcome: "failed", class: "no reply" },
+      shape: { outcome: "ok" },
+    });
+    const [shape, ...more] = seen;
+    expect(more).toEqual([]);
+    const file = readJsonSync(written) as {
+      providers: Record<string, { headers?: Record<string, string> }>;
+    };
+    expect([shape?.headers["x-user"], file.providers[OWN_PROVIDER]?.headers?.["X-User"]]).toEqual([
+      account,
+      account,
+    ]);
+    const environment = readJsonSync(started) as Record<string, string>;
+    expect([environment[USER_VARIABLE], environment.TZ, environment.SHELL]).toEqual([
+      account,
+      zone,
+      shell,
+    ]);
   },
   BUILD_CAP,
 );

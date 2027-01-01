@@ -52,11 +52,12 @@ import {
 } from "../src/cli/session/verify.ts";
 import { settingsPin } from "../src/harnesses/claude-code/launch/launch.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
-import { headerLines } from "../src/harnesses/contract/harness/launch.ts";
+import { callerUser, headerLines } from "../src/harnesses/contract/harness/launch.ts";
 import { harnessNamed } from "../src/harnesses/contract/harness/registry.ts";
 import type { Endpoint, Header, Roots } from "../src/harnesses/contract/records/records.ts";
 import { sessionDocumentOf } from "../src/harnesses/contract/records/stream.ts";
 import { pinnedModel } from "../src/harnesses/opencode/harness/provider.ts";
+import { processZone } from "../src/profile/measure/slots.ts";
 import { DIALECTS } from "../src/request/dialects.ts";
 import {
   type Dialect,
@@ -64,12 +65,13 @@ import {
   type KeyHeader,
   requestHeaders,
 } from "../src/request/records.ts";
+import { harnessEnvironment } from "../src/sandbox/process/environment.ts";
 import { runtimeRoot } from "../src/sandbox/process/home.ts";
 import { firstLine, lastLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
 import { isJsonObject, ownValue } from "../src/shared/json.ts";
-import { tempRoot, tempVariables } from "../src/shared/temp.ts";
+import { tempRoot } from "../src/shared/temp.ts";
 
 const LABEL = "test_field";
 const EXIT_OK = 0;
@@ -403,11 +405,23 @@ function keyHeaderRefusal(plugin: Harness, endpoint: Endpoint): string | undefin
   return `the ${plugin.name} plug-in sends the key as ${spelled.join(" or ")} alone; --key-header ${endpoint.keyHeader} cannot be sent`;
 }
 
-// The harness sees this machine's PATH, the step's own temp directory, the plug-in's and the wiring's variables, and
-// nothing else of this process: an exported knob of the same harness (a database path, a base URL) would steer the
-// run off the scratch placement.
-function childEnvironment(own: Readonly<Record<string, string>>): Record<string, string> {
-  return { PATH: process.env.PATH ?? "", LANG: "C.UTF-8", TERM: "dumb", ...own };
+// The harness starts from what a fenced run's harness starts from (sandbox/process/inside.ts): this machine's PATH
+// and SHELL, the caller's account and zone, the scratch user home, the step's own temp directory, a fixed locale and
+// terminal, then the variables given. Nothing else of this process reaches it: an exported knob of the same harness
+// (a database path, a base URL) would steer the run off the scratch placement. The derive substitutes a
+// configuration's tokens under the same composition, so the resume's launch reads what the derive read. The account
+// and the zone are read once per step, as the fence's outer process reads them once per run, so the launch's start
+// and the spawn agree by construction.
+function environmentUnder(
+  placement: Roots,
+  tempDir: string,
+): (own: Readonly<Record<string, string>>) => Record<string, string> {
+  const { userHome } = placement;
+  const paths = { userHome, configDir: join(userHome, ".config"), tempDir };
+  const zone = processZone();
+  const user = callerUser();
+
+  return (own) => harnessEnvironment(process.env, paths, own, zone, user);
 }
 
 // The steps a session has, none when the store holds no such session.
@@ -474,20 +488,21 @@ async function resumeVerdict(
   // socket go under a temp root and a runtime root of the step's own, gone when the step ends.
   await using temp = tempRoot(FIELD_TEMP_PREFIX);
   using runtime = runtimeRoot();
+  const environment = environmentUnder(placement, temp.path);
   const env = await plugin.launch.env({
     ...placement,
     endpoint,
     window: undefined,
     tempDir: temp.path,
     runtimeDir: runtime.path,
-    environment: childEnvironment(tempVariables(temp.path)),
+    environment: environment({}),
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),
     sessionId: input.sessionId,
   });
   const run = await runCollected(wiring.argv(input, env), {
     cwd: placement.workspace,
-    env: childEnvironment({ ...tempVariables(temp.path), ...env, ...wiring.env }),
+    env: environment({ ...env, ...wiring.env }),
     timeout: RESUME_MS,
   });
   if (run.code !== 0) {
