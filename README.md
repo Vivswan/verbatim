@@ -58,7 +58,7 @@ A leaf the launcher owns (the harness's `launcher-owned` row in [GAPS.md](GAPS.m
 
 `request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--user-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 
-`--user-home` and `--workspace` default to new temp directories, so a real home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`.
+`--user-home` and `--workspace` default to new temp directories, so a caller's home enters a request only when named: `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`.
 
 `to` and `request` refuse by default any field the harness's store cannot carry, naming every such field at once by its path from the root trajectory down (`agent.identifier`, `steps[4].metrics.cost_usd`, `steps[2].extensions["com.example.other"]`, another record whole as `trajectories[1]`): `to` writes no session and `request` builds no request.
 

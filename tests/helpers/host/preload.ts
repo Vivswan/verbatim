@@ -1,4 +1,4 @@
-// Refuses a run that skipped scripts/run_tests.ts, since a bare `bun test` keeps the developer's real HOME; and
+// Refuses a run that skipped scripts/run_tests.ts, since a bare `bun test` keeps the caller's own HOME; and
 // starts every test from the run's own TMPDIR and cache, whatever the test before it left them at.
 import { afterEach } from "bun:test";
 import { realpathSync } from "node:fs";

@@ -362,9 +362,11 @@ export interface Harness {
 
   /**
    * The wire paths whose content an owner other than the derive decides under a live comparison, by class and owner:
-   * the home's, where a real home's tools or settings-driven fields differ from the probe home's, which `verify`
+   * the home's, where a caller's home differs from the probe home in its tools or settings-driven fields, which `verify`
    * counts by class and never as drift; the launcher's, a token its own run changes against the session's, which
-   * every comparison sets aside by class and never as drift. A home path is declared only where the home's content
+   * every comparison sets aside by class and never as drift.
+   *
+   * A home path is declared only where the home's content
    * has a leaf of its own; a leaf shared with the prompt is not, so a prompt drift there still fails.
    */
   readonly owned: readonly Owned[];

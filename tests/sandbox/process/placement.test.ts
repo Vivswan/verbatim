@@ -1,9 +1,12 @@
 // The request's placement through the library: the three roots a caller names are read as given and the rest are
-// made under a temp root that goes when disposed, the harness home where the plug-in lays it under the user home; a
-// live run lays the workspace whole and, under the homes, only the paths the plug-in reads, each at the sandbox
-// placement's entry; the sandbox's layout is default exactly for a harness home at the plug-in's place. A setup that
+// made under a temp root that goes when disposed, the harness home where the plug-in lays it under the user home.
+//
+// A live run lays the workspace whole and, under the homes, only the paths the plug-in reads, each at the sandbox
+// placement's entry; the sandbox's layout is default exactly for a harness home at the plug-in's place.
+//
+// A setup that
 // fails after the temp root exists and leaves it behind is the leak the house rule names, and a stray unreadable
-// file under a real home must never be opened.
+// file under a caller's home must never be opened.
 import { expect, test } from "bun:test";
 import { once } from "node:events";
 import {

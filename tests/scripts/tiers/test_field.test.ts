@@ -1,8 +1,12 @@
-// The field script is what the owner points at a session file with an account's key: a half-given endpoint running
-// as if none were given, a key echoed in a row, an error line, or bun's own echo of the command, a base URL that
-// already ends in a provider route posted to twice over, a resume whose turn never reached the session, or a post
-// sending the key under one header while the harness sends it under another would each misreport a run on a real
-// account. The example harness stands for the real ones against a local provider stub behind a path prefix, the one
+// The field script is what the owner points at a session file with an account's key.
+//
+// Each of these would misreport a run on the caller's account: a half-given endpoint running as if none were
+// given, a key echoed in a row, an error line, or bun's own echo of the command.
+//
+// So would a base URL that already ends in a provider route posted to twice over, a resume whose turn never
+// reached the session, or a post sending the key under one header while the harness sends it under another.
+//
+// The example harness stands in for the shipped harnesses against a local provider stub behind a path prefix, the one
 // endpoint a unit test may post to; the stub takes the key under one header alone, as a gateway may require.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";

@@ -1,9 +1,14 @@
 // The placement a request runs in: three roots, the harness home, the user home the harness reads `~/...` paths by,
 // and the workspace, each the caller's when named and a temp directory otherwise, the workspace claiming the path
 // the session claims; what a live run lays from it into the sandbox; and where the sandbox lays the harness home.
+//
 // Under the homes, the plug-in's listed paths alone are read, and what a link under the workspace or a listed path
-// points at, so nothing else under a caller's real home is ever opened. A workspace inside a repository is refused:
-// the fence lays the workspace's tree alone, and a derive on this host would read the repository above it. Each
+// points at, so nothing else under the caller's home is ever opened.
+//
+// A workspace inside a repository is refused:
+// the fence lays the workspace's tree alone, and a derive on this host would read the repository above it.
+//
+// Each
 // tree is walked whole before a file of it is copied, and no further than a declared count of entries, so a cwd
 // recorded at a home directory refuses by name instead of walking until a caller's timeout.
 import { isUtf8 } from "node:buffer";

@@ -264,7 +264,7 @@ test(
   BUILD_CAP,
 );
 
-// Measured on a real harness: a check whose derived half read the shell from the caller's SHELL while the fenced
+// A check whose derived half read the shell from the caller's SHELL while the fenced
 // live run printed its own drew the whole environment piece as a difference. The derived half fills from the slot
 // values read where the live turn ran, and a model variable set here, which the fence lays as its own, moves nothing.
 test(
