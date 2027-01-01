@@ -281,7 +281,7 @@ export interface ProviderEntry {
   readonly input: readonly string[];
   readonly body?: Readonly<Record<string, unknown>>;
 
-  /** The model's display name as the fold leaves it (the configured row's, else the listing's, else the id), which the identity block prints on its Name line (prompt/system.ts). */
+  /** The model's display name as the fold leaves it (the configured row's, else the listing's, else the id), which the identity block prints on its Name line (plugin/identity.ts). */
   readonly name: string;
 
   /**

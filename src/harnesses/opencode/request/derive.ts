@@ -272,7 +272,7 @@ const PLATFORM_WORDS: ReadonlyMap<string, string> = new Map([
 
 const MODEL_NAME_PREFIX = "- Name: ";
 const MODEL_ID_PREFIX = "- Model ID: ";
-// The model block's provider line (prompt/system.ts at 2.7.0), which names the entry the run goes under: the
+// The model block's provider line (plugin/identity.ts at 2.7.0), which names the entry the run goes under: the
 // profile's prompt carries the identity it was built under, and a configured entry's name goes in its place.
 const PROVIDER_ID_PREFIX = "- Provider ID: ";
 // The system prompt names the harness's own temp directory once, in `Prefer <temp>/opencode over generic system
@@ -1517,7 +1517,7 @@ interface Identity {
 
 // The cloned body with the identity block naming the run's entry (`to`) where the profile's prompt names what it
 // was built under (`from`): the harness prints the model's display name and the entry the run goes under on the
-// block's Name and Provider ID lines (prompt/system.ts), so a configured entry, or a row naming its model, takes
+// block's Name and Provider ID lines (plugin/identity.ts), so a configured entry, or a row naming its model, takes
 // the lines with its own words, in the system blocks and in the leading developer messages alike; the clone itself
 // where the two are one. The block is the first place the prompt names the model and the identity on neighbouring
 // lines, ahead of any instruction file quoting the same words, so the first such pair across the texts alone is

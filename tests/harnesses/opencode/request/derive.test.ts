@@ -3421,7 +3421,7 @@ test("under a configuration naming a canonical provider the derive compiles the 
 // A session recorded under an entry the user configured derives through the profile of the catalog row speaking the
 // entry's package (provider.ts servedUnder): under the anthropic package the request is the one the catalog's
 // anthropic row gives, byte for byte but for the two leaves the fence measured apart under the entry's name (the
-// model block's provider line, which the harness prints as the entry, prompt/system.ts; and the `beta` query, which
+// model block's provider line, which the harness prints as the entry, plugin/identity.ts; and the `beta` query, which
 // the protocol sends under the catalog's `anthropic` row alone, anthropic-messages.ts path), with the entry's header
 // added to the head from the compile's own, the configured credential, base and key never entering it; a configured
 // header under a name the measured head carries is unmeasured and refused by name; an entry speaking a package no
@@ -3475,7 +3475,7 @@ test("a session under a configured entry speaking the anthropic package derives 
     false,
   );
 
-  // A row naming its model prints that name on the block's Name line (prompt/system.ts prints model.name), the
+  // A row naming its model prints that name on the block's Name line (plugin/identity.ts prints model.name), the
   // provider line following the entry as before; the rest stands.
   lay({ ...entry, models: { [named.name]: { name: "Gateway Model" } } });
   const titled = derive(under, turn, place, {}, PROFILE, true);
