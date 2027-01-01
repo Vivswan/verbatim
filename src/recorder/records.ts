@@ -12,6 +12,24 @@ import type {
 } from "../request/records.ts";
 import type { JsonObject } from "../shared/json.ts";
 
+/**
+ * What the sender's connection frames each message with, which the log keeps from no request and the derive lays
+ * on no head: RFC 9110 section 7.6.1's fields (Connection, the options it names, and the fields intermediaries
+ * remove before forwarding), the host, and the body's length; lowercase, as Node spells them.
+ */
+export const CONNECTION_HEADER = "connection";
+export const UPGRADE_HEADER = "upgrade";
+export const CONNECTION_HEADERS: readonly string[] = [
+  CONNECTION_HEADER,
+  "content-length",
+  "host",
+  "keep-alive",
+  "proxy-connection",
+  "te",
+  "transfer-encoding",
+  UPGRADE_HEADER,
+];
+
 /** Why the model stopped, in neutral words; each voice spells them in its provider's own. */
 export type StopReason = "end_turn" | "tool_use" | "max_tokens";
 

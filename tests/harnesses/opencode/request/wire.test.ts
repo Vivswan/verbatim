@@ -26,6 +26,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import {
   BEDROCK_PROFILE_ONLY_IDS,
+  OWN_PROVIDER,
   PACKAGES,
   providerEntryOf,
   providerFor,
@@ -114,6 +115,51 @@ test("the b3 and traceparent headers decode to one sampled span, the b3 tail ano
   });
 });
 
+// A header the entry's configuration lays rides under the package's own and the harness's per-request ones (ai
+// route/client.ts prepareRequest, send.ts), so the head gains it where the measured head lacks the name, with the
+// value the compile's transport set, under the transport's lowercase name; a configured name the measured head
+// carries is unmeasured and refused by name; a configured name the compile did not set is a defect named. The
+// compile itself carries the entry's headers under the listing's own (languageModelOf), so the transport sets them.
+test("the head gains a configured header the measured head lacks from the compile's headers, and refuses one the head carries", () => {
+  const ids = {
+    session: sessionId("ses_0000000000000000000000000a"),
+    affinity: sessionId("ses_0000000000000000000000000a"),
+  };
+  const live: Head = { query: "", headers: { "anthropic-version": "2023-06-01" } };
+  const compiled = (configured: Record<string, string>, headers: Record<string, string>) =>
+    headOf(live, ids, "project", {
+      provider: "example-gateway",
+      api: "messages",
+      body: {},
+      headers,
+      query: "",
+      kind: "user",
+      configured,
+    }).headers;
+
+  expect(
+    compiled(
+      { "X-Example-Gateway": "1" },
+      { "anthropic-version": "2023-06-01", "x-example-gateway": "1", "x-api-key": "verbatim" },
+    ),
+  ).toEqual({ "anthropic-version": "2023-06-01", "x-example-gateway": "1" });
+  expect(() =>
+    compiled({ "Anthropic-Version": "2024-01-01" }, { "anthropic-version": "2024-01-01" }),
+  ).toThrow(
+    "the example-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run --live",
+  );
+  expect(() =>
+    compiled({ "x-example-gateway": "1" }, { "anthropic-version": "2023-06-01" }),
+  ).toThrow(
+    "the compile set no x-example-gateway header under the example-gateway entry, whose configuration lays one",
+  );
+
+  const entry = providerEntryOf(OWN_PROVIDER, "example-model");
+  const laid = languageModelOf({ ...entry, headers: { "X-Example-Gateway": "1" } });
+  expect(laid.options?.http?.headers).toEqual({ "X-Example-Gateway": "1" });
+  expect(languageModelOf(entry).options?.http?.headers).toBeUndefined();
+});
+
 // The copilot plug-in's request hook reads two headers off the body (plugin/provider/github-copilot.ts requestMetadata
 // at v2.7.0): the initiator escalates to agent where the last message is not a plain user one (on Responses by the
 // last input item's role, on Chat also where a tool message precedes it, on Messages where the user message holds
@@ -131,7 +177,9 @@ test("under github-copilot the head carries x-initiator by the body's last messa
     body: JsonObject,
     provider = "github-copilot",
     kind: "user" | "compact" = "user",
-  ) => headOf(live, ids, "project", { provider, api, body, headers: {}, kind }).headers;
+  ) =>
+    headOf(live, ids, "project", { provider, api, body, headers: {}, query: live.query, kind })
+      .headers;
   const user = { role: "user", content: [{ type: "input_text", text: "hi" }] };
   const image = { role: "user", content: [{ type: "input_image", image_url: "data:" }] };
 
@@ -202,6 +250,7 @@ test("under github-copilot the head carries x-initiator by the body's last messa
       api: "messages",
       body: { messages: [] },
       headers: {},
+      query: "",
       kind: "user",
     }).headers,
   ).toEqual({ "x-initiator": "agent" });

@@ -432,8 +432,12 @@ export interface Harness {
    */
   readonly repositoryMarkers: readonly RepositoryMarker[];
 
-  /** The wire the harness speaks under `model` and `provider`, the launcher's own where none is named: one name for most harnesses, the provider entry's where the harness picks its wire by the entry. */
-  dialect(model: string, provider?: string): DialectName;
+  /**
+   * The wire the harness speaks under `model` and `provider`, the launcher's own where none is named: one name for
+   * most harnesses, the provider entry's where the harness picks its wire by the entry; `userHome` is where such a
+   * harness reads the configuration an entry of the caller's own is defined in, the catalog's entries needing none.
+   */
+  dialect(model: string, provider?: string, userHome?: string): DialectName;
 
   /** The suites the binary is driven through under `model`: one list for most harnesses, the family's where a tool the suite calls follows the model. */
   probe(model: string): readonly ProbeSuite[];
@@ -458,6 +462,27 @@ export interface Harness {
    * command naming it does. Absent where the launcher's own needs no identity in the store.
    */
   readonly ownProvider?: string;
+
+  /**
+   * The identity whose profile serves the document's root provider, as `underProviders` resolved it: the launcher's
+   * own or a declared one, for a harness where a session may run under an entry the caller configured, which no
+   * profile is built under but whose wire a catalog identity's profile stands for (`model` stands in where the root
+   * names none). Absent where every provider a session names is an identity of the plug-in's own.
+   *
+   * @throws {UnwritableDocumentError} no identity's profile serves the root's entry, by the root provider's path
+   */
+  profileProvider?(document: SessionDocument, target: SessionTarget, model?: string): string;
+
+  /**
+   * What the plug-in says about `placement` before a request runs under it, one line each: what the harness reads
+   * there and drops under a warning of its own (a malformed project configuration file), which the caller hears as
+   * the harness's user would, since the derive reads as the harness reads and refuses nothing for it. Absent where
+   * the plug-in has nothing to say about a placement; what refuses a placement is thrown where it is read, not said.
+   *
+   * @throws {Error} what the derive refuses about the placement (a project configuration setting a key the derive
+   *   does not read), by its own message
+   */
+  placementNotices?(placement: Placement): readonly string[];
 
   /**
    * The slots this harness prints in a request: what the finder marks at the sites `slotSite` declares and a request

@@ -9,15 +9,17 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { mergeOverlay, packageName, rewrite } from "@opencode/core/aisdk-native";
+import { mergeHeaders, mergeOverlay, packageName, rewrite } from "@opencode/core/aisdk-native";
+import { Plugin33 as ConfigProviderPlugin } from "@opencode/core/chunks/skill-r0djzgzk";
+import { Service as ConfigService } from "@opencode/core/config";
 import type { Snapshot } from "@opencode/core/models-dev";
 import { bundled } from "@opencode/core/models-dev/bundled";
 import type { DeepMutable } from "@opencode/core/schema";
 import { Selection } from "@opencode/schema/config/model";
 import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
-import { Capabilities, ID as ModelID, Info as ModelInfo, Ref } from "@opencode/schema/model";
+import { ID as ModelID, Info as ModelInfo, Ref } from "@opencode/schema/model";
 import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provider";
-import { Schema } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { isEqual } from "es-toolkit";
 // The package's ESM build by its path: its `main` is a UMD file whose requires the node bundle cannot resolve.
 import {
@@ -26,10 +28,13 @@ import {
   printParseErrorCode,
 } from "jsonc-parser/lib/esm/main.js";
 import type { ModelMetadata } from "../../../atif/document/records.ts";
-import { isFileSync, isPresent } from "../../../shared/fs.ts";
+import { CONNECTION_HEADERS } from "../../../recorder/records.ts";
+import { KEY_HEADERS } from "../../../request/records.ts";
+import { isPresent } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";
 import { trajectoryKeys } from "../../contract/walk/paths.ts";
+import type { ProjectConfiguration } from "../discovery/discovery.ts";
 import { CONTEXT_LIMIT, OPENCODE_VERSION, OUTPUT_LIMIT, refusal } from "./records.ts";
 
 /** The provider entry a run names none under: the catalog's `anthropic` row, the entry every row of the page was measured under. */
@@ -37,6 +42,14 @@ export const OWN_PROVIDER = "anthropic";
 
 /** The one entry whose plug-in routes each model itself (github-copilot/models.ts). */
 export const COPILOT_PROVIDER = "github-copilot";
+
+/**
+ * The identities the plug-in builds profiles under, which a configured entry is served through by its package: the
+ * launcher's own and the declared `openai`; `github-copilot`, declared too, never, since its plug-in's request hooks
+ * add headers to its row's requests that an entry of another name does not send (provider.test.ts holds the list
+ * to the declaration).
+ */
+export const PROFILE_IDENTITIES: readonly string[] = [OWN_PROVIDER, "openai"];
 
 /** The harness's configuration under the user home, the file the launch names in `OPENCODE_CONFIG` too. */
 export const CONFIG_PATH = join(".config", "opencode", "opencode.json");
@@ -79,9 +92,21 @@ const PDF = "pdf";
 // transform, so a configured one comes back only under an explicit `disabled: false`.
 const COPILOT_DISABLED_MODEL = "gpt-5-chat-latest";
 
-// The files the harness reads as a project's configuration at the workspace root (config/discovery.ts names), after
-// the launcher's pin, so an override there would stand in the live run alone.
-const PROJECT_CONFIG_NAMES = ["opencode.json", "opencode.jsonc"];
+/*
+ * The library rule: the effective provider and model rows come from @opencode/core's own fold, the config provider
+ * plug-in (config/plugin/provider.ts Plugin: overlayProvider, overlayFields, overlayVariants in its two transforms)
+ * run over the user's configuration as the harness runs it, through editor stores with the provider and model
+ * services' own creation and rewrite semantics (core provider.ts, model.ts); this module reads the package, the wire
+ * id, the body, the headers, the display name, the modalities and the type off the folded row and re-implements
+ * none of the fold; the plug-in is imported from the chunk that holds it, since its entrypoint's side-effect imports
+ * reach the plug-in host's node hooks, which Bun lacks (chunks.d.ts). Project configuration is the package's own
+ * discovery over the placement's view (discovery/discovery.ts projectConfigurations): a file it finds applies. What
+ * the fold reads that no request feels, or that the derive cannot render, is the census below: a key outside it is
+ * refused by name before the fold runs.
+ */
+
+/** The chunk of the installed @opencode/core holding the config provider plug-in, imported in the entrypoint's place (chunks.d.ts); provider.test.ts holds the name to the entrypoint's own import. */
+export const CONFIG_PLUGIN_CHUNK = "skill-r0djzgzk";
 
 /** The keys of an opencode.json read at each level: the file's, a provider entry's, its `settings`, a model's, its `capabilities`. */
 interface ReadKeys {
@@ -93,34 +118,47 @@ interface ReadKeys {
 }
 
 /**
- * The keys of an opencode.json this plug-in reads, level by level: the census of every read in this module, which
- * provider.test.ts holds to the source through the typescript checker (every read off a binding or expression of the
- * parsed file, of ConfiguredEntry, of ConfiguredModel and of ConfiguredCapabilities; under `settings` the one key the
- * vendor's rewrite lays in the body), so a new read lands only with the list. Any key outside the census and
- * UNFELT_KEYS is refused by name (refuseUnread): the
+ * The keys of an opencode.json the derive renders, level by level: of the keys the vendor's fold reads off the file,
+ * an entry, a model and its capabilities (and under `settings` the one key the vendor's rewrite lays in the body),
+ * the ones whose effect reaches a derived request; provider.test.ts holds the list, with UNFELT_KEYS, to the fold's
+ * own source, so a key the fold starts reading lands only with the lists. Any key outside the census and
+ * UNFELT_KEYS is refused by name (refuseUnread), before the fold runs: the
  * harness lays every spelling it knows into its own keys with no diagnostic (config/normalize.ts: the legacy
  * `provider`, `agent` and `mode` maps, `small_model`, `disabled_providers`, `enabled_providers`, `policies`), so the
- * one rule over the keys present closes the class without naming each. A project file at the tree's root the harness
- * reads after the launcher's pin and this plug-in not at all, so it may set `$schema` alone.
+ * one rule over the keys present closes the class without naming each. A project file the harness's discovery finds
+ * it reads after the launcher's pin and this plug-in not at all, so it may set `$schema` alone.
  */
 export const CONFIG_READS: ReadKeys = {
   file: ["model", "providers"],
-  provider: ["canonical", "package", "settings", "body", "models"],
+  provider: ["canonical", "package", "settings", "headers", "body", "models"],
   settings: ["extraBody"],
-  model: ["type", "modelID", "package", "settings", "body", "capabilities", "disabled"],
+  model: [
+    "type",
+    "name",
+    "modelID",
+    "package",
+    "settings",
+    "headers",
+    "body",
+    "capabilities",
+    "disabled",
+    "limit",
+  ],
   capabilities: ["input"],
 };
 
 /**
- * The keys no request feels, read by nothing here and refused by nothing: the schema pointer, a display name, a
- * model's cost and release date, and its output modalities, which no request carries (the text check is the
- * catalog plug-in's, over the rows it registers).
+ * The keys the derived request carries nothing of, read by nothing here and refused by nothing: the schema pointer,
+ * a provider's display name, a model's cost and release date, and its output modalities, which no request carries
+ * (the text check is the catalog plug-in's, over the rows it registers); and under `settings` the endpoint and the
+ * key, which the launch lays as its own under the fence (the recorder's base, the key's variable) and no body or
+ * head carries. A model's `name` is read: the identity block prints it.
  */
 export const UNFELT_KEYS: ReadKeys = {
   file: ["$schema"],
   provider: ["name"],
-  settings: [],
-  model: ["name", "cost", "releaseDate"],
+  settings: ["baseURL", "apiKey"],
+  model: ["cost", "releaseDate"],
   capabilities: ["output"],
 };
 
@@ -137,11 +175,13 @@ const READ_KEYS: ReadKeys = {
 const PROJECT_READ_KEYS: readonly string[] = UNFELT_KEYS.file;
 
 /**
- * The launch's own pin, what `env` writes over the user home's file before a run (launch.ts config) beside the read
- * keys: the update and the share off, the agents the harness runs beside the session's (title, summary, compaction)
- * on the pinned selection, the one entry's base and its credential header naming the launch's key variable, and the
- * model's limits, the derive's window. The derive after a launch reads the file the harness does, so a file of this
- * shape, whole, is read as the launch laid it (pinnedFile): every key beyond the read ones is the derive's own constant.
+ * The launch's own pin, what `env` writes over the user home's file before a run (launch.ts config) beside the user's
+ * entries as written: the update and the share off, the agents the harness runs beside the session's (title, summary,
+ * compaction) on the pinned selection, the run's entry's base and its credential header naming the launch's key
+ * variable, and the pinned model's limits, the derive's window, where the run has one. The derive after a launch
+ * reads the file the harness does, so a file of this shape is read as the launch laid it (pinnedFile): the three file
+ * keys beyond the read ones are the launch's own, and the entries read as any configuration's (the credential
+ * dropped as a key header).
  */
 export const PIN = {
   update: "disable",
@@ -151,14 +191,23 @@ export const PIN = {
   limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
 } as const;
 
-/** What the launch's pin sets beside the read keys (launch.ts config): the update and the share, the agents, the entry's headers and its base, the model's limits. */
+/** What the launch's pin sets beside the read keys (launch.ts config): the update and the share, the agents. */
 const PIN_KEYS: ReadKeys = {
+  ...READ_KEYS,
   file: [...READ_KEYS.file, "update", "share", "agents"],
-  provider: [...READ_KEYS.provider, "headers"],
-  settings: [...READ_KEYS.settings, "baseURL"],
-  model: [...READ_KEYS.model, "limit"],
-  capabilities: READ_KEYS.capabilities,
 };
+
+// The header names the launcher's credential takes under the fence (launch.ts config), which a configuration's
+// header never stands in for: dropped from an entry's headers, whatever their case.
+const KEY_HEADER_NAMES: ReadonlySet<string> = new Set(KEY_HEADERS);
+
+// The connection fields the recorder keeps from no request (recorder/records.ts), so no measurement covers one a
+// configuration lays: refused by name.
+const CONNECTION_HEADER_NAMES: ReadonlySet<string> = new Set(CONNECTION_HEADERS);
+
+// A configuration value the harness fills from its environment or a file at load (config/variable.ts), which the
+// derive does not read.
+const SUBSTITUTION = /\{(?:env|file):/;
 
 // The rows the vendor's catalog plug-in leaves out before registering the snapshot (plugin/models-dev.ts snapshots):
 // two deprecated aliases of rows the catalog carries under their own ids.
@@ -202,14 +251,20 @@ let registered: ReadonlyMap<string, Row> | undefined;
 // one configuration many times.
 const overlaidByConfiguration = new WeakMap<Configuration, ReadonlyMap<string, Row>>();
 
+// The configuration a read with none laid folds under: no file and no entries, while the request's model still
+// enters the fold as the row the launch pins under its entry (withRow), so a read without a configuration lands
+// where the fenced run does (the copilot plug-in's disable of a pinned gpt-5-chat-latest among it).
+const NO_CONFIGURATION: Configuration = { path: "no configuration", providers: {}, written: {} };
+
 /** A configured provider entry as the vendor's schema decodes it (schema/config/provider.ts Info). */
 type ConfiguredEntry = InstanceType<typeof ConfiguredProvider>;
 
-/** What the wire reads of the harness's configuration: its path, its default model selection, and its provider entries. */
+/** What the wire reads of the harness's configuration: its path, its default model selection, its provider entries as the vendor's schema decodes them, and the same entries as the file spells them (`written`), which the launch copies into its own file. */
 export interface Configuration {
   readonly path: string;
   readonly model?: { readonly providerID: string; readonly model: string };
   readonly providers: Readonly<Record<string, ConfiguredEntry>>;
+  readonly written: JsonObject;
 }
 
 /**
@@ -225,23 +280,40 @@ export interface ProviderEntry {
   readonly input: readonly string[];
   readonly body?: Readonly<Record<string, unknown>>;
 
+  /** The model's display name as the fold leaves it (the configured row's, else the listing's, else the id), which the identity block prints on its Name line (prompt/system.ts). */
+  readonly name: string;
+
   /**
-   * The listing the fenced run resolves the model to: the provider's own registered row's, the default listing for a
-   * model outside it (schema/model.ts Info.default), since the launch forwards the package, the wire id, the body and
-   * the modalities alone and no `canonical`; the compile resolves it as the harness resolves a catalog model (wire.ts
+   * The row the entry's requests speak as where the configuration names one (`canonical`): the provider id the
+   * resolver puts on the built model (model-resolver.ts `resolved.canonical ?? resolved.providerID`), which the
+   * protocols read (anthropic-messages.ts sends the `beta` query under `anthropic` alone); absent, the entry itself.
+   */
+  readonly canonical?: string;
+
+  /**
+   * The headers the configuration lays on the entry and on the model row beyond the listing's own, as the fold's
+   * row carries them (a `canonical` source's copied among them, then core provider.ts `mergeHeaders(provider.headers,
+   * model.headers)`, a later name replacing an earlier one whatever its case), the credential names (KEY_HEADERS)
+   * left out: the launcher fills the key slot under the fence, and no measured head carries a key. Absent where the
+   * configuration lays none; a listing's own headers (a speed alias's betas) stay on `model`, measured where a
+   * profile stands.
+   */
+  readonly headers?: Readonly<Record<string, string>>;
+
+  /**
+   * The listing the fenced run resolves the model to: the fold's own, the configuration's entries laid over the
+   * catalog as the harness lays them (overlaidRows); the compile resolves it as the harness resolves a model (wire.ts
    * languageModelOf).
    */
   readonly model: Listing;
 }
 
-type ConfiguredModel = NonNullable<ConfiguredEntry["models"]>[string];
-type ConfiguredCapabilities = NonNullable<ConfiguredModel["capabilities"]>;
 /** A row's model, the vendor's own record (schema/model.ts Info), as the catalog lists it or the fold leaves it. */
 type Listing = Snapshot["models"][number];
-/** A provider row as the fold reads and writes it: the vendor's provider record and its models by id (core provider.ts Definition). */
+/** A provider row as the vendor's editor holds it: the provider record and its models by id (core provider.ts Definition). */
 export interface Row {
   provider: DeepMutable<Snapshot["info"]>;
-  readonly models: Map<string, Listing>;
+  models: Map<string, Listing>;
 }
 
 /** The endpoint the copilot route serves a model on (github-copilot/models.ts Endpoint). */
@@ -271,6 +343,25 @@ function schemaWhy(error: unknown): string {
   return (error instanceof Error ? error.message : String(error)).replace(/\s*\n\s*/g, " ");
 }
 
+// The parse errors of a JSONC text, each named by its code at its offset.
+function namedErrors(errors: readonly ParseError[]): string {
+  return errors
+    .map((error) => `${printParseErrorCode(error.error)} at offset ${error.offset}`)
+    .join(", ");
+}
+
+// The user configuration's text parsed as the harness parses a configuration (jsonc-parser, trailing commas
+// allowed); a syntax error is refused naming `where` and the errors at their offsets, never read past (the harness
+// drops such a file with a warning and runs on without it, config.ts parseInfo; a user configuration dropped is a run
+// under none, which this plug-in does not stand for).
+function parsedJsonc(where: string, text: string): unknown {
+  const errors: ParseError[] = [];
+  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0) throw new Error(`${where} is not JSONC: ${namedErrors(errors)}`);
+
+  return parsed;
+}
+
 /**
  * The harness's configuration under the user home, read as the launch writes it: JSONC at `CONFIG_PATH`, parsed as
  * the vendor's loader parses it (jsonc-parser, a trailing comma allowed), held to the keys this plug-in reads
@@ -288,16 +379,7 @@ export function configurationOf(userHome: string): Configuration | undefined {
   const path = join(userHome, CONFIG_PATH);
   if (!isPresent(path)) return undefined;
 
-  const errors: ParseError[] = [];
-  const parsed: unknown = parseJsonc(readFileSync(path, "utf8"), errors, {
-    allowTrailingComma: true,
-  });
-  if (errors.length > 0) {
-    const named = errors.map(
-      (error) => `${printParseErrorCode(error.error)} at offset ${error.offset}`,
-    );
-    throw new Error(`${path} is not JSONC: ${named.join(", ")}`);
-  }
+  const parsed = parsedJsonc(path, readFileSync(path, "utf8"));
   if (!isJsonObject(parsed)) throw new Error(`${path} is not a JSONC object`);
   refuseUnread(path, parsed);
 
@@ -326,7 +408,9 @@ export function configurationOf(userHome: string): Configuration | undefined {
     path,
     ...(model === undefined ? {} : { model }),
     providers: Object.fromEntries(decoded),
+    written: providers,
   };
+  // The cache of this file's readings (overlaidRows, the variants below) hangs off this object.
   // The selection's provider is a row the fold has (a configured entry or a registered catalog row): a legacy id the
   // harness renames (config/normalize.ts, `azure-cognitive-services` to `azure`) is none here, so it is refused by name.
   if (model !== undefined && !overlaidRows(configuration).has(model.providerID)) {
@@ -361,40 +445,27 @@ function unreadRefusal(file: string, keys: readonly string[]): Error {
   return new Error(`${file} sets ${keys.join(", ")}, which the derive does not read`);
 }
 
-// Whether the file is the launch's own pin (PIN), whole: the update and the share off, one entry under the
-// selection's provider with its base alone under `settings`, holding the selection's model alone, no settings of its
-// own, with the derive's limits or none (a field run pins no window), the three agents on the selection, and the
-// entry's credential header naming the launch's key variable, which no file of the user's names.
+// Whether the file is the launch's own pin (PIN), by the keys the launch alone writes: the update and the share off,
+// the three agents on the selection, and the selection's entry or its pinned row carrying a header that names the
+// launch's key variable, which no file of the user's names; the entries themselves are the user's as written
+// (launch.ts config) and read as any configuration's.
 function pinnedFile(parsed: JsonObject): boolean {
   const selection = typeof parsed.model === "string" ? parsed.model : undefined;
   const providers = isJsonObject(parsed.providers) ? parsed.providers : {};
-  const [provider, ...more] = Object.keys(providers);
-  const entry = provider === undefined ? undefined : providers[provider];
-  if (
-    selection === undefined ||
-    provider === undefined ||
-    more.length > 0 ||
-    !isJsonObject(entry)
-  ) {
-    return false;
-  }
+  const entry = selection === undefined ? undefined : providers[selection.split("/")[0] ?? ""];
+  if (selection === undefined || !isJsonObject(entry)) return false;
 
-  const prefix = `${provider}/`;
   const models = isJsonObject(entry.models) ? entry.models : {};
-  const model = selection.startsWith(prefix) ? models[selection.slice(prefix.length)] : undefined;
-  const headers = isJsonObject(entry.headers) ? entry.headers : {};
-  const settings = isJsonObject(entry.settings) ? entry.settings : {};
+  const row = models[selection.slice(selection.indexOf("/") + 1)];
+  const headers = [entry.headers, isJsonObject(row) ? row.headers : undefined].flatMap((lines) =>
+    isJsonObject(lines) ? Object.values(lines) : [],
+  );
   const agents = isJsonObject(parsed.agents) ? parsed.agents : {};
 
   return (
     parsed.update === PIN.update &&
     parsed.share === PIN.share &&
-    isEqual(Object.keys(settings), ["baseURL"]) &&
-    Object.keys(models).length === 1 &&
-    isJsonObject(model) &&
-    model.settings === undefined &&
-    (model.limit === undefined || isEqual(model.limit, PIN.limit)) &&
-    Object.values(headers).some(
+    headers.some(
       (value) => typeof value === "string" && value.includes(`{env:${PIN.keyVariable}}`),
     ) &&
     isEqual(Object.keys(agents).toSorted(), [...PIN.agents].toSorted()) &&
@@ -469,9 +540,8 @@ function nativePackage(specifier: string, entry: string): string {
   return resolved;
 }
 
-// The vendor's helpers the fold reads, ported from core's model.ts: `@opencode/core/model` and `@opencode/core/provider`
-// carry a module that imports `registerHooks` from node:module, which the bundle's run under bun lacks (tests/scripts/
-// build), so the three small readings are spelled here and the test holds the fold to the vendor's rules.
+// Two readings of the vendor's model.ts the fold leaves to the model service, ported: `@opencode/core/model` carries a
+// module that imports `registerHooks` from node:module, which the bundle's run under bun lacks (tests/scripts/build).
 
 // Whether a listing takes and gives text (model.ts supportsText): no modality listed, or one starting with `text`,
 // on the input and on the output.
@@ -482,26 +552,6 @@ function supportsText(listing: Listing): boolean {
     (input.length === 0 || input.some((modality) => modality.startsWith("text"))) &&
     (output.length === 0 || output.some((modality) => modality.startsWith("text")))
   );
-}
-
-// A configured model's capabilities over its listing's (model.ts mergeCapabilities): the input list replaced whole
-// where the configuration names one, the defaults where the listing has none; the output list is the listing's,
-// since no request feels a configured one (UNFELT_KEYS).
-function mergedCapabilities(
-  configured: ConfiguredCapabilities,
-  base: Listing["capabilities"] | undefined,
-): DeepMutable<Listing["capabilities"]> {
-  const fallback = base ?? Capabilities.default();
-  const freeform = base?.freeform?.slice();
-  const temperature = base?.temperature;
-
-  return {
-    tools: fallback.tools,
-    input: [...(configured.input ?? fallback.input)],
-    output: [...fallback.output],
-    ...(freeform === undefined ? {} : { freeform }),
-    ...(temperature === undefined ? {} : { temperature }),
-  };
 }
 
 // The package a chat model with none of its own resolves to (model.ts resolveTypeDefault for `chat`): the row's,
@@ -563,7 +613,6 @@ export function registeredRows(): ReadonlyMap<string, Row> {
     }
     rows.set(id, { provider: structuredClone(snapshot.info), models });
   }
-  copilotModelTransform(rows);
   registered = rows;
 
   return rows;
@@ -580,121 +629,8 @@ function emptyRow(id: string): Row {
   return { provider: structuredClone(ProviderInfo.empty(ProviderID.make(id))), models: new Map() };
 }
 
-// The model as the vendor's editor leaves an update (core provider.ts): its ids reset to the row's and the key's,
-// and an AI SDK package spelling, the model's or the row's, rewritten to the native entrypoint with its settings
-// translated (aisdk-native.ts rewrite: `extraBody` lands in the body).
-function updated(row: Row, id: string, modelId: string, model: DeepMutable<Listing>): Listing {
-  model.id = ModelID.make(modelId);
-  model.providerID = ProviderID.make(id);
-  const specifier = model.package ?? row.provider.package;
-  rewrite(model, {
-    builtins: builtins(specifier),
-    specifier,
-    providerID: id,
-    canonical: model.canonical ?? row.provider.canonical,
-    modelID: model.modelID ?? modelId,
-  });
-
-  return model;
-}
-
-// One configured entry's row (config/plugin/provider.ts overlayProvider): the source's record copied where the
-// canonical moved the row and the source stands, then the canonical, the package, the settings and the body laid
-// over it; the row's package rewritten as the editor rewrites it.
-function providerOver(
-  row: Row,
-  id: string,
-  item: ConfiguredEntry,
-  source: Row | undefined,
-  changed: boolean,
-  next: string | undefined,
-): void {
-  if (changed && source !== undefined && source !== row) {
-    row.provider = { ...structuredClone(source.provider), id: row.provider.id };
-  }
-  if (next !== undefined) row.provider.canonical = ProviderID.make(next);
-  if (item.package !== undefined) row.provider.package = item.package;
-  if (item.settings !== undefined) {
-    row.provider.settings = mergeOverlay(row.provider.settings, item.settings);
-  }
-  if (item.body !== undefined) row.provider.body = mergeOverlay(row.provider.body, item.body);
-  rewrite(row.provider, {
-    builtins: builtins(row.provider.package),
-    specifier: row.provider.package,
-    providerID: id,
-    canonical: row.provider.canonical,
-  });
-}
-
-// The inherit step of the provider transform (config/plugin/provider.ts): a configured model inheriting anew takes
-// the source's listing under `config.modelID ?? id`, else under the id, over the row's own (Object.assign keeps
-// what the base lacks), else the default model; its package cleared under an entry package.
-function seeded(
-  row: Row,
-  id: string,
-  modelId: string,
-  base: Listing | undefined,
-  item: ConfiguredEntry,
-): Listing {
-  const model = structuredClone(
-    row.models.get(modelId) ?? defaultListing(id, modelId),
-  ) as DeepMutable<Listing>;
-  if (base !== undefined) Object.assign(model, structuredClone(base));
-  if (item.package !== undefined) model.package = undefined;
-
-  return updated(row, id, modelId, model);
-}
-
-// One configured model's fields over the row's model (config/plugin/provider.ts overlayFields), the ones the wire
-// reads: the type, the wire id, the package, the settings and the body merged (mergeOverlay), the capabilities
-// merged with the input list whole (mergeCapabilities), the enabled flag from `disabled`.
-function fieldsOver(model: DeepMutable<Listing>, config: ConfiguredModel): void {
-  if (config.type !== undefined) model.type = config.type;
-  if (config.modelID !== undefined) model.modelID = config.modelID;
-  if (config.package !== undefined) model.package = config.package;
-  if (config.settings !== undefined) model.settings = mergeOverlay(model.settings, config.settings);
-  if (config.body !== undefined) model.body = mergeOverlay(model.body, config.body);
-  if (config.capabilities !== undefined) {
-    model.capabilities = mergedCapabilities(config.capabilities, model.capabilities);
-  }
-  if (config.disabled !== undefined) model.enabled = !config.disabled;
-}
-
-// The provider transform for one entry: its row laid (providerOver) and its configured models seeded where they
-// inherit anew (`inherit = changed || !current.models.has(id)`).
-function providerTransform(rows: Map<string, Row>, id: string, item: ConfiguredEntry): void {
-  const current = rows.get(id);
-  const source = rows.get(item.canonical ?? current?.provider.canonical ?? id);
-  const next =
-    item.canonical === undefined ? undefined : (source?.provider.canonical ?? item.canonical);
-  const changed = next !== undefined && next !== current?.provider.canonical;
-  const row = current ?? emptyRow(id);
-  providerOver(row, id, item, source, changed, next);
-  for (const [modelId, config] of Object.entries(item.models ?? {})) {
-    if (!changed && current?.models.has(modelId)) continue;
-
-    const base = source?.models.get(config.modelID ?? modelId) ?? source?.models.get(modelId);
-    row.models.set(modelId, seeded(row, id, modelId, base, item));
-  }
-  rows.set(id, row);
-}
-
-// The model transform for one entry: every configured model's fields over the seeded listing.
-function modelTransform(rows: Map<string, Row>, id: string, item: ConfiguredEntry): void {
-  const row = rows.get(id);
-  if (row === undefined) return;
-
-  for (const [modelId, config] of Object.entries(item.models ?? {})) {
-    const model = structuredClone(
-      row.models.get(modelId) ?? defaultListing(id, modelId),
-    ) as DeepMutable<Listing>;
-    fieldsOver(model, config);
-    row.models.set(modelId, updated(row, id, modelId, model));
-  }
-}
-
-// The copilot plug-in's own model transform (GithubCopilotPlugin, a transform after the provider plug-ins): the row's
-// gpt-5-chat-latest disabled where the row holds it, the catalog's or a configured one alike.
+// The copilot plug-in's own model transform (GithubCopilotPlugin, registered before the config plug-in's, so it runs
+// between the fold's provider phase and its model phase): the row's gpt-5-chat-latest disabled where the row holds it.
 function copilotModelTransform(rows: Map<string, Row>): void {
   const row = rows.get(COPILOT_PROVIDER);
   const model = row?.models.get(COPILOT_DISABLED_MODEL);
@@ -703,13 +639,182 @@ function copilotModelTransform(rows: Map<string, Row>): void {
   row.models.set(COPILOT_DISABLED_MODEL, { ...structuredClone(model), enabled: false });
 }
 
+type PluginContext = Parameters<typeof ConfigProviderPlugin.effect>[0];
+type ProviderEditor = Parameters<Parameters<PluginContext["provider"]["transform"]>[0]>[0];
+type ModelEditor = Parameters<Parameters<PluginContext["model"]["transform"]>[0]>[0];
+
+// The provider service's editor over `rows` (core provider.ts, the records editor the config plug-in's provider
+// transform writes through): a missing entry starts empty (schema/provider.ts Info.empty), a missing model from the
+// default listing, and every update is rewritten as the editor rewrites it (aisdk-native rewrite: an AI SDK spelling
+// to its native entrypoint, `extraBody` into the body); `add` replaces a record with its models indexed by id, the
+// last listing of an id standing. The fold itself is the vendor's; this is the store it edits.
+function providerEditorOver(rows: Map<string, Row>): ProviderEditor {
+  const entry = (id: string): Row => {
+    const current = rows.get(id);
+    if (current !== undefined) return current;
+
+    const added = emptyRow(id);
+    rows.set(id, added);
+
+    return added;
+  };
+  const editor = {
+    list: () => [...rows.values()],
+    get: (id: string) => rows.get(id),
+    add: (input: { info: Row["provider"]; models: readonly Listing[] }) => {
+      rows.set(input.info.id, {
+        provider: structuredClone(input.info),
+        models: new Map(
+          input.models.map((model) => [
+            model.id,
+            model.providerID === input.info.id ? model : { ...model, providerID: input.info.id },
+          ]),
+        ),
+      });
+    },
+    update: (id: string, update: (provider: Row["provider"]) => void) => {
+      const row = entry(id);
+      update(row.provider);
+      row.provider.id = ProviderID.make(id);
+      rewrite(row.provider, {
+        builtins: builtins(row.provider.package),
+        specifier: row.provider.package,
+        providerID: id,
+        canonical: row.provider.canonical,
+      });
+    },
+    remove: (id: string) => {
+      rows.delete(id);
+    },
+    models: {
+      set: (id: string, models: readonly Listing[]) => {
+        entry(id).models = new Map(models.map((model) => [model.id, model]));
+      },
+      update: (
+        providerID: string,
+        modelID: string,
+        update: (model: DeepMutable<Listing>) => void,
+      ) => {
+        const row = entry(providerID);
+        const model = structuredClone(
+          row.models.get(modelID) ?? defaultListing(providerID, modelID),
+        ) as DeepMutable<Listing>;
+        update(model);
+        rewriteModel(row, model, providerID, modelID);
+      },
+      remove: (providerID: string, modelID: string) => {
+        rows.get(providerID)?.models.delete(modelID);
+      },
+    },
+  };
+
+  return editor as unknown as ProviderEditor;
+}
+
+// A model the editors wrote: its ids set and the record rewritten as both editors rewrite one (core provider.ts and
+// model.ts alike), then stored on its row.
+function rewriteModel(
+  row: Row,
+  model: DeepMutable<Listing>,
+  providerID: string,
+  modelID: string,
+): void {
+  model.id = ModelID.make(modelID);
+  model.providerID = ProviderID.make(providerID);
+  const specifier = model.package ?? row.provider.package;
+  rewrite(model, {
+    builtins: builtins(specifier),
+    specifier,
+    providerID,
+    canonical: model.canonical ?? row.provider.canonical,
+    modelID: model.modelID ?? modelID,
+  });
+  row.models.set(modelID, model);
+}
+
+// The model service's editor over `rows` (core model.ts, the editor the config plug-in's model transform writes
+// through): a read hands out a copy the row keeps, an update of a model no row lists starts from the default
+// listing, none creates a provider, and the provider records are the rows as the provider phase left them.
+function modelEditorOver(rows: Map<string, Row>): ModelEditor {
+  const draft = (providerID: string, modelID: string): DeepMutable<Listing> | undefined => {
+    const row = rows.get(providerID);
+    const current = row?.models.get(modelID);
+    if (row === undefined || current === undefined) return undefined;
+
+    const copy = structuredClone(current) as DeepMutable<Listing>;
+    row.models.set(modelID, copy);
+
+    return copy;
+  };
+  const editor = {
+    list: (providerID?: string) =>
+      (providerID === undefined ? [...rows.keys()] : [providerID]).flatMap((id) =>
+        [...(rows.get(id)?.models.keys() ?? [])].flatMap((modelID) => draft(id, modelID) ?? []),
+      ),
+    get: draft,
+    update: (
+      providerID: string,
+      modelID: string,
+      update: (model: DeepMutable<Listing>) => void,
+    ) => {
+      const row = rows.get(providerID);
+      if (row === undefined) return;
+
+      const model =
+        draft(providerID, modelID) ??
+        (structuredClone(defaultListing(providerID, modelID)) as DeepMutable<Listing>);
+      update(model);
+      rewriteModel(row, model, providerID, modelID);
+    },
+    remove: (providerID: string, modelID: string) => {
+      rows.get(providerID)?.models.delete(modelID);
+    },
+    default: { get: () => undefined, set: () => undefined },
+    provider: { list: () => [...rows.values()], get: (providerID: string) => rows.get(providerID) },
+  };
+
+  return editor as unknown as ModelEditor;
+}
+
 /**
- * The rows with the configuration laid over them in the config plug-in's two phases (config/plugin/provider.ts): the
- * provider transform first, every entry's row and inherited listings in the file's order, each reading the rows as
- * the entries before it left them (`inherit = changed || !current.models.has(id)`); then the model transform, every
- * configured model's fields, the copilot plug-in's own model transform between them. So a later entry's canonical
- * reads the rows as the first phase left them, before any model field landed: the order between entries is a phase
- * boundary, not the file's.
+ * The configuration laid over `rows` by the vendor's own fold: the config provider plug-in (config/plugin/provider.ts
+ * Plugin) run to completion under a plug-in context answering this one file, the configuration service handing it
+ * the file as its one document entry, no event stream, and its two transforms run as they are registered and in
+ * the harness's order: the provider phase over the provider editor, the copilot plug-in's own model transform
+ * (registered before this plug-in's), then the model phase over the model editor. Its integration transform edits
+ * the connection store alone and is not run.
+ */
+function foldConfiguration(rows: Map<string, Row>, configuration: Configuration): void {
+  const entries = [{ type: "document", info: { providers: configuration.providers } }];
+  const service = {
+    entries: () => Effect.succeed(entries),
+  } as unknown as typeof ConfigService.Service;
+  const context = {
+    event: { subscribe: () => Effect.succeed(Stream.empty) },
+    integration: { reload: () => Effect.void, transform: () => Effect.void },
+    provider: {
+      reload: () => Effect.void,
+      transform: (run: (editor: ProviderEditor) => void) =>
+        Effect.sync(() => run(providerEditorOver(rows))),
+    },
+    model: {
+      transform: (run: (editor: ModelEditor) => void) =>
+        Effect.sync(() => {
+          copilotModelTransform(rows);
+          run(modelEditorOver(rows));
+        }),
+    },
+  } as unknown as PluginContext;
+  Effect.runSync(
+    Effect.scoped(ConfigProviderPlugin.effect(context)).pipe(
+      Effect.provideService(ConfigService, service),
+    ),
+  );
+}
+
+/**
+ * The rows with the configuration laid over them by the vendor's own fold (foldConfiguration), the rows the plug-ins
+ * register as its start; the rows alone where no configuration is laid. Cached per configuration read.
  */
 function overlaidRows(configuration: Configuration | undefined): ReadonlyMap<string, Row> {
   if (configuration === undefined) return registeredRows();
@@ -721,40 +826,183 @@ function overlaidRows(configuration: Configuration | undefined): ReadonlyMap<str
   for (const [id, row] of registeredRows()) {
     rows.set(id, { provider: structuredClone(row.provider), models: new Map(row.models) });
   }
-  const entries = Object.entries(configuration.providers);
-  for (const [id, item] of entries) providerTransform(rows, id, item);
-  copilotModelTransform(rows);
-  for (const [id, item] of entries) modelTransform(rows, id, item);
+  foldConfiguration(rows, configuration);
   overlaidByConfiguration.set(configuration, rows);
 
   return rows;
 }
 
+// The variants of a configuration the derive folds beside the file's own, each decoded from the file's own spelling
+// (`written`) as the file was: with the request's model as a row of its entry where the entry lists none (the
+// launch pins that row, so the fenced fold seeds it from the entry's source, and the derive follows), and with every
+// header key left out (the baseline the configured headers are read against). Cached per file and variant.
+const variantsByConfiguration = new WeakMap<Configuration, Map<string, Configuration>>();
+
+function variantOf(
+  configuration: Configuration,
+  key: string,
+  written: (providers: JsonObject) => JsonObject,
+): Configuration {
+  const variants = variantsByConfiguration.get(configuration) ?? new Map<string, Configuration>();
+  variantsByConfiguration.set(configuration, variants);
+  const cached = variants.get(key);
+  if (cached !== undefined) return cached;
+
+  const providers = written(structuredClone(configuration.written));
+  const decoded = Object.fromEntries(
+    Object.entries(providers).map(([id, item]): [string, ConfiguredEntry] => [
+      id,
+      decodeProvider(item),
+    ]),
+  );
+  const variant: Configuration = { ...configuration, providers: decoded, written: providers };
+  variants.set(key, variant);
+
+  return variant;
+}
+
+// The configuration with `model` as a row of the entry `provider`, as the launch pins it: under the file's entry
+// where it names one, under a bare entry where the provider is a catalog row the file leaves alone, and lists no
+// such row either way; the file itself otherwise (a provider with neither is no entry, which the read refuses).
+function withRow(configuration: Configuration, provider: string, model: string): Configuration {
+  const written = configuration.written[provider];
+  if (!isJsonObject(written) && !registeredRows().has(provider)) return configuration;
+
+  const item = isJsonObject(written) ? written : {};
+
+  const models = isJsonObject(item.models) ? item.models : {};
+  if (models[model] !== undefined) return configuration;
+
+  return variantOf(configuration, `row\u0000${provider}\u0000${model}`, (providers) => ({
+    ...providers,
+    [provider]: { ...item, models: { ...models, [model]: {} } },
+  }));
+}
+
+// The configuration with every `headers` key left out, on entries and rows alike.
+function withoutHeaders(configuration: Configuration): Configuration {
+  return variantOf(configuration, "headerless", (providers) =>
+    Object.fromEntries(
+      Object.entries(providers).map(([id, item]) => {
+        if (!isJsonObject(item)) return [id, item];
+
+        const { headers: _headers, ...rest } = item;
+        const models = isJsonObject(rest.models) ? rest.models : undefined;
+
+        return [
+          id,
+          {
+            ...rest,
+            ...(models === undefined
+              ? {}
+              : {
+                  models: Object.fromEntries(
+                    Object.entries(models).map(([modelId, row]) => {
+                      if (!isJsonObject(row)) return [modelId, row];
+
+                      const { headers: _rowHeaders, ...kept } = row;
+
+                      return [modelId, kept];
+                    }),
+                  ),
+                }),
+          },
+        ];
+      }),
+    ),
+  );
+}
+
+// The headers a row's model carries on the wire as the model service merges them (core provider.ts index:
+// `mergeHeaders(provider.headers, model.headers)`).
+function effectiveHeaders(row: Row, model: string): Readonly<Record<string, string>> | undefined {
+  const found = row.models.get(model);
+
+  return mergeHeaders(row.provider.headers, found?.headers);
+}
+
+// The headers the configuration lays on `model` under `provider` beyond the listing's own: the fold's effective
+// headers less the fold's over the same configuration without its header keys (a `canonical` source's configured
+// headers, copied onto the alias with its record, count; a listing's own, a speed alias's betas, do not), the
+// credential names left out since the launch fills that slot under the fence; a connection field the recorder keeps
+// from no request, and a value the harness would fill by an `{env:` or `{file:` substitution at load, are refused
+// by name, since no measurement covers them.
+function configuredHeaders(
+  configuration: Configuration,
+  provider: string,
+  model: string,
+): Readonly<Record<string, string>> | undefined {
+  const row = overlaidRows(configuration).get(provider);
+  const baseline = overlaidRows(withoutHeaders(configuration)).get(provider);
+  const effective = row === undefined ? undefined : effectiveHeaders(row, model);
+  if (effective === undefined) return undefined;
+
+  const own = new Map(
+    Object.entries(baseline === undefined ? {} : (effectiveHeaders(baseline, model) ?? {})).map(
+      ([name, value]) => [name.toLowerCase(), value],
+    ),
+  );
+  const where = `${configuration.path}: providers.${provider}`;
+  const configured = Object.entries(effective).filter(
+    ([name, value]) => own.get(name.toLowerCase()) !== value,
+  );
+  const kept = configured.filter(([name]) => !KEY_HEADER_NAMES.has(name.toLowerCase()));
+  const framing = kept.filter(([name]) => CONNECTION_HEADER_NAMES.has(name.toLowerCase()));
+  if (framing.length > 0) {
+    throw new Error(
+      `${where} sets the header ${framing.map(([name]) => name).join(", ")}, a connection field the recorder keeps from no request, so no measurement covers it; drop it`,
+    );
+  }
+  const substituted = kept.filter(([, value]) => SUBSTITUTION.test(value)).map(([name]) => name);
+  if (substituted.length > 0) {
+    throw new Error(
+      `${where} sets the header ${substituted.join(", ")} through an {env:} or {file:} substitution, which the derive does not read; spell the value`,
+    );
+  }
+
+  return kept.length === 0 ? undefined : Object.fromEntries(kept);
+}
+
+/** A project configuration file the harness drops as malformed (config.ts parseInfo): its path as the harness sees it, and its syntax errors at their offsets (which the harness's own warning leaves out). */
+export interface DroppedConfiguration {
+  readonly path: string;
+  readonly errors: string;
+}
+
 /**
- * Refuse a workspace tree whose project configuration sets any key but `$schema`: the harness loads the project's
- * `opencode.json` (or `.jsonc`) at the root of the tree it runs in after the launcher's pin (config/discovery.ts,
- * the config plug-in), while this plug-in reads nothing of it, so a key set there (a provider entry, a model, an
- * agent, an instruction file, a policy, a legacy spelling the harness lays into one of these) would stand in the live
- * run alone (READ_KEYS). `tree` is the directory the caller's workspace is laid in, never the cwd a session records.
- * A file that is not JSONC is the harness's own refusal at launch and is left to it.
+ * Refuse a project configuration file setting any key but `$schema`: the harness loads the files its own discovery
+ * finds over the tree it runs in (config/discovery.ts: the working directory's `opencode.json` or `.jsonc`, its
+ * `.opencode` directory's, and every directory's above it, the user home's own roots left out), after the launcher's
+ * pin, while this plug-in reads nothing of them, so a key set there (a provider entry, a model, an agent, an
+ * instruction file, a policy, a legacy spelling the harness lays into one of these) would stand in the live run
+ * alone (READ_KEYS). `files` are that discovery's over the placement's view (discovery.ts projectConfigurations),
+ * each named as the harness sees it, their tokens substituted as the harness substitutes them before the parse. A
+ * file that is not JSONC the harness drops with a warning in its log and runs on without (config.ts parseInfo), so
+ * it is dropped here the same and reported in the return, the file with its syntax errors at their offsets, where
+ * the harness's warning names the file alone (`rejected malformed JSON or JSONC document`); the plug-in's
+ * `placementNotices` says each to the caller, the derive and the writer having no channel of their own.
  *
- * @throws {Error} the tree's project file sets a key but `$schema`, named
+ * @returns the files dropped as malformed, in the discovery's order
+ * @throws {Error} a project file sets a key but `$schema`, named with its path
  */
-export function refuseProjectOverrides(tree: string): void {
-  if (tree === "") return;
-
-  for (const name of PROJECT_CONFIG_NAMES) {
-    const path = join(tree, name);
-    if (!isFileSync(path)) continue;
-
-    const parsed: unknown = parseJsonc(readFileSync(path, "utf8"), [], {
-      allowTrailingComma: true,
-    });
+export function refuseProjectOverrides(
+  files: readonly ProjectConfiguration[],
+): readonly DroppedConfiguration[] {
+  const dropped: DroppedConfiguration[] = [];
+  for (const file of files) {
+    const errors: ParseError[] = [];
+    const parsed: unknown = parseJsonc(file.text, errors, { allowTrailingComma: true });
+    if (errors.length > 0) {
+      dropped.push({ path: file.path, errors: namedErrors(errors) });
+      continue;
+    }
     if (!isJsonObject(parsed)) continue;
 
     const unread = unreadKeys(parsed, PROJECT_READ_KEYS, "");
-    if (unread.length > 0) throw unreadRefusal(`the project ${name} at the tree's root`, unread);
+    if (unread.length > 0) throw unreadRefusal(`the project configuration ${file.path}`, unread);
   }
+
+  return dropped;
 }
 
 // A model no session's request takes: typed outside chat by the configuration or its listing (an embedding, an
@@ -773,21 +1021,23 @@ function refuseUnserved(provider: string, model: string, found: Listing): void {
 
 /**
  * The entry `model` runs under `provider`, as OpenCode 2.7.0 resolves it: the rows the plug-ins register
- * (registeredRows), the configuration laid over them in the config plug-in's two phases (overlaidRows), then the
- * model's package, else the row's, else the type's default (model.ts resolveTypeDefault: openai-compatible for
- * chat, ported as chatDefault), the body the row's merged under the model's (model.ts). A model the row does not list starts from the
- * vendor's default model (schema/model.ts Info.default).
+ * (registeredRows), the configuration laid over them by the vendor's own fold (overlaidRows), the request's model a
+ * row of its entry as the launch pins it, under the file or under none (withRow), then the model's package, else the row's, else the
+ * type's default (model.ts resolveTypeDefault: openai-compatible for chat, ported as chatDefault), the body the row's
+ * merged under the model's (model.ts), and the headers the configuration lays (configuredHeaders). A model no row
+ * lists starts from the vendor's default model (schema/model.ts Info.default).
  *
  * @throws {Error} no entry of that id in the configuration nor the catalog, a model the catalog or the
- *   configuration types outside `chat` (an embedding, an image model) or disables, or a package that is no
- *   @opencode/ai entrypoint
+ *   configuration types outside `chat` (an embedding, an image model) or disables, a package that is no
+ *   @opencode/ai entrypoint, or a configured header the harness would fill by substitution
  */
 export function providerEntryOf(
   provider: string,
   model: string,
   configuration?: Configuration,
 ): ProviderEntry {
-  const row = overlaidRows(configuration).get(provider);
+  const laid = withRow(configuration ?? NO_CONFIGURATION, provider, model);
+  const row = overlaidRows(laid).get(provider);
   if (row === undefined) {
     const where = configuration === undefined ? "no configuration" : configuration.path;
     throw new Error(
@@ -799,14 +1049,19 @@ export function providerEntryOf(
   refuseUnserved(provider, model, found);
   const named = found.package ?? chatDefault(row);
   const body = mergeOverlay(row.provider.body, found.body);
+  const { canonical } = row.provider;
+  const headers = configuredHeaders(laid, provider, model);
 
   return {
     id: provider,
     package: nativePackage(named, provider),
     modelID: found.modelID,
     input: found.capabilities.input,
+    name: found.name,
     ...(body === undefined ? {} : { body }),
-    model: registeredRows().get(provider)?.models.get(model) ?? defaultListing(provider, model),
+    ...(canonical === undefined ? {} : { canonical }),
+    ...(headers === undefined ? {} : { headers }),
+    model: found,
   };
 }
 
@@ -908,46 +1163,82 @@ export function withProvider(
   return resolved ? { ...document, trajectory: { ...trajectory, trajectories } } : document;
 }
 
+/** The entry a request or a run goes under, the identity whose profile serves it (servedUnder), and that identity's own resolution of the model (`built`), the one the profile was measured under. */
+export interface ServedEntry {
+  readonly entry: ProviderEntry;
+  readonly under: string;
+  readonly built: ProviderEntry;
+}
+
+// The identity whose profile serves `entry` (resolved for `model` under `provider`): a catalog row's own name; for
+// an entry the configuration alone defines, the profile identity whose catalog route for the model is the entry's
+// package, since the package picks the wire and the row's measured head stands for an entry of another name.
+function identityFor(provider: string, model: string, entry: ProviderEntry, where: string): string {
+  if (registeredRows().has(provider)) return provider;
+
+  const routeOf = (identity: string): string => providerEntryOf(identity, model).package;
+  const speaking = PROFILE_IDENTITIES.find((identity) => routeOf(identity) === entry.package);
+  if (speaking !== undefined) return speaking;
+
+  const routes = PROFILE_IDENTITIES.map((identity) => `${identity} (${routeOf(identity)})`);
+  throw new Error(
+    `the ${provider} entry is ${where}'s alone and speaks ${entry.package} for ${model}, which no profile identity speaks (${routes.join(", ")}); a configured entry is served through the catalog row of its package`,
+  );
+}
+
+/**
+ * The identity whose profile serves `model` under `provider`: a catalog row itself; a configured entry the profile
+ * identity (PROFILE_IDENTITIES) whose catalog route for the model is the entry's package.
+ *
+ * @throws {Error} as `providerEntryOf`, or the entry speaks a package no profile identity speaks
+ */
+export function servedUnder(
+  provider: string,
+  model: string,
+  configuration: Configuration | undefined,
+): string {
+  const entry = providerEntryOf(provider, model, configuration);
+
+  return identityFor(provider, model, entry, configuration?.path ?? "the configuration");
+}
+
 /**
  * The entry a request or a run goes under: `providerEntryOf` under the configuration, held to what the catalog's row
- * of the same name gives the model (its package, its wire id, its body), since a profile is built under the identity
- * with no configuration laid, so no profile stands under another, nor under an identity the catalog has no row for.
+ * of the identity serving it (servedUnder) gives the model (its package, its wire id, its body), since a profile is
+ * built under that identity with no configuration laid, so no profile stands under another package, id or body.
  *
- * @throws {Error} as `providerEntryOf`, the catalog has no row named `provider`, or the configuration gives the
- *   entry another package, another wire id or another body than that row does
+ * @throws {Error} as `servedUnder`, or the configuration gives the entry another package, another wire id or
+ *   another body than the serving row does
  */
 export function builtEntry(
   provider: string,
   model: string,
   configuration: Configuration | undefined,
-): ProviderEntry {
+): ServedEntry {
   const entry = providerEntryOf(provider, model, configuration);
-  if (!registeredRows().has(provider)) {
-    throw new Error(
-      `the ${provider} entry is ${configuration?.path ?? "the configuration"}'s alone; a build lays no configuration, so no profile stands under it`,
-    );
-  }
-  const built = providerEntryOf(provider, model);
+  const where = configuration?.path ?? "the configuration";
+  const under = identityFor(provider, model, entry, where);
+  const built = providerEntryOf(under, model);
   if (entry.package !== built.package) {
     throw new Error(
-      `${configuration?.path ?? "the configuration"} gives the ${provider} entry the package ${entry.package} for ${model}, ` +
+      `${where} gives the ${provider} entry the package ${entry.package} for ${model}, ` +
         `while the profile was built under ${built.package}, the catalog's; a build lays no configuration, so no profile stands under that package`,
     );
   }
   if (entry.modelID !== built.modelID) {
     throw new Error(
-      `${configuration?.path ?? "the configuration"} names ${model} ${entry.modelID} on the wire under the ${provider} entry, ` +
+      `${where} names ${model} ${entry.modelID} on the wire under the ${provider} entry, ` +
         `while the profile was built under ${built.modelID}, the catalog's; a build lays no configuration, so no profile stands under that id`,
     );
   }
   if (!isDeepStrictEqual(entry.body, built.body)) {
     throw new Error(
-      `${configuration?.path ?? "the configuration"} overlays the request body of ${model} under the ${provider} entry, ` +
+      `${where} overlays the request body of ${model} under the ${provider} entry, ` +
         `while the profile was built under the catalog's body; a build lays no configuration, so no profile stands under that body`,
     );
   }
 
-  return entry;
+  return { entry, under, built };
 }
 
 /** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (schema/model.ts Model.Ref.parse). */

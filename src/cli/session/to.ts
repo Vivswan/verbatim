@@ -39,6 +39,10 @@ function line() {
     .requiredOption("--atif <file>", "the trajectory to write")
     .requiredOption("--home <dir>", "the harness's home the session is written under")
     .option(
+      "--user-home <dir>",
+      "HOME as the harness reads it, whose configuration the write resolves the session's provider under (default: --home)",
+    )
+    .option(
       "--workspace <dir>",
       "the session's cwd when the trajectory records none (default: the process's); a recorded cwd is kept",
     )
@@ -58,6 +62,7 @@ async function runTo(
     harness,
     atif: flags.atif,
     home: flags.home,
+    userHome: flags.userHome,
     workspace: flags.workspace,
     dropUnsupported: flags.dropUnsupported === true,
     fence: flags.fence,

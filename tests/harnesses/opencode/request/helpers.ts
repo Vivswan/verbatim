@@ -113,13 +113,14 @@ export type Roots = Pick<Scratch, "home" | "userHome" | "workspace" | "temp"> & 
   readonly mounts?: Placement["mounts"];
 };
 
-/** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them. */
+/** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them; `asWritten` keeps the document's providers as they stand (an entry the placement's configuration defines). */
 export function derive(
   document: SessionDocument,
   turn: Parameters<typeof deriveRequest>[2],
   place: Roots,
   slots: SlotValues = {},
   profile: Profile = PROFILE,
+  asWritten = false,
 ): ReturnType<typeof deriveRequest> {
   const placement: Placement = {
     home: place.home,
@@ -139,7 +140,7 @@ export function derive(
     ...slots,
   };
   return deriveRequest(
-    underProvider(document, profile),
+    asWritten ? document : underProvider(document, profile),
     ownProfile(profile),
     turn,
     placement,

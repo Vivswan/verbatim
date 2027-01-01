@@ -3364,6 +3364,211 @@ test("under a configuration naming a canonical provider the derive compiles the 
   expect(render(derive(proChain, turn, place, { model: pro.id }, measured))).toEqual(plainPro);
 });
 
+// A session recorded under an entry the user configured derives through the profile of the catalog row speaking the
+// entry's package (provider.ts servedUnder): under the anthropic package the request is the one the catalog's
+// anthropic row gives, byte for byte but for the two leaves the fence measured apart under the entry's name (the
+// model block's provider line, which the harness prints as the entry, prompt/system.ts; and the `beta` query, which
+// the protocol sends under the catalog's `anthropic` row alone, anthropic-messages.ts path), with the entry's header
+// added to the head from the compile's own, the configured credential, base and key never entering it; a configured
+// header under a name the measured head carries is unmeasured and refused by name; an entry speaking a package no
+// profile identity speaks is refused by name, as is the entry under a profile built under another identity. The
+// field's sessions, each recording the user's own entry, fall under the first rule.
+test("a session under a configured entry speaking the anthropic package derives as under the catalog's anthropic row, named as the entry with no beta query and the entry's header on the head; another package, a colliding header, or another profile's identity is refused by name", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "More." } as const;
+  const file = join(place.userHome, CONFIG_PATH);
+  const named = place.document.trajectory.trajectories[0]?.trajectory.agent.model;
+  if (named?.name === undefined) throw new Error("the fixture's root names no model");
+  const lay = (entry: JsonObject) =>
+    writeFileSync(file, JSON.stringify({ providers: { "my-gateway": entry } }));
+  const under = withAgentModel(place.document, { name: named.name, provider: "my-gateway" });
+  const minted = ["b3", "traceparent"];
+  const entry: JsonObject = {
+    package: "@ai-sdk/anthropic",
+    settings: { baseURL: "https://gateway.example.com/v1", apiKey: "example-key" },
+    headers: { "X-Example-Gateway": "1", authorization: "Bearer example-token" },
+    models: { [named.name]: { limit: { context: 150_000, output: 8_000 } } },
+  };
+
+  // An instruction file quoting the model block's own two lines stays as written: the rename takes the block, the
+  // first such pair the prompt carries, and nothing after it.
+  const quoted = `- Name: ${named.name}\n- Provider ID: ${OWN_PROVIDER}\n`;
+  writeFileSync(join(place.workspace, "AGENTS.md"), `${PLACEMENT}\n${quoted}`);
+
+  lay(entry);
+  const control = derive(place.document, turn, place);
+  const derived = derive(under, turn, place, {}, PROFILE, true);
+  const asOwn = (request: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(request).replaceAll(
+        "- Provider ID: my-gateway\\n",
+        `- Provider ID: ${OWN_PROVIDER}\\n`,
+      ),
+    );
+  expect(asOwn(omit(derived, ["headers", "query"]))).toEqual(omit(control, ["headers", "query"]));
+  const system = JSON.stringify(derived.system);
+  expect(system.split("- Provider ID: my-gateway\\n")).toHaveLength(2);
+  expect(system.split(`- Provider ID: ${OWN_PROVIDER}\\n`)).toHaveLength(2);
+  expect(system.indexOf("- Provider ID: my-gateway\\n")).toBeLessThan(
+    system.indexOf(`- Provider ID: ${OWN_PROVIDER}\\n`),
+  );
+  expect([control.query, derived.query]).toEqual(["beta=true", ""]);
+  expect(omit(derived.headers, minted)).toEqual({
+    ...omit(control.headers, minted),
+    "x-example-gateway": "1",
+  });
+  expect(Object.keys(derived.headers).some((name) => name.toLowerCase() === "authorization")).toBe(
+    false,
+  );
+
+  // A row naming its model prints that name on the block's Name line (prompt/system.ts prints model.name), the
+  // provider line following the entry as before; the rest stands.
+  lay({ ...entry, models: { [named.name]: { name: "Gateway Model" } } });
+  const titled = derive(under, turn, place, {}, PROFILE, true);
+  const titledSystem = JSON.stringify(titled.system);
+  expect(titledSystem.split("- Name: Gateway Model\\n- Provider ID: my-gateway\\n")).toHaveLength(
+    2,
+  );
+  expect(
+    JSON.parse(
+      JSON.stringify(omit(titled, ["headers", "query"])).replaceAll(
+        "- Name: Gateway Model\\n- Provider ID: my-gateway\\n",
+        `- Name: ${named.name}\\n- Provider ID: ${OWN_PROVIDER}\\n`,
+      ),
+    ),
+  ).toEqual(omit(control, ["headers", "query"]));
+
+  lay({ ...entry, headers: { "anthropic-version": "2024-01-01" } });
+  expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
+    "the my-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run --live",
+  );
+
+  lay({ ...entry, package: "@ai-sdk/openai-compatible" });
+  expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
+    `the my-gateway entry is ${file}'s alone and speaks ${PACKAGES.compatible} for ${named.name}, which no profile identity speaks (anthropic (${PACKAGES.anthropic}), openai (${PACKAGES.responses})); a configured entry is served through the catalog row of its package`,
+  );
+
+  lay(entry);
+  expectUnwritable(
+    () => derive(under, turn, place, {}, RESPONSES_PROFILE, true),
+    "agent.model.provider",
+  );
+  expect(() => derive(under, turn, place, {}, RESPONSES_PROFILE, true)).toThrow(
+    "the session runs under my-gateway, a configured entry the catalog's anthropic row serves, while the profile was built under openai",
+  );
+
+  // A real profile of a catalog model carries the catalog's display name on the block's Name line, where the probe's
+  // carries its slot (the probe model's name is its id), so the probe profile stands in for one with the name spelled
+  // and the rename is held to the pair it renames: once in the derived prompt, once in the control's.
+  const spelled = (name: string): Profile =>
+    JSON.parse(
+      JSON.stringify(PROFILE).replaceAll(
+        `- Name: {model}\\n- Provider ID: ${OWN_PROVIDER}\\n`,
+        `- Name: ${name}\\n- Provider ID: ${OWN_PROVIDER}\\n`,
+      ),
+    ) as Profile;
+  const pair = (name: string, provider: string) =>
+    `- Name: ${name}\\n- Provider ID: ${provider}\\n`;
+  const renamed = (request: unknown, from: string, to: string): unknown =>
+    JSON.parse(JSON.stringify(request).replaceAll(from, to));
+  const once = (request: { readonly system?: unknown }, text: string) =>
+    expect(JSON.stringify(request.system).split(text)).toHaveLength(2);
+
+  // An alias speaking as the anthropic row (`canonical`) on a listed speed alias derives as the row does, the inherited
+  // listing's wire id, body, betas and display name included, the provider line aside: the fold seeds the alias's row
+  // from the canonical's listing and the compile runs under the canonical's provider id, so the beta query stands too.
+  const fastName = "Claude Opus 5 Fast";
+  const fast = setInUnsafe(
+    spelled(fastName),
+    ["request", "turn", "body", "speed"],
+    "fast",
+  ) as Profile;
+  const fastTurn = { model: "claude-opus-5-fast" };
+  const fastControl = derive(place.document, turn, place, fastTurn, fast);
+  once(fastControl, pair(fastName, OWN_PROVIDER));
+  lay({ canonical: OWN_PROVIDER, models: { "claude-opus-5-fast": {} } });
+  const fastDerived = derive(
+    withAgentModel(place.document, { name: "claude-opus-5-fast", provider: "my-gateway" }),
+    turn,
+    place,
+    fastTurn,
+    fast,
+    true,
+  );
+  const unminted = (request: typeof fastDerived) => ({
+    ...request,
+    headers: omit(request.headers, minted),
+  });
+  once(fastDerived, pair(fastName, "my-gateway"));
+  expect(
+    renamed(unminted(fastDerived), pair(fastName, "my-gateway"), pair(fastName, OWN_PROVIDER)),
+  ).toEqual(unminted(fastControl));
+  expect([fastDerived.model, fastDerived.query]).toEqual(["claude-opus-5", "beta=true"]);
+  expect(fastDerived.headers["anthropic-beta"]).toContain("fast-mode-2026-02-01");
+
+  // An alias listing no models runs the request's model as the row the launch pins under it, seeded from the
+  // canonical's listing the same: the block names the catalog's display name, as the fenced run prints it, not the
+  // id a row of the entry's own would carry.
+  const opusName = "Claude Opus 5";
+  const opusTurn = { model: "claude-opus-5" };
+  const opusControl = derive(place.document, turn, place, opusTurn, spelled(opusName));
+  lay({ canonical: OWN_PROVIDER });
+  const unlisted = derive(
+    withAgentModel(place.document, { name: "claude-opus-5", provider: "my-gateway" }),
+    turn,
+    place,
+    opusTurn,
+    spelled(opusName),
+    true,
+  );
+  once(unlisted, pair(opusName, "my-gateway"));
+  expect(
+    renamed(
+      omit(unlisted, ["headers", "query"]),
+      pair(opusName, "my-gateway"),
+      pair(opusName, OWN_PROVIDER),
+    ),
+  ).toEqual(omit(opusControl, ["headers", "query"]));
+
+  // A gateway row written by hand to the speed alias's own wire id and body (no canonical) compiles the same body
+  // under its own name: the entry's wire id and body, held equal to the serving row's, reach the compile; the row
+  // starts from the default listing, so the alias's own beta is not sent, as the harness would not send it under
+  // such an entry, the block names the row's id, and the query follows the entry's name.
+  lay({
+    package: "@ai-sdk/anthropic",
+    models: { "claude-opus-5-fast": { modelID: "claude-opus-5", body: { speed: "fast" } } },
+  });
+  const written = derive(
+    withAgentModel(place.document, { name: "claude-opus-5-fast", provider: "my-gateway" }),
+    turn,
+    place,
+    fastTurn,
+    fast,
+    true,
+  );
+  once(written, pair("claude-opus-5-fast", "my-gateway"));
+  expect(
+    renamed(
+      omit(written, ["headers", "query"]),
+      pair("claude-opus-5-fast", "my-gateway"),
+      pair(fastName, OWN_PROVIDER),
+    ),
+  ).toEqual(omit(fastControl, ["headers", "query"]));
+  expect([written.model, written.query, written.params.extras?.speed]).toEqual([
+    "claude-opus-5",
+    "",
+    "fast",
+  ]);
+  expect(written.headers["anthropic-beta"]).not.toContain("fast-mode-2026-02-01");
+
+  // The negative control: the entry named by no configuration is no entry at all (the writer's own refusal for it,
+  // "cannot launch under", is underProviders's, held in provider.test.ts).
+  rmSync(file);
+  expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
+    'no provider entry "my-gateway": no configuration names none and the catalog OpenCode 2.7.0 carries has no such row',
+  );
+});
+
 // A session row on the request's model under a variant resumes under it (runner/model.ts select), asking options no
 // profile measured; a row under `default` or none, or off the request's model (a moved resume drops the variant), derives.
 test("a session row on the request's model under a variant other than none or default is refused by the variant's path; default, none, and a row off the model derive", async () => {

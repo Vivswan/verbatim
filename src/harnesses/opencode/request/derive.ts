@@ -43,6 +43,7 @@ import {
 } from "../../../request/records.ts";
 import { isMissing, isUnderFile } from "../../../shared/fs.ts";
 import { type FieldKey, fieldPath, isJsonObject } from "../../../shared/json.ts";
+import { osTempDir } from "../../../shared/temp.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { rootIndex } from "../../contract/walk/paths.ts";
@@ -69,6 +70,7 @@ import {
   settledToolState,
   tokensOf,
 } from "../harness/records.ts";
+import { runEnvironmentOf } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import type {
   AdmittedAgentStep,
@@ -101,6 +103,8 @@ import {
 } from "./render.ts";
 import {
   type Cloned,
+  type Compiled,
+  type CompiledRequest,
   cacheAffinityOf,
   compile,
   dialectOf,
@@ -267,6 +271,9 @@ const PLATFORM_WORDS: ReadonlyMap<string, string> = new Map([
 
 const MODEL_NAME_PREFIX = "- Name: ";
 const MODEL_ID_PREFIX = "- Model ID: ";
+// The model block's provider line (prompt/system.ts at 2.7.0), which names the entry the run goes under: the
+// profile's prompt carries the identity it was built under, and a configured entry's name goes in its place.
+const PROVIDER_ID_PREFIX = "- Provider ID: ";
 // The system prompt names the harness's own temp directory once, in `Prefer <temp>/opencode over generic system
 // temporary ...`: the `opencode` child of the OS temp directory as path.join spells it (a `..` collapsed), made and
 // then resolved whole through the kernel (packages/util/src/global-roots.ts), so a link anywhere in it reads as its
@@ -1487,20 +1494,62 @@ function refuseResumeVariant(root: AdmittedSession, model: string, provider: str
 
   throw refusal(
     `${resume.path}.variant`,
-    `the session resumes under the variant ${JSON.stringify(variant)} of its model, whose request options no profile measured; --live runs the harness under it, which refuses a variant the model's configuration lacks before any request`,
+    `the session resumes under the variant ${JSON.stringify(variant)} of its model, whose request options no profile measured; run with --live, which runs the harness under it and refuses a variant the model's configuration lacks before any request`,
   );
 }
 
-/** The entry a request runs under: its provider, the entry itself, the model the compiler builds on it, and the dialect that model speaks. */
+/** The entry a request runs under: its provider, the identity whose profile serves it and that identity's own resolution (`built`), the entry itself, the model the compiler builds on it, and the dialect that model speaks. */
 interface EntryUnder {
   readonly provider: string;
+  readonly under: string;
+  readonly built: ProviderEntry;
   readonly entry: ProviderEntry;
   readonly languageModel: LanguageModel;
   readonly dialect: DialectName;
 }
 
-// The entry the request runs under: the document's provider, else the one `model` resolves to, held to the profile's
-// and to the catalog's package (builtEntry), never parsed with the profile's dialect under another.
+/** The two lines of the identity block that follow the entry: the model's display name and the provider id. */
+interface Identity {
+  readonly name: string;
+  readonly provider: string;
+}
+
+// The cloned body with the identity block naming the run's entry (`to`) where the profile's prompt names what it
+// was built under (`from`): the harness prints the model's display name and the entry the run goes under on the
+// block's Name and Provider ID lines (prompt/system.ts), so a configured entry, or a row naming its model, takes
+// the lines with its own words, in the system blocks and in the leading developer messages alike; the clone itself
+// where the two are one. The block is the first place the prompt names the model and the identity on neighbouring
+// lines, ahead of any instruction file quoting the same words, so the first such pair across the texts alone is
+// renamed.
+function namedForEntry(cloned: Cloned, from: Identity, to: Identity): Cloned {
+  if (from.name === to.name && from.provider === to.provider) return cloned;
+
+  const block = (identity: Identity): string =>
+    `${MODEL_NAME_PREFIX}${identity.name}\n${PROVIDER_ID_PREFIX}${identity.provider}\n`;
+  let renamedOnce = false;
+  const renamed = (text: string): string => {
+    if (renamedOnce || !text.includes(block(from))) return text;
+
+    renamedOnce = true;
+
+    return text.replace(block(from), () => block(to));
+  };
+
+  return {
+    ...cloned,
+    system: cloned.system?.map((block) => ({ ...block, text: renamed(block.text) })),
+    prompt: cloned.prompt.map((message) => ({
+      ...message,
+      parts: message.parts.map((part) =>
+        part.type === "text" ? { ...part, text: renamed(part.text) } : part,
+      ),
+    })),
+  };
+}
+
+// The entry the request runs under: the document's provider, else the one `model` resolves to, served under the
+// profile's identity and held to that identity's catalog package (builtEntry), never parsed with the profile's
+// dialect under another.
 function entryUnder(
   document: SessionDocument,
   model: string,
@@ -1511,17 +1560,37 @@ function entryUnder(
   const provider =
     named?.provider ?? providerFor(model, fieldPath("agent", "model"), configuration);
   const under = profile.provider ?? OWN_PROVIDER;
-  if (provider !== under) {
+  const served = builtEntry(provider, model, configuration);
+  if (served.under !== under) {
     throw refusal(
       named?.path ?? "agent.model.provider",
-      `the session runs under ${provider} while the profile was built under ${under}; a profile is built under the provider the trajectory's agent names`,
+      served.under === provider
+        ? `the session runs under ${provider} while the profile was built under ${under}; a profile is built under the provider the trajectory's agent names`
+        : `the session runs under ${provider}, a configured entry the catalog's ${served.under} row serves, while the profile was built under ${under}`,
     );
   }
 
-  const entry = builtEntry(provider, model, configuration);
+  const { entry, built } = served;
   const languageModel = languageModelOf(entry);
 
-  return { provider, entry, languageModel, dialect: dialectOf(languageModel) };
+  return { provider, under, built, entry, languageModel, dialect: dialectOf(languageModel) };
+}
+
+// The compile's output as the head reads it: under the entry, in the API the model speaks, the kind of body sent,
+// and the headers the entry's configuration lays.
+function compiledUnder(
+  entry: ProviderEntry,
+  languageModel: LanguageModel,
+  compiled: Compiled,
+  kind: Cloned["kind"],
+): CompiledRequest {
+  return {
+    provider: entry.id,
+    api: languageModel.api.name,
+    ...compiled,
+    kind,
+    ...(entry.headers === undefined ? {} : { configured: entry.headers }),
+  };
 }
 
 /** The document a request is derived from: its root resolved under the placement's configuration, that configuration, and the model the request is for. */
@@ -1533,8 +1602,13 @@ interface RequestRoot {
 
 // The root alone is resolved: the request is the root's; an unreachable trajectory, or a root naming a parent, is the
 // walk's to name (admitted).
-function requestRoot(given: SessionDocument, placement: Placement, slots: SlotValues): RequestRoot {
-  refuseProjectOverrides(placement.tree);
+function requestRoot(
+  given: SessionDocument,
+  placement: Placement,
+  slots: SlotValues,
+  discovered: Discovered,
+): RequestRoot {
+  refuseProjectOverrides(discovered.projectConfigurations());
   const configuration = configurationOf(placement.userHome);
   const document = withProvider(
     given,
@@ -1572,14 +1646,14 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  const { document, configuration, model } = requestRoot(given, placement, slots);
+  // The discovery over the placement once for the request: its view, its refusal and its walks serve the project
+  // configuration's refusal (tokens substituted under the fenced environment), the skills, the instructions, the project.
+  const environment = runEnvironmentOf(placement, slots.temp ?? osTempDir());
+  const discovered = discoveryOf(placement, environment);
+  const { document, configuration, model } = requestRoot(given, placement, slots, discovered);
   // The walk admits the document first, as the writer does: the history is built from the root as admitted, the
   // providers resolved under the same configuration.
   const { root } = admitted(document, configuration);
-
-  // The discovery over the placement once for the request: its view, its refusal and its walks serve the skill
-  // listing, the instruction block and the project.
-  const discovered = discoveryOf(placement);
   const rules = sessionRules(root.entry.trajectory);
   const policy = policyOf(rules);
   // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
@@ -1598,12 +1672,15 @@ export function deriveRequest(
   const profiles: FilledProfile = { marked: profile, filled };
   const harness = { name: HARNESS_NAME, version: filled.harness.version };
   const { steps } = root;
-  const { provider, entry, languageModel, dialect } = entryUnder(
+  const { provider, under, built, entry, languageModel, dialect } = entryUnder(
     document,
     model,
     profile,
     configuration,
   );
+  // The identity block as the profile printed it and as the run prints it.
+  const printed: Identity = { name: built.name, provider: under };
+  const running: Identity = { name: entry.name, provider };
   const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
   refuseOtherAgent(root.entry.trajectory, defaults.agent);
   refuseResumeVariant(root, model, provider);
@@ -1611,7 +1688,7 @@ export function deriveRequest(
   const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
   const takes: Takes = { input: entry.input, api: languageModel.api.name };
-  const live = cloneLive(profiles, turn.type, site, harness);
+  const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
   refuseUnbuiltDenies(policy, rules, live.marked.join("\n"));
   const { chosen, history, maxTokens } = turnHistory({
     rendered,
@@ -1620,13 +1697,13 @@ export function deriveRequest(
     takes,
     turn,
     live,
-    compact: () => cloneLive(profiles, "compact", site, harness),
+    compact: () => namedForEntry(cloneLive(profiles, "compact", site, harness), printed, running),
     anchor: (from) => anchorOf(steps, from, model, defaults),
     profiles,
     slots: values,
   });
   const ids = sessionIdsOf(root.entry);
-  const { body, headers } = compile(
+  const compiled = compile(
     chosen,
     languageModel,
     history,
@@ -1637,14 +1714,9 @@ export function deriveRequest(
     chosen.head,
     ids,
     writtenProjectId(root.entry, project, placement.workspace),
-    {
-      provider,
-      api: languageModel.api.name,
-      body,
-      headers,
-      kind: chosen.kind,
-    },
+    compiledUnder(entry, languageModel, compiled, chosen.kind),
   );
+  const { body } = compiled;
   const parsed = DIALECTS[dialect].parse(body, harness, head);
 
   return withOrigins(

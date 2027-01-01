@@ -45,6 +45,7 @@ import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { osTempDir } from "../../../shared/temp.ts";
 import type {
   Placement,
   SessionDocument,
@@ -53,7 +54,12 @@ import type {
 } from "../../contract/records/records.ts";
 import { rootIndex, trajectoryKeys } from "../../contract/walk/paths.ts";
 import { admit as admitWalk, storeSession } from "../../contract/walk/walk.ts";
-import { GitUnmodelled, type ProjectRoot, resolvedProject } from "../discovery/discovery.ts";
+import {
+  GitUnmodelled,
+  type ProjectRoot,
+  projectConfigurationsOf,
+  resolvedProject,
+} from "../discovery/discovery.ts";
 import { stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {
   type Configuration,
@@ -88,6 +94,7 @@ import {
   tokensOf,
   usageAsRead,
 } from "../harness/records.ts";
+import { runEnvironmentOf } from "../launch/launch.ts";
 import { hostProjectId } from "../launch/project.ts";
 import { isMessageModel } from "../store/record-schema.ts";
 import { admission, reachable } from "../walk/walk.ts";
@@ -1335,9 +1342,13 @@ export function underProviders(
   target: SessionTarget & { readonly tree?: string },
   model?: string,
 ): SessionDocument {
-  // The project file the harness would load sits in the tree laid into the fence, which the caller names; the
-  // recorded cwd the walk judges the session against is never read for it.
-  if (target.tree !== undefined) refuseProjectOverrides(target.tree);
+  // The project files the harness would load are its discovery's over the view the caller's roots give: the tree
+  // bound at the workspace the session records, and the directories above that workspace on this host; none is
+  // read where no tree is named.
+  if (target.tree !== undefined) {
+    const roots = { ...target, tree: target.tree };
+    refuseProjectOverrides(projectConfigurationsOf(roots, runEnvironmentOf(roots, osTempDir())));
+  }
   const root = rootIndex(document.trajectory);
   const configuration = configurationOf(target.userHome);
   // Every trajectory the walk would write is resolved, as the walk resolves them, so a derive beside a live run
@@ -1378,7 +1389,7 @@ export function underProviders(
     throw refusal(
       named.path,
       `opencode cannot launch under ${named.provider}: neither the catalog OpenCode ${OPENCODE_VERSION} carries nor ${where} names such an entry,` +
-        " so no package picks its wire; name one the launcher can launch under on the agent's model",
+        " so no package picks its wire; name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home",
     );
   }
 

@@ -271,6 +271,7 @@ export {
   type FailedVerdict,
   type HomeOwnedCount,
   type HomePair,
+  type LaunchRefusal,
   type OkVerdict,
   printSetAside,
   type SetAsideClasses,

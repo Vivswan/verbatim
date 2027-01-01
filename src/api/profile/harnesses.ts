@@ -244,13 +244,15 @@ export function underCaller<T>(given: SessionDocument, reduced: Reduced, work: (
 /**
  * The provider a session runs under, read once for the write, the launch and the derive: the plug-in's
  * `underProviders` resolves the root as its launcher would launch it (a plug-in without it leaves the document as
- * given), the root's provider is read off the result (rootModelProvider), and the profile key normalizes it
- * (namedProvider). An empty provider is none here, the walk's refusal by path. A plug-in that answers the hook and
- * resolves an identity it builds no profile under refuses here, before any run, since no request of this plug-in
- * derives under the launcher's own for it.
+ * given), the root's provider is read off the result (rootModelProvider), the identity whose profile serves it is
+ * the plug-in's `profileProvider` where it has one (an entry the caller configured, served through a catalog
+ * identity's profile), else the provider itself, and the profile key normalizes that identity (namedProvider). An
+ * empty provider is none here, the walk's refusal by path. A plug-in that answers the hook and resolves an identity
+ * it builds no profile under refuses here, before any run, since no request of this plug-in derives under the
+ * launcher's own for it.
  *
- * @throws {UnwritableDocumentError} as the plug-in's `underProviders`, and a resolved identity the plug-in builds no
- *   profile under
+ * @throws {UnwritableDocumentError} as the plug-in's `underProviders` and `profileProvider`, and a resolved identity
+ *   the plug-in builds no profile under
  */
 export function sessionProvider(
   plugin: Plugin,
@@ -261,16 +263,20 @@ export function sessionProvider(
   const resolvedSession = plugin.session.underProviders?.(session, target, model) ?? session;
   const named = rootModelProvider(resolvedSession.trajectory);
   const resolved = named === undefined || named.provider === "" ? undefined : named.provider;
-  const provider = namedProvider(plugin, resolved);
+  const served =
+    resolved === undefined
+      ? undefined
+      : (plugin.profileProvider?.(resolvedSession, target, model) ?? resolved);
+  const provider = namedProvider(plugin, served);
   if (
     plugin.session.underProviders !== undefined &&
     named !== undefined &&
-    resolved !== undefined &&
+    served !== undefined &&
     provider === undefined &&
-    resolved !== plugin.ownProvider
+    served !== plugin.ownProvider
   ) {
     throw new UnwritableDocumentError(
-      `the session runs under ${resolved}, which ${plugin.name} builds no profile under; the request has no shape to derive`,
+      `the session runs under ${served}, which ${plugin.name} builds no profile under; the request has no shape to derive`,
       { harness: plugin.name, path: named.path },
     );
   }

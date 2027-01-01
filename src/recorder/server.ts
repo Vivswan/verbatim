@@ -28,25 +28,13 @@ import { appendRecord, LOG_FILE } from "./log.ts";
 import { openaiChatVoice } from "./openai-chat.ts";
 import { openaiResponsesVoice } from "./openai-responses.ts";
 import type { Recorded, RecorderOptions, ScriptedTurn, SseEvent, Stamp, Voice } from "./records.ts";
+import { CONNECTION_HEADER, CONNECTION_HEADERS, UPGRADE_HEADER } from "./records.ts";
 import { Script } from "./script.ts";
 
 const HOST = "127.0.0.1";
 // The log keeps every header but two kinds, neither the harness's own to send again: the credential, kept by its
-// header's name alone so its value reaches no line, and what the sender's connection frames each message with: RFC 9110
-// section 7.6.1's fields (Connection, the options it names, and the fields intermediaries remove before
-// forwarding), the host, and the body's length.
-const CONNECTION_HEADER = "connection";
-const UPGRADE_HEADER = "upgrade";
-const CONNECTION_HEADERS = [
-  CONNECTION_HEADER,
-  "content-length",
-  "host",
-  "keep-alive",
-  "proxy-connection",
-  "te",
-  "transfer-encoding",
-  UPGRADE_HEADER,
-];
+// header's name alone so its value reaches no line, and what the sender's connection frames each message with
+// (CONNECTION_HEADERS, records.ts).
 // How a Connection header lists its options, and a header's repeated values rejoin: one line, comma separated.
 const LIST_SEPARATOR = /\s*,\s*/;
 const JOINED = ", ";

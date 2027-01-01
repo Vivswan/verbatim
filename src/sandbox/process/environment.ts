@@ -24,7 +24,7 @@ const TERMINAL = "dumb";
 const MACHINE_VARIABLES: readonly string[] = ["SHELL"];
 // The key the harness sends the recorder, which reads none of it: a value, so every harness's own knob is filled,
 // as a bearer token, the one form every harness has a knob for and the one the profiles were built under.
-const RECORDER_KEY = "verbatim";
+export const RECORDER_KEY = "verbatim";
 const RECORDER_KEY_HEADER: KeyHeader = "authorization";
 
 /**
@@ -34,7 +34,7 @@ const RECORDER_KEY_HEADER: KeyHeader = "authorization";
  */
 export function harnessEnvironment(
   machine: Readonly<Record<string, string | undefined>>,
-  paths: SandboxPaths,
+  paths: Pick<SandboxPaths, "userHome" | "configDir" | "tempDir">,
   own: Readonly<Record<string, string>>,
   zone: string,
   user: string | undefined,

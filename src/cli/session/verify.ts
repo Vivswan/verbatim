@@ -66,6 +66,10 @@ export function verifyOptions(command: Command) {
       "a copy of the harness's own home the request runs with: the derive reads its files and the live side lays them (default: a scratch home)",
     )
     .option(
+      "--user-home <dir>",
+      "HOME as the harness reads it, whose configuration the write, the derive and the check resolve the session's provider under (default: a scratch home)",
+    )
+    .option(
       "--workspace <dir>",
       "the directory the workspace's files come from (default: a new temp directory); the session's cwd is the trajectory's recorded one, else this directory, else the process's for the written session",
     )
@@ -197,6 +201,7 @@ async function runVerify(
       turn: flags.turn,
       model: flags.model,
       home: flags.home,
+      userHome: flags.userHome,
       workspace: flags.workspace,
       dropUnsupported: flags.dropUnsupported === true,
       // The file's folder under --out-dir as spelled (format, not join), so a `..` after a linked directory is the

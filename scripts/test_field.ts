@@ -15,8 +15,9 @@
 // root takes that root for every harness. A field run passes env() no probe window, so the harness keeps its own
 // compaction limits.
 
+import { cpSync, mkdirSync } from "node:fs";
 import { validateHeaderName, validateHeaderValue } from "node:http";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Command, CommanderError, Option } from "commander";
 import { isString, trimEnd, uniq } from "es-toolkit";
 import {
@@ -30,6 +31,7 @@ import {
   verify,
 } from "../src/api/entry/index.ts";
 import { type BoundHarness, binaryFor, bindHarness, SILENT } from "../src/api/profile/harnesses.ts";
+import { sessionOf } from "../src/api/session/atif.ts";
 import { failedVerdict, skippedVerdict, stepCount } from "../src/api/session/verify.ts";
 import { refuseFlagValues, reportLines } from "../src/cli/app/util.ts";
 import {
@@ -92,6 +94,8 @@ const MINIMUM_BUDGET = 16;
 interface ResumeInput {
   readonly binary: string;
   readonly model: string;
+  /** The provider entry the resume launches under, where the plug-in resolves one (VerifyResult.launchProvider). */
+  readonly provider: string | undefined;
   readonly sessionId: string;
   readonly files: readonly string[];
   readonly turn: string;
@@ -183,8 +187,9 @@ const WIRINGS: Readonly<Record<string, Wiring>> = {
       "--",
       turn,
     ],
-    // A field run resumes in the session's real cwd, whose own opencode.json stays out of it.
-    env: { OPENCODE_CONFIG_PROJECT_DISABLE: "1" },
+    // A field run resumes in the session's real cwd: a project opencode.json there is refused by `request` before
+    // anything runs (the launch's own rule), so the real run reads what the derive reads and no variable keeps it out.
+    env: {},
   },
   antigravity: {
     // Measured on 1.6.4: agy's -p is a bare flag and the prompt a positional it reads as a flag when it starts
@@ -415,6 +420,23 @@ async function errorClassOf(response: Response): Promise<string> {
   return kinds.join(": ");
 }
 
+// The files of the caller's user home the plug-in reads under HOME (placementPaths: a configuration, the global
+// instruction files), copied into the scratch user home of `placement` where they exist, so the resume runs as the
+// caller's own harness would while writing nothing into the caller's home.
+function carryUserHome(plugin: Harness, from: string, placement: Roots): void {
+  const paths = plugin.placementPaths({ ...placement, userHome: from, tree: placement.workspace });
+  for (const entry of paths) {
+    if (entry.root !== "userHome") continue;
+
+    const source = join(from, entry.path);
+    if (!isPresent(source)) continue;
+
+    const destination = join(placement.userHome, entry.path);
+    mkdirSync(dirname(destination), { recursive: true });
+    cpSync(source, destination, { recursive: true });
+  }
+}
+
 // The harness's own turn on the written session; a reply is a step the store's reader gives back after the turn
 // that it did not before, which exit 0 alone does not prove.
 async function resumeVerdict(
@@ -448,6 +470,7 @@ async function resumeVerdict(
     tempDir: temp.path,
     runtimeDir: runtime.path,
     model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
     sessionId: input.sessionId,
   });
   const run = await runCollected(wiring.argv(input, env), {
@@ -571,6 +594,19 @@ async function realVerdicts(
     return { resume: failedVerdict("resume", unnamed), shape };
   }
 
+  // A provider resolution the derive refused under the override launches nothing (VerifyResult.launchRefusal): the
+  // harness would run under its default entry, where the derived step refused.
+  if (result.launchRefusal !== undefined) {
+    const refusal = Object.assign(new Error(result.launchRefusal.message), {
+      name: result.launchRefusal.name,
+    });
+
+    return {
+      resume: failedVerdict("resume", refusal),
+      shape: skippedVerdict("shape", "derived"),
+    };
+  }
+
   let resume: Verdict<"resume">;
   try {
     const binary = await binaryFor(harness, SILENT);
@@ -580,9 +616,20 @@ async function realVerdicts(
       userHome: target.userHome,
       workspace: written.workspace.path,
     };
+    // The caller's user home enters the scratch one by the paths the plug-in reads under it (its configuration, its
+    // instruction files), so the launch resolves the session's entry and pins it there, the caller's files untouched.
+    if (flags.userHome !== undefined) carryUserHome(plugin, flags.userHome, placement);
+    // The resume runs at the session's cwd, where the real harness would load a project configuration over the
+    // pin while the derive reads none: refused before the launch, as `request` refuses it (the plug-in's hook).
+    plugin.session.underProviders?.(
+      await sessionOf(result.layout.atif),
+      { ...placement, tree: placement.workspace },
+      model,
+    );
     resume = await resumeVerdict(plugin, wiring, endpoint, placement, {
       binary: binary.path,
       model,
+      provider: result.launchProvider,
       sessionId: written.sessionId,
       files: written.paths,
       turn: flags.turn,
@@ -603,6 +650,7 @@ async function realVerdicts(
       turn: { type: "user", text: flags.turn },
       model,
       home: flags.home,
+      userHome: flags.userHome,
       workspace: flags.workspace,
       dropUnsupported: flags.dropUnsupported === true,
       fence: flags.fence,
@@ -643,6 +691,7 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
       turn: flags.turn,
       model: flags.model,
       home: flags.home,
+      userHome: flags.userHome,
       workspace: flags.workspace,
       dropUnsupported: flags.dropUnsupported === true,
       outDir: join(scratch.path, `${index + 1}-${basename(file)}`),

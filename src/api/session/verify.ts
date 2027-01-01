@@ -17,6 +17,7 @@ import type {
   HomeOwnedKind,
   Owned,
   SessionDocument,
+  SessionTarget,
 } from "../../harnesses/contract/records/records.ts";
 import { sessionDocumentOf } from "../../harnesses/contract/records/stream.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
@@ -41,7 +42,7 @@ import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { firstLine } from "../../sandbox/process/util.ts";
 import { messageOf } from "../../shared/error.ts";
-import { freshDirectory } from "../../shared/fs.ts";
+import { freshDirectory, resolvedDirectory } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import {
   type BoundHarness,
@@ -50,8 +51,11 @@ import {
   type Notice,
   profileAt,
   type ResolvedHarness,
+  reducedForProvider,
+  type SessionProvider,
   SILENT,
   sessionProvider,
+  underCaller,
 } from "../profile/harnesses.ts";
 import { type RequestInputs, request, requestCheck } from "../request/request.ts";
 import { writeAtif } from "./atif.ts";
@@ -168,10 +172,12 @@ export interface VerifyLayout {
 /**
  * What a run takes: the settled harness, the session file, and the session it means when the file holds several
  * (`id`, else the one the harness resumes when told nothing); `turn` is the user text the request is derived for,
- * `model`, `home`, and `workspace` are as `request` takes them (`model` the string the request is for over the
- * trajectory's, an empty one none; `home` a copy of the user's harness home the derive reads and the live side lays,
- * a scratch home when absent), `dropUnsupported` holds for every write, and `outDir` is an empty or absent
- * directory the homes and the ATIF file are kept under in place of a temp root, where the kernel resolves it.
+ * `model`, `home`, `userHome` and `workspace` are as `request` takes them (`model` the string the request is for
+ * over the trajectory's, an empty one none; `home` a copy of the user's harness home the derive reads and the live
+ * side lays, a scratch home when absent; `userHome` the HOME the harness reads, whose configuration the write, the
+ * derive and the check resolve the session's provider under, a scratch one when absent), `dropUnsupported` holds
+ * for every write, and `outDir` is an empty or absent directory the homes and the ATIF file are kept under in place
+ * of a temp root, where the kernel resolves it.
  */
 export interface VerifyOptions {
   readonly harness: ResolvedHarness;
@@ -180,6 +186,7 @@ export interface VerifyOptions {
   readonly turn?: string;
   readonly model?: string;
   readonly home?: string;
+  readonly userHome?: string;
   readonly workspace?: string;
   readonly dropUnsupported?: boolean;
   readonly outDir?: string;
@@ -189,16 +196,22 @@ export interface VerifyOptions {
 
 /**
  * What a run found: the five verdicts, where things were put, the model string the request was asked for (the
- * caller's, else the trajectory's; none when neither names one, which reads the probe profile), and `launchModel`,
+ * caller's, else the trajectory's; none when neither names one, which reads the probe profile), `launchModel`,
  * the string the request ran under and a field run resumes the harness under: the id a label resolves to through
  * the version's stored table or the build's own listing (`storedModel`), else the model, a failed build or lookup
- * included; absent where none is named, or the labels refused the label, which the derived row says.
+ * included; absent where none is named, or the labels refused the label, which the derived row says; and
+ * `launchProvider`, the provider entry the launch goes under as `request` launches it (the session's as the plug-in
+ * resolves it, else the profile key's), absent where the session names none or the provider step did not run; and
+ * `launchRefusal`, the refusal the provider resolution gave the override (its class and its message, which the
+ * derived row carries too), so a field run launches nothing under a default entry after it; absent where it resolved.
  */
 export interface VerifyResult {
   readonly harness: HarnessId;
   readonly file: string;
   readonly model: string | undefined;
   readonly launchModel: string | undefined;
+  readonly launchProvider: string | undefined;
+  readonly launchRefusal: LaunchRefusal | undefined;
   readonly layout: VerifyLayout;
   readonly steps: VerifySteps;
 }
@@ -311,14 +324,64 @@ function providerUnder(
   document: SessionDocument,
   model: string | undefined,
 ): string | undefined {
-  const { bound, options, layout } = run;
+  return providerOf(run, document, model).provider;
+}
 
-  return sessionProvider(
-    bound.plugin,
-    document,
-    { ...layout.target, workspace: options.workspace ?? "" },
-    model,
-  ).provider;
+// The session's provider as `request` resolves it: under the caller's homes where named (the harness home's
+// copy, the user home whose configuration the resolution reads), else the laid target's, and the workspace as
+// asked; on the document reduced under `dropUnsupported` first, a refusal on the reduction named in the caller's
+// coordinates (underCaller).
+function providerOf(
+  run: StepRun,
+  document: SessionDocument,
+  model: string | undefined,
+): SessionProvider {
+  const { bound, options, layout } = run;
+  const { plugin } = bound;
+  const target: SessionTarget = {
+    home: options.home ?? layout.target.home,
+    userHome: options.userHome ?? layout.target.userHome,
+    workspace: options.workspace ?? "",
+  };
+  const reduced = reducedForProvider(plugin, document, target, options.dropUnsupported === true);
+
+  return underCaller(document, reduced, () =>
+    sessionProvider(plugin, reduced.document, target, model),
+  );
+}
+
+/** A provider resolution's refusal as a result carries it: the error's class (its name) and its message. */
+export interface LaunchRefusal {
+  readonly name: string;
+  readonly message: string;
+}
+
+/** The launch's entry as the provider resolution gives it, or the refusal it gave (VerifyResult.launchProvider, launchRefusal). */
+interface LaunchResolution {
+  readonly provider: string | undefined;
+  readonly refusal: LaunchRefusal | undefined;
+}
+
+// The entry the launch goes under, as `request` launches it (VerifyResult.launchProvider): the session's where the
+// plug-in resolves entries, else the profile key's; a refusal is kept by class and message, the derived row's to
+// fail on.
+function launchProviderUnder(
+  run: StepRun,
+  document: SessionDocument,
+  model: string | undefined,
+): LaunchResolution {
+  try {
+    const { provider, resolved } = providerOf(run, document, model);
+
+    return {
+      provider: run.bound.plugin.session.underProviders === undefined ? provider : resolved,
+      refusal: undefined,
+    };
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "Error";
+
+    return { provider: undefined, refusal: { name, message: messageOf(error) } };
+  }
 }
 
 /**
@@ -520,13 +583,32 @@ function countsOf(document: SessionDocument): string {
   return `${document.trajectory.trajectories.length} trajectories, ${stepCount(document)} steps`;
 }
 
+// The user home as the kernel resolves it where the caller named one, as `request` holds its roots, read once for
+// the provider step, the write, the derive and the check; none where none is named.
+function resolvedUserHome(given: string | undefined): string | undefined {
+  return given === undefined
+    ? undefined
+    : resolvedDirectory(given, "name a user home whose resolved path is UTF-8");
+}
+
+// Where a run puts things: a temp root the stack removes, or the caller's kept folder.
+async function rootedUnder(
+  outDir: string | undefined,
+  stack: AsyncDisposableStack,
+): Promise<Rooted> {
+  return outDir === undefined
+    ? { root: stack.use(tempRoot("verbatim-verify-")).path }
+    : await keptFolder(outDir);
+}
+
 /**
  * Run the five steps on one session file: `lay`, then `from`; the other three each on their own.
  *
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {Error} the harness names no plug-in, its plug-in declares a home-owned path outside the pattern grammar
- *   or a kind twice, or the temp root cannot be made (the machine's temp directory is at fault for every file); an
- *   `outDir` that cannot be made or is not empty, like any step's own failure, is its row
+ *   or a kind twice, the temp root cannot be made (the machine's temp directory is at fault for every file), or a
+ *   named `userHome` is no directory the kernel resolves to a UTF-8 path, before `lay` and `from` run (as `request`
+ *   refuses its roots); an `outDir` that cannot be made or is not empty, like any step's own failure, is its row
  */
 export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const notice = options.notice ?? SILENT;
@@ -537,17 +619,18 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const override = options.model || undefined;
   let model = override;
   let launchModel: string | undefined;
+  let launch: LaunchResolution = { provider: undefined, refusal: undefined };
+  const userHome = resolvedUserHome(options.userHome);
   await using stack = new AsyncDisposableStack();
-  const rooted: Rooted =
-    options.outDir === undefined
-      ? { root: stack.use(tempRoot("verbatim-verify-")).path }
-      : await keptFolder(options.outDir);
+  const rooted = await rootedUnder(options.outDir, stack);
   const layout = layoutUnder(plugin.launch.homeUnder, rooted.root);
   const result = (steps: VerifySteps): VerifyResult => ({
     harness: harnessId(options.harness),
     file: options.file,
     model,
     launchModel,
+    launchProvider: launch.provider,
+    launchRefusal: launch.refusal,
     layout,
     steps,
   });
@@ -583,21 +666,22 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     fence: options.fence,
     notice,
   };
-  // `to` writes the recorded document alone; the override is the request's, whose provider the derived step
-  // resolves for itself.
-  const run: StepRun = { bound, options, notice, layout };
+  const run: StepRun = { bound, options: { ...options, userHome }, notice, layout };
   let wrote: ToVerdict;
   try {
     await profileUnder(run, document, recorded);
-    const written = await to({ ...shared, home: layout.target.home });
+    const written = await to({ ...shared, home: layout.target.home, userHome });
     wrote = { ...ok("to", `${written.dropped.length} dropped`), written };
   } catch (error) {
     wrote = failedVerdict("to", error);
   }
 
+  launch = launchProviderUnder(run, document, override); // the override's entry: the derived step's, not `to`'s
+
   const inputs = {
     ...shared,
     home: options.home,
+    userHome,
     turn: { type: "user", text: options.turn ?? DEFAULT_TURN } as const,
     model: override,
   };

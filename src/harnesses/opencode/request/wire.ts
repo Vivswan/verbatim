@@ -7,13 +7,14 @@
 // parses the body that comes back.
 
 import { isDeepStrictEqual } from "node:util";
-import { ToolDefinition } from "@opencode/ai";
+import { ProviderID, ToolDefinition } from "@opencode/ai";
 import type { Model as AIModel } from "@opencode/ai/effect";
 import { AI, ai } from "@opencode/ai/effect";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { model as responsesModel } from "@opencode/ai/providers/openai/responses";
 import { model as compatibleModel } from "@opencode/ai/providers/openai-compatible";
 import { model as compatibleResponsesModel } from "@opencode/ai/providers/openai-compatible/responses";
+import { mergeHeaders } from "@opencode/core/aisdk-native";
 import type { Info as ModelInfo } from "@opencode/core/model";
 import { SessionAffinity } from "@opencode/core/session/affinity";
 import { Settings as ProviderSettings } from "@opencode/schema/provider";
@@ -21,7 +22,7 @@ import { Session } from "@opencode/schema/session";
 import { SessionFork } from "@opencode/schema/session-fork";
 import { getInUnsafe } from "@thi.ng/paths";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
-import { HttpClient, HttpTraceContext } from "effect/http";
+import { HttpClient, HttpTraceContext, UrlParams } from "effect/http";
 import { mapValues, omit } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -213,17 +214,23 @@ function forkBoundary(column: unknown): SessionFork.Boundary | null {
   return decoded.value;
 }
 
-/** What the compile yields: the body as the package spelled it, and the headers its transport set over the request. */
+/** What the compile yields: the body as the package spelled it, the headers its transport set over the request, and the query it sent the request under (the path's own, as the protocol spells it by the model's provider). */
 export interface Compiled {
   readonly body: JsonObject;
   readonly headers: Readonly<Record<string, string>>;
+  readonly query: string;
 }
 
-/** The compile's output as the head and the copilot plug-in's two hooks read it: with the entry it runs under, the API the body is in, and the kind of the body sent (a compaction's whichever turn opened it). */
+/**
+ * The compile's output as the head and the copilot plug-in's two hooks read it: with the entry it runs under, the API
+ * the body is in, the kind of the body sent (a compaction's whichever turn opened it), and the headers the entry's
+ * configuration lays (ProviderEntry.headers), which the head gains under their names.
+ */
 export interface CompiledRequest extends Compiled {
   readonly provider: string;
   readonly api: string;
   readonly kind: Cloned["kind"];
+  readonly configured?: Readonly<Record<string, string>>;
 }
 
 // The betas follow the body the package compiled (anthropic-messages.ts requiredBetaHeaders: an effort note's
@@ -240,10 +247,44 @@ function withBetas(
   return { ...headers, [BETA_HEADER]: betas };
 }
 
+// The headers the entry's configuration lays, under the measured head: a name the head lacks is added with the
+// value the compile's transport set under it, since the package lays the entry's headers under its own and the
+// harness lays its per-request ones over them (ai route/client.ts prepareRequest, send.ts), so a configured name
+// the measured head carries is unmeasured and refused by name. The names are the transport's, lowercase, as the
+// recorder keeps them.
+function withConfigured(
+  headers: Record<string, string>,
+  request: CompiledRequest | undefined,
+): Record<string, string> {
+  if (request?.configured === undefined) return headers;
+
+  const { provider, configured } = request;
+  const added = Object.keys(configured).map((key): [string, string] => {
+    const name = key.toLowerCase();
+    if (headers[name] !== undefined) {
+      throw new Error(
+        `the ${provider} entry sets the header ${name}, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run --live`,
+      );
+    }
+    const value = request.headers[name];
+    if (value === undefined) {
+      throw new Error(
+        `the compile set no ${name} header under the ${provider} entry, whose configuration lays one`,
+      );
+    }
+
+    return [name, value];
+  });
+
+  return { ...headers, ...Object.fromEntries(added) };
+}
+
 // The probe's head with the session's and the project's own ids where the harness names them, a trace context of
-// this request's own where it sends one, and the betas the compile asks (withBetas); a header the probe's head
-// lacks is never added, but for the two the copilot plug-in's hooks set from the request itself under its entry
-// (copilotHeaders).
+// this request's own where it sends one, the betas the compile asks (withBetas) and the headers the entry's
+// configuration lays (withConfigured); any other header the probe's head lacks is never added, but for the two the
+// copilot plug-in's hooks set from the request itself under its entry (copilotHeaders). The query is the compile's
+// where one ran: the protocol spells it by the model's provider (anthropic-messages.ts path: `beta=true` under the
+// `anthropic` row alone), so an entry of another name speaking the anthropic package sends none.
 
 export function headOf(
   live: Head,
@@ -257,13 +298,16 @@ export function headOf(
     [PROJECT_HEADER]: projectId,
     ...mintedTrace(),
   };
-  const headers = withBetas(
-    mapValues(live.headers, (value, name) => filled[name] ?? value),
+  const headers = withConfigured(
+    withBetas(
+      mapValues(live.headers, (value, name) => filled[name] ?? value),
+      request,
+    ),
     request,
   );
 
   return {
-    query: live.query,
+    query: request?.query ?? live.query,
     headers: request?.provider === COPILOT_PROVIDER ? copilotHeaders(headers, request) : headers,
   };
 }
@@ -398,11 +442,12 @@ function foldedCapabilities(
 }
 
 // The model as the harness's resolver hands it to the compiler (model-resolver.ts resolveCatalogModel, then
-// resolveModel with the `tool_updates` flag off, a release build's default): the row's compatibility folded into the
+// resolveModel with the `tool_updates` flag off, a release build's default): the provider the entry speaks as
+// (`resolved.canonical ?? resolved.providerID`, which the protocols read), the row's compatibility folded into the
 // entrypoint's capabilities, the row's freeform tools and temperature, the tool updates taken out again. The
 // resolver's own module stays out of src: its import graph carries the harness's run-time package installer and
 // the @parcel/watcher native addon, neither of which the Node 24 bundle runs; wire.test.ts holds this fold to it.
-function resolvedModel(built: LanguageModel, row: ModelInfo): LanguageModel {
+function resolvedModel(built: LanguageModel, row: ModelInfo, provider: string): LanguageModel {
   const { compatibility } = row;
   const base =
     compatibility === undefined
@@ -412,6 +457,7 @@ function resolvedModel(built: LanguageModel, row: ModelInfo): LanguageModel {
 
   return {
     ...built,
+    provider: ProviderID.make(provider),
     capabilities: {
       ...base,
       tools,
@@ -429,9 +475,11 @@ function resolvedModel(built: LanguageModel, row: ModelInfo): LanguageModel {
 /**
  * The model the body is compiled for, as the harness resolves a catalog model (model-resolver.ts
  * loadCatalogPackage, constructPackageModel): the entrypoint the entry's package names, the one the launch writes
- * into the provider entry, builds the row's wire model (`modelID`, else the row's id) under the compile's endpoint
- * with the row's own settings, headers and body, and the row resolves over it (resolvedModel), so the protocols read
- * the row's capabilities, an effort note's replay among them.
+ * into the provider entry, builds the entry's wire model (its `modelID`, the listing's or the configuration's, held
+ * to the serving row's by builtEntry) under the compile's endpoint with the row's own settings, the entry's body (the
+ * listing's under the configuration's, held the same way) and its headers under the configuration's (the harness's
+ * own merge), and the row resolves over it (resolvedModel), so the protocols read the row's capabilities, an effort
+ * note's replay among them.
  *
  * @throws {Error} the package is not one the derive compiles through
  */
@@ -444,14 +492,14 @@ export function languageModelOf(entry: ProviderEntry): LanguageModel {
   }
 
   const row = entry.model;
-  const built = compile(row.modelID ?? row.id, {
+  const built = compile(entry.modelID, {
     ...omit(row.settings ?? {}, OWN_SETTINGS_KEYS),
     ...COMPILE_SETTINGS,
-    headers: row.headers,
-    body: row.body,
+    headers: mergeHeaders(row.headers, entry.headers),
+    body: entry.body,
   });
 
-  return resolvedModel(built, row);
+  return resolvedModel(built, row, entry.canonical ?? entry.id);
 }
 
 /**
@@ -560,19 +608,21 @@ function textsOf(messages: readonly Message[]): string[] {
   );
 }
 
-/** The one request the compile's transport received: its body as the package serialized it, and its headers. */
+/** The one request the compile's transport received: its body as the package serialized it, its headers, and the query of the URL it went to. */
 interface CapturedRequest {
   readonly body: string;
   readonly headers: Readonly<Record<string, string>>;
+  readonly query: string;
 }
 
 interface Captured {
   request?: CapturedRequest;
 }
 
-// The transport the compile runs under: it keeps the first request's body and headers and ends the run as a
+// The transport the compile runs under: it keeps the first request's body, headers and query and ends the run as a
 // defect the compile reads, so no request is ever answered or sent. The body arrives as the bytes the package
-// serialized; the headers as its transport prepared them, the betas the body asks for among them.
+// serialized; the headers as its transport prepared them, the betas the body asks for among them; the query as the
+// URL carries it, the request's parameters (effect's own field) joined to it.
 function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClient> {
   return Layer.succeed(
     HttpClient.HttpClient,
@@ -589,6 +639,9 @@ function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClie
       captured.request = {
         body: new TextDecoder().decode(body.body),
         headers: Object.fromEntries(Object.entries(request.headers)),
+        query: [new URL(request.url).search.slice(1), UrlParams.toString(request.urlParams)]
+          .filter((part) => part !== "")
+          .join("&"),
       };
 
       return Effect.die(new Error(CAPTURE_END));
@@ -640,7 +693,7 @@ export function compile(
   const body = JSON.parse(captured.request.body) as JsonObject;
   assertOptionsMeasured(live.body, body);
 
-  return { body, headers: captured.request.headers };
+  return { body, headers: captured.request.headers, query: captured.request.query };
 }
 
 // The top-level options of the live body and the compiled body, the lists, the output limit and the session's own

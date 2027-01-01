@@ -1,9 +1,11 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
+import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
+import { osTempDir } from "../../../shared/temp.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
-import { REPOSITORY_MARKERS } from "../discovery/discovery.ts";
-import { launch } from "../launch/launch.ts";
+import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discovery.ts";
+import { launch, runEnvironmentOf } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
@@ -14,8 +16,14 @@ import { readSession } from "../session/read.ts";
 import { admit, mint, underProviders, write } from "../session/write.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
-import { OWN_PROVIDER, providerEntryOf } from "./provider.ts";
-import { HARNESS_NAME } from "./records.ts";
+import {
+  configurationOf,
+  OWN_PROVIDER,
+  providerEntryOf,
+  refuseProjectOverrides,
+  servedUnder,
+} from "./provider.ts";
+import { HARNESS_NAME, refusal } from "./records.ts";
 
 /** OpenCode: the dialect its provider entry's package speaks, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
@@ -34,9 +42,14 @@ export const harness: Harness = {
     exemplars,
     underProviders,
   },
-  // What a fenced build runs: the catalog's entry, since a build lays no caller configuration.
-  dialect: (model, provider) =>
-    dialectOf(languageModelOf(providerEntryOf(provider ?? OWN_PROVIDER, model))),
+  // What a fenced build runs: the catalog's entry, since a build lays no caller configuration; what a run under an
+  // entry the caller configured speaks: that entry's package, read from the configuration under the user home.
+  dialect: (model, provider, userHome) =>
+    dialectOf(
+      languageModelOf(
+        providerEntryOf(provider ?? OWN_PROVIDER, model, configurationOf(userHome ?? "")),
+      ),
+    ),
   probe,
   repositoryMarkers: REPOSITORY_MARKERS,
   // The entries the release tier's pins route strings under beside the launcher's own (tests/e2e/release/pins.json,
@@ -46,6 +59,30 @@ export const harness: Harness = {
     { id: "github-copilot", compaction: "local" },
   ],
   ownProvider: OWN_PROVIDER,
+  // A configured entry is served by the catalog identity speaking its package (provider.ts servedUnder); a catalog
+  // row is its own. The model is the request's, else the root's, whose absence the walk refuses by its own path.
+  profileProvider(document, target, model) {
+    const named = rootModelProvider(document.trajectory);
+    if (named === undefined || named.provider === "") return OWN_PROVIDER;
+
+    const id = model ?? modelOf(document.trajectory);
+    if (id === undefined) return named.provider;
+
+    try {
+      return servedUnder(named.provider, id, configurationOf(target.userHome));
+    } catch (error) {
+      throw refusal(named.path, error instanceof Error ? error.message : String(error));
+    }
+  },
+  // A project configuration the harness drops as malformed is said as the harness's warning says it, with the
+  // syntax errors at their offsets the warning leaves out; one that refuses throws here as the derive throws.
+  placementNotices: (placement) =>
+    refuseProjectOverrides(
+      projectConfigurationsOf(placement, runEnvironmentOf(placement, osTempDir())),
+    ).map(
+      (dropped) =>
+        `the project configuration ${dropped.path} is not JSONC (${dropped.errors}); the harness drops it with a warning and runs on without its keys, and so does the derive`,
+    ),
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,
   // The config's MCP servers and tool switches change the tool list; the skills listing and instruction sections

@@ -12,7 +12,7 @@ import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import { PROBE_MODEL } from "../../profile/store/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { claimedDirectory, madeDirectory, unmade } from "../../shared/fs.ts";
+import { claimedDirectory, madeDirectory, resolvedDirectory, unmade } from "../../shared/fs.ts";
 import {
   type BoundHarness,
   bindHarness,
@@ -39,6 +39,8 @@ export interface ToOptions {
   readonly harness: ResolvedHarness;
   readonly atif: string | SessionDocument;
   readonly home: string;
+  /** HOME as the harness reads it, whose configuration the write resolves the session's provider under; the harness home itself when absent. */
+  readonly userHome?: string;
   readonly workspace?: string;
   readonly dropUnsupported?: boolean;
   readonly fence?: FenceChoice;
@@ -107,7 +109,12 @@ async function written(
           path: claimedDirectory(chosen.path, "name a workspace whose resolved path is UTF-8"),
         }
       : chosen;
-  const placement = { home, userHome: home, workspace: workspace.path, tree: workspace.path };
+  // The user home as the kernel resolves it where the caller named one, as `request` holds its roots.
+  const userHome =
+    options.userHome === undefined
+      ? home
+      : resolvedDirectory(options.userHome, "name a user home whose resolved path is UTF-8");
+  const placement = { home, userHome, workspace: workspace.path, tree: workspace.path };
   // The profile under the provider the session runs under, read on the document as the store will write it (a
   // provider the walk drops names none) the way `request` and verify's ensure read it (sessionProvider: the plug-in
   // resolves the root as its launcher would launch it, and an identity it builds no profile under refuses here,
@@ -124,7 +131,7 @@ async function written(
     sessionProvider(
       harness.plugin,
       reduced.document,
-      { home, userHome: home, workspace: workspace.path },
+      { home, userHome, workspace: workspace.path },
       undefined,
     ),
   );

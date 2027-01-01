@@ -6,26 +6,12 @@
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { routeFor } from "@opencode/core/github-copilot/models";
 import { decodeCompiledSnapshot } from "@opencode/core/models-dev";
 import { bundled } from "@opencode/core/models-dev/bundled";
 import { get as packageEntry } from "@opencode/core/provider-packages";
 import { Effect } from "effect";
-import { type Node, type ObjectBindingPattern, SyntaxKind } from "typescript/ast";
-import {
-  isBindingElement,
-  isCallExpression,
-  isElementAccessExpression,
-  isFunctionDeclaration,
-  isIdentifier,
-  isObjectBindingPattern,
-  isPropertyAccessExpression,
-  isStringLiteral,
-  isTypeAliasDeclaration,
-  isVariableDeclaration,
-} from "typescript/ast/is";
-import { API, type Checker } from "typescript/async";
 import { rootModelProvider, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -34,11 +20,13 @@ import {
   type Step,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { projectConfigurationsOf } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   BEDROCK_PROFILE_ONLY_IDS,
   builtEntry,
   CONFIG_PATH,
+  CONFIG_PLUGIN_CHUNK,
   CONFIG_READS,
   COPILOT_PROVIDER,
   type Configuration,
@@ -47,16 +35,21 @@ import {
   fallbackEndpoint,
   OWN_PROVIDER,
   PACKAGES,
+  PROFILE_IDENTITIES,
   type ProviderEntry,
   providerEntryOf,
   providerFor,
+  refuseProjectOverrides,
+  servedUnder,
   UNFELT_KEYS,
   withProvider,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { CONTEXT_LIMIT, OUTPUT_LIMIT } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { underProviders } from "../../../../src/harnesses/opencode/session/write.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
-import { tempRoot } from "../../../../src/shared/temp.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
+import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 
 // The census runs the installed typescript's own process over the whole project.
@@ -278,6 +271,34 @@ const OVERLAY_RULES: readonly [
     { package: PACKAGES.compatible, modelID: "example-model" },
   ],
   [
+    "the entry's headers lay on the row and the model row's over them, a later name replacing an earlier one whatever its case (overlayProvider item.headers, overlayFields config.headers, provider.ts index mergeHeaders)",
+    {
+      "example-gateway": {
+        package: "@ai-sdk/anthropic",
+        headers: { "X-Example": "entry", "x-other": "1" },
+        models: { "example-model": { headers: { "x-example": "row" } } },
+      },
+    },
+    "example-gateway",
+    "example-model",
+    { headers: { "x-example": "row", "x-other": "1" } },
+  ],
+  [
+    "a canonical source's configured headers are copied onto the alias with its record (overlayProvider: Object.assign(provider, structuredClone(source.provider)) where the canonical moved), and the alias speaks as the source",
+    {
+      "example-shared": { package: "@ai-sdk/anthropic", headers: { "X-Tenant": "example" } },
+      "example-gateway": { canonical: "example-shared", models: { "example-model": {} } },
+    },
+    "example-gateway",
+    "example-model",
+    {
+      headers: { "X-Tenant": "example" },
+      canonical: "example-shared",
+      package: PACKAGES.anthropic,
+    },
+  ],
+
+  [
     "a listed model's own package stands under the entry's (overlayFields sets model.package where configured alone)",
     { databricks: { package: PACKAGES.compatibleResponses } },
     "databricks",
@@ -395,11 +416,15 @@ const OVERLAY_RULES: readonly [
     { package: PACKAGES.compatible, modelID: "gemini-4-neon", input: ["text", "image"] },
   ],
   [
-    "an alias-only entry takes the source row's package and leaves an unconfigured model on the defaults",
+    "an alias-only entry runs a model it lists none of as the row the launch pins under it, seeded from the source's listing (the hooked copilot row's: its package and its pdf input)",
     { "example-alias": { canonical: COPILOT_PROVIDER } },
     "example-alias",
     "gpt-6.3-astra",
-    { package: PACKAGES.responses, modelID: "gpt-6.3-astra", input: ["text", "image"] },
+    {
+      package: PACKAGES.compatibleResponses,
+      modelID: "gpt-6.3-astra",
+      input: ["text", "image", "pdf"],
+    },
   ],
   [
     "an alias-only entry's configured model inherits the hooked listing (the alias of github-copilot routes as the row does)",
@@ -544,15 +569,22 @@ test.each(OVERLAY_RULES)("%s", (_rule, providers, provider, model, expected) => 
   expect(providerEntryOf(provider, model, configuration)).toMatchObject(expected);
 });
 
-// A profile is built under an identity with no configuration laid: the catalog row of the entry's own name, so an
-// alias without one has no profile, a row aliased to another row's package has none under that package, and a
-// configured wire id or body off the catalog's has none under it; a listing's own body is the catalog's.
-test("builtEntry holds an entry to the catalog row of its own name: its package, its wire id and its body", () => {
+// A profile is built under an identity with no configuration laid: the catalog row of the entry's own name, or for
+// an entry the configuration alone defines the profile identity whose catalog route is the entry's package (the
+// launcher's own and the declared openai), so an own entry speaking another package has no profile, a row aliased
+// to another row's package has none under that package, and a configured wire id or body off the serving row's has
+// none under it; a listing's own body is the catalog's.
+test("builtEntry holds an entry to the catalog row serving it: its own name's, or the profile identity speaking its package; its package, its wire id and its body", () => {
   using root = tempRoot("verbatim-opencode-provider-");
   const configuration = configured(root.path, {
     providers: {
       "example-plain": { canonical: "openai", models: { "example-model": {} } },
       "example-own": { package: PACKAGES.compatible, models: { "example-model": {} } },
+      "example-gateway": { package: "@ai-sdk/anthropic", models: { "example-model": {} } },
+      "example-aliased": {
+        package: "@ai-sdk/anthropic",
+        models: { "example-model": { modelID: "example-wire-id" } },
+      },
       anthropic: { canonical: "openai", models: { "example-model": {} } },
       [COPILOT_PROVIDER]: { models: { "gemini-4-neon": { modelID: "gpt-6.3-astra" } } },
     },
@@ -560,17 +592,57 @@ test("builtEntry holds an entry to the catalog row of its own name: its package,
   const bodied = configured(join(root.path, "bodied"), {
     providers: { openai: { models: { "gpt-6.3-astra": { body: { example: 1 } } } } },
   });
+  const file = join(root.path, CONFIG_PATH);
+  const unserved = (entry: string, named: string) =>
+    `the ${entry} entry is ${file}'s alone and speaks ${named} for example-model, which no profile identity speaks (anthropic (${PACKAGES.anthropic}), openai (${PACKAGES.responses})); a configured entry is served through the catalog row of its package`;
 
-  expect(builtEntry("openai", "example-model", configuration).package).toBe(PACKAGES.responses);
-  expect(builtEntry("anthropic", "claude-opus-5-fast", bodied).body).toEqual({ speed: "fast" });
+  expect(builtEntry("openai", "example-model", configuration)).toMatchObject({
+    under: "openai",
+    entry: { package: PACKAGES.responses },
+  });
+  expect(builtEntry("anthropic", "claude-opus-5-fast", bodied).entry.body).toEqual({
+    speed: "fast",
+  });
+  expect(builtEntry("example-gateway", "example-model", configuration)).toMatchObject({
+    under: OWN_PROVIDER,
+    entry: { id: "example-gateway", package: PACKAGES.anthropic, modelID: "example-model" },
+  });
+  // An alias speaking as the anthropic row inherits a listed model's listing (the inherit step), so the compile builds
+  // on that listing: its wire id, its body, its own betas, none of them configured.
+  const aliased = configured(join(root.path, "aliased"), {
+    providers: {
+      "example-alias": { canonical: OWN_PROVIDER, models: { "claude-opus-5-fast": {} } },
+    },
+  });
+  const inherited = builtEntry("example-alias", "claude-opus-5-fast", aliased);
+  expect(inherited.under).toBe(OWN_PROVIDER);
+  expect(inherited.entry).toMatchObject({
+    id: "example-alias",
+    canonical: OWN_PROVIDER,
+    package: PACKAGES.anthropic,
+    modelID: "claude-opus-5",
+    body: { speed: "fast" },
+    model: { modelID: "claude-opus-5", headers: { "anthropic-beta": "fast-mode-2026-02-01" } },
+  });
+  expect(inherited.entry).not.toHaveProperty("headers");
+  expect(servedUnder("example-gateway", "example-model", configuration)).toBe(OWN_PROVIDER);
+  expect(servedUnder("openai", "example-model", configuration)).toBe("openai");
   expect(() => builtEntry("openai", "gpt-6.3-astra", bodied)).toThrow(
     "overlays the request body of gpt-6.3-astra under the openai entry, while the profile was built under the catalog's body",
   );
-  expect(() => builtEntry("example-plain", "example-model", configuration)).toThrow(
-    "the example-plain entry is",
-  );
+  // An alias of the openai row speaks Responses, the declared openai identity's route: served under it.
+  expect(builtEntry("example-plain", "example-model", configuration)).toMatchObject({
+    under: "openai",
+    entry: { id: "example-plain", package: PACKAGES.responses, canonical: "openai" },
+  });
   expect(() => builtEntry("example-own", "example-model", configuration)).toThrow(
-    "alone; a build lays no configuration, so no profile stands under it",
+    unserved("example-own", PACKAGES.compatible),
+  );
+  expect(() => servedUnder("example-own", "example-model", configuration)).toThrow(
+    unserved("example-own", PACKAGES.compatible),
+  );
+  expect(() => builtEntry("example-aliased", "example-model", configuration)).toThrow(
+    "names example-model example-wire-id on the wire under the example-aliased entry, while the profile was built under example-model",
   );
   expect(() => builtEntry("anthropic", "example-model", configuration)).toThrow(
     `gives the anthropic entry the package ${PACKAGES.responses} for example-model, while the profile was built under ${PACKAGES.anthropic}`,
@@ -580,26 +652,117 @@ test("builtEntry holds an entry to the catalog row of its own name: its package,
   );
 });
 
-// The harness loads a project's opencode.json after the launcher's pin (config/discovery.ts), while this plug-in reads
-// nothing of it: a key set there would stand in the live run alone, so any key but `$schema` is refused by name before
-// a run; the harness's own normalizations (the legacy spellings, `disabled_providers`, `policies`) fall under the one rule.
-test("a tree whose opencode.json sets any key but $schema is refused by name before a run, the harness's legacy spellings and policies among them; one with $schema alone stands, and the recorded cwd is not read for it", () => {
+// The identities a configured entry may be served through are the ones the plug-in builds profiles under: the
+// launcher's own and every declared provider, github-copilot never (its plug-in's request hooks add headers to its
+// row's requests that an entry of another name does not send), so a declaration lands with the list.
+test("PROFILE_IDENTITIES is the launcher's own identity and the declared providers, github-copilot left out", () => {
+  const declared = [harness.ownProvider, ...(harness.providers ?? []).map((own) => own.id)];
+  expect([...PROFILE_IDENTITIES]).toEqual(
+    declared.filter((id): id is string => id !== undefined && id !== COPILOT_PROVIDER),
+  );
+});
+
+// The headers a configuration lays on an entry and on its model row reach the entry as the harness merges them
+// (core provider.ts index: the entry's under the row's, a later name replacing an earlier one whatever its case),
+// the credential names left out since the launch fills that slot; a value the harness fills by substitution at load,
+// and a connection field the recorder keeps from no request, are refused by name.
+test("a configured entry's headers merge as the harness merges them, the credential names dropped, a substitution or a connection field refused by name", () => {
   using root = tempRoot("verbatim-opencode-provider-");
-  const tree = join(root.path, "tree");
+  const file = join(root.path, CONFIG_PATH);
+  const configuration = configured(root.path, {
+    providers: {
+      "example-gateway": {
+        package: "@ai-sdk/anthropic",
+        settings: { baseURL: "https://gateway.example.com/v1", apiKey: "example-key" },
+        headers: { "X-Example": "entry", "x-other": "1", Authorization: "Bearer example-token" },
+        models: {
+          "example-model": {
+            headers: { "x-example": "row", "X-Api-Key": "example-key" },
+            limit: { context: 150_000 },
+            settings: { baseURL: "https://gateway.example.com/models/v1" },
+          },
+          "example-plain": {},
+        },
+      },
+      anthropic: { headers: { "x-example": "catalog" } },
+    },
+  });
+
+  const entry = providerEntryOf("example-gateway", "example-model", configuration);
+  expect(entry.headers).toEqual({ "x-example": "row", "x-other": "1" });
+  expect(Object.keys(entry.headers ?? {})).toEqual(["x-example", "x-other"]);
+  const plain = providerEntryOf("example-gateway", "example-plain", configuration);
+  expect(plain.headers).toEqual({ "X-Example": "entry", "x-other": "1" });
+  // A catalog row's configured headers are the configuration's alone: the listing's own stay on the model.
+  const own = providerEntryOf("anthropic", "claude-opus-5-fast", configuration);
+  expect(own.headers).toEqual({ "x-example": "catalog" });
+  // The display name the identity block prints: the row's where the configuration names one, else the listing's,
+  // else the id (overlayFields `if (config.name) model.name = config.name`).
+  expect(providerEntryOf("example-gateway", "example-plain", configuration).name).toBe(
+    "example-plain",
+  );
+  expect(own.name).toBe(providerEntryOf("anthropic", "claude-opus-5-fast").name);
+  expect(own.name).not.toBe("claude-opus-5-fast");
+  const renamed = configured(join(root.path, "renamed"), {
+    providers: {
+      "example-gateway": {
+        package: "@ai-sdk/anthropic",
+        models: { "example-model": { name: "Gateway Model" } },
+      },
+    },
+  });
+  expect(providerEntryOf("example-gateway", "example-model", renamed).name).toBe("Gateway Model");
+  expect(own.model.headers).toEqual({ "anthropic-beta": "fast-mode-2026-02-01" });
+  expect(providerEntryOf("anthropic", "claude-opus-5-fast")).not.toHaveProperty("headers");
+
+  const substituted = configured(join(root.path, "substituted"), {
+    providers: {
+      "example-gateway": {
+        package: "@ai-sdk/anthropic",
+        headers: { "x-token": "{env:EXAMPLE_TOKEN}", authorization: "Bearer {env:EXAMPLE_KEY}" },
+      },
+    },
+  });
+  expect(() => providerEntryOf("example-gateway", "example-model", substituted)).toThrow(
+    `${join(root.path, "substituted", CONFIG_PATH)}: providers.example-gateway sets the header x-token through an {env:} or {file:} substitution, which the derive does not read; spell the value`,
+  );
+  // A connection field the recorder keeps from no request (the host a gateway might route by) is unmeasured.
+  const framed = configured(join(root.path, "framed"), {
+    providers: {
+      "example-gateway": {
+        package: "@ai-sdk/anthropic",
+        headers: { Host: "gateway.example.com", "x-example": "1" },
+      },
+    },
+  });
+  expect(() => providerEntryOf("example-gateway", "example-model", framed)).toThrow(
+    `${join(root.path, "framed", CONFIG_PATH)}: providers.example-gateway sets the header Host, a connection field the recorder keeps from no request, so no measurement covers it; drop it`,
+  );
+  expect(configuration?.path).toBe(file);
+});
+
+// The harness loads a project's opencode.json after the launcher's pin, the files its own discovery finds
+// (config/discovery.ts: the tree's and every directory's above it, the `.opencode` directory's among them, the user
+// home's own roots left out), while this plug-in reads nothing of them: a key set there would stand in the live run
+// alone, so any key but `$schema` is refused by name before a run; the harness's own normalizations (the legacy
+// spellings, `disabled_providers`, `policies`) fall under the one rule.
+test("a project file the discovery finds over the view (the tree at the recorded workspace, its .opencode, the workspace's ancestors) setting any key but $schema is refused by name before a run; $schema alone stands; tree host ancestors unread", () => {
+  using root = tempRoot("verbatim-opencode-provider-");
+  const tree = join(root.path, "above", "tree");
   const recorded = join(root.path, "recorded");
   const target = { home: root.path, userHome: root.path, workspace: recorded, tree };
   mkdirSync(tree, { recursive: true });
   mkdirSync(recorded, { recursive: true });
   const document = documentOf({ name: "example-model", provider: OWN_PROVIDER });
-  const refused = (name: string, keys: string) =>
-    `the project ${name} at the tree's root sets ${keys}, which the derive does not read`;
+  const refused = (file: string, keys: string) =>
+    `the project configuration ${file} sets ${keys}, which the derive does not read`;
 
   writeFileSync(
     join(tree, "opencode.json"),
     JSON.stringify({ $schema: "https://opencode.ai/config.json" }),
   );
   expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
-  // The cwd the session records is judged for the session's directory, not read for a project file: the tree is.
+  // The host's own file at the recorded cwd stands behind the tree bound there: the tree's files are read in its place.
   writeFileSync(join(recorded, "opencode.json"), '{ "model": "openai/example-model" }');
   expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
   expect(rootModel(underProviders(document, { ...target, tree: undefined }))?.provider).toBe(
@@ -609,8 +772,79 @@ test("a tree whose opencode.json sets any key but $schema is refused by name bef
     join(tree, "opencode.jsonc"),
     '{ "providers": { "anthropic": { "models": { "example-model": { "package": "x" } } } }, }',
   );
-  expect(() => underProviders(document, target)).toThrow(refused("opencode.jsonc", "providers"));
+  expect(() => underProviders(document, target)).toThrow(
+    refused(join(recorded, "opencode.jsonc"), "providers"),
+  );
   rmSync(join(tree, "opencode.jsonc"));
+  // The `.opencode` directory's file is the discovery's too, named at the workspace; a file above the recorded
+  // workspace on this host is loaded, one above the tree's own host place is not (the tree stands at the workspace);
+  // the user home's own configuration directory is not a project's.
+  mkdirSync(join(tree, ".opencode"));
+  writeFileSync(join(tree, ".opencode", "opencode.jsonc"), '{ "instructions": ["a.md"] }');
+  expect(() => underProviders(document, target)).toThrow(
+    refused(join(recorded, ".opencode", "opencode.jsonc"), "instructions"),
+  );
+  rmSync(join(tree, ".opencode"), { recursive: true });
+  writeFileSync(
+    join(root.path, "above", "opencode.json"),
+    '{ "small_model": "openai/example-model" }',
+  );
+  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
+  rmSync(join(root.path, "above", "opencode.json"));
+  writeFileSync(join(root.path, "opencode.json"), '{ "small_model": "openai/example-model" }');
+  expect(() => underProviders(document, target)).toThrow(
+    refused(join(root.path, "opencode.json"), "small_model"),
+  );
+  rmSync(join(root.path, "opencode.json"));
+  // A file that is not JSONC is dropped as the harness drops it (config.ts parseInfo warns and runs on without it),
+  // not refused for a key the parser's recovery reads: the run proceeds, the drop reported with the file and its
+  // syntax errors at their offsets; a valid file beside it still refuses by its keys.
+  writeFileSync(join(tree, "opencode.json"), '{ "model": "openai/example-model" BAD');
+  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
+  const roots = { home: root.path, workspace: recorded, tree, userHome: root.path };
+  expect(
+    refuseProjectOverrides(projectConfigurationsOf(roots, runEnvironmentOf(roots, osTempDir()))),
+  ).toEqual([
+    {
+      path: join(recorded, "opencode.json"),
+      errors: "InvalidSymbol at offset 34, CloseBraceExpected at offset 37",
+    },
+  ]);
+  writeFileSync(join(tree, "opencode.jsonc"), '{ "instructions": ["a.md"] }');
+  expect(() => underProviders(document, target)).toThrow(
+    refused(join(recorded, "opencode.jsonc"), "instructions"),
+  );
+  rmSync(join(tree, "opencode.jsonc"));
+  // The plug-in says the drop to a request's caller as the harness's warning would, naming the file.
+  expect(harness.placementNotices?.(roots)).toEqual([
+    `the project configuration ${join(recorded, "opencode.json")} is not JSONC (InvalidSymbol at offset 34, CloseBraceExpected at offset 37); the harness drops it with a warning and runs on without its keys, and so does the derive`,
+  ]);
+  // A token the harness substitutes before the parse is substituted here by the package's own step: a file token
+  // reads the file relative to the configuration's directory through the view, so the file parses and refuses by
+  // its keys as the literal does.
+  writeFileSync(join(tree, "enabled.txt"), "false\n");
+  writeFileSync(
+    join(tree, "opencode.json"),
+    '{ "instructions": ["a.md"], "autoupdate": {file:enabled.txt} }',
+  );
+  expect(() => underProviders(document, target)).toThrow(
+    refused(join(recorded, "opencode.json"), "instructions, autoupdate"),
+  );
+  writeFileSync(join(tree, "opencode.json"), '{ "instructions": ["a.md"], "autoupdate": false }');
+  expect(() => underProviders(document, target)).toThrow(
+    refused(join(recorded, "opencode.json"), "instructions, autoupdate"),
+  );
+  rmSync(join(tree, "enabled.txt"));
+  writeFileSync(
+    join(tree, "opencode.json"),
+    JSON.stringify({ $schema: "https://opencode.ai/config.json" }),
+  );
+  mkdirSync(join(root.path, ".config", "opencode"), { recursive: true });
+  writeFileSync(
+    join(root.path, ".config", "opencode", "opencode.json"),
+    '{ "model": "anthropic/example-model" }',
+  );
+  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
 
   // One planted file per override the harness would read and the derive not compute: the current keys, an agent's
   // system prompt, the legacy spellings config/normalize.ts lays into them, a policy denying the pinned provider, the
@@ -639,236 +873,136 @@ test("a tree whose opencode.json sets any key but $schema is refused by name bef
   ];
   for (const [text, keys] of planted) {
     writeFileSync(join(tree, "opencode.json"), text);
-    expect(() => underProviders(document, target)).toThrow(refused("opencode.json", keys));
+    expect(() => underProviders(document, target)).toThrow(
+      refused(join(recorded, "opencode.json"), keys),
+    );
   }
 });
 
-// The allowlist is the census of every configuration key the plug-in reads, read from the source through the
-// installed typescript's checker (the reader the other lint censuses use): provider.ts is the one module of the
-// plug-in calling the JSONC parser, and every property read, element read or destructuring off a binding of the parsed
-// file (the variables parseJsonc fills), of a configured entry, of a configured model or of its capabilities (the
-// bindings the checker types ConfiguredEntry, ConfiguredModel, ConfiguredCapabilities) is CONFIG_READS at that level,
-// the allowlist's own machinery (refuseUnread and its helpers, pinnedFile, refuseProjectOverrides) aside; a new read
-// lands only with the list. The settings' one key is the vendor's rewrite's (the overlay table's extraBody row).
+// The allowlist is held to the fold it gates. The config provider plug-in's own source (the chunk its entrypoint
+// re-exports, the one provider.ts runs) is read for every key it takes off a provider entry (`item.<key>` in its
+// transforms and overlays, `provider.<key>` in its integration transform), off a model row (`config.<key>`), off a
+// row's settings (`settings?.<key>`) and off its capabilities (`capabilities?.<key>`, with the keys the model
+// service's capability merge takes, in the chunk the plug-in imports that from). Every provider, model and
+// capabilities key in CONFIG_READS and UNFELT_KEYS is one the fold reads, and every key the fold reads outside both
+// is refused by name where a file sets it, so a key the fold starts reading lands only with the list. The settings
+// keys are read outside the fold (the rewrite's `extraBody`; the connection's `baseURL` and `apiKey`), and the file's
+// two are the entries the plug-in takes its providers from and the selection it lays as the default model.
 type Level = keyof typeof CONFIG_READS;
-const CENSUS_ALIASES: Readonly<Record<string, Level>> = {
-  ConfiguredEntry: "provider",
-  ConfiguredModel: "model",
-  ConfiguredCapabilities: "capabilities",
-};
-const ALLOWLIST_MACHINERY: ReadonlySet<string> = new Set([
-  "unreadKeys",
-  "unreadUnder",
-  "unreadRefusal",
-  "pinnedFile",
-  "refuseUnread",
-  "refuseProjectOverrides",
-]);
-const PARSER = "parseJsonc";
+type FoldLevel = Exclude<Level, "file" | "settings">;
+const PARSER = "parseJsonc(";
 
-/** Every node under `root` in source order, the functions named in `skipped` left out whole. */
-function nodesUnder(root: Node, skipped: ReadonlySet<string>): Node[] {
-  const found: Node[] = [];
-  const visit = (node: Node): void => {
-    if (isFunctionDeclaration(node) && node.name !== undefined && skipped.has(node.name.text))
-      return;
+/** The chunk `path` imports a binding matching `binding` from: its path and its text. */
+function importedChunk(
+  path: string,
+  binding: string,
+): { readonly path: string; readonly text: string } {
+  const text = readFileSync(path, "utf8");
+  const match = text.match(new RegExp(`import \\{[^}]*\\b${binding}\\b[^}]*\\} from "([^"]+)"`));
+  if (match?.[1] === undefined) throw new Error(`${path} imports no ${binding} from a chunk`);
+  const chunk = resolve(dirname(path), match[1]);
 
-    found.push(node);
-    node.forEachChild(visit);
-  };
-  visit(root);
-
-  return found;
+  return { path: chunk, text: readFileSync(chunk, "utf8") };
 }
 
-/** Whether a call under `root` names `callee` bare. */
-function callsNamed(root: Node, callee: string): boolean {
-  return nodesUnder(root, new Set()).some(
-    (node) =>
-      isCallExpression(node) && isIdentifier(node.expression) && node.expression.text === callee,
-  );
+/**
+ * Every `<name>.<key>` read in `text` (an optional chain, a spread too), a member named `<name>` of another value and
+ * an assignment to the key left out; under `owner`, the reads off `<owner>.<name>` alone (the configured entry's or
+ * model's nested record).
+ */
+function readsOff(text: string, name: string, owner?: string): Set<string> {
+  const head = owner === undefined ? `(?<!\\w\\.)(?<!\\w)${name}` : `\\b(?:${owner})\\.${name}`;
+  const pattern = new RegExp(`${head}\\??\\.(\\w+)\\b(?!\\s*=[^=])`, "g");
+
+  return new Set([...text.matchAll(pattern)].flatMap((match) => match[1] ?? []));
 }
 
-/** The key a destructuring element reads, a rest element named as one so the census fails on it. */
-function elementKey(element: Node): string | undefined {
-  if (!isBindingElement(element)) return undefined;
-  if (element.dotDotDotToken !== undefined) return "...rest";
-  const named: Node | undefined = element.propertyName ?? element.name;
-  if (named === undefined) return "[computed]";
+/** `text` with the declaration of the function `name` cut out. */
+function withoutFunction(text: string, name: string): string {
+  const start = text.indexOf(`function ${name}(`);
+  const end = text.indexOf("\n}\n", start);
+  if (start < 0 || end < 0) throw new Error(`no function ${name} in the chunk`);
 
-  return isIdentifier(named) || isStringLiteral(named) ? named.text : "[computed]";
+  return text.slice(0, start) + text.slice(end + 3);
 }
 
-/** The level of the type at `node`, the nullable part set aside, where the type is one of the aliases'. */
-async function levelAt(
-  checker: Checker,
-  levelOfType: ReadonlyMap<number, Level>,
-  node: Node,
-): Promise<Level | undefined> {
-  const type = await checker.getTypeAtLocation(node);
-
-  return levelOfType.get(type.id) ?? levelOfType.get((await checker.getNonNullableType(type)).id);
-}
-
-/** The name `node` declares, where it declares one by name: a variable, a parameter, or a destructuring element. */
-function declaredName(node: Node): Node | undefined {
-  const declares =
-    isVariableDeclaration(node) || node.kind === SyntaxKind.Parameter || isBindingElement(node);
-  if (!declares || !("name" in node)) return undefined;
-
-  const name: Node | undefined = node.name;
-
-  return name !== undefined && isIdentifier(name) ? name : undefined;
-}
-
-/** Whether `node` declares a variable the parser fills. */
-function filledByParser(node: Node): boolean {
-  return (
-    isVariableDeclaration(node) &&
-    node.initializer !== undefined &&
-    isCallExpression(node.initializer) &&
-    isIdentifier(node.initializer.expression) &&
-    node.initializer.expression.text === PARSER
-  );
-}
-
-/** A property or element read at `node`: the value read and the key, a computed key named as one. */
-function accessOf(node: Node): { readonly expression: Node; readonly key: string } | undefined {
-  if (isPropertyAccessExpression(node)) return { expression: node.expression, key: node.name.text };
-  if (!isElementAccessExpression(node)) return undefined;
-
-  const key = node.argumentExpression;
-
-  return { expression: node.expression, key: isStringLiteral(key) ? key.text : "[computed]" };
-}
-
-/** The bindings of the configuration among `nodes`, by symbol id: every declared name of an alias's type, and the variables the parser fills. */
-async function bindingsOf(
-  checker: Checker,
-  levelOfType: ReadonlyMap<number, Level>,
-  nodes: readonly Node[],
-): Promise<ReadonlyMap<number, Level>> {
-  const found = new Map<number, Level>();
-  for (const node of nodes) {
-    const name = declaredName(node);
-    if (name === undefined) continue;
-
-    const level = filledByParser(node) ? "file" : await levelAt(checker, levelOfType, name);
-    const symbol = level === undefined ? undefined : await checker.getSymbolAtLocation(name);
-    if (level !== undefined && symbol !== undefined) found.set(symbol.id, level);
-  }
-
-  return found;
-}
-
-/** The level of the value `expression` reads from: its binding's where it names one of the configuration's, else its type's (a chained or indexed read off a typed entry or model). */
-async function levelOfExpression(
-  checker: Checker,
-  levelOfType: ReadonlyMap<number, Level>,
-  levelOfBinding: ReadonlyMap<number, Level>,
-  expression: Node,
-): Promise<Level | undefined> {
-  const symbol = isIdentifier(expression)
-    ? await checker.getSymbolAtLocation(expression)
-    : undefined;
-  const bound = symbol === undefined ? undefined : levelOfBinding.get(symbol.id);
-
-  return bound ?? (await levelAt(checker, levelOfType, expression));
-}
-
-/** The level a destructuring pattern reads at: its initializer's binding, else the pattern's own type. */
-async function levelOfPattern(
-  checker: Checker,
-  levelOfType: ReadonlyMap<number, Level>,
-  levelOfBinding: ReadonlyMap<number, Level>,
-  pattern: ObjectBindingPattern,
-): Promise<Level | undefined> {
-  const initializer = isVariableDeclaration(pattern.parent)
-    ? pattern.parent.initializer
-    : undefined;
-  const taken =
-    initializer === undefined
-      ? undefined
-      : await levelOfExpression(checker, levelOfType, levelOfBinding, initializer);
-
-  return taken ?? (await levelAt(checker, levelOfType, pattern));
-}
-
-/** The keys read off the bindings among `nodes`, by level: property reads, element reads, and destructuring. */
-async function readsOf(
-  checker: Checker,
-  levelOfType: ReadonlyMap<number, Level>,
-  levelOfBinding: ReadonlyMap<number, Level>,
-  nodes: readonly Node[],
-): Promise<Record<Level, Set<string>>> {
-  const reads: Record<Level, Set<string>> = {
-    file: new Set(),
-    provider: new Set(),
-    settings: new Set(),
-    model: new Set(),
-    capabilities: new Set(),
-  };
-  for (const node of nodes) {
-    const access = accessOf(node);
-    if (access === undefined) continue;
-
-    const level = await levelOfExpression(checker, levelOfType, levelOfBinding, access.expression);
-    if (level !== undefined) reads[level].add(access.key);
-  }
-  for (const node of nodes) {
-    if (!isObjectBindingPattern(node)) continue;
-
-    const level = await levelOfPattern(checker, levelOfType, levelOfBinding, node);
-    if (level === undefined) continue;
-
-    for (const element of node.elements) reads[level].add(elementKey(element) ?? "[computed]");
-  }
-
-  return reads;
-}
-
-test("CONFIG_READS is the census of the configuration keys the plug-in's source reads, level by level", async () => {
-  const root = process.cwd();
-  const plugin = join(root, "src", "harnesses", "opencode");
-  await using api = new API({ cwd: root });
-  const parsing: string[] = [];
-  for (const file of pathsUnder(plugin, (entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
-    await using retained = await api.createSourceFileFromFile(join(plugin, file));
-    if (callsNamed(retained.sourceFile, PARSER)) parsing.push(file);
-  }
+test("CONFIG_READS and UNFELT_KEYS are held to the keys the harness's own fold reads: each key of theirs is one the config provider plug-in reads off an entry, a model or its capabilities, and each key it reads outside them is refused by name", () => {
+  const plugin = join(process.cwd(), "src", "harnesses", "opencode");
+  const parsing = pathsUnder(
+    plugin,
+    (entry) => entry.isFile() && entry.name.endsWith(".ts"),
+  ).filter((file) => readFileSync(join(plugin, file), "utf8").includes(PARSER));
   expect(parsing).toEqual(["harness/provider.ts"]);
 
-  const config = join(root, "tsconfig.json");
-  await using snapshot = await api.createSnapshot({ openProjects: [config] });
-  const project = snapshot.getConfiguredProject(config);
-  if (project === undefined) throw new Error(`${config} opened no project`);
-  const file = await project.program.getSourceFile(join(plugin, "harness", "provider.ts"));
-  if (file === undefined) throw new Error("provider.ts is outside the project");
-  const { checker } = project;
-
-  // The levels by type: each alias's type id.
-  const levelOfType = new Map<number, Level>();
-  for (const statement of file.statements) {
-    if (!isTypeAliasDeclaration(statement)) continue;
-
-    const level = CENSUS_ALIASES[statement.name.text];
-    if (level !== undefined) {
-      levelOfType.set((await checker.getTypeAtLocation(statement.name)).id, level);
-    }
-  }
-  expect(levelOfType.size).toBe(Object.keys(CENSUS_ALIASES).length);
-  const nodes = nodesUnder(file, ALLOWLIST_MACHINERY);
-  const levelOfBinding = await bindingsOf(checker, levelOfType, nodes);
-  const reads = await readsOf(checker, levelOfType, levelOfBinding, nodes);
-
-  expect(reads.settings.size).toBe(0);
+  // The plug-in's entrypoint under the package's one export pattern (`./*` to `./dist/*.js`), from the repository root.
+  const core = join(process.cwd(), "node_modules", "@opencode", "core");
+  const pattern: unknown = JSON.parse(readFileSync(join(core, "package.json"), "utf8"));
+  expect(pattern).toMatchObject({ exports: { "./*": { import: "./dist/*.js" } } });
+  const entry = join(core, "dist", "config", "plugin", "provider.js");
+  const { path, text: chunk } = importedChunk(entry, "Plugin\\d*");
+  // The derive imports the plug-in from that chunk itself (provider.ts, chunks.d.ts), named once there.
+  expect(basename(path, ".js")).toBe(CONFIG_PLUGIN_CHUNK);
+  // The configured entry is `item` in the transforms and the overlays (a variant is `item` in overlayVariants
+  // alone), the configured model `config` throughout, a pending step's `step.config` in the model transform (the
+  // one other `config` is the service the plug-in reads its entries from, which it calls and never indexes); the
+  // integration transform reads the entry as `provider`.
+  const transforms = withoutFunction(chunk, "overlayVariants");
+  const integration = chunk.slice(
+    chunk.indexOf("ctx.integration.transform"),
+    chunk.indexOf("ctx.provider.transform"),
+  );
+  const merge = importedChunk(path, "mergeCapabilities\\d*").text;
+  const mergeStart = merge.search(/var mergeCapabilities\d* = \(config, base\) => \{/);
+  const mergeBody = merge.slice(mergeStart, merge.indexOf("\n};", mergeStart));
+  const foldReads: Record<FoldLevel, ReadonlySet<string>> = {
+    provider: new Set([...readsOff(transforms, "item"), ...readsOff(integration, "provider")]),
+    model: new Set([...readsOff(chunk, "config"), ...readsOff(chunk, "config", "step")]),
+    capabilities: new Set([
+      ...readsOff(chunk, "capabilities", "item|config"),
+      ...readsOff(mergeBody, "config"),
+    ]),
+  };
+  expect([...readsOff(chunk, "settings", "item|config")]).toEqual(["baseURL"]);
+  expect(chunk).toMatch(/latest\d*\(loaded\.entries, "model"\)/);
+  expect(chunk).toContain("file.info.providers");
+  expect([...CONFIG_READS.file].toSorted()).toEqual(["model", "providers"]);
   expect(CONFIG_READS.settings).toEqual(["extraBody"]);
-  for (const level of ["file", "provider", "model", "capabilities"] as const) {
-    expect([...reads[level]].toSorted()).toEqual([...CONFIG_READS[level]].toSorted());
-  }
-  // The unfelt keys are read nowhere and overlap the census nowhere.
+  expect([...UNFELT_KEYS.settings].toSorted()).toEqual(["apiKey", "baseURL"]);
   for (const level of ["file", "provider", "settings", "model", "capabilities"] as const) {
     expect(UNFELT_KEYS[level].filter((key) => CONFIG_READS[level].includes(key))).toEqual([]);
+  }
+  const unlisted = (level: FoldLevel): string[] =>
+    [...foldReads[level]]
+      .filter((key) => !CONFIG_READS[level].includes(key) && !UNFELT_KEYS[level].includes(key))
+      .toSorted();
+  for (const level of ["provider", "model", "capabilities"] as const) {
+    const listed = [...CONFIG_READS[level], ...UNFELT_KEYS[level]];
+    expect(listed.filter((key) => !foldReads[level].has(key))).toEqual([]);
+  }
+  expect(unlisted("provider")).toEqual(["compatibility", "env", "identity"]);
+  expect(unlisted("model")).toEqual(["compatibility", "family", "realtime", "variants"]);
+  expect(unlisted("capabilities")).toEqual(["freeform", "reasoning", "temperature", "tools"]);
+
+  // Each unlisted key, set at its level, is refused by its path before the fold runs.
+  using scratch = tempRoot("verbatim-opencode-provider-");
+  const file = join(scratch.path, CONFIG_PATH);
+  const at: Record<FoldLevel, string> = {
+    provider: "providers.openai",
+    model: "providers.openai.models.example-model",
+    capabilities: "providers.openai.models.example-model.capabilities",
+  };
+  const planted = (level: FoldLevel, key: string): JsonObject => {
+    if (level === "provider") return { providers: { openai: { [key]: {} } } };
+    const row = level === "model" ? { [key]: {} } : { capabilities: { [key]: {} } };
+
+    return { providers: { openai: { models: { "example-model": row } } } };
+  };
+  for (const level of ["provider", "model", "capabilities"] as const) {
+    for (const key of unlisted(level)) {
+      expect(() => configured(scratch.path, planted(level, key))).toThrow(
+        `${file} sets ${at[level]}.${key}, which the derive does not read`,
+      );
+    }
   }
 });
 
@@ -906,6 +1040,10 @@ test("a configured gpt-5-chat-latest under github-copilot is disabled by the plu
   });
 
   expect(() => providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest", configuration)).toThrow(
+    "github-copilot/gpt-5-chat-latest is disabled there",
+  );
+  // With no configuration the read folds the row the launch pins all the same, so it lands where the pinned run does.
+  expect(() => providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest")).toThrow(
     "github-copilot/gpt-5-chat-latest is disabled there",
   );
   expect(providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest", enabled).package).toBe(
@@ -1113,11 +1251,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
         },
       },
     }),
-  ).toThrow(
-    unread(
-      "providers.openai.headers, providers.openai.models.example-model.limit, providers.openai.models.example-model.variants",
-    ),
-  );
+  ).toThrow(unread("providers.openai.models.example-model.variants"));
   expect(() =>
     configured(root.path, {
       model: "azure-cognitive-services/gpt-5",
@@ -1134,21 +1268,26 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
       providers: { "azure-cognitive-services": { models: { "gpt-5": {} } } },
     }),
   ).toThrow(unread("providers.azure-cognitive-services (a row the harness renames)"));
-  // Under `settings` and `capabilities` the same rule holds key by key: a base URL, the entry's headers and a
-  // reasoning capability change the live request while the derive computes none of them; `extraBody` (the rewrite
-  // lays it in the body) and `input` are read.
+  // Under `settings` and `capabilities` the same rule holds key by key: the AI SDK spelling of headers under
+  // `settings` and a reasoning capability change the live request while the derive computes none of them;
+  // `extraBody` (the rewrite lays it in the body) and `input` are read, and the base URL and the key under
+  // `settings` are the launch's own under the fence, so they are read past.
   expect(() =>
     configured(root.path, {
       providers: {
         openai: {
-          settings: { baseURL: "https://proxy.example.com/v1", headers: { "x-custom": "1" } },
+          settings: {
+            baseURL: "https://proxy.example.com/v1",
+            apiKey: "example-key",
+            headers: { "x-custom": "1" },
+          },
           models: { "example-model": { capabilities: { input: ["text"], reasoning: true } } },
         },
       },
     }),
   ).toThrow(
     unread(
-      "providers.openai.settings.baseURL, providers.openai.settings.headers, providers.openai.models.example-model.capabilities.reasoning",
+      "providers.openai.settings.headers, providers.openai.models.example-model.capabilities.reasoning",
     ),
   );
   // The launch's own pin, written over the file before a run (launch.ts config), is read as the launch laid it: every
@@ -1187,13 +1326,10 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
       ...pin,
       agents: { ...pin.agents, compaction: { model: "openai/example-model" } },
     }),
-  ).toThrow(
-    unread(
-      "update, share, agents, providers.openai.headers, providers.openai.settings.baseURL, providers.openai.models.example-responses-model.limit",
-    ),
-  );
-  // A field run pins no window: the same file without the limit is the launch's too; a base under the model's own
-  // settings is no pin's, so that file is the user's and every key beyond the read ones is refused.
+  ).toThrow(unread("update, share, agents"));
+  // A field run pins no window: the same file without the limit, or with the row's own, is the launch's too, as is
+  // one whose model row carries the user's own settings (the pin copies the user's rows as written, a base among
+  // them replaced by the launch's); the entries read as any configuration's.
   const pinnedModel = pin.providers.openai.models["example-responses-model"];
   const { limit: _limit, ...fieldModel } = pinnedModel;
   const withModel = (model: unknown) => ({
@@ -1206,16 +1342,16 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
     providerID: "openai",
     model: "example-responses-model",
   });
-  expect(() =>
+  expect(
+    configured(root.path, withModel({ ...fieldModel, limit: { context: 150_000, output: 8_000 } }))
+      ?.model,
+  ).toEqual({ providerID: "openai", model: "example-responses-model" });
+  expect(
     configured(
       root.path,
       withModel({ ...pinnedModel, settings: { baseURL: "http://127.0.0.1:4242/v1" } }),
-    ),
-  ).toThrow(
-    unread(
-      "update, share, agents, providers.openai.headers, providers.openai.settings.baseURL, providers.openai.models.example-responses-model.limit, providers.openai.models.example-responses-model.settings.baseURL",
-    ),
-  );
+    )?.model,
+  ).toEqual({ providerID: "openai", model: "example-responses-model" });
   expect(
     configured(root.path, {
       $schema: "https://opencode.ai/config.json",
@@ -1369,14 +1505,73 @@ test("the entry carries the input modalities the model takes: the configured mod
 });
 
 // The plug-in declares the two identities the pins' families run under beside the launcher's own (`openai` and
-// `github-copilot`); any entry the catalog or a configuration carries is launchable, and the dialect is its package's.
-test("the plug-in's dialect is the entry's package's, the launcher's own entry where the run names none", () => {
+// `github-copilot`); any entry the catalog or a configuration carries is launchable, and the dialect is its package's,
+// a configured entry's read from the configuration under the user home given.
+test("the plug-in's dialect is the entry's package's, the launcher's own entry where the run names none, a configured entry's under its user home", () => {
+  using root = tempRoot("verbatim-opencode-provider-");
+  configured(root.path, {
+    providers: {
+      "example-gateway": { package: "@ai-sdk/anthropic" },
+      "example-chat": { package: "@ai-sdk/openai-compatible" },
+    },
+  });
+
   expect(harness.dialect("gpt-6.3-astra")).toBe("anthropic");
   expect(harness.dialect("example-responses-model", "openai")).toBe("openai-responses");
   expect(harness.dialect("gemini-4-neon", COPILOT_PROVIDER)).toBe("openai-chat");
   expect(harness.dialect("example-unlisted-model", COPILOT_PROVIDER)).toBe("openai-responses");
   expect(harness.dialect("gpt-6.3-astra", COPILOT_PROVIDER)).toBe("openai-responses");
+  expect(harness.dialect("example-model", "example-gateway", root.path)).toBe("anthropic");
+  expect(harness.dialect("example-model", "example-chat", root.path)).toBe("openai-chat");
+  expect(harness.dialect("gpt-6.3-astra", undefined, root.path)).toBe("anthropic");
+  expect(() => harness.dialect("example-model", "example-gateway")).toThrow(
+    'no provider entry "example-gateway": no configuration names none',
+  );
   expect(() => harness.dialect("gemini-4-neon", "google")).toThrow(
     "the google entry's package @opencode/ai/providers/google/interactions is not one the derive compiles through",
+  );
+});
+
+// The identity whose profile serves a session: a catalog row its own, a configured entry the one speaking its
+// package (the launcher's own for the anthropic package), read from the configuration under the target's user home
+// for the request's model, else the root's; an entry no identity speaks is refused by the root provider's path, as
+// the api refuses before any run. The rule the field's sessions fall under: each records the user's own entry, whose
+// file names it with its base, its key, its headers and its windows, none of which the derive refused to read.
+test("profileProvider names the identity serving the root's entry: a catalog row itself, a configured entry the identity speaking its package, none refused by path", () => {
+  using root = tempRoot("verbatim-opencode-provider-");
+  const target = { home: root.path, userHome: root.path, workspace: root.path };
+  configured(root.path, {
+    providers: {
+      "example-gateway": {
+        package: "@ai-sdk/anthropic",
+        settings: { baseURL: "https://gateway.example.com/v1", apiKey: "{env:EXAMPLE_KEY}" },
+        headers: { "x-example-gateway": "1" },
+        models: {
+          "example-model": {
+            headers: { "x-example-model": "1" },
+            limit: { context: 150_000, output: 8_000 },
+            settings: { baseURL: "https://gateway.example.com/models/v1" },
+          },
+        },
+      },
+      "example-chat": { package: "@ai-sdk/openai-compatible" },
+    },
+  });
+  const under = (
+    model: { readonly name?: string; readonly provider?: string } | undefined,
+    asked?: string,
+  ) => harness.profileProvider?.(underProviders(documentOf(model), target), target, asked);
+
+  expect(under({ name: "example-model", provider: "example-gateway" })).toBe(OWN_PROVIDER);
+  expect(under({ name: "example-model", provider: OWN_PROVIDER })).toBe(OWN_PROVIDER);
+  expect(under({ name: "example-responses-model", provider: "openai" })).toBe("openai");
+  expect(under({ provider: "example-gateway" }, "example-model")).toBe(OWN_PROVIDER);
+  expect(under({ provider: "example-chat" })).toBe("example-chat");
+  expect(under(undefined)).toBe(OWN_PROVIDER);
+  expect(() => under({ name: "example-model", provider: "example-chat" })).toThrow(
+    UnwritableDocumentError,
+  );
+  expect(() => under({ name: "example-model", provider: "example-chat" })).toThrow(
+    `agent.model.provider: the example-chat entry is ${join(root.path, CONFIG_PATH)}'s alone and speaks ${PACKAGES.compatible} for example-model, which no profile identity speaks`,
   );
 });

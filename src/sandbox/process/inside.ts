@@ -173,7 +173,12 @@ async function drive(
 
   try {
     const env = await harness.launch.env({
-      endpoint: recorderEndpoint(recorder.url, harness.dialect(input.model, input.provider)),
+      // The dialect is the run's entry's: a configured one is read from the laid user home before `env` writes the
+      // launch's own file over it.
+      endpoint: recorderEndpoint(
+        recorder.url,
+        harness.dialect(input.model, input.provider, userHome),
+      ),
       window: harness.launch.probeWindow,
       home,
       userHome,

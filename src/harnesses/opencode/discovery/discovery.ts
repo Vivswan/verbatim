@@ -32,6 +32,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { ConfigDiscovery } from "@opencode/core/config/discovery";
 import { SkillFile } from "@opencode/core/config/plugin/skill-file";
 import { SkillScan } from "@opencode/core/config/plugin/skill-scan";
+import { substitute } from "@opencode/core/config/variable";
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery";
 import { Location } from "@opencode/core/location";
 import { cachedID, Project } from "@opencode/core/project";
@@ -41,7 +42,7 @@ import { AbsolutePath } from "@opencode/schema/schema";
 import { FSUtil } from "@opencode/util/fs-util";
 import { Global } from "@opencode/util/global";
 import { containsDirectory } from "@opencode/util/path";
-import { ByteSize, Effect, FileSystem, Layer, Option, Result } from "effect";
+import { ByteSize, Effect, FileSystem, Layer, Logger, Option, Result } from "effect";
 import { type PlatformError, type SystemErrorTag, systemError } from "effect/PlatformError";
 import {
   type ClaimedRepository,
@@ -194,10 +195,25 @@ export type ProjectRoot =
   | { readonly root: string; readonly vcs: "git"; readonly git: GitRepository }
   | { readonly root: string; readonly vcs: "hg"; readonly hg: HgRepository };
 
-/** The discovery over one placement, read once for a request: the project the claim sits in, the skills over the built-in ones, and the instruction block. */
+/**
+ * A project configuration file the harness loads over the view: its path as the harness sees it, and its text as
+ * the harness parses it, the file's `{env:}` and `{file:}` tokens substituted as the harness substitutes them before
+ * the parse (config/variable.ts substitute, the package's own): a variable read from the environment the fenced run
+ * starts from (the caller's, launch.ts runEnvironmentOf), an unset one the empty string; a file read relative to the
+ * configuration's directory through the view, `~` the placement's user home, a missing or unreadable file the empty
+ * string under the harness's warning; a file token on a comment line left as written, a variable substituted there
+ * too.
+ */
+export interface ProjectConfiguration {
+  readonly path: string;
+  readonly text: string;
+}
+
+/** The discovery over one placement, read once for a request: the project the claim sits in, the project configuration files, the skills over the built-in ones, and the instruction block. */
 export interface Discovered {
   readonly placement: Placement;
   readonly project: ProjectRoot;
+  projectConfigurations(): readonly ProjectConfiguration[];
   skills(builtIn: readonly Skill[]): Map<string, Skill>;
   instructionBlock(): string;
 }
@@ -938,6 +954,79 @@ function ancestorFoldersOf(found: Found): string[] {
   ];
 }
 
+// The variables the package's substitution reads: `environment`, the one the fenced run starts from, and for a name
+// it lacks the empty string, since the package falls back to this process's own variables for such a name
+// (variable.ts replaceEnv) while the fenced harness has none of the caller's; every name this process has at the
+// call, the package's home seam among them, is given the empty string under the fenced values.
+function substitutionVariables(
+  environment: Readonly<Record<string, string>>,
+): Record<string, string> {
+  return {
+    ...Object.fromEntries(Object.keys(process.env).map((name) => [name, ""])),
+    ...environment,
+  };
+}
+
+// `read` run with the package's own home set to `home`: the package expands `~` in a file token through its
+// Global.Path.home, which reads its test seam OPENCODE_TEST_HOME before the operating system's home and takes no
+// input, so the seam names the placement's user home for the synchronous call and is restored after it, whatever
+// the call does.
+function withPackageHome<A>(home: string, read: () => A): A {
+  const previous = process.env.OPENCODE_TEST_HOME;
+  process.env.OPENCODE_TEST_HOME = home;
+  try {
+    return read();
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_TEST_HOME;
+    else process.env.OPENCODE_TEST_HOME = previous;
+  }
+}
+
+// The project configuration files the harness loads over the view, as config/discovery.ts finds them: the files
+// named opencode.json or opencode.jsonc in the claim and in each directory above it (the discovery's `direct`, the
+// home's own roots left out), and in each present `.opencode` directory of those (`project`); each read through the
+// view where a file stands there, a missing one left to the harness, which loads none; each text substituted by the
+// package's own step over the view (config.ts loadDocument runs it before the parse) under the fenced environment
+// and the placement's home, its warning on a missing reference kept out of this process's log, the drop it leads to
+// being the caller's notice.
+function projectConfigurationsIn(
+  view: View,
+  found: Found,
+  environment: Readonly<Record<string, string>>,
+): ProjectConfiguration[] {
+  const candidates = [
+    ...found.direct,
+    ...found.project
+      .filter((entry) => entry.present)
+      .flatMap((entry) => ConfigDiscovery.names.map((name) => join(entry.path, name))),
+  ];
+
+  return candidates.flatMap((path): ProjectConfiguration[] => {
+    try {
+      const entry = statOf(view, path);
+      if (entry === FRESH || !entry.stats.isFile()) return [];
+
+      const text = withPackageHome(view.userHome, () =>
+        run(
+          view,
+          substitute({
+            type: "path",
+            path,
+            text: DECODER.decode(hostBytes(entry.host)),
+            env: substitutionVariables(environment),
+          }).pipe(Effect.provide(Logger.layer([]))),
+        ),
+      );
+
+      return [{ path, text }];
+    } catch (cause) {
+      if (isMissingCode(cause) || isUnresolved(cause)) return [];
+
+      throw cause;
+    }
+  });
+}
+
 // Whether `folder` is the claim's own or under it, as spelled or where the kernel puts the claim: the tree's, read
 // at the claim, never declared.
 function insideClaim(view: View, claimReal: string, folder: string): boolean {
@@ -1468,19 +1557,41 @@ function instructionBlockIn(view: View): string {
 /**
  * The discovery over `placement`, read once for a request: its view (the fence's own table on a sandbox's
  * placement, this host's on the caller's) and the harness's discovery over it, which refuses a claim inside a
- * scanned skill root by name; the skills and the instruction block read from them.
+ * scanned skill root by name; the skills, the project configuration files (their tokens substituted under
+ * `environment`, the one the fenced run starts from, launch.ts runEnvironmentOf) and the instruction block read from
+ * them.
  *
  * @throws {Error} the workspace is not a normalized absolute path, or a skill root holds it
  */
-export function discoveryOf(placement: Placement): Discovered {
+export function discoveryOf(
+  placement: Placement,
+  environment: Readonly<Record<string, string>>,
+): Discovered {
   const seen = viewed(placement);
 
   return {
     placement,
     project: seen.project,
+    projectConfigurations: () => projectConfigurationsIn(seen.view, seen.found, environment),
     skills: (builtIn) => skillsIn(seen, builtIn),
     instructionBlock: () => instructionBlockIn(seen.view),
   };
+}
+
+/**
+ * The project configuration files the harness loads over `placement`'s view, for a caller that needs them alone (the
+ * writer's refusal before a run, the plug-in's notices): what `discoveryOf` reads, over the view of the roots given,
+ * under `environment`, the one the fenced run starts from (launch.ts runEnvironmentOf).
+ *
+ * @throws {Error} the workspace is not a normalized absolute path
+ */
+export function projectConfigurationsOf(
+  placement: ViewRoots,
+  environment: Readonly<Record<string, string>>,
+): readonly ProjectConfiguration[] {
+  const view = viewOf(placement);
+
+  return projectConfigurationsIn(view, run(view, DISCOVERY), environment);
 }
 
 /**

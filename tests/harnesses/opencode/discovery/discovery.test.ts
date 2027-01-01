@@ -22,15 +22,17 @@ import type { Placement } from "../../../../src/harnesses/contract/records/recor
 import {
   ancestorSkillRoots,
   discoveryOf,
+  projectConfigurationsOf,
   resolvedProject,
   type Skill,
 } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
+import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.ts";
 import { containers } from "../../../../src/sandbox/fence/backends/container.ts";
 import { LINK_OUTSIDE } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { FenceBackend } from "../../../../src/sandbox/fence/select/records.ts";
 import { within } from "../../../../src/shared/fs.ts";
-import { tempRoot } from "../../../../src/shared/temp.ts";
+import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { git, initRepository } from "../../../helpers/host/git.ts";
 import { laySandbox } from "./laid.ts";
@@ -42,11 +44,11 @@ const MEMORY = "# Example memory\n\nKeep answers short.\n";
 
 // The two reads of one discovery, as the request makes them, each test reading the placement afresh.
 function skillsOf(placement: Placement, builtIn: readonly Skill[]): Map<string, Skill> {
-  return discoveryOf(placement).skills(builtIn);
+  return discoveryOf(placement, environmentOf(placement)).skills(builtIn);
 }
 
 function instructionBlockOf(placement: Placement): string {
-  return discoveryOf(placement).instructionBlock();
+  return discoveryOf(placement, environmentOf(placement)).instructionBlock();
 }
 
 /** The spellings the launch declares, the binds' own place left to the tests of it. */
@@ -136,6 +138,11 @@ async function layBoth(roots: Roots, claimed = true): Promise<Both> {
     sandboxRoot: laid.root,
     [Symbol.asyncDispose]: () => laid[Symbol.asyncDispose](),
   };
+}
+
+// The environment the fenced run starts from over a placement, with the OS's temp directory as a request made here.
+function environmentOf(placement: Placement): Readonly<Record<string, string>> {
+  return runEnvironmentOf(placement, osTempDir());
 }
 
 function namesOf(skills: Map<string, Skill>): string[] {
@@ -273,6 +280,71 @@ test.each([
     const names = namesOf(skillsOf(placement, []));
     for (const name of present) expect(names).toContain(name);
     for (const name of absent) expect(names).not.toContain(name);
+  }
+});
+
+// The project configuration files are the discovery's over the view, named as the harness sees them: the claim's own
+// and its `.opencode` directory's (the tree's, bound at the claim), and a directory's above the claim on this host
+// (fresh in the fence, so the sandbox has none there); never the laid tree's own host ancestors', nor the home's
+// configuration directory's, which is the user configuration.
+test("projectConfigurationsOf lists the claim's files, its .opencode directory's and the claim's host ancestors' as the harness names them, never the laid tree's host ancestors' nor the home's own", async () => {
+  using place = planted();
+  const team = join(place.root, "team");
+  const claim = join(team, "app");
+  const tree = join(place.root, "elsewhere", "tree");
+  mkdirSync(join(tree, ".opencode"), { recursive: true });
+  mkdirSync(team, { recursive: true });
+  // The texts come substituted as the harness substitutes them before its parse: a file token read relative to the
+  // configuration's directory through the view, an env token the variable (an unset one the empty string), a
+  // missing file the empty string under the harness's own warning.
+  // A variable reads the environment the fenced harness starts from (TERM is `dumb` there whatever the caller's),
+  // and `~` the placement's user home, not the caller's.
+  writeFileSync(join(tree, "a.txt"), "1\n");
+  writeFileSync(join(tree, "dumb.txt"), "4\n");
+  writeFileSync(join(tree, "xterm.txt"), "5\n");
+  writeFileSync(join(place.userHome, "h.txt"), "6\n");
+  writeFileSync(
+    join(tree, "opencode.json"),
+    '{ "a": {file:a.txt}, "m": {file:missing.txt}, "t": {file:{env:TERM}.txt}, "h": {file:~/h.txt} }',
+  );
+  // The variables are the fenced run's whole environment (the launch's over the fence's base), so the launch's own
+  // OPENCODE_CONFIG is present beside the base's XDG_CONFIG_HOME, and the package's home seam, set for the call,
+  // reads as unset there.
+  writeFileSync(
+    join(tree, ".opencode", "opencode.jsonc"),
+    '{ "b": 2, "e": "{env:VERBATIM_TEST_UNSET_VARIABLE}", "home": "{env:HOME}", "config": "{env:XDG_CONFIG_HOME}", "pin": "{env:OPENCODE_CONFIG}", "seam": "{env:OPENCODE_TEST_HOME}" }',
+  );
+  const callerTerm = process.env.TERM;
+  writeFileSync(join(team, "opencode.json"), '{ "c": 3 }');
+  writeFileSync(join(place.root, "elsewhere", "opencode.json"), '{ "d": 4 }');
+  writeFileSync(join(place.userHome, ".config", "opencode", "opencode.json"), '{ "e": 5 }');
+  await using both = await layBoth({
+    home: place.home,
+    userHome: place.userHome,
+    workspace: claim,
+    tree,
+  });
+  // The sandbox's home holds what the placement lays and no more, so `~/h.txt` is empty there, as the fenced run
+  // reads it.
+  const own = (placement: Placement, home: string) => [
+    { path: join(claim, "opencode.json"), text: `{ "a": 1, "m": , "t": 4, "h": ${home} }` },
+    {
+      path: join(claim, ".opencode", "opencode.jsonc"),
+      text: `{ "b": 2, "e": "", "home": "${placement.userHome}", "config": "${join(placement.userHome, ".config")}", "pin": "${join(placement.userHome, ".config", "opencode", "opencode.json")}", "seam": "" }`,
+    },
+  ];
+  try {
+    process.env.TERM = "xterm";
+    expect(projectConfigurationsOf(both.caller, environmentOf(both.caller))).toEqual([
+      { path: join(team, "opencode.json"), text: '{ "c": 3 }' },
+      ...own(both.caller, "6"),
+    ]);
+    expect(projectConfigurationsOf(both.sandbox, environmentOf(both.sandbox))).toEqual(
+      own(both.sandbox, ""),
+    );
+  } finally {
+    if (callerTerm === undefined) delete process.env.TERM;
+    else process.env.TERM = callerTerm;
   }
 });
 
@@ -1019,7 +1091,7 @@ test("a repository in the laid tree names the claim as its root on the sandbox p
       caller: both.caller,
       sandbox: both.sandbox,
     })) {
-      const project = discoveryOf(placement).project;
+      const project = discoveryOf(placement, environmentOf(placement)).project;
       expect([side, project.root, project.vcs]).toEqual([side, claim, "git"]);
       expect([side, instructionBlockOf(placement)]).toEqual([
         side,
@@ -1060,7 +1132,7 @@ test("a core.worktree above the tree is refused by name where a fence shows the 
   for (const [side, placement] of Object.entries({ caller: both.caller, sandbox: both.sandbox })) {
     const refused = (): string => {
       try {
-        return `no refusal: ${JSON.stringify(discoveryOf(placement).project)}`;
+        return `no refusal: ${JSON.stringify(discoveryOf(placement, environmentOf(placement)).project)}`;
       } catch (error) {
         return (error as Error).message;
       }
@@ -1103,7 +1175,7 @@ test("a linked work tree whose main checkout is bound both at its own place and 
     },
   };
 
-  const { project } = discoveryOf(placement);
+  const { project } = discoveryOf(placement, environmentOf(placement));
   expect(project.vcs === "git" ? [project.root, project.git.main] : project).toEqual([
     claim,
     checkout,

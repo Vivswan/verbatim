@@ -6,6 +6,15 @@
 // The config's provider entry carries the endpoint's URL and headers, and names the key through a variable in its
 // credential header, x-api-key or Authorization by the endpoint's form, so the key is in no file (GAPS `key-header`).
 //
+// The configuration file `env` writes is the user's provider entries exactly as their file spells them, less the
+// credential lines and keys of every entry and row (the fold copies a canonical source's record onto its alias, so
+// a credential anywhere in the chain would reach the wire), the run's entry taking what the launch must add in place
+// of the user's own (the endpoint as every base URL, the endpoint's header lines and the credential header on the
+// pinned row, where a row's line wins over an entry's on both sides, the probe's window on that row where the run has
+// one) and never a field the launch computed from the catalog on the user's behalf: the fenced harness resolves the
+// entries as the user's own would, and the derive reads the same file after the run. The update and the share off,
+// the selection and the three agents are the launch's own.
+//
 // Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced request
 // equalled the unfenced one byte for byte. The probe's context limit sits above the input tokens the plug-in has
 // the recorder report on the reply before a compaction, plus the output limit, so only the probe's own compaction
@@ -25,13 +34,18 @@
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.
 
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { mergeHeaders } from "@opencode/core/aisdk-native";
 import { execa, type Result } from "execa";
 import { outputJsonSync } from "fs-extra/esm";
+import { processZone } from "../../../profile/measure/slots.ts";
 import { credentialHeader, KEY_HEADERS } from "../../../request/records.ts";
+import { harnessEnvironment, RECORDER_KEY } from "../../../sandbox/process/environment.ts";
+import { runtimeParent } from "../../../sandbox/process/home.ts";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
-import { rootWriter } from "../../../shared/temp.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { osTempDir, rootWriter } from "../../../shared/temp.ts";
 import type {
   CompactInput,
   EnvInput,
@@ -39,6 +53,7 @@ import type {
   ResumeInput,
 } from "../../contract/harness/harness.ts";
 import {
+  callerUser,
   headerLines,
   hostPlatform,
   npmLaunch,
@@ -128,36 +143,98 @@ function providerBase(base: string, model: string): string {
   return entryBase(base, providerEntryOf(OWN_PROVIDER, model));
 }
 
-// The model is pinned under the run's provider entry with the package and the input modalities that entry resolves
-// to, written on the model as well as on the entry, since a listed model's own package outlives an entry's
-// (config/plugin/provider.ts); so the harness runs what the derive compiles through. The entry's base follows the
-// endpoint in its entrypoint's convention (entryBase). The harness reads `{env:NAME}` in a config value from its
-// environment at load, so the credential header, x-api-key or authorization by the endpoint's form, names the
-// variable `env` sets and the key is in no file; it follows the endpoint's lines, as `requestHeaders` orders them.
-// The model's limits are the probe's window alone.
-function config(input: EnvInput, entry: ProviderEntry): Record<string, unknown> {
+// The header names the launcher's credential takes, which the user's lines under them never stand in for under the
+// fence; and the connection settings the launch lays as its own on the run's entry and its pinned row.
+const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(KEY_HEADERS);
+const CONNECTION_SETTINGS = ["baseURL", "apiKey"];
+
+// The user's header lines with the credential names left out, whatever their case.
+function withoutCredential(headers: JsonObject): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(headers).flatMap(([name, value]) =>
+      typeof value === "string" && !CREDENTIAL_NAMES.has(name.toLowerCase())
+        ? [[name, value] as const]
+        : [],
+    ),
+  );
+}
+
+// The user's settings with the connection ones left out, the launch laying its own.
+function withoutConnection(settings: JsonObject): JsonObject {
+  return Object.fromEntries(
+    Object.entries(settings).filter(([name]) => !CONNECTION_SETTINGS.includes(name)),
+  );
+}
+
+// A row or an entry as written, its credential lines and key left out where it carries any.
+function stripped(record: JsonObject): JsonObject {
+  return {
+    ...record,
+    ...(isJsonObject(record.headers) ? { headers: withoutCredential(record.headers) } : {}),
+    ...(isJsonObject(record.settings)
+      ? {
+          settings: Object.fromEntries(
+            Object.entries(record.settings).filter(([name]) => name !== "apiKey"),
+          ),
+        }
+      : {}),
+  };
+}
+
+// The user's entries as written, each and each of its rows stripped of its credentials (the header's rule).
+function strippedEntries(written: JsonObject): JsonObject {
+  return Object.fromEntries(
+    Object.entries(written).map(([id, entry]) => {
+      if (!isJsonObject(entry)) return [id, entry];
+
+      const models = isJsonObject(entry.models) ? entry.models : undefined;
+
+      return [
+        id,
+        {
+          ...stripped(entry),
+          ...(models === undefined
+            ? {}
+            : {
+                models: Object.fromEntries(
+                  Object.entries(models).map(([model, row]) => [
+                    model,
+                    isJsonObject(row) ? stripped(row) : row,
+                  ]),
+                ),
+              }),
+        },
+      ];
+    }),
+  );
+}
+
+// The file `env` writes (the header's rule): the user's entries as written less every credential (strippedEntries),
+// the run's entry with the endpoint as its base in its entrypoint's convention (entryBase), and its pinned row with
+// the endpoint's header lines and the credential header naming the variable `env` sets (the harness reads
+// `{env:NAME}` from its environment at load, so the key is in no file) over the row's own lines, as `requestHeaders`
+// orders them, and the probe's window where the run has one, the user's own limit standing otherwise (a field run
+// keeps the harness's own); the selection and the three agents on it, the update and the share off.
+function config(
+  input: EnvInput,
+  entry: ProviderEntry,
+  written: JsonObject,
+): Record<string, unknown> {
   const { endpoint, model, window } = input;
   const pinned = `${entry.id}${MODEL_SEPARATOR}${model}`;
-  const pinnedModel: Record<string, unknown> = {
-    name: model,
-    package: entry.package,
-    capabilities: { input: [...entry.input] },
-    // Enabled by the configuration's own word, which the config plug-in's model transform lays after any plug-in's
-    // disable (the copilot plug-in's on its row), so the run serves what the entry resolved.
-    disabled: false,
-    // The wire id where it is not the model's own (the resolver hands the entrypoint `modelID ?? id`), and the body
-    // overlay where the model has one (a speed alias's `speed`), as the entry resolved them.
-    ...(entry.modelID === model ? {} : { modelID: entry.modelID }),
-    ...(entry.body === undefined ? {} : { body: entry.body }),
-  };
-  if (window !== undefined) {
-    if (window.kind !== "capacity") {
-      throw new Error(
-        `opencode compacts under its model's window; it has no knob for a ${window.kind} one`,
-      );
-    }
-
-    pinnedModel.limit = { context: window.context, output: window.output };
+  const entries = strippedEntries(written);
+  const written_ = entries[entry.id];
+  const own: JsonObject = isJsonObject(written_) ? written_ : {};
+  const settings = isJsonObject(own.settings) ? own.settings : {};
+  const models = isJsonObject(own.models) ? own.models : {};
+  const row_ = models[model];
+  const row: JsonObject = isJsonObject(row_) ? row_ : {};
+  const rowSettings = isJsonObject(row.settings) ? withoutConnection(row.settings) : undefined;
+  const rowHeaders = isJsonObject(row.headers) ? withoutCredential(row.headers) : undefined;
+  if (window !== undefined && window.kind !== "capacity") {
+    throw new Error(
+      `opencode compacts under its model's window; it has no knob for a ${window.kind} one`,
+    );
   }
 
   return {
@@ -165,14 +242,26 @@ function config(input: EnvInput, entry: ProviderEntry): Record<string, unknown> 
     share: PIN.share,
     model: pinned,
     providers: {
+      ...entries,
       [entry.id]: {
-        package: entry.package,
-        settings: { baseURL: entryBase(endpoint.url, entry) },
-        headers: {
-          ...headerLines(endpoint),
-          ...credentialHeader({ key: `{env:${PIN.keyVariable}}`, keyHeader: endpoint.keyHeader }),
+        ...own,
+        settings: { ...withoutConnection(settings), baseURL: entryBase(endpoint.url, entry) },
+        models: {
+          ...models,
+          [model]: {
+            ...row,
+            ...(rowSettings === undefined ? {} : { settings: rowSettings }),
+            // Merged as the harness merges headers (a later name replacing an earlier one whatever its case), so
+            // the file carries each name once.
+            headers: mergeHeaders(
+              mergeHeaders(rowHeaders, headerLines(endpoint)),
+              credentialHeader({ key: `{env:${PIN.keyVariable}}`, keyHeader: endpoint.keyHeader }),
+            ),
+            ...(window === undefined
+              ? {}
+              : { limit: { context: window.context, output: window.output } }),
+          },
         },
-        models: { [model]: pinnedModel },
       },
     },
     agents: Object.fromEntries(PIN.agents.map((agent) => [agent, { model: pinned }])),
@@ -288,6 +377,48 @@ export function socketPathLength(runtimeDir: string): {
   return { length: Buffer.byteLength(socket), limit: SOCKET_PATH_LIMIT };
 }
 
+/**
+ * The variables the launch hands the harness beside the fence's base, what `env` returns once the pin is written:
+ * the homes' (homeEnv), the key under the pin's variable, and the shell daemon's socket directory, the runtime
+ * directory itself; a value alone, judged by `env` before it spawns (socketDir), never by a derive that spawns
+ * nothing.
+ */
+export function launchVariables(
+  input: Roots & { readonly runtimeDir: string; readonly key: string },
+): HomeEnv & Record<string, string> {
+  return {
+    ...homeEnv(input),
+    [PIN.keyVariable]: input.key,
+    [SOCKET_DIR_VARIABLE]: input.runtimeDir,
+  };
+}
+
+/**
+ * The environment a fenced run of this harness starts from over `roots`, composed as the fence's program composes
+ * it (sandbox/process/inside.ts): the fence's base over this machine, then `env`'s variables over it, the two
+ * builders the live run goes through, so a derive reading a project file's `{env:}` tokens reads what the harness
+ * there reads, a variable the launch sets present and one it does not set absent by construction. `temp` is the
+ * run's temp directory (the temp slot's); `runtimeDir` the sandbox's runtime directory, by default the parent the
+ * sandbox makes its own under, so a derive's default differs from a fenced run's in OPENCODE_PTY_SOCKET_DIR alone
+ * (the run's own directory is made per run); the key the recorder's, which every fenced run launches under; the
+ * zone and the account this process's, as the fence takes them.
+ */
+export function runEnvironmentOf(
+  roots: Roots,
+  temp: string,
+  runtimeDir: string = runtimeParent() ?? osTempDir(),
+): Readonly<Record<string, string>> {
+  const userHome = resolve(roots.userHome);
+
+  return harnessEnvironment(
+    process.env,
+    { userHome, configDir: join(userHome, ".config"), tempDir: temp },
+    launchVariables({ ...roots, userHome, runtimeDir, key: RECORDER_KEY }),
+    processZone(),
+    callerUser(),
+  );
+}
+
 // The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
 function socketDir(runtimeDir: string): string {
   const { length, limit } = socketPathLength(runtimeDir);
@@ -313,20 +444,24 @@ export const launch: Launch = {
 
   providerBase,
 
-  // The entry is read from the configuration the placement laid and held to the catalog's package (a laid override
-  // is refused before the run, as the derive refuses it after); the file is then the launch's own.
+  // The entry is read from the configuration the placement laid and held to the package of the catalog row whose
+  // profile serves it (a laid override is refused before the run, as the derive refuses it after); the file is
+  // then the launch's own.
   async env(input: EnvInput): Promise<Record<string, string>> {
-    const socket = socketDir(input.runtimeDir);
-    const env = homeEnv(input);
-    // The entry is held to the catalog's package before the run, as the derive holds it after (builtEntry).
-    const entry = builtEntry(
-      input.provider ?? OWN_PROVIDER,
-      input.model,
-      configurationOf(input.userHome),
-    );
-    outputJsonSync(env.OPENCODE_CONFIG, config(input, entry), { spaces: 2 });
+    // The socket directory's refusal first, before any file is written; the variables carry it as given.
+    const env = launchVariables({
+      ...input,
+      runtimeDir: socketDir(input.runtimeDir),
+      key: input.endpoint.key,
+    });
+    // The entry is held to the serving row's package before the run, as the derive holds it after (builtEntry).
+    const configuration = configurationOf(input.userHome);
+    const { entry } = builtEntry(input.provider ?? OWN_PROVIDER, input.model, configuration);
+    outputJsonSync(env.OPENCODE_CONFIG, config(input, entry, configuration?.written ?? {}), {
+      spaces: 2,
+    });
 
-    return { ...env, [PIN.keyVariable]: input.endpoint.key, [SOCKET_DIR_VARIABLE]: socket };
+    return env;
   },
 
   // The skill roots the harness reads above its working directory, which the fence shows read-only where they stand

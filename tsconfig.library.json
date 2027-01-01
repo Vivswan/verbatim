@@ -10,6 +10,10 @@
     "rootDir": "src",
     "types": ["node"]
   },
-  "files": ["src/api/entry/index.ts", "src/harnesses/codex/harness/ascii-json.d.ts"],
+  "files": [
+    "src/api/entry/index.ts",
+    "src/harnesses/codex/harness/ascii-json.d.ts",
+    "src/harnesses/opencode/harness/chunks.d.ts"
+  ],
   "include": []
 }

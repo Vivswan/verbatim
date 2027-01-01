@@ -30,6 +30,36 @@ const LIBRARY_ENTRY = join(SRC, `${LIBRARY}.ts`);
 const RULES_MODULE = join(SRC, "harnesses", "contract", "harness", "rules.ts");
 const EXECUTABLE_ENTRY = join(SRC, "executable", "main.ts");
 const STAMP_MODULE = join(SRC, "executable", "stamp.ts");
+const NODE_MODULES = join(REPO_ROOT, "node_modules");
+
+/**
+ * The installed modules the bundles stand in for, the adapters: each a file the config provider plug-in's chunk
+ * reaches (src/harnesses/opencode/harness/provider.ts) whose build for node one of the two runtimes cannot load.
+ * @opencode/util's runtime importer, whose node variant imports node:module's registerHooks, which Bun lacks, is stood
+ * in for by one resolving through createRequire, which both have (the fold never calls it; the import goes through a
+ * built function, so the import records read no specifier off it); jsonc-parser's UMD main, which a chunk of the
+ * package requires and whose wrapper keeps its relative requires unbundled, so a node start fails on them, by a
+ * re-export of the package's ESM build. Every bundle's `files` carries them, so the build and the notices' inventory
+ * read one list, and tests/scripts/build/build.test.ts runs both outputs.
+ */
+const ADAPTERS: Readonly<Record<string, string>> = {
+  [join(NODE_MODULES, "@opencode", "util", "dist", "runtime", "import.node.js")]: [
+    'import { createRequire } from "node:module";',
+    'import path from "node:path";',
+    'import { pathToFileURL } from "node:url";',
+    'const load = new Function("specifier", "return import(specifier);");',
+    "export function importModule(specifier) {",
+    "  return load(specifier);",
+    "}",
+    "export function resolveModule(specifier, directory) {",
+    '  const resolved = createRequire(pathToFileURL(path.join(directory, "package.json"))).resolve(specifier);',
+    '  return resolved.startsWith("node:") ? resolved : pathToFileURL(resolved).href;',
+    "}",
+    "",
+  ].join("\n"),
+  [join(NODE_MODULES, "jsonc-parser", "lib", "umd", "main.js")]:
+    'export * from "../esm/main.js";\n',
+};
 
 /** What resolves into a bundle, node's target and the esm format: the build and the notices' inventory share it. */
 export const BUNDLE_TARGET: Pick<BuildConfig, "target" | "format"> = {
@@ -69,10 +99,10 @@ async function stampedRules(): Promise<string> {
 
 /**
  * The programs, then the library; a program opens with the shebang that makes it one. Both inline the rules module,
- * stamped once per call, so a module importing a path constant from here walks no rule folder.
+ * stamped once per call, so a module importing a path constant from here walks no rule folder, and the adapters.
  */
 export async function bundles(): Promise<readonly Bundle[]> {
-  const rules = { [RULES_MODULE]: await stampedRules() };
+  const rules = { [RULES_MODULE]: await stampedRules(), ...ADAPTERS };
 
   return [
     {

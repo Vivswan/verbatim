@@ -475,6 +475,9 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
       given.claim,
     ),
   );
+  // What the plug-in says about the placement as the harness's own warnings would (a project configuration it
+  // drops), before anything runs under it.
+  for (const line of harness.plugin.placementNotices?.(placement) ?? []) notice(line);
   // The kept directory is made once the placement has accepted every root the caller named (a root that is a
   // regular file is refused there), so a refused placement leaves no directory behind; held as the kernel resolves
   // it, so the copy lands in the directory checked.
