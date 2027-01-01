@@ -17,10 +17,9 @@ import {
   repositoryDirectories,
   within,
 } from "../../../shared/fs.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { fieldPath, isJsonObject } from "../../../shared/json.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
-import { fieldPath } from "../../contract/walk/paths.ts";
 import { strictText } from "../harness/files.ts";
 import {
   CONFIG_FILE,

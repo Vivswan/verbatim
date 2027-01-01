@@ -25,16 +25,9 @@ import {
 } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import { compact } from "../../../request/util.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldKeys, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionWalk } from "../../contract/harness/harness.ts";
-import {
-  atOrUnder,
-  type FieldKey,
-  fieldKeys,
-  rootIndex,
-  strictlyUnder,
-  trajectoryKeys,
-} from "../../contract/walk/paths.ts";
+import { atOrUnder, rootIndex, strictlyUnder, trajectoryKeys } from "../../contract/walk/paths.ts";
 import {
   allRefused,
   knownRecord,

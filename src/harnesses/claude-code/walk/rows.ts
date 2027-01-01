@@ -12,7 +12,8 @@ import type {
   Trajectory,
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { type FieldKey, fieldKeys, fieldPath, strictlyUnder } from "../../contract/walk/paths.ts";
+import { type FieldKey, fieldKeys, fieldPath } from "../../../shared/json.ts";
+import { strictlyUnder } from "../../contract/walk/paths.ts";
 import {
   allRefused,
   heldRecord,

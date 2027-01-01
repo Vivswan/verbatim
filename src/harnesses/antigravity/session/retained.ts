@@ -10,8 +10,7 @@ import { markedStep } from "../../../atif/document/model.ts";
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
-import type { FieldKey } from "../../contract/walk/paths.ts";
+import { type FieldKey, isJsonObject } from "../../../shared/json.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../contract/walk/walk.ts";
 import {
   type CapturedRequest,

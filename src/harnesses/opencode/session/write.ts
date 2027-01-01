@@ -43,14 +43,14 @@ import { verbatimExtension } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   Placement,
   SessionDocument,
   SessionFiles,
   SessionTarget,
 } from "../../contract/records/records.ts";
-import { fieldPath, trajectoryKeys } from "../../contract/walk/paths.ts";
+import { trajectoryKeys } from "../../contract/walk/paths.ts";
 import { admit as admitWalk, storeSession } from "../../contract/walk/walk.ts";
 import { stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {

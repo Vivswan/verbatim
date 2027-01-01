@@ -6,11 +6,11 @@ import { uniq } from "es-toolkit";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import {
   documentKeys,
-  type FieldKey,
   strictlyUnder,
   withoutFields,
 } from "../../../src/harnesses/contract/walk/paths.ts";
 import { foldEmptied, type Walk } from "../../../src/harnesses/contract/walk/walk.ts";
+import type { FieldKey } from "../../../src/shared/json.ts";
 
 /**
  * The walk's own paths on `document` and the document less them, after asserting none is under another and the

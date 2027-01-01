@@ -34,7 +34,6 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { fieldKeys, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   SESSION_DERIVED,
   UnsupportedFieldsError,
@@ -47,7 +46,12 @@ import {
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import {
+  fieldKeys,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+} from "../../../../src/shared/json.ts";
 import { derivedOf } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";

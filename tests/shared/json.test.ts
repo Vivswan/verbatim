@@ -8,15 +8,22 @@
 // spelling so a change in its reading, or in the platform's source text and raw JSON, shows here.
 // The byte-order comparator: JS sorts strings by UTF-16 code unit, which puts an astral character before U+FF5E,
 // where Go's encoding/json and serde_json, writing keys in UTF-8 byte order, put it after.
+// The field-path grammar: a field path is spelled by the writers and read by the CLI's --drop-unsupported, which must
+// agree on every key kind.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   byUtf8Bytes,
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+  isFieldPath,
   isJsonObject,
   isNumberLiteral,
   type JsonKeys,
   type JsonValue,
   losslessJson,
   mapStrings,
+  PATH_PATTERN,
   stringLeaves,
 } from "../../src/shared/json.ts";
 import { STORE_CAP } from "../helpers/host/constants.ts";
@@ -143,4 +150,54 @@ test("byUtf8Bytes orders strings as UTF-8 bytes where JS's code unit order disag
   expect([astral, bmp].sort(byUtf8Bytes)).toEqual([bmp, astral]);
   expect([bmp, astral].sort(byUtf8Bytes)).toEqual([bmp, astral]);
   expect(byUtf8Bytes("a", "a")).toBe(0);
+});
+
+// The CLI's --drop-unsupported drops what a writer's refusal named: the spelling the writers produce and the
+// reading the CLI does are two functions that must agree on every key kind, or the wrong field is dropped.
+const PATH_ROUND_TRIPS: readonly (readonly [string, readonly FieldKey[]])[] = [
+  ["agent.version", ["agent", "version"]],
+  ["steps[4].metrics.cache_read_tokens", ["steps", 4, "metrics", "cache_read_tokens"]],
+  ['steps[2].extensions["com.example.other"]', ["steps", 2, "extensions", "com.example.other"]],
+  [
+    'steps[0].content[1].extensions["a \\"quoted\\" key"]',
+    ["steps", 0, "content", 1, "extensions", 'a "quoted" key'],
+  ],
+  ["trajectories[1]", ["trajectories", 1]],
+  ['steps[0].actions[0].arguments[""]', ["steps", 0, "actions", 0, "arguments", ""]],
+  ["trajectories[1].steps[0].citations", ["trajectories", 1, "steps", 0, "citations"]],
+  ['["not an identifier"].x', ["not an identifier", "x"]],
+];
+
+const MALFORMED_PATHS = [
+  "",
+  ".agent",
+  "steps[0]metrics",
+  'agent["x"]y',
+  '["\\u"]',
+  '["a\u0001b"]',
+  "steps[]",
+  "steps[01]",
+  "steps[-1]",
+  "steps[a]",
+  "agent..version",
+  'x["unterminated]',
+];
+
+test.each(PATH_ROUND_TRIPS)("%s spells its keys and reads back to them", (path, keys) => {
+  expect(fieldKeys(path)).toEqual([...keys]);
+  expect(fieldPath(...keys)).toBe(path);
+  expect(isFieldPath(path)).toBe(true);
+});
+
+// The pattern finds a path's shape in a text, an opening token and its continuations; the quoted key's JSON is the
+// reader's to refuse, so of the malformed table only the two quoted keys JSON refuses have the shape.
+test("the path pattern matches every round-trip path whole and, of the malformed, only the two JSON refuses", () => {
+  const whole = new RegExp(`^(?:${PATH_PATTERN.source})$`);
+  expect(PATH_ROUND_TRIPS.filter(([path]) => !whole.test(path))).toEqual([]);
+  expect(MALFORMED_PATHS.filter((path) => whole.test(path))).toEqual(['["\\u"]', '["a\u0001b"]']);
+});
+
+test.each(MALFORMED_PATHS)("%j is not a field path", (path) => {
+  expect(() => fieldKeys(path)).toThrow(/field path/);
+  expect(isFieldPath(path)).toBe(false);
 });

@@ -1,9 +1,8 @@
-// A path into the document, apart from the rules that name one (walk.ts): the grammar every writer spells a
-// refusal in and `withoutFields` reads back, the keys a path names on the document, the prefix tests over named
-// paths, and the drop that takes the named fields off.
+// A path into the document, apart from the rules that name one (walk.ts) and the grammar it is spelled in
+// (src/shared/json.ts): the keys a path names on the document, the prefix tests over named paths, and the drop that
+// takes the named fields off.
 
-import { attempt, isEmptyObject, uniqBy } from "es-toolkit";
-import pointer from "json-pointer";
+import { isEmptyObject, uniqBy } from "es-toolkit";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import {
@@ -12,34 +11,7 @@ import {
   TRAJECTORY_RECORD,
   typedAt,
 } from "../../../atif/schema/position.ts";
-import { isJsonObject } from "../../../shared/json.ts";
-
-// A path into the document names a field from the root trajectory record down: a key per `.`, an index per `[n]`,
-// a key no identifier spells (an extension namespace) per `["..."]` in JSON; another trajectory record whole, or a
-// field of it, under `trajectories[k]`. Every writer spells a refusal in this one grammar and `withoutFields` reads it
-// back, so what one names the other drops.
-const NAME = "[A-Za-z_][A-Za-z0-9_]*";
-const INDEX = "0|[1-9]\\d*";
-const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
-// One token at the text's start: a bare name, a dotted name, an index, or a quoted key, the reader's step.
-const PATH_TOKEN = new RegExp(
-  `^(?:(?<first>${NAME})|\\.(?<key>${NAME})|\\[(?<index>${INDEX})\\]|\\[(?<quoted>${QUOTED})\\])`,
-);
-/** A path's shape in a text, the candidate a reader finds; `isFieldPath` decides it, the quoted keys read as JSON. */
-export const PATH_PATTERN = new RegExp(
-  `(?:${NAME}|\\[(?:${INDEX})\\]|\\[${QUOTED}\\])(?:\\.${NAME}|\\[(?:${INDEX})\\]|\\[${QUOTED}\\])*`,
-);
-
-// A key an identifier spells, which the grammar writes bare; any other is quoted.
-const IDENTIFIER = new RegExp(`^${NAME}$`);
-
-// The keywords whose fault names a property the instance path does not reach: one missing, one past the record, one
-// whose name is out of shape.
-const NAMED_KEYWORDS: Readonly<Record<string, string>> = {
-  required: "missingProperty",
-  additionalProperties: "additionalProperty",
-  propertyNames: "propertyName",
-};
+import { type FieldKey, fieldKeys, fieldPath, isJsonObject } from "../../../shared/json.ts";
 
 /** The document's own key for its header record. */
 export const META = "meta";
@@ -60,9 +32,6 @@ export const SESSION_ID = "session_id";
 /** The key of an extensions map, and the document's own key for its extension records. */
 export const EXTENSIONS = "extensions";
 
-/** One key of a field path: a property name, or an index into a list. */
-export type FieldKey = string | number;
-
 /** The element each list lost in a strip: the list's keys, JSON-spelled, to the indices on the document given. */
 export type Removed = ReadonlyMap<string, ReadonlySet<number>>;
 
@@ -70,97 +39,6 @@ export type Removed = ReadonlyMap<string, ReadonlySet<number>>;
 export interface Stripped {
   readonly document: AtifTrajectory;
   readonly removed: Removed;
-}
-
-/** Spell a path from its keys, the inverse of `fieldKeys`. */
-export function fieldPath(...keys: readonly FieldKey[]): string {
-  return keys
-    .map((key, index) => {
-      if (typeof key === "number") return `[${key}]`;
-      if (!IDENTIFIER.test(key)) return `[${JSON.stringify(key)}]`;
-
-      return index === 0 ? key : `.${key}`;
-    })
-    .join("");
-}
-
-/** What a validator reports of one fault, as far as a field spelling reads it: the JSON pointer to the value, the keyword, and the keyword's parameters (Ajv's `ErrorObject` is one). */
-export interface ReportedFault {
-  readonly instancePath: string;
-  readonly keyword: string;
-  readonly params: Readonly<Record<string, unknown>>;
-}
-
-/**
- * The field a validator's `error` names on `value`, in the field grammar: `entries[0].row.uuid`, with the property
- * a keyword names appended. A segment of digits is an index only where the value holds an array there, so an object
- * key of digits keeps its quotes.
- */
-export function spelledField(error: ReportedFault, value: unknown): string {
-  const keys: FieldKey[] = [];
-  let current: unknown = value;
-  for (const segment of pointer.parse(error.instancePath)) {
-    if (Array.isArray(current)) {
-      keys.push(Number(segment));
-      current = current[Number(segment)];
-      continue;
-    }
-
-    keys.push(segment);
-    current = isJsonObject(current) ? current[segment] : undefined;
-  }
-  const named = NAMED_KEYWORDS[error.keyword];
-  const missing = named === undefined ? [] : [String(error.params[named])];
-
-  return fieldPath(...keys, ...missing);
-}
-
-// The key one token of a path spells: a bare or dotted name, an index, or a JSON string in brackets; a quoted
-// token the JSON grammar refuses (a bad escape, a raw control character) is no key.
-function keyOfToken(groups: Record<string, string | undefined>): FieldKey | undefined {
-  const name = groups.first ?? groups.key;
-  if (name !== undefined) return name;
-  if (groups.index !== undefined) return Number(groups.index);
-
-  try {
-    return JSON.parse(groups.quoted ?? '""') as string;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The keys of a path in the grammar.
- *
- * @throws {Error} the text is not a path in the grammar
- */
-export function fieldKeys(path: string): FieldKey[] {
-  const keys: FieldKey[] = [];
-  let rest = path;
-  while (rest !== "") {
-    const match = PATH_TOKEN.exec(rest);
-    // A bare name opens a path and nowhere else; after the first token a name needs its dot.
-    const opening = rest === path;
-    const misplaced = opening
-      ? match?.groups?.key !== undefined
-      : match?.groups?.first !== undefined;
-    const key = match?.groups === undefined || misplaced ? undefined : keyOfToken(match.groups);
-    if (match === null || key === undefined) {
-      throw new Error(`malformed field path ${JSON.stringify(path)}`);
-    }
-
-    keys.push(key);
-    rest = rest.slice(match[0].length);
-  }
-
-  if (keys.length === 0) throw new Error("an empty field path");
-
-  return keys;
-}
-
-/** Whether `text` is a path of the grammar, whole: what `fieldKeys` reads without refusing. */
-export function isFieldPath(text: string): boolean {
-  return attempt(() => fieldKeys(text))[0] === null;
 }
 
 /** The root trajectory's index (rootTrajectory), which the grammar leaves bare and every walk starts from. */

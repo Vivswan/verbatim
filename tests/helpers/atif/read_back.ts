@@ -29,17 +29,17 @@ import {
 import type { SchemaKind } from "../../../src/atif/schema/position.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import type { SessionDocument } from "../../../src/harnesses/contract/records/records.ts";
-import {
-  type FieldKey,
-  fieldPath,
-  schemaAt,
-  withoutFields,
-} from "../../../src/harnesses/contract/walk/paths.ts";
+import { schemaAt, withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
 import { verbatimHolders } from "../../../src/harnesses/contract/walk/walk.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { compact } from "../../../src/request/util.ts";
 import { dataUrlOf } from "../../../src/shared/data-url.ts";
-import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
+import {
+  type FieldKey,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+} from "../../../src/shared/json.ts";
 import { ownNameOf } from "../repo/gaps_rows.ts";
 
 /** The session records, the ids a store mints with the links between them, and every timestamp. */

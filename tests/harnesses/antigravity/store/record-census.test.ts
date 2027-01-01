@@ -21,14 +21,15 @@ import { readTrajectory } from "../../../../src/harnesses/antigravity/session/re
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { documentKeys, rootIndex } from "../../../../src/harnesses/contract/walk/paths.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import {
-  documentKeys,
   type FieldKey,
   fieldPath,
-  rootIndex,
-} from "../../../../src/harnesses/contract/walk/paths.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";

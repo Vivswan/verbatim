@@ -29,12 +29,10 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../atif/document/records.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   documentKeys,
-  type FieldKey,
-  fieldPath,
   rootIndex,
   trajectoryKeys,
   withoutFields,

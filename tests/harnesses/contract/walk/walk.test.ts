@@ -14,11 +14,7 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
-import {
-  type FieldKey,
-  fieldPath,
-  withoutFields,
-} from "../../../../src/harnesses/contract/walk/paths.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   admit,
   allRefused,
@@ -50,7 +46,7 @@ import {
   withoutFolded,
   withoutRecord,
 } from "../../../../src/harnesses/contract/walk/walk.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { type FieldKey, fieldPath, type JsonObject } from "../../../../src/shared/json.ts";
 import { twoTrajectories } from "../../../helpers/atif/lineage.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 

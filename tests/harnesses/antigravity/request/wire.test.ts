@@ -9,9 +9,8 @@ import { deriveRequest } from "../../../../src/harnesses/antigravity/request/der
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
-import { fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { fieldPath, type JsonObject } from "../../../../src/shared/json.ts";
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";

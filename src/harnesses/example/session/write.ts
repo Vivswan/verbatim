@@ -14,6 +14,7 @@ import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/
 import type { AtifTrajectory } from "../../../atif/document/records.ts";
 import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { fieldPath } from "../../../shared/json.ts";
 import { admitByWalk } from "../../contract/harness/harness.ts";
 import type {
   Placement,
@@ -21,7 +22,6 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../contract/records/records.ts";
-import { fieldPath } from "../../contract/walk/paths.ts";
 
 import { line } from "../harness/lines.ts";
 import {

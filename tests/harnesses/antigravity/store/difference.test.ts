@@ -2,7 +2,7 @@
 // allowance, or either of the two reaching into a tool's JSON, would let a loss through every write.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { firstDifference } from "../../../../src/harnesses/antigravity/store/difference.ts";
-import type { FieldKey } from "../../../../src/harnesses/contract/walk/paths.ts";
+import type { FieldKey } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);

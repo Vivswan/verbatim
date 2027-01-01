@@ -29,8 +29,6 @@ import {
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   documentKeys,
-  type FieldKey,
-  fieldPath,
   rootIndex,
   trajectoryKeys,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
@@ -40,7 +38,13 @@ import {
   type RecordKind,
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import {
+  type FieldKey,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";

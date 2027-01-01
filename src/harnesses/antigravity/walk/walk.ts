@@ -40,12 +40,16 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import {
+  type FieldKey,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../shared/json.ts";
 import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   documentKeys,
-  type FieldKey,
-  fieldPath,
   pathOfKeys,
   pathUnder,
   removalOf,

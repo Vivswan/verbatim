@@ -42,11 +42,11 @@ import {
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { type FieldKey, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { dataUrlOf } from "../../../../src/shared/data-url.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { type FieldKey, isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited, planted } from "../../census/record-contract.ts";

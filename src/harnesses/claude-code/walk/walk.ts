@@ -23,14 +23,9 @@ import type {
   Step,
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
+import { type FieldKey, fieldPath } from "../../../shared/json.ts";
 import type { SessionWalk } from "../../contract/harness/harness.ts";
-import {
-  documentKeys,
-  type FieldKey,
-  fieldPath,
-  rootIndex,
-  trajectoryKeys,
-} from "../../contract/walk/paths.ts";
+import { documentKeys, rootIndex, trajectoryKeys } from "../../contract/walk/paths.ts";
 import {
   knownRecord,
   refuseDerived,

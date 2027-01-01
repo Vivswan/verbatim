@@ -26,8 +26,12 @@ import {
 import { sideRowsOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import {
+  type FieldKey,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+} from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";

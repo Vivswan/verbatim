@@ -52,7 +52,7 @@ import {
 } from "../../../request/records.ts";
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
 import { ancestorDirectories, isMissing, isUnderFile, within } from "../../../shared/fs.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, isJsonObject } from "../../../shared/json.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import {
   claimedPath,
@@ -61,7 +61,6 @@ import {
   type SessionDocument,
   type Turn,
 } from "../../contract/records/records.ts";
-import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   CONTEXT_LIMIT,

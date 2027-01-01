@@ -18,7 +18,7 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { writeLessRefused } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   RECORD_KEYS,
   type UnsupportedFieldsError,
@@ -26,7 +26,7 @@ import {
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { fieldPath, type JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { edited, keysTo } from "../../census/record-contract.ts";

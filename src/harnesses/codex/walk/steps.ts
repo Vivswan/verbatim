@@ -17,8 +17,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
-import type { JsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
+import { type FieldKey, fieldPath, type JsonObject } from "../../../shared/json.ts";
 import {
   allRefused,
   heldRecord,

@@ -8,8 +8,13 @@
 // The enumeration is of the fixtures' objects, so each census also holds its fixtures to the objects its schema
 // declares (schema-objects.ts) and plants what they lack.
 import { filterPaths } from "neotraverse";
-import { atOrUnder, type FieldKey, fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
-import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";
+import { atOrUnder } from "../../../src/harnesses/contract/walk/paths.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  isJsonObject,
+  type JsonValue,
+} from "../../../src/shared/json.ts";
 
 /** The mutations a census plants at every object of a retained record. */
 export const RECORD_MUTATIONS: readonly (readonly [

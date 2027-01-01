@@ -2,7 +2,7 @@
 // dropped` lines of a drop by `to` or `request`), read back in the path grammar: the path is the shortest prefix
 // before a ": " that the grammar accepts, since a key in quotes may spell ": " itself and no token of the grammar
 // opens with a colon.
-import { isFieldPath } from "../../../src/harnesses/contract/walk/paths.ts";
+import { isFieldPath } from "../../../src/shared/json.ts";
 
 const DROPPED = /^verbatim [a-z]+: dropped (?<rest>.*)$/s;
 const REFUSED = /^ {2}(?<rest>.*)$/s;

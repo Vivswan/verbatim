@@ -16,8 +16,7 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { isJsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
+import { type FieldKey, fieldPath, isJsonObject } from "../../../shared/json.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   type Block,

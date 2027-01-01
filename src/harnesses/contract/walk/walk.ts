@@ -1,7 +1,7 @@
 // The walk every store's writer runs before it creates anything: the refusal helpers, the shared rules (the
 // document's own records, the encoding, the derived fields, verbatim's namespace), the fold, and the fixed point
-// (refusalOf) the writer's one refusal is. The field grammar is paths.ts; the plug-in contract is harness.ts, which
-// imports this module and never the other way.
+// (refusalOf) the writer's one refusal is. The field grammar is src/shared/json.ts and the document's paths are
+// paths.ts; the plug-in contract is harness.ts, which imports this module and never the other way.
 
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe } from "@thi.ng/paths";
@@ -23,13 +23,11 @@ import {
 import { compareTimestamps, isTimestamp, parseTimestamp } from "../../../atif/document/util.ts";
 import type { SchemaKind } from "../../../atif/schema/position.ts";
 import { hydrate } from "../../../atif/v2/hydrate.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
   atOrUnder,
   documentKeys,
   EXTENSIONS,
-  type FieldKey,
-  fieldPath,
   goneIds,
   HEADER,
   holds,

@@ -9,8 +9,8 @@
 // root the caller names in the grammar's keys: the header bare, the steps under `steps`.
 
 import { compareTimestamps } from "../../../atif/document/util.ts";
-import { isJsonObject, ownValue } from "../../../shared/json.ts";
-import { type FieldKey, schemaAt } from "../../contract/walk/paths.ts";
+import { type FieldKey, isJsonObject, ownValue } from "../../../shared/json.ts";
+import { schemaAt } from "../../contract/walk/paths.ts";
 
 /** The fields a time lives in, compared by instant. */
 const TIME_KEYS = new Set(["start_time", "end_time"]);

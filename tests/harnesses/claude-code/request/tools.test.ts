@@ -22,13 +22,12 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
-import type { FieldKey } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { agentStep, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Part, Request, SystemOrigin } from "../../../../src/request/records.ts";
-import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import type { FieldKey, JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

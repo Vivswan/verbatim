@@ -19,9 +19,13 @@ import {
   verbatimExtension,
 } from "../../../atif/document/records.ts";
 import type { DialectName } from "../../../request/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import {
+  type FieldKey,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../shared/json.ts";
 import { underLimit } from "../../contract/harness/harness.ts";
-import type { FieldKey } from "../../contract/walk/paths.ts";
 import {
   type EncodingLimits,
   RECORD_KEYS,

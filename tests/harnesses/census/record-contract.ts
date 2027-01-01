@@ -9,8 +9,13 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../src/harnesses/contract/records/records.ts";
-import { type FieldKey, fieldPath, schemaAt } from "../../../src/harnesses/contract/walk/paths.ts";
-import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";
+import { schemaAt } from "../../../src/harnesses/contract/walk/paths.ts";
+import {
+  type FieldKey,
+  fieldPath,
+  isJsonObject,
+  type JsonValue,
+} from "../../../src/shared/json.ts";
 
 /** The keys from a document's trajectory root to a leaf or a holder. */
 export type Keys = readonly FieldKey[];

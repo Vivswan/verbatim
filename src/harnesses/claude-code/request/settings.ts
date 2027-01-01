@@ -22,10 +22,15 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { compact, keyBy, mapValues, memoize, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
 import { type Placed, walkedPath, within } from "../../../shared/fs.ts";
-import { childrenOf, isJsonObject, jsonFileOf } from "../../../shared/json.ts";
+import {
+  childrenOf,
+  fieldPath,
+  isJsonObject,
+  jsonFileOf,
+  spelledField,
+} from "../../../shared/json.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
-import { fieldPath, spelledField } from "../../contract/walk/paths.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { errorFault, faultText } from "../store/schema.ts";
 

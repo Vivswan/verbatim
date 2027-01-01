@@ -2,7 +2,7 @@
 // the schema cannot say (the archival timestamp grammar, the minor-version gates, step and subagent agreement), and
 // the typed document built from what passed, each step's archival timestamp read once as RFC 3339 UTC.
 //
-// Each refusal names the suite's v1 slug at the field, spelled in the contract's field grammar. The upgrade to v2
+// Each refusal names the suite's v1 slug at the field, spelled in the shared field grammar. The upgrade to v2
 // records lives in read.ts.
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -10,9 +10,8 @@ import type { DataValidationCxt } from "ajv/dist/types/index.js";
 import { isNull, omitBy } from "es-toolkit";
 import { visit as visitNodes } from "neotraverse/safe";
 import stripBom from "strip-bom";
-import { spelledField } from "../../harnesses/contract/walk/paths.ts";
 import { checkKeyword } from "../../shared/ajv.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
+import { isJsonObject, type JsonObject, type JsonValue, spelledField } from "../../shared/json.ts";
 import { AtifError, type Finding, type RuleSlug, type StepSource } from "../document/records.ts";
 import { floatLiteral, type Mutable, parseJson, parseTimestamp } from "../document/util.ts";
 
@@ -454,7 +453,7 @@ function ruleAround(target: object): RuleSlug | undefined {
 
 /**
  * Refuses the document for the first fault the schema found: the rule named at or above the fault's node (a
- * missing property's own node first), the field in the contract's field grammar, and what the schema says.
+ * missing property's own node first), the field in the shared field grammar, and what the schema says.
  */
 function refuseSchemaFault(error: ErrorObject, document: JsonObject, label: string): never {
   const where = `${label}.${spelledField(error, document)}`;

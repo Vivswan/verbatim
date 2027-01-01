@@ -22,7 +22,13 @@ import {
   isUnderFile,
   repositoryDirectories,
 } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject, loadedJson } from "../../../shared/json.ts";
+import {
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+  loadedJson,
+  spelledField,
+} from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import { callerUser } from "../../contract/harness/launch.ts";
 import {
@@ -31,7 +37,6 @@ import {
   laidPath,
   type Placement,
 } from "../../contract/records/records.ts";
-import { fieldPath, spelledField } from "../../contract/walk/paths.ts";
 import { REPOSITORY_MARKERS } from "./customizations.ts";
 
 // The GAPS row every run names.

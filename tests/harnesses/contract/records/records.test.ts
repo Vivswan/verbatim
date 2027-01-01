@@ -1,7 +1,7 @@
-// The contract's shared grammars, each as case tables. A printed reference names the directory a profile
-// is cached under, so a parse that let a path separator or a second "@" through, or a print that spelled a ref
-// differently from the input, would scatter the cache where no later lookup finds it. A field path is spelled by
-// the writers and read by the CLI's --drop-unsupported, which must agree on every key kind.
+// The contract's records, each as case tables: the harness reference grammar, the layout and path readers, the
+// document's field drops with their read-back, and the one-shot stream. A printed reference names the directory a
+// profile is cached under, so a parse that let a path separator or a second "@" through, or a print that spelled a
+// ref differently from the input, would scatter the cache where no later lookup finds it.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
@@ -16,16 +16,12 @@ import {
 import { sessionDocumentOf, streamOf } from "../../../../src/harnesses/contract/records/stream.ts";
 import {
   documentKeys,
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
-  isFieldPath,
-  PATH_PATTERN,
   removalOf,
   schemaAt,
   trajectoryKeys,
   withoutFields,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { fieldKeys } from "../../../../src/shared/json.ts";
 import { twoTrajectories } from "../../../helpers/atif/lineage.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { freeJsonPositions } from "../../census/atif-schema.ts";
@@ -62,56 +58,6 @@ test.each(ROUND_TRIPS)("%s parses to its parts and prints back byte-equal", (tex
 
 test.each(MALFORMED)("%j is refused rather than becoming a cache file name", (text) => {
   expect(() => parseHarnessRef(text)).toThrow("malformed harness reference");
-});
-
-// The CLI's --drop-unsupported drops what a writer's refusal named: the spelling the writers produce and the
-// reading the CLI does are two functions that must agree on every key kind, or the wrong field is dropped.
-const PATH_ROUND_TRIPS: readonly (readonly [string, readonly FieldKey[]])[] = [
-  ["agent.version", ["agent", "version"]],
-  ["steps[4].metrics.cache_read_tokens", ["steps", 4, "metrics", "cache_read_tokens"]],
-  ['steps[2].extensions["com.example.other"]', ["steps", 2, "extensions", "com.example.other"]],
-  [
-    'steps[0].content[1].extensions["a \\"quoted\\" key"]',
-    ["steps", 0, "content", 1, "extensions", 'a "quoted" key'],
-  ],
-  ["trajectories[1]", ["trajectories", 1]],
-  ['steps[0].actions[0].arguments[""]', ["steps", 0, "actions", 0, "arguments", ""]],
-  ["trajectories[1].steps[0].citations", ["trajectories", 1, "steps", 0, "citations"]],
-  ['["not an identifier"].x', ["not an identifier", "x"]],
-];
-
-const MALFORMED_PATHS = [
-  "",
-  ".agent",
-  "steps[0]metrics",
-  'agent["x"]y',
-  '["\\u"]',
-  '["a\u0001b"]',
-  "steps[]",
-  "steps[01]",
-  "steps[-1]",
-  "steps[a]",
-  "agent..version",
-  'x["unterminated]',
-];
-
-test.each(PATH_ROUND_TRIPS)("%s spells its keys and reads back to them", (path, keys) => {
-  expect(fieldKeys(path)).toEqual([...keys]);
-  expect(fieldPath(...keys)).toBe(path);
-  expect(isFieldPath(path)).toBe(true);
-});
-
-// The pattern finds a path's shape in a text, an opening token and its continuations; the quoted key's JSON is the
-// reader's to refuse, so of the malformed table only the two quoted keys JSON refuses have the shape.
-test("the path pattern matches every round-trip path whole and, of the malformed, only the two JSON refuses", () => {
-  const whole = new RegExp(`^(?:${PATH_PATTERN.source})$`);
-  expect(PATH_ROUND_TRIPS.filter(([path]) => !whole.test(path))).toEqual([]);
-  expect(MALFORMED_PATHS.filter((path) => whole.test(path))).toEqual(['["\\u"]', '["a\u0001b"]']);
-});
-
-test.each(MALFORMED_PATHS)("%j is not a field path", (path) => {
-  expect(() => fieldKeys(path)).toThrow(/field path/);
-  expect(isFieldPath(path)).toBe(false);
 });
 
 test("dropping fields takes exactly the named paths, indices as given, an emptied extensions map with them and no other container, a record whole with its extension records, and leaves the input alone", () => {

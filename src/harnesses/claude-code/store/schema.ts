@@ -6,7 +6,7 @@
 import type { ErrorObject, ValidateFunction } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { deepestError } from "../../../shared/ajv.ts";
-import { spelledField } from "../../contract/walk/paths.ts";
+import { spelledField } from "../../../shared/json.ts";
 import schema from "./record.schema.json" with { type: "json" };
 
 // The schema is compiled on the first fault asked for, definition by definition, so the CLI starts without it.

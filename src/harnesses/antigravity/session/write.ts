@@ -13,13 +13,13 @@ import { pathToFileURL } from "node:url";
 import { Schema } from "effect";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
+import { type FieldKey, fieldPath } from "../../../shared/json.ts";
 import type {
   Placement,
   SessionDocument,
   SessionFiles,
   SessionTarget,
 } from "../../contract/records/records.ts";
-import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import { admit as admitWalk } from "../../contract/walk/walk.ts";
 import type {
   Conversation,

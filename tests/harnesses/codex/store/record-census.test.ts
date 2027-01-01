@@ -23,13 +23,15 @@ import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" 
 };
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { documentKeys } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
-  documentKeys,
   type FieldKey,
   fieldKeys,
   fieldPath,
-} from "../../../../src/harnesses/contract/walk/paths.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {

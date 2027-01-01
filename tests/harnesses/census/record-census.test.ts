@@ -9,7 +9,7 @@
 // index as the number fieldKeys gives, and the controls follow the walk's pre-order. neotraverse's page promises no
 // order, and a findPaths tooltip there shows a string index where its filterPaths example shows a number.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
+import { fieldKeys } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { covered, objectEntries } from "./record-census.ts";
 

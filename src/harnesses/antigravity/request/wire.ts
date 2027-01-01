@@ -26,9 +26,13 @@ import {
   withExtras,
 } from "../../../request/records.ts";
 import { joinedText, type StampedText, stampedPart, stampedText } from "../../../request/util.ts";
-import type { JsonObject } from "../../../shared/json.ts";
-import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
-import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
+import {
+  byUtf8Bytes,
+  type FieldKey,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+} from "../../../shared/json.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   HARNESS_NAME,

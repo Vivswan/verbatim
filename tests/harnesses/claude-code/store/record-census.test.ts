@@ -20,13 +20,17 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/wa
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   documentKeys,
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
   rootIndex,
   trajectoryKeys,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

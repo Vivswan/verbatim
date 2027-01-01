@@ -12,9 +12,8 @@ import {
   type AtifTrajectory,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
-import { type FieldKey, fieldPath } from "../../../src/harnesses/contract/walk/paths.ts";
 import type { Walk } from "../../../src/harnesses/contract/walk/walk.ts";
-import type { JsonValue } from "../../../src/shared/json.ts";
+import { type FieldKey, fieldPath, type JsonValue } from "../../../src/shared/json.ts";
 import { expectOnePass } from "../../helpers/contract/one-pass.ts";
 import { atifFields } from "./atif-schema.ts";
 import { placed } from "./placed.ts";

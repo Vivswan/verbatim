@@ -6,7 +6,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { type FieldKey, fieldPath } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   atifFieldsBullets,

@@ -12,8 +12,7 @@ import {
   RECORD_SCHEMA,
   type SchemaNode,
 } from "../../../src/atif/schema/position.ts";
-import type { FieldKey } from "../../../src/harnesses/contract/walk/paths.ts";
-import type { JsonValue } from "../../../src/shared/json.ts";
+import type { FieldKey, JsonValue } from "../../../src/shared/json.ts";
 
 const ISO_TIME = "2026-03-05T02:00:00.000Z";
 // Shapes the walk does not build: a part is a text part, bytes a digest, maps one example entry.

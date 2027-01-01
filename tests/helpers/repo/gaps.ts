@@ -7,7 +7,6 @@
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/repo/gaps_rows.ts.
 import { uniq } from "es-toolkit";
-import { fieldKeys, isFieldPath } from "../../../src/harnesses/contract/walk/paths.ts";
 import { MEMBER_LABELS } from "../../../src/profile/build/build.ts";
 import {
   type Profile,
@@ -15,6 +14,7 @@ import {
   type UnstableRow,
   type UnverifiedGap,
 } from "../../../src/profile/store/records.ts";
+import { fieldKeys, isFieldPath } from "../../../src/shared/json.ts";
 import { gapsPagePath, LISTS, rowKindsUnder, SPAN, SPAN_MARK } from "./gaps_rows.ts";
 import { type Verdict, verdict } from "./verdict.ts";
 

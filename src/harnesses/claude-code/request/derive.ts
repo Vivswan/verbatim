@@ -58,14 +58,13 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import { fieldPath, isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
   ExternalRunError,
   type RequestProfiles,
   type SlotProse,
 } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
-import { fieldPath } from "../../contract/walk/paths.ts";
 import {
   type Block,
   compareListedNames,

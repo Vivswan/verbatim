@@ -21,14 +21,14 @@ import {
 import { hydrate } from "../../../../src/atif/v2/hydrate.ts";
 import { writeLessRefused } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { fieldPath, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { fieldPath, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";

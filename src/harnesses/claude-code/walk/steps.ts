@@ -8,7 +8,8 @@ import { difference, isEmptyObject, omit } from "es-toolkit";
 import { appendedMarkers } from "../../../atif/document/model.ts";
 import type { Action, ActionPart, ContentPart, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import { type FieldKey, pathUnder } from "../../contract/walk/paths.ts";
+import type { FieldKey } from "../../../shared/json.ts";
+import { pathUnder } from "../../contract/walk/paths.ts";
 import {
   allRefused,
   knownRecord,

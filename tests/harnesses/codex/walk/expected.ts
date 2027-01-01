@@ -55,13 +55,7 @@ import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" 
 import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import {
-  type FieldKey,
-  fieldKeys,
-  fieldPath,
-  schemaAt,
-  withoutFields,
-} from "../../../../src/harnesses/contract/walk/paths.ts";
+import { schemaAt, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   DERIVED_HEADER,
   foldEmptied,
@@ -69,7 +63,13 @@ import {
 } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { compact } from "../../../../src/request/util.ts";
 import { dataUrlOf, isMediaType } from "../../../../src/shared/data-url.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import {
+  type FieldKey,
+  fieldKeys,
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+} from "../../../../src/shared/json.ts";
 import {
   derivedMismatches,
   derivedOf,

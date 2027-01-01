@@ -40,7 +40,7 @@ import type {
   Turn,
 } from "../../harnesses/contract/records/records.ts";
 import { printHarnessRef } from "../../harnesses/contract/records/records.ts";
-import type { FieldKey, Removed } from "../../harnesses/contract/walk/paths.ts";
+import type { Removed } from "../../harnesses/contract/walk/paths.ts";
 import { documentKeys, removalOf, stripFields } from "../../harnesses/contract/walk/paths.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
@@ -90,7 +90,7 @@ import type { SlotReading } from "../../sandbox/process/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { freshDirectory, rebased, resolvedDirectory, within } from "../../shared/fs.ts";
-import type { JsonObject } from "../../shared/json.ts";
+import type { FieldKey, JsonObject } from "../../shared/json.ts";
 import { osTempDir } from "../../shared/temp.ts";
 import {
   type BoundHarness,
