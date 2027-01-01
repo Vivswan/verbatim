@@ -54,7 +54,6 @@ const NAMESPACE_URI =
   /^[A-Za-z][A-Za-z0-9+.-]*:(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-._~:/?[\]@!$&'()*+,;=])+(?:#(?:%[0-9A-Fa-f]{2}|[A-Za-z0-9\-._~:/?@!$&'()*+,;=])*)?$/;
 const INT32_MIN = -(2 ** 31);
 const INT32_MAX = 2 ** 31 - 1;
-const INT64_LIMIT = 2 ** 63;
 // The integer fields atif.proto declares as int32; every other integer field is int64.
 const INT32_FIELDS = new Set([
   "candidate_count",
@@ -201,7 +200,9 @@ function isOpaque(expanded: readonly Candidate[]): boolean {
 
 /**
  * Holds a number an integer-typed schema node describes to an integer spelling and to its atif.proto width:
- * a fraction or exponent in the literal is refused, and so is a value past int32 or int64.
+ * a fraction or exponent in the literal is refused, and so is an int32 field's value past int32. A record held in
+ * memory has no literal, so an integer past the safe range is refused by the exponent the writer spells it in; a
+ * parsed integer literal past it never arrives, the parser refusing it, so no value reaches int64's edge.
  */
 function checkInteger(
   holder: object,
@@ -213,7 +214,8 @@ function checkInteger(
   const integerTyped = expandAll(candidates).some((candidate) => candidate.node.type === "integer");
   if (!integerTyped) return;
 
-  const literal = floatLiteral(holder, key);
+  const literal =
+    floatLiteral(holder, key) ?? (Number.isSafeInteger(value) ? undefined : value.toExponential());
   if (literal !== undefined) {
     throw new AtifError(
       "schema-violation",
@@ -222,14 +224,8 @@ function checkInteger(
     );
   }
 
-  const int32 = INT32_FIELDS.has(key);
-  const outside = int32 ? value < INT32_MIN || value > INT32_MAX : Math.abs(value) >= INT64_LIMIT;
-  if (outside) {
-    throw new AtifError(
-      "integer-out-of-range",
-      `${key} ${value} is outside ${int32 ? "int32" : "int64"}`,
-      line,
-    );
+  if (INT32_FIELDS.has(key) && (value < INT32_MIN || value > INT32_MAX)) {
+    throw new AtifError("integer-out-of-range", `${key} ${value} is outside int32`, line);
   }
 }
 

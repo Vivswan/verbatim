@@ -44,6 +44,9 @@ import {
 
 const STAGED_FILE = "steps.jsonl";
 
+// The magnitude from which JSON.stringify spells an integer as an exponent, as stringifyRecord spells every unsafe one.
+const EXPONENT_FROM = 1e21;
+
 /** One trajectory after its steps streamed by: its ids, a hydration summary per step, its header, and where its step lines lie in the staged file. */
 interface StagedTrajectory {
   readonly entry: StreamedTrajectory;
@@ -105,8 +108,9 @@ export type RecordSpelling = { readonly text: string } | { readonly pieces: Iter
 /**
  * A record's line: the one string `spell` gives, or, where the engine refuses to build it (a RangeError, the record
  * past the engine's maximum string), the pieces @discoveryjs/json-ext's stringifyChunked spells it in, the same
- * text. The pieces take no raw JSON, so an integer past the safe range, which `spell` writes in exponent notation,
- * is refused by name there.
+ * text. The pieces take no raw JSON, so an integer past the safe range and below 1e21, which `spell` writes in
+ * exponent notation where the pieces would write digits, is refused by name there; from 1e21 both spell the
+ * exponent.
  */
 export function recordSpelling(record: JsonObject, spell: Spell = stringifyRecord): RecordSpelling {
   try {
@@ -116,7 +120,12 @@ export function recordSpelling(record: JsonObject, spell: Spell = stringifyRecor
   }
 
   const replacer = (_key: string, value: unknown): unknown => {
-    if (typeof value === "number" && Number.isInteger(value) && !Number.isSafeInteger(value)) {
+    if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      !Number.isSafeInteger(value) &&
+      Math.abs(value) < EXPONENT_FROM
+    ) {
       throw new Error(
         `the streaming writer spells a record past the engine's maximum string in pieces, and no piece holds the integer ${value}, past the safe range`,
       );

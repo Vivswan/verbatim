@@ -24,7 +24,7 @@ import {
   stagedPieces,
   writeAtifStream,
 } from "../../../src/atif/v2/stage.ts";
-import { writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
+import { stringifyRecord, writeAtifFile, writeAtifV2 } from "../../../src/atif/v2/write.ts";
 import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
 import type {
   SessionDocument,
@@ -355,9 +355,10 @@ const LONG_TEXTS: { type: "text"; text: string }[] = Array.from({ length: 6 }, (
 // A step record the engine cannot spell as one string (JSON.stringify raises RangeError past its maximum string)
 // is spelled in pieces that concatenate to the one string JSON.stringify would give, through @discoveryjs/json-ext,
 // several pieces for a record past the library's buffer; the pieces carry no raw JSON, so an integer past the safe
-// range, which the one-string spelling writes in exponent notation, is refused by name there. The engine's refusal
-// is stood in for by a spelling that raises it.
-test("a record the engine refuses to spell as one string comes in pieces that concatenate to its text, an unsafe integer among them refused by name", () => {
+// range and below 1e21, which the one-string spelling writes in exponent notation, is refused by name there, while
+// one from 1e21 is spelled in exponent notation by both and goes through. The engine's refusal is stood in for by
+// a spelling that raises it.
+test("a record the engine refuses to spell as one string comes in pieces that concatenate to its text, an unsafe integer below 1e21 among them refused by name and one from 1e21 spelled as the one string spells it", () => {
   const record = {
     type: "step",
     trajectory_id: "root",
@@ -378,6 +379,18 @@ test("a record the engine refuses to spell as one string comes in pieces that co
   if (!("pieces" in unsafe)) throw new Error("spelled as one string");
   expect(() => [...unsafe.pieces]).toThrow(
     `no piece holds the integer ${big}, past the safe range`,
+  );
+  for (const big of [1e21, -1e21]) {
+    const exponent = { ...record, big };
+    const spelledExponent = recordSpelling(exponent, refusing);
+    if (!("pieces" in spelledExponent)) throw new Error("spelled as one string");
+    expect([...spelledExponent.pieces].join("")).toBe(stringifyRecord(exponent));
+    expect(stringifyRecord(exponent)).toContain(`"big":${big < 0 ? "-" : ""}1e+21`);
+  }
+  const below = recordSpelling({ ...record, big: 1e20 }, refusing);
+  if (!("pieces" in below)) throw new Error("spelled as one string");
+  expect(() => [...below.pieces]).toThrow(
+    `no piece holds the integer ${1e20}, past the safe range`,
   );
   expect(() =>
     recordSpelling(record, () => {
@@ -494,14 +507,46 @@ test("the staged pieces spelled in pieces are the one-string staging's bytes, an
     (await stagedText(undefinedField)).text,
   );
 
-  const refused: SessionDocument = { trajectory: withOtherSteps([NULL_PART]), blobs: new Map() };
-  const wholeRefusal = refusal(() => atifText(refused.trajectory));
-  const direct = await rejection(stagedText(refused));
-  const chunked = await rejection(stagedText(refused, refusing));
-  // The staging generator raises the reader's error itself; the writers' entry points wrap it (refusedForWrite).
+  // The three refusals of one document: the whole writer's (its entry point wraps the reader's error in its own
+  // prefix, refusedForWrite), the one-string staging's, and the staging in pieces' (the staging generator raises
+  // the reader's error itself).
+  const threeWays = async (trajectory: AtifTrajectory) => {
+    const session: SessionDocument = { trajectory, blobs: new Map() };
+
+    return {
+      whole: refusal(() => atifText(trajectory)),
+      direct: await rejection(stagedText(session)),
+      chunked: await rejection(stagedText(session, refusing)),
+    };
+  };
   const named = ({ rule, line }: AtifError) => [rule, line];
-  expect(named(direct)).toEqual(named(wholeRefusal));
-  expect([named(chunked), chunked.message]).toEqual([named(wholeRefusal), direct.message]);
+  const refused = await threeWays(withOtherSteps([NULL_PART]));
+  expect(named(refused.direct)).toEqual(named(refused.whole));
+  expect([named(refused.chunked), refused.chunked.message]).toEqual([
+    named(refused.whole),
+    refused.direct.message,
+  ]);
+
+  // An integer past the safe range in an integer-typed field the rollups never sum (a step's model's context
+  // window): the whole writer spells it in exponent notation and refuses the spelling at the schema; the staging
+  // in pieces threw a plain error from its spelling instead, so the record check refuses it first.
+  const window = Number.MAX_SAFE_INTEGER + 3;
+  const unsafe: Step = {
+    ...CHILD_STEP,
+    model: { name: "example-model", context_window_tokens: window },
+  };
+  const overflow = await threeWays(withOtherSteps([unsafe]));
+  expect([overflow.whole.rule, overflow.whole.message]).toEqual([
+    "schema-violation",
+    expect.stringContaining(
+      `context_window_tokens is written as ${window.toExponential()}, not an integer`,
+    ),
+  ]);
+  expect(named(overflow.direct)).toEqual(named(overflow.whole));
+  expect([named(overflow.chunked), overflow.chunked.message]).toEqual([
+    named(overflow.whole),
+    overflow.direct.message,
+  ]);
 });
 
 // A step's summary carries what the rollups and the document rules read and nothing a step can make large: of its
