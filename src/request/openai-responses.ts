@@ -33,19 +33,19 @@ import {
   bareText,
   compact,
   hasExtras,
-  imageSourceFromUrl,
+  imageUrl,
   neutralRole,
   ownDialect,
   parseOpenaiUsage,
   partGroups,
   partRuns,
   readArguments,
+  readImageSource,
   renderOpenaiUsage,
   requiredContent,
   takeRetained,
   takeRole,
   type UsageKeys,
-  urlFromImageSource,
   WireReader,
   wire,
 } from "./util.ts";
@@ -92,7 +92,7 @@ function parseContentPart(value: JsonValue): ResultPart {
   }
 
   read.skip("type");
-  const source = imageSourceFromUrl(read.string("image_url"));
+  const source = readImageSource(read, "image_url");
 
   return withExtras({ type: "image", source }, read.rest());
 }
@@ -251,7 +251,9 @@ function renderContentPart(part: ContentPart, role: Role): JsonObject {
   if (part.type === "opaque") return part.body;
 
   if (part.type === "image") {
-    return wire({ type: "input_image", image_url: urlFromImageSource(part.source) }, part.extras);
+    const [image_url, extras] = imageUrl(part.source, part.extras, "image_url");
+
+    return wire({ type: "input_image", image_url }, extras);
   }
 
   const [kept, extras] = takeRetained(

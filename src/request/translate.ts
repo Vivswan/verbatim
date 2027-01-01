@@ -110,7 +110,7 @@ const SPELLINGS: { readonly [D in DialectName]: Partial<Record<Site, readonly st
     tool: ["type"],
     message: ["type"],
     text: ["type"],
-    image: ["type"],
+    image: ["type", "image_url"],
     tool_call: ["type", "arguments"],
     tool_result: ["type"],
   },

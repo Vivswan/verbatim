@@ -1,5 +1,6 @@
 // A data URL taken apart once, for every reader and writer that meets one: a harness store may carry an image as
-// one, and the cross-harness walk compares a source by what such a URL is read into.
+// one, the cross-harness walk compares a source by what such a URL is read into, and a request keeps an inline
+// image's base64 as the URL spells it.
 import { attempt } from "es-toolkit";
 import { base64 as base64Codec } from "rfc4648";
 
@@ -19,14 +20,18 @@ const RAW_VALUE = /^(?:[A-Za-z0-9\-_.!~*'+$&]|%[0-9A-Fa-f]{2})+$/;
 // RFC 2045 section 5.1: a token is one or more printable ASCII characters outside space and the tspecials.
 const TSPECIALS: ReadonlySet<string> = new Set([...'()<>@,;:\\"/[]?=']);
 
-/**
- * A data URL as RFC 2397 has it: the media type it names (none when the head names none), whether its data is
- * base64, and the bytes that data decodes to when the flag names base64 and the payload is base64 as RFC 4648
- * spells it, strictly (none otherwise).
- */
+/** A data URL as RFC 2397 has it. */
 export interface DataUrl {
+  /** The media type the head names when it is one as RFC 2045 spells it, else none. */
   readonly media: string | undefined;
+
+  /** Whether the head ends in the base64 flag. */
   readonly base64: boolean;
+
+  /** The data with its escapes undone and nothing else changed: a base64 spelling as written, canonical or not. */
+  readonly payload: string;
+
+  /** The payload's bytes, when the flag names base64 and the payload is base64 as RFC 4648 spells it, strictly. */
   readonly bytes: Uint8Array | undefined;
 }
 
@@ -64,9 +69,9 @@ function decodedBase64(payload: string): Uint8Array | undefined {
   return bytes ?? undefined;
 }
 
-// Code units, not whatwg-url's UTF-8 bytes (percentDecodeString). The decoded text reaches the token grammar, the
-// quote check and the strict base64 parse alone, each judging a byte and a code unit above 0x7f alike: `%C3%A9`
-// and a literal e-acute fail the media type either way (the test's controls).
+// Code units, not whatwg-url's UTF-8 bytes (percentDecodeString): the token grammar, the quote check and the strict
+// base64 parse judge a byte and a code unit above 0x7f alike (`%C3%A9` and a literal e-acute fail the media type
+// either way, the test's controls), and the payload carries the code units as decoded.
 function percentDecoded(text: string): string {
   return text.replace(PERCENT_ESCAPE, (_escape, hex: string) =>
     String.fromCharCode(Number.parseInt(hex, 16)),
@@ -104,6 +109,7 @@ export function dataUrlOf(url: string): DataUrl | undefined {
   return {
     media: isMediaType(type) ? type : undefined,
     base64,
+    payload,
     bytes: base64 ? decodedBase64(payload) : undefined,
   };
 }

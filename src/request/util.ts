@@ -6,6 +6,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isUndefined, omitBy } from "es-toolkit";
 import { find } from "tree-visit";
+import { dataUrlOf } from "../atif/document/data-url.ts";
 import {
   isJsonObject,
   isNumberLiteral,
@@ -26,8 +27,6 @@ import type {
   TextPart,
   ToolCallArguments,
 } from "./records.ts";
-
-const DATA_URL = /^data:([^;,]+);base64,(.*)$/s;
 
 // What the equality walk puts where two JSON values differ in shape, so the find stops there.
 const DIFFERENT = Symbol("different");
@@ -111,12 +110,19 @@ export class WireReader {
     return this.#object[key];
   }
 
-  /** The string under a required key. */
-  string(key: string): string {
-    const value = this.value(key);
+  /** The string under a required key, left unconsumed: for a spelling render may write back as it was. */
+  peekString(key: string): string {
+    const value = this.peek(key);
     if (typeof value !== "string") throw new Error(`${this.#context}: ${key} must be a string`);
 
     return value;
+  }
+
+  /** The string under a required key. */
+  string(key: string): string {
+    this.#consumed.add(key);
+
+    return this.peekString(key);
   }
 
   /** The number under a required key; a literal outside the safe range is refused by its text, the field keeping no spelling. */
@@ -433,19 +439,53 @@ export function argumentsText(
   return [typeof kept === "string" ? kept : JSON.stringify(arguments_), rest];
 }
 
-/** A data URL becomes inline base64 with its media type; any other URL stays a reference. */
+/**
+ * A base64 data URL naming a media type becomes inline base64 under that type, its payload as spelled; any other
+ * URL stays a reference, a data URL with no media type or none in base64 among them.
+ */
 export function imageSourceFromUrl(url: string): ImageSource {
-  const [, media_type, data] = DATA_URL.exec(url) ?? [];
-  if (media_type === undefined || data === undefined) return { kind: "url", url };
+  const parsed = dataUrlOf(url);
+  if (parsed?.media === undefined || !parsed.base64) return { kind: "url", url };
 
-  return { kind: "base64", media_type, data };
+  return { kind: "base64", media_type: parsed.media, data: parsed.payload };
 }
 
 /** The image as the URL form two providers take: a data URL for inline base64, the reference as is. */
-export function urlFromImageSource(source: ImageSource): string {
+function urlFromImageSource(source: ImageSource): string {
   if (source.kind === "url") return source.url;
 
   return `data:${source.media_type};base64,${source.data}`;
+}
+
+/**
+ * The image source under key: the URL as `imageSourceFromUrl` reads it, left in the extras as the provider's
+ * spelling where render would spell its source otherwise (the flag's case, a parameter, an escape), for `imageUrl`
+ * to write back as it was.
+ */
+export function readImageSource(read: WireReader, key: string): ImageSource {
+  const url = read.peekString(key);
+  const source = imageSourceFromUrl(url);
+  if (urlFromImageSource(source) === url) read.skip(key);
+
+  return source;
+}
+
+/**
+ * The URL to write for an image, and the extras without the kept one: the provider's own spelling under key while
+ * it still reads as the source, else render's own.
+ */
+export function imageUrl(
+  source: ImageSource,
+  extras: Extras | undefined,
+  key: string,
+): [string, Extras] {
+  const [kept, rest] = takeRetained(
+    extras,
+    key,
+    (value) => typeof value === "string" && isDeepStrictEqual(imageSourceFromUrl(value), source),
+  );
+
+  return [typeof kept === "string" ? kept : urlFromImageSource(source), rest];
 }
 
 /**

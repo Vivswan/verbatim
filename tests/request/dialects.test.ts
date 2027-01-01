@@ -263,6 +263,23 @@ const CHAT_UNPLACEABLE: readonly (readonly [role: Role, part: Part])[] = [
   ["user", { type: "reasoning", text: "t" }],
   ["user", { type: "opaque", body: { type: "custom" }, slot: "tool_calls" }],
 ];
+const IMAGE_BODIES: readonly (readonly [DialectName, (url: string) => JsonObject])[] = [
+  [
+    "openai-chat",
+    (url) => ({
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url } }] }],
+    }),
+  ],
+  [
+    "openai-responses",
+    (url) => ({
+      model: "m",
+      input: [{ role: "user", content: [{ type: "input_image", image_url: url }] }],
+    }),
+  ],
+];
+const IMAGE_SPELLINGS = ["DATA:image/png;BASE64,YQ==", "data:image/png;name=a;base64,YQ%3D%3D"];
 
 interface Suite {
   /** The dialect under test. */
@@ -733,6 +750,30 @@ test.each(CHAT_UNPLACEABLE)(
     expect(() => openaiChat.render(singleMessage("openai-chat", role, [part]))).toThrow(
       new RegExp(`${part.type} part .* ${role} message`),
     );
+  },
+);
+
+test.each(IMAGE_BODIES)(
+  "%s: a data URL spelled otherwise than render spells one reads as inline base64, renders back as spelled, and as render's own once the source is edited",
+  (name, body) => {
+    for (const url of IMAGE_SPELLINGS) {
+      const wire = body(url);
+      const parsed = DIALECTS[name].parse(wire, HARNESS, HEAD);
+      const [message] = parsed.messages ?? [];
+      const [part] = message?.parts ?? [];
+      if (message === undefined || part?.type !== "image")
+        throw new Error("expected one image part");
+
+      const source = { kind: "base64", media_type: "image/png", data: "Yg==" } as const;
+      const edited: Request = {
+        ...parsed,
+        messages: [{ ...message, parts: [{ ...part, source }] }],
+      };
+
+      expect(part.source).toEqual({ kind: "base64", media_type: "image/png", data: "YQ==" });
+      expect(DIALECTS[name].render(parsed)).toStrictEqual(wire);
+      expect(DIALECTS[name].render(edited)).toStrictEqual(body("data:image/png;base64,Yg=="));
+    }
   },
 );
 

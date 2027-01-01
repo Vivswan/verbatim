@@ -2390,3 +2390,40 @@ test("anthropic: a leading instruction turn whose text part carries stamps lists
   expect(translate(parsed, "anthropic").dropped).toEqual([]);
   expect(translate(withStamps([]), "anthropic").dropped).toEqual([]);
 });
+
+test("a data URL's own spelling, kept for its dialect's render, goes in silence toward another dialect, whose render spells the source its own way", () => {
+  const url = "DATA:image/png;BASE64,YQ==";
+  const chat = DIALECTS["openai-chat"].parse(
+    {
+      model: "m",
+      max_completion_tokens: 1,
+      messages: [{ role: "user", content: [{ type: "image_url", image_url: { url } }] }],
+    },
+    HARNESS,
+    HEAD,
+  );
+  const responses = DIALECTS["openai-responses"].parse(
+    { model: "m", input: [{ role: "user", content: [{ type: "input_image", image_url: url }] }] },
+    HARNESS,
+    HEAD,
+  );
+
+  const toAnthropic = translate(chat, "anthropic");
+  const toChat = translate(responses, "openai-chat");
+
+  expect([toAnthropic.dropped, toChat.dropped]).toEqual([[], []]);
+  expect(DIALECTS.anthropic.render(toAnthropic.request).messages).toStrictEqual([
+    {
+      role: "user",
+      content: [
+        { type: "image", source: { type: "base64", media_type: "image/png", data: "YQ==" } },
+      ],
+    },
+  ]);
+  expect(DIALECTS["openai-chat"].render(toChat.request).messages).toStrictEqual([
+    {
+      role: "user",
+      content: [{ type: "image_url", image_url: { url: "data:image/png;base64,YQ==" } }],
+    },
+  ]);
+});

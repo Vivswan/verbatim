@@ -31,7 +31,7 @@ import {
   argumentsTextRefusal,
   bareText,
   compact,
-  imageSourceFromUrl,
+  imageUrl,
   isInstructionRole,
   nestedRest,
   neutralRole,
@@ -40,13 +40,13 @@ import {
   partGroups,
   partRuns,
   readArguments,
+  readImageSource,
   renderOpenaiUsage,
   requiredContent,
   splitExtras,
   takeRetained,
   takeRole,
   type UsageKeys,
-  urlFromImageSource,
   WireReader,
   wire,
 } from "./util.ts";
@@ -93,7 +93,7 @@ function parseContentPart(value: JsonValue): ResultPart {
 
   read.skip("type");
   const image = new WireReader(read.object("image_url"), "image_url");
-  const source = imageSourceFromUrl(image.string("url"));
+  const source = readImageSource(image, "url");
 
   return withExtras({ type: "image", source }, nestedRest(read, "image_url", image));
 }
@@ -291,7 +291,8 @@ function renderContentPart(part: ContentPart): JsonObject {
       return wire({ type: "text", text: part.text }, part.extras);
     case "image": {
       const [imageExtras, extras] = splitExtras(part.extras, "image_url");
-      const image_url = wire({ url: urlFromImageSource(part.source) }, imageExtras);
+      const [url, rest] = imageUrl(part.source, imageExtras, "url");
+      const image_url = wire({ url }, rest);
 
       return wire({ type: "image_url", image_url }, extras);
     }
