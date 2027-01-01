@@ -13,16 +13,27 @@ import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
+import { outputFileSync } from "fs-extra/esm";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
-import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { binaryDir, cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
+import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";
+import {
+  droppedConfigurationLine,
+  fixtureStore,
+  MALFORMED_PROJECT_CONFIGURATION,
+  profileUnder,
+  SESSION_MODEL,
+} from "../../harnesses/opencode/harness/store.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
-import { tmpdirScope } from "../../helpers/host/env.ts";
+import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
+import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { EXAMPLE_KEY, type SuiteFixture } from "../../helpers/profile/example.ts";
 
@@ -34,6 +45,8 @@ const KEY = "sk-field-test-0123456789";
 const ROWS = ["lay", "from", "to", "derived", "check"];
 // The one-reply budget the shape post asks for, which tells it from the example's own turn.
 const SHAPE_BUDGET = 16;
+// What a run with nothing else to say prints on stderr: the check's fence notice, whose backend is this host's.
+const FENCE_LINE = /^test_field: fence: [^\n]+\n$/;
 
 /** One request the stub saw: its path, its headers, and its JSON body. */
 interface Seen {
@@ -42,8 +55,9 @@ interface Seen {
   readonly body: Record<string, unknown>;
 }
 
-/** A file's record under --json, the real step's verdicts beside the five. */
+/** A file's record under --json: the lines verify said, and the real step's verdicts beside the five. */
 type FieldRecord = VerifyResult & {
+  readonly notices: readonly string[];
   readonly real?: {
     readonly resume: { class?: string };
     readonly shape: { class?: string; detail?: string };
@@ -434,7 +448,7 @@ test(
       `Bearer ${KEY}`,
       `Bearer ${KEY}`,
     ]);
-    expect(accepted.stderr).toBe("");
+    expect(accepted.stderr).toMatch(FENCE_LINE);
     expect(accepted.code).toBe(0);
     const [record] = JSON.parse(accepted.stdout) as FieldRecord[];
     expect(record?.real?.resume).toMatchObject({ outcome: "ok" });
@@ -444,7 +458,7 @@ test(
       expect(request.headers["x-api-key"]).toBe(KEY);
       expect(request.headers).not.toHaveProperty("authorization");
     }
-    for (const text of [refused.stdout, refused.stderr, accepted.stdout]) {
+    for (const text of [refused.stdout, refused.stderr, accepted.stdout, accepted.stderr]) {
       expect(text).not.toContain(KEY);
     }
   },
@@ -536,7 +550,7 @@ test(
 
     const outcome = await run(["example", raw]);
 
-    expect(outcome.stderr).toBe("");
+    expect(outcome.stderr).toMatch(FENCE_LINE);
     expect(outcome.code).toBe(0);
     const steps = outcome.stdout
       .split("\n")
@@ -571,12 +585,13 @@ test(
     const requests = [...seen];
     const echoed = await launch(false, ["example", raw, ...endpointFlags()]);
 
-    expect(outcome.stderr).toBe("");
+    expect(outcome.stderr).toMatch(FENCE_LINE);
     expect(outcome.code).toBe(0);
     expect(outcome.stdout).toMatch(
       /\n {2}resume {3}ok {7}replied; 2 new steps\n {2}shape {4}ok {7}HTTP 200\n$/,
     );
     expect(outcome.stdout).not.toContain(KEY);
+    expect(outcome.stderr).not.toContain(KEY);
     const [resumed, shape, ...more] = requests;
     expect(more).toEqual([]);
     expect(resumed?.path).toBe("/gateway/v1/messages");
@@ -628,10 +643,12 @@ test(
     const outcome = await run(["example", raw, ...endpointFlags(), "--json"]);
     refusesShape = false;
 
-    expect(outcome.stderr).toBe("");
+    expect(outcome.stderr).toMatch(FENCE_LINE);
     expect(outcome.code).toBe(1);
-    expect(outcome.stdout).not.toContain("SECRET-MESSAGE");
-    expect(outcome.stdout).not.toContain(KEY);
+    for (const text of [outcome.stdout, outcome.stderr]) {
+      expect(text).not.toContain("SECRET-MESSAGE");
+      expect(text).not.toContain(KEY);
+    }
     const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
     expect(record?.real?.shape).toMatchObject({
       outcome: "failed",
@@ -693,6 +710,37 @@ test(
     });
     expect(twinRecord?.real?.shape).toMatchObject({ outcome: "skipped" });
     expect(seen).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// A project configuration the harness drops as malformed reaches the tester as verify says it: one stderr line as
+// it is said, and the record's `notices` for the ledger, each beside the fetch the check attempted. The opencode
+// plug-in carries the case under its planted profile, the registry unreachable so the check fails on its fetch
+// after its placement is prepared.
+test(
+  "a project configuration the harness drops is one notice line on stderr and one in the record's notices",
+  async () => {
+    const planted = profileUnder(SESSION_MODEL);
+    await writeProfile(cacheRoot(process.env), planted);
+    const store = fixtureStore(join(fx.work, "opencode-store"));
+    const workspace = join(fx.work, "opencode-workspace");
+    outputFileSync(join(workspace, "opencode.json"), MALFORMED_PROJECT_CONFIGURATION);
+
+    const outcome = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
+      run([printHarnessRef(planted.harness), store, "--workspace", workspace, "--json"]),
+    );
+
+    const dropped = droppedConfigurationLine(join(RECORDED_WORKSPACE, "opencode.json"));
+    const fetching = `fetching ${printHarnessRef(planted.harness)} into ${binaryDir(cacheRoot(process.env), planted.harness)}`;
+    expect(outcome.code).toBe(1);
+    expect(outcome.stderr).toBe(`test_field: ${dropped}\ntest_field: ${fetching}\n`);
+    const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
+    expect(record?.notices).toEqual([dropped, fetching]);
+    expect(record?.steps).toMatchObject({
+      derived: { outcome: "ok" },
+      check: { outcome: "failed" },
+    });
   },
   BUILD_CAP,
 );

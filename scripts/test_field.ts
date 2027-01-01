@@ -119,8 +119,13 @@ interface RealVerdicts {
   readonly shape: Verdict<"shape">;
 }
 
-/** One file's record under `--json`: the five verdicts, and the two real ones when an endpoint was given. */
-type FileRecord = VerifyResult | (VerifyResult & { readonly real: RealVerdicts });
+/** One file's result with the lines verify said while it ran (a binary fetched, a label resolved, a project configuration the harness drops), in order. */
+interface Noticed extends VerifyResult {
+  readonly notices: readonly string[];
+}
+
+/** One file's record under `--json`: the five verdicts with the lines said, and the two real verdicts when an endpoint was given. */
+type FileRecord = Noticed | (Noticed & { readonly real: RealVerdicts });
 
 /** A refusal of the command line, before anything runs; the entry prints it and exits 2. */
 class UsageRefusal extends Error {}
@@ -684,6 +689,9 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
   const records: FileRecord[] = [];
   let failed = false;
   for (const [index, file] of files.entries()) {
+    // What verify says while it runs goes out as it is said, so a fetch or a dropped project configuration is read
+    // beside the step it concerns, and into the record, where the ledger reads it.
+    const notices: string[] = [];
     const result = await verify({
       harness,
       file,
@@ -696,16 +704,20 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
       dropUnsupported: flags.dropUnsupported === true,
       outDir: join(scratch.path, `${index + 1}-${basename(file)}`),
       fence: flags.fence,
+      notice: (line) => {
+        notices.push(line);
+        write("stderr", `${LABEL}: ${line}\n`);
+      },
     });
     for (const line of reportLines(LABEL, "dropped", droppedOf(result)))
       write("stderr", `${line}\n`);
 
     const rows: VerdictRow[] = rowsOf(result);
-    let record: FileRecord = result;
+    let record: FileRecord = { ...result, notices };
     if (endpoint !== undefined) {
       const real = await realVerdicts(bound, endpoint, flags, result);
       rows.push(rowOf(real.resume), rowOf(real.shape));
-      record = { ...result, real };
+      record = { ...record, real };
     }
     failed ||= rows.some((row) => row.outcome !== "ok");
     records.push(record);
