@@ -2,9 +2,11 @@
 // image, a home with its own AGENTS.md (Codex's user-level instructions, the nearest thing it has to a memory
 // file), and a session that reads, fails, edits, views, takes one more turn, then compacts. The second suite
 // changes only what the harness reads from the placement (another skill, other instructions), so a derivation
-// that cloned those blocks from the first would be caught. The tool names are the ones the binary offered the
-// recorder: exec_command and view_image; the probe's files are text, so view_image sees an SVG, which this
-// version refuses, and the call exercises the tool's refusal, never an image part.
+// that cloned those blocks from the first would be caught. It ends on a compaction of its own: a build under the
+// launcher's own provider measures a compaction per suite, and a provider compacting remotely passes both over.
+// The tool names are the ones the binary offered the recorder: exec_command and view_image; the probe's files are
+// text, so view_image sees an SVG, which this version refuses, and the call exercises the tool's refusal, never an
+// image part.
 
 import type { ProbeFile, ProbeStep, ProbeSuite } from "../../../profile/probe/runner/records.ts";
 
@@ -50,6 +52,12 @@ const OTHER_STEPS: readonly ProbeStep[] = [
   { type: "model", text: "The note says: another note line.", tool_calls: [] },
   { type: "user", text: "Thanks." },
   { type: "model", text: "You are welcome.", tool_calls: [] },
+  { type: "compact" },
+  {
+    type: "model",
+    text: "Summary: the user asked about notes.txt, which reads 'another note line', and said thanks.",
+    tool_calls: [],
+  },
 ];
 
 /** Two suites: the full budget in one session, and the same shape over other placement files. */
