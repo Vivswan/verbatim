@@ -373,7 +373,8 @@ function among(folder: string, location: string, names: readonly string[]): bool
 
 // Whether an entry is hidden under `spelling`, one spelling of its own location: named by its `exclude` or by the
 // manifest-wide `hidden` names and not by its `include_only`, which stays, since the page settles no order between
-// the two and a kept item refuses. A location has no path under itself, so its name alone decides.
+// the two and a kept item refuses. A location has no path under itself, so its name alone decides; `manifestsAt`
+// hides a single plug-in so named and scans a collection.
 function hiddenEntry(entry: ManifestEntry, hidden: readonly string[], spelling: string): boolean {
   const name = basename(spelling);
 
@@ -394,16 +395,18 @@ function hiddenUnder(entry: ManifestEntry, hidden: readonly string[], folder: st
 }
 
 // The plug-in manifests a location gives (the discovery page): the folder's own manifest where it holds one it can
-// load (a single plug-in), else the folders `include_only` names, nested ones included, or whatever stands one
-// level under it, a hidden name passed over before anything is asked of it, so a hidden folder's manifest is never
-// read and its shape never refuses. The location itself is the caller's to hide (`pluginRuns`).
+// load (a single plug-in), none where the location is hidden under its own name (`ownNameHidden`, its manifest read
+// to tell the plug-in from a collection), else the folders `include_only` names, nested ones included, or whatever
+// stands one level under it, a hidden name passed over before anything is asked of it, so a hidden folder's
+// manifest is never read and its shape never refuses.
 function manifestsAt(
   placement: Placement,
   entry: ManifestEntry,
   hidden: readonly string[],
+  ownNameHidden: boolean,
 ): string[] {
   const own = manifestOf(placement, entry.path);
-  if (own !== undefined) return [own];
+  if (own !== undefined) return ownNameHidden ? [] : [own];
 
   const children =
     entry.includeOnly?.map((name) => join(entry.path, name)) ?? pathsUnder(entry.path);
@@ -478,19 +481,21 @@ function pluginRuns(holders: readonly AgentsFolder[], placement: Placement): Ext
       exclude: [],
     };
 
-    // A configured entry hidden under its own name gives nothing, whatever stands under it, and is judged before its
-    // location is probed, since the probe may hit a folder this process cannot search: by its configured spelling,
-    // normalized, then by the spelling the harness sees of the located path (the claim, not the laid directory).
-    // The standard directory is no entry: a manifest-wide name hides its plug-in folders alone.
-    const located = (manifest?.entries ?? []).flatMap((entry) => {
-      if (hiddenEntry(entry, hidden, normalize(entry.path))) return [];
-
+    // A configured entry's own name is checked by its configured spelling, normalized, and by the spelling the
+    // harness sees of the located path (the claim, not the laid directory); `manifestsAt` says what a hidden name
+    // gives. The standard directory is no entry: a manifest-wide name hides its plug-in folders alone.
+    const located = (manifest?.entries ?? []).map((entry) => {
       const at = { ...entry, path: resolvedEntry(entry.path, holder, placement) };
+      const ownNameHidden =
+        hiddenEntry(entry, hidden, normalize(entry.path)) ||
+        hiddenEntry(entry, hidden, claimedHostPath(placement, at.path));
 
-      return hiddenEntry(entry, hidden, claimedHostPath(placement, at.path)) ? [] : [at];
+      return { entry: at, ownNameHidden };
     });
 
-    return [standard, ...located].flatMap((entry) => manifestsAt(placement, entry, hidden));
+    return [{ entry: standard, ownNameHidden: false }, ...located].flatMap(
+      ({ entry, ownNameHidden }) => manifestsAt(placement, entry, hidden, ownNameHidden),
+    );
   });
   const named = (path: string): string => claimedHostPath(placement, path);
 
