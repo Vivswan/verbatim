@@ -128,7 +128,7 @@ import {
   unchangedSinceRead,
   writtenResultsOf,
 } from "../session/retained.ts";
-import { isoToTimestamp, timestampToIso } from "../session/util.ts";
+import { isCanonicalBase64, isoToTimestamp, timestampToIso } from "../session/util.ts";
 import { differences } from "../store/difference.ts";
 import { checkRecord } from "../store/record-schema.ts";
 import { enumNumber, hasEnumValue, STEP, TRAJECTORY_METADATA } from "../store/schema.ts";
@@ -767,7 +767,7 @@ function signatureRefusal(signature: string | undefined): string | undefined {
   if (signature === undefined) return undefined;
   if (signature === "") return EMPTY_SIGNATURE;
 
-  return Buffer.from(signature, "base64").toString("base64") === signature ? undefined : NOT_BASE64;
+  return isCanonicalBase64(signature) ? undefined : NOT_BASE64;
 }
 
 // A reasoning part keeps a text that is not empty and a signature the wire keeps; one with neither goes whole.

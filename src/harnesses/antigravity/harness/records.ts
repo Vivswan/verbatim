@@ -65,7 +65,7 @@ const CAPTURED_REQUESTS = 10;
 /** The id grammar a conversation database is named by: one path segment of plain characters. */
 export const CONVERSATION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/** A UUID as agy spells its ids, as a pattern source for the writer's whole-string test and the derive's text search. */
+/** A UUID as agy spells its ids, the pattern source of the derive's text search. */
 export const UUID_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
 /** The step statuses the probes produced; `canceled` is a call agy was stopped in, a background task's among them, and `running` one still running when it stopped, which its resume rewrites to canceled (`unanswered-call`). */

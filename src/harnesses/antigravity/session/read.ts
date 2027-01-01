@@ -8,6 +8,7 @@
 
 import { fileURLToPath } from "node:url";
 import { Array as Arr, Result } from "effect";
+import { base64 } from "rfc4648";
 import type {
   Action,
   AtifTrajectory,
@@ -59,7 +60,7 @@ import {
 import { GENERATOR_METADATA } from "../store/schema.ts";
 import { readConversation } from "../store/store.ts";
 import { locate } from "./locate.ts";
-import { base64ToBlob, timestampToIso } from "./util.ts";
+import { timestampToIso } from "./util.ts";
 
 const SOURCE_OF: Readonly<Record<string, StepSource>> = {
   [STEP_SOURCE.user]: "user",
@@ -200,7 +201,7 @@ function decodedGeneration(row: SideRow): GeneratorMetadata | undefined {
   if (typeof row.data !== "string") return undefined;
 
   try {
-    return GENERATOR_METADATA.decode(base64ToBlob(row.data));
+    return GENERATOR_METADATA.decode(base64.parse(row.data));
   } catch (error) {
     throw new Error(
       `gen_metadata row ${row.idx} does not decode as agy's CortexStepGeneratorMetadata: ${messageOf(error)}`,

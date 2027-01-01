@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
+import { base64 } from "rfc4648";
 import { validate, version } from "uuid";
 import {
   type Action,
@@ -16,7 +17,6 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
-import { base64ToBlob } from "../../../../src/harnesses/antigravity/session/util.ts";
 import {
   startConversation,
   writeTrajectory,
@@ -75,7 +75,7 @@ function generatorIndices(
   conversation: Conversation,
 ): (number | readonly number[] | undefined)[][] {
   return conversation.tables.gen_metadata.map((row) => {
-    const decoded = GENERATOR_METADATA.decode(base64ToBlob(row.data as string));
+    const decoded = GENERATOR_METADATA.decode(base64.parse(row.data as string));
 
     return [row.size, decoded.step_indices ?? []];
   });

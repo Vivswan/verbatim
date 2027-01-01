@@ -18,7 +18,7 @@ import {
   SIZED_TABLE,
   type StoredStep,
 } from "../harness/records.ts";
-import { base64ToBlob, blobToBase64 } from "../session/util.ts";
+import { isCanonicalBase64 } from "../session/util.ts";
 import { protoRoot } from "./schema.ts";
 
 const SCHEMA_ID = "verbatim:antigravity-record";
@@ -222,7 +222,7 @@ function validators(): Validators {
 
   const ajv = new Ajv2020({ strict: true, allErrors: false })
     .addFormat("well-formed", (text) => text.isWellFormed())
-    .addFormat("canonical-base64", (text) => blobToBase64(base64ToBlob(text)) === text)
+    .addFormat("canonical-base64", isCanonicalBase64)
     .addFormat("int64", (text) => decimalWithin(text, INT64_MIN, INT64_MAX))
     .addFormat("uint64", (text) => decimalWithin(text, 0n, UINT64_MAX))
     .addKeyword({

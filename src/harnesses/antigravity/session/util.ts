@@ -4,6 +4,8 @@
 // metrics.
 
 import { fromUnixTime } from "date-fns";
+import { attempt } from "es-toolkit";
+import { base64 } from "rfc4648";
 import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
 import { type Mutable, parseTimestamp } from "../../../atif/document/util.ts";
 import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
@@ -55,14 +57,18 @@ export function isoToTimestamp(text: string): ProtoTimestamp {
   return timestamp;
 }
 
-/** A blob column as text for a JSON record. */
+/** A blob column as text for a JSON record: canonical base64, the one spelling the platform's encoder writes. */
 export function blobToBase64(blob: Uint8Array): string {
   return Buffer.from(blob).toString("base64");
 }
 
-/** The blob a JSON record's text stands for. */
-export function base64ToBlob(text: string): Uint8Array {
-  return new Uint8Array(Buffer.from(text, "base64"));
+/**
+ * Whether `text` is canonical base64, the one spelling a blob column has as a record's text, by rfc4648's strict
+ * parse: the platform's decoder skips a line break and takes the URL-safe alphabet, so a text no column spells
+ * would decode to some blob.
+ */
+export function isCanonicalBase64(text: string): boolean {
+  return attempt(() => base64.parse(text))[0] === null;
 }
 
 /** The reasoning parts' texts, in order, one text joined by newlines; undefined when there is none. */

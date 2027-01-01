@@ -7,6 +7,7 @@
 import { closeSync, openSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { base64 } from "rfc4648";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { errorCode } from "../../../shared/fs.ts";
@@ -30,7 +31,7 @@ import {
   STEP_TYPE_ENUM,
   STORE_VERSION,
 } from "../harness/records.ts";
-import { base64ToBlob, blobToBase64 } from "../session/util.ts";
+import { blobToBase64 } from "../session/util.ts";
 import { enumNumber, STEP, STEP_METADATA, TRAJECTORY_METADATA } from "./schema.ts";
 
 const USER_VERSION = 1;
@@ -207,7 +208,7 @@ function readSideTables(db: DatabaseSync): SideTables {
 }
 
 function blobOf(row: SideRow): Uint8Array | null {
-  return row.data === undefined ? null : base64ToBlob(row.data);
+  return row.data === undefined ? null : base64.parse(row.data);
 }
 
 function insertSideTables(db: DatabaseSync, tables: SideTables): void {
@@ -224,7 +225,7 @@ function insertSideTables(db: DatabaseSync, tables: SideTables): void {
 function blobColumn(columns: StepColumns, name: BlobColumn): Uint8Array | null {
   const text = columns[name];
 
-  return text === undefined ? null : base64ToBlob(text);
+  return text === undefined ? null : base64.parse(text);
 }
 
 function metadataBlob(payload: StepPayload): Uint8Array | null {

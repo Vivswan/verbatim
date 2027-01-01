@@ -5,6 +5,7 @@
 // number spelling survives.
 
 import { readFile } from "node:fs/promises";
+import { base64 } from "rfc4648";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import type { Sha256Urn } from "../../../atif/document/records.ts";
 import { parseAtifV2 } from "../../../atif/v2/read.ts";
@@ -50,11 +51,12 @@ export function splitSessionFile(text: string, path: string): SessionText {
   return { version: value.version, ...shape(value, path) };
 }
 
-// Each stored blob must hash to the digest it sits under, as the ATIF module's own layouts require.
+// Each stored blob must hash to the digest it sits under, as the ATIF module's own layouts require; the decode is
+// rfc4648's strict one, the writer's spelling.
 function blobsOf(table: Readonly<Record<string, string>>, path: string): Blobs {
   return new Map(
     Object.entries(table).map(([digest, text]) => {
-      const bytes = new Uint8Array(Buffer.from(text, "base64"));
+      const bytes = base64.parse(text);
       if (sha256Urn(bytes) !== digest) {
         throw new Error(`${path}: blob ${digest} does not hash to its digest`);
       }

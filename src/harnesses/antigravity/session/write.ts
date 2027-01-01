@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { Schema } from "effect";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import type {
@@ -32,7 +33,6 @@ import {
   HARNESS_NAME,
   NO_TABLES,
   TRAJECTORY_META,
-  UUID_SOURCE,
 } from "../harness/records.ts";
 import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
@@ -47,8 +47,8 @@ import { isoToTimestamp } from "./util.ts";
 /** The project agy files a CLI conversation under when the metadata names none. */
 const DEFAULT_PROJECT = "default-cli-project";
 
-/** A whole string that is a UUID, the grammar of agy's own trajectory ids, the one kind the writer keeps as given. */
-const UUID = new RegExp(`^${UUID_SOURCE}$`, "i");
+/** A whole string of a UUID's shape, hex in either case, the grammar of agy's own trajectory ids, the one kind the writer keeps as given. */
+const isUuid = Schema.is(Schema.String.check(Schema.isGUID()));
 
 /** Decoded protobuf fields under construction. */
 type Fields = Record<string, unknown>;
@@ -103,9 +103,7 @@ export function conversationIdOf(trajectory: TrajectoryWithSteps): string | unde
 function identityOf(trajectory: TrajectoryWithSteps): Identity {
   return {
     conversationId: conversationIdOf(trajectory) ?? crypto.randomUUID(),
-    trajectoryId: UUID.test(trajectory.trajectory_id)
-      ? trajectory.trajectory_id
-      : crypto.randomUUID(),
+    trajectoryId: isUuid(trajectory.trajectory_id) ? trajectory.trajectory_id : crypto.randomUUID(),
   };
 }
 
