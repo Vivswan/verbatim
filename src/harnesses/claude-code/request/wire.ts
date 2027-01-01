@@ -61,7 +61,9 @@ import {
   autoModeRulesText,
   notificationReminder,
   opensReminder,
+  QUEUED_COMMAND_KIND,
   reminder,
+  TASK_NOTIFICATION_ORIGIN,
   unwrapped,
 } from "./blocks.ts";
 import {
@@ -116,11 +118,6 @@ const FILE_REFERENCE_KIND = "compact_file_reference";
 // a tool result; every other kind measured folds into the result, whatever its stored form, and under the reminders
 // layout these fold too (GAPS `result-reminders`).
 const OWN_BLOCK_KINDS: ReadonlySet<string> = new Set(["nested_memory", "file", "directory"]);
-// The origin kind of the user row the harness stores for a task notification, whose text every request sends
-// inside the system-notification reminder; another kind, or no origin, sends the text as stored (GAPS
-// `result-reminders`).
-const TASK_NOTIFICATION_ORIGIN = "task-notification";
-
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
 
 // The resume's error result for the last response's unanswered calls, and its origin (GAPS `dangling-call`).
@@ -130,7 +127,6 @@ const INTERRUPTED_ORIGIN: Origin = { from: "injected", kind: "interrupted-result
 
 // A queued command the harness kept unrendered renders at request time under the heading its nested flag picks: a
 // command the harness queued itself, or one the person typed while the model worked (GAPS attachment-meta).
-const QUEUED_COMMAND_KIND = "queued_command";
 const QUEUED_META_HEADING = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\n";
 const QUEUED_PERSON_HEADING = "The user sent a new message while you were working:\n";
 const QUEUED_PERSON_TRAILER =
@@ -244,7 +240,7 @@ export interface TurnAttachment {
   readonly origins: readonly Origin[];
 }
 
-/** A text the harness queues as a user row of its own right before the turn's text (a background agent's notification), with the origin that names it. */
+/** A text the harness queues as a user row of its own right before the turn's text (the notice of the background agents never heard back from, one per background shell command), with the origin that names it. */
 export interface QueuedRow {
   readonly text: string;
   readonly origin: Origin;

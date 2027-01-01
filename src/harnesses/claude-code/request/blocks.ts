@@ -3,8 +3,8 @@
 // fill. The comment and memory rules are what 2.1.353 printed for files authored to show each one; the memory page states fewer of them. Beside
 // them, what a resume announces of a placement that changed since the session's rows were written (GAPS
 // `resume-announcements`): the environment update, the date line, the instruction files re-read, and the background
-// agents the session never heard back from, each held to the fenced captures of 2.1.353 and refused by name past
-// them. The git status of the workspace is regenerated too: what 2.1.353 printed for repositories authored to show
+// agents and shell commands the session never heard back from, each held to the fenced captures of 2.1.353 and
+// 2.1.358 and refused by name past them. The git status of the workspace is regenerated too: what 2.1.353 printed for repositories authored to show
 // each line (GAPS `git-status`), read from the repository's files in this process (src/git/) and refused by name
 // where a state reads otherwise than git prints it; whether the workspace is a repository is the slot's answer.
 
@@ -141,6 +141,24 @@ const UNFINISHED_SEVERAL = (agents: readonly LaunchedAgent[]): readonly string[]
   `<summary>${agents.length} background agents didn't finish before the previous session ended: ${agents.map((agent) => `"${agent.description}" (${agent.id})`).join(", ")}.</summary>`,
   "<note>They were running when the previous Claude Code process exited and did not complete. Their in-process state was lost. Check each agent's worktree/output for partial work before assuming the tasks landed.</note>",
 ];
+// The notice a resume sends for a background shell command the rows launched and never heard back from (a fenced
+// live resume at 2.1.358): a fixed template around the task id its Bash result row carries and the launch's call id,
+// naming nothing else of the task. The em dash is the harness's own byte, escaped since the repository's files are
+// plain ASCII.
+const BACKGROUND_TASK_FIELD = "backgroundTaskId";
+const BASH_TOOL = "Bash";
+const TASK_STOP_TOOL = "TaskStop";
+const TASK_ID_FIELD = "task_id";
+const TOOL_USE_ID_LINE = (id: string): string => `<tool-use-id>${id}</tool-use-id>`;
+const STOPPED_STATUS = "<status>stopped</status>";
+const STOPPED_SUMMARY =
+  "<summary>Background shell command didn't finish before the previous session ended</summary>";
+const STOPPED_NOTE = [
+  "<note>No completion record was found for it in the previous session.",
+  " It may have been stopped (via the UI, Monitor timeout, or agent teardown \u2014 these leave no transcript marker),",
+  " or it may have been running when the previous Claude Code process exited.",
+  " Check the output file for partial results before assuming it completed.</note>",
+].join("");
 
 // The instruction file types the harness stores and the derive lays: the config directory's CLAUDE.md, the
 // workspace's, and the auto-memory file; any other type refuses, since the derive reads no such file. The two
@@ -209,6 +227,12 @@ export const USER_FILE = "CLAUDE.md";
 /** The tool a background launch is a call of; the derive also trims its schema under the effort variable. */
 export const AGENT_TOOL = "Agent";
 
+/** The `origin.kind` of the user row the harness stores for a delivered task notification: its text goes out inside the system-notification reminder (GAPS `result-reminders`), and its `<task-id>` settles a launch (GAPS `resume-announcements`). */
+export const TASK_NOTIFICATION_ORIGIN = "task-notification";
+
+/** The attachment type of a command queued while the model worked, rendered at request time under the heading its nested flag picks (GAPS `attachment-meta`); one of the task-notification origin is a delivered notification too. */
+export const QUEUED_COMMAND_KIND = "queued_command";
+
 /** The rules directory under the config directory, laid so a live run reads what the derive refuses on. */
 export const USER_RULES_DIR = "rules";
 
@@ -233,7 +257,7 @@ export function reminder(text: string): string {
   return `${REMINDER_OPEN}${text}${REMINDER_CLOSE}`;
 }
 
-/** The harness's system-notification reminder around `body`: the preamble, a blank line, the body (a resume's unfinished-agents notice; a stored task notification's text on every request, GAPS `result-reminders`). */
+/** The harness's system-notification reminder around `body`: the preamble, a blank line, the body (a resume's notices of the agents and shell commands never heard back from; a stored task notification's text on every request, GAPS `result-reminders`). */
 export function notificationReminder(body: string): string {
   return reminder(`${NOTIFICATION_PREAMBLE}\n\n${body}`);
 }
@@ -1078,6 +1102,97 @@ export function unfinishedAgentsText(rows: readonly StoreRow[]): string | undefi
   ];
 
   return notificationReminder(lines.join("\n"));
+}
+
+/** A background shell command the session's rows launched: its task id, and the id of the Bash call that launched it. */
+interface LaunchedShell {
+  readonly id: string;
+  readonly callId: string;
+}
+
+// Whether a written row is the user row the harness stores for a delivered task notification: its `origin.kind`
+// names it, whatever its text.
+function isTaskNotificationRow(row: StoreRow): boolean {
+  return (
+    row.type === "user" && isJsonObject(row.origin) && row.origin.kind === TASK_NOTIFICATION_ORIGIN
+  );
+}
+
+// The texts the written file delivered as task notifications: a user row of that origin, and the prompt of a
+// `queued_command` attachment of that origin (one queued while the model worked). A `queue-operation` row naming a
+// task is neither (a fenced live resume at 2.1.358 drew the notice over one).
+function deliveredTexts(rows: readonly StoreRow[]): string[] {
+  return rows.flatMap((row) => {
+    if (isTaskNotificationRow(row)) return userTexts(row);
+
+    const attachment =
+      row.type === "attachment" && isJsonObject(row.attachment) ? row.attachment : undefined;
+    const queued =
+      attachment?.type === QUEUED_COMMAND_KIND &&
+      isJsonObject(attachment.origin) &&
+      attachment.origin.kind === TASK_NOTIFICATION_ORIGIN;
+
+    return queued && typeof attachment.prompt === "string" ? [attachment.prompt] : [];
+  });
+}
+
+// The tasks the written file's TaskStop calls stopped, by the `task_id` each call's input names.
+function stoppedTasks(rows: readonly StoreRow[]): ReadonlySet<string> {
+  const stopped = new Set<string>();
+  for (const row of rows) {
+    if (row.type !== "assistant") continue;
+
+    for (const block of recordedBlocksOf(row)) {
+      const call = block.type === "tool_use" && block.name === TASK_STOP_TOOL;
+      const id = call && isJsonObject(block.input) ? block.input[TASK_ID_FIELD] : undefined;
+      if (typeof id === "string") stopped.add(id);
+    }
+  }
+
+  return stopped;
+}
+
+// The background shell commands the written file launched and never heard back from: each result row of a Bash
+// call whose `toolUseResult` carries the task id, in file order, less the ids a delivered notification names in
+// `<task-id>` and the ids a TaskStop call stopped. The whole file is read, as for the agents.
+function unfinishedShells(rows: readonly StoreRow[]): LaunchedShell[] {
+  const launched = rows.flatMap((row): LaunchedShell[] => {
+    if (row.type !== "user" || !isJsonObject(row.toolUseResult)) return [];
+
+    const id = row.toolUseResult[BACKGROUND_TASK_FIELD];
+    const [callId] = resultIdsOf(row);
+    if (typeof id !== "string" || callId === undefined) return [];
+
+    return calledTool(rows, callId) === BASH_TOOL ? [{ id, callId }] : [];
+  });
+  const delivered = deliveredTexts(rows);
+  const stopped = stoppedTasks(rows);
+
+  return launched.filter(
+    (shell) =>
+      !stopped.has(shell.id) && !delivered.some((text) => text.includes(TASK_ID_LINE(shell.id))),
+  );
+}
+
+/**
+ * The reminders a resume adds for the background shell commands the session's written file (`rows`, as the write
+ * lays it) launched and never heard back from (GAPS `resume-announcements`), one per command in their result rows'
+ * order; none where every command was heard back from or stopped.
+ */
+export function unfinishedShellTexts(rows: readonly StoreRow[]): string[] {
+  return unfinishedShells(rows).map((shell) =>
+    notificationReminder(
+      [
+        TASK_NOTIFICATION_OPEN,
+        TASK_ID_LINE(shell.id),
+        TOOL_USE_ID_LINE(shell.callId),
+        STOPPED_STATUS,
+        STOPPED_SUMMARY,
+        STOPPED_NOTE,
+        TASK_NOTIFICATION_CLOSE,
+      ].join("\n"),
+    ),
+  );
 }
 
 /** What a resume announces of the environment: the update block for a changed working directory, worktree, git state, or set of additional working directories, or the environment piece again where the platform, shell, or OS version changed. */

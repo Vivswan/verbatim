@@ -17,8 +17,8 @@
 // names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
 // and withdraws a listed deferred tool or agent type the placement lacks; where the placement changed since the
 // rows were written, a continuing turn announces the environment update, the date line, and the instruction files
-// re-read, and a turn after the process ended names the background agents it never heard back from. Steps the
-// harness never wrote are met as the history says: resumed, the harness opens the written session at the turn, which
+// re-read, and a turn after the process ended names the background agents and shell commands it never heard back
+// from. Steps the harness never wrote are met as the history says: resumed, the harness opens the written session at the turn, which
 // carries the opening's pieces; continuous, one process opened at the first step, whose turn carries those pieces,
 // each later person's turn and each batch of results the budget where the string draws one and the task reminder
 // where due, and the turn one more turn of it. Every message names the step it renders, the turn, or the
@@ -118,6 +118,7 @@ import {
   USER_FILE,
   USER_RULES_DIR,
   unfinishedAgentsText,
+  unfinishedShellTexts,
   unwrapped,
   unwrappedRun,
   type Values,
@@ -230,6 +231,7 @@ const DATE_CHANGED_KIND = "date-changed";
 const REREAD_KIND = "instructions-reread";
 
 const AGENTS_UNFINISHED_KIND = "agents-unfinished";
+const SHELL_UNFINISHED_KIND = "shell-unfinished";
 
 const ENVIRONMENT_ROW_KIND = "environment";
 
@@ -563,14 +565,14 @@ interface Announced {
 
 /**
  * What a resume announces of a placement or a state that changed since the session's rows were written (GAPS
- * `resume-announcements`): the environment change, the date line, the instruction files re-read, and the row
- * the turn queues naming the background agents never heard back from (none for none).
+ * `resume-announcements`): the environment change, the date line, the instruction files re-read, and the rows
+ * the turn queues naming the background agents and shell commands never heard back from (none for none).
  */
 interface Resumed {
   readonly environment: EnvironmentChange | undefined;
   readonly date: Resent<string | undefined>;
   readonly instructions: Resent<ResumedInstructions>;
-  readonly agents: readonly QueuedRow[];
+  readonly tasks: readonly QueuedRow[];
 }
 
 /** A piece a later turn sends by its rows: afresh and whole after a boundary with no row of it since (GAPS `reopening-rows`), else what changed against the latest row, nothing included. */
@@ -609,7 +611,7 @@ const NOTHING_RESUMED: Resumed = {
   environment: undefined,
   date: { kind: "changed", changed: undefined },
   instructions: { kind: "changed", changed: { notice: undefined, memory: undefined } },
-  agents: [],
+  tasks: [],
 };
 
 // The environment piece again, whole, as a turn after a boundary under another model string sends it (GAPS
@@ -882,17 +884,20 @@ function projectRootOf(slots: SlotValues, placement: Placement): string {
 //  - the date: the changed-date line, or the piece afresh with no date row since the boundary
 //  - the instruction files: the re-read notice and the memory reminder, or the reminders afresh with no
 //    instructions row since the boundary (a row before it never read)
-// An opening has no rows. Every later turn queues the row naming the background agents the written file never
-// heard back from (fenced resumes under fable on hand-authored sessions, one and two agents, the fixture's
-// reopening too).
+// An opening has no rows. Every later turn queues the rows naming the background agents and shell commands the
+// written file never heard back from, the agents' one row first (fenced resumes under fable on hand-authored
+// sessions, one and two agents, the fixture's reopening too; a fenced live resume at 2.1.358 for a shell command).
 function resumedOf(inputs: TurnInputs): Resumed {
   const { trajectory, written, situation, placement, slots, settings, since, switched } = inputs;
   if (situation === "opening") return NOTHING_RESUMED;
 
   const { steps } = trajectory;
-  const text = unfinishedAgentsText(written);
-  const agents: QueuedRow[] =
-    text === undefined ? [] : [{ text, origin: injected(AGENTS_UNFINISHED_KIND) }];
+  const tasks: QueuedRow[] = [];
+  const agents = unfinishedAgentsText(written);
+  if (agents !== undefined) tasks.push({ text: agents, origin: injected(AGENTS_UNFINISHED_KIND) });
+  for (const text of unfinishedShellTexts(written)) {
+    tasks.push({ text, origin: injected(SHELL_UNFINISHED_KIND) });
+  }
   const compacted = compactedOf(inputs);
 
   const snapshot = attachmentsOf(steps, ENVIRONMENT_ROW_KIND).at(-1)?.snapshot;
@@ -927,7 +932,7 @@ function resumedOf(inputs: TurnInputs): Resumed {
           ),
         };
 
-  return { environment, date, instructions, agents };
+  return { environment, date, instructions, tasks };
 }
 
 // The files the latest instructions row among `steps` stores, checked as the store's row shape requires; none
@@ -1277,8 +1282,8 @@ function fileReminders(placement: Placement, project: string): TurnAttachment[] 
 // The rows `resumed` adds (GAPS `resume-announcements`): the environment update as a row of its own, or the
 // environment piece again (`piece`, the profile's filled, formatted here alone where it goes out) as a context
 // piece; the re-read notice and the memory reminder sent again as one user-side row, as the opening's files go;
-// the date line as a system row. The background agents' notification is no attachment but a row the turn queues
-// (`turnItemsOf`).
+// the date line as a system row. The notices of the background agents and shell commands are no attachments but
+// rows the turn queues (`turnItemsOf`).
 function resumedRows(resumed: Resumed, piece: () => readonly SystemPiece[]): ResumedRows {
   const { environment, date, instructions } = resumed;
   let environmentRows: TurnAttachment[] = [];
@@ -1781,15 +1786,15 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
       ? NOTHING_ANNOUNCED
       : turnAnnouncement(inputs, reminders, agents.types);
 
-  // The background agents' notification is the row the harness queues right before the text, after every reminder
-  // and a reopening's command rows (fenced resumes under fable, GAPS `resume-announcements`); `#withTurn` seams it.
-  // One process from the first step resumes nothing.
+  // The notices of the background agents and shell commands are the rows the harness queues right before the text,
+  // after every reminder and a reopening's command rows (fenced resumes under fable, GAPS `resume-announcements`);
+  // `#withTurn` seams them. One process from the first step resumes nothing.
   const resumed = inputs.opened === "first-step" ? NOTHING_RESUMED : resumedOf(inputs);
 
   return {
     kind: "user",
     text: turn.text,
-    queued: resumed.agents,
+    queued: resumed.tasks,
     attachments: openingAttachments(situation, pieces, placement, {
       task,
       listing: deferred.listing,

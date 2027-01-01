@@ -3,8 +3,8 @@
 //
 // The cases: a tool result pending under a max-turns stop, which the new turn joins instead of answering (GAPS
 // `max-turns-stop`); a call the last response made with no result row, which the resume answers with its own
-// interrupted result (GAPS `dangling-call`); the background agents launched and never heard back from, named last
-// before the turn's text (GAPS `resume-announcements`).
+// interrupted result (GAPS `dangling-call`); the background agents and shell commands launched and never heard
+// back from, named last before the turn's text (GAPS `resume-announcements`).
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
@@ -39,6 +39,7 @@ import {
   fullRowsAtBoundary,
   INTERRUPTED_RESULT,
   kept,
+  type LinkedRow,
   NOTIFICATION_REMINDER_OPENING,
   OWN_ROWS_SESSION_ID,
   ownRowsWithResultOpener,
@@ -323,7 +324,7 @@ function resultRowIndex(rows: readonly LaunchRow[], id: string): number {
 // rows link and digest as a file's do.
 async function cutSession(
   home: string,
-  cut: (rows: readonly LaunchRow[]) => readonly LaunchRow[],
+  cut: (rows: readonly LaunchRow[]) => readonly LinkedRow[],
 ): Promise<SessionDocument> {
   const { rows, boundary } = await fullRowsAtBoundary<LaunchRow>();
   const path = sessionPath(home, WORKSPACE, SESSION_ID);
@@ -496,6 +497,299 @@ test("a resume names the background agents never heard back from, last before th
     expect(JSON.stringify(reopened).split("<task-notification>")).toHaveLength(2);
   });
 });
+
+// The background shell command a resume names as launched and never heard back from (GAPS `resume-announcements`,
+// a fenced live resume at 2.1.358): a Bash result row whose `toolUseResult` carries `backgroundTaskId` draws a
+// reminder of its own, one per such row, after the agents' notice (the derive's assumption, GAPS `shell-notice`)
+// and before the turn's text; a task-notification user row, a `queued_command` attachment of that origin, or a
+// TaskStop call naming the id silences it, one naming another task or a `queued_command` of another origin does
+// not, nor does a `queue-operation` row naming it, and a compaction request carries none. The text is the template
+// around the two ids, the em dash the harness's byte. Nothing but this test holds the derive to the wording.
+const SHELL_ID = "bbbb000000000001";
+const OTHER_ID = "bbbb000000000009";
+const BASH_CALL = "toolu_003";
+const STOP_CALL = "toolu_005";
+const SHELL_UNFINISHED = [
+  `${NOTIFICATION_REMINDER_OPENING}<task-notification>`,
+  `<task-id>${SHELL_ID}</task-id>`,
+  `<tool-use-id>${BASH_CALL}</tool-use-id>`,
+  "<status>stopped</status>",
+  "<summary>Background shell command didn't finish before the previous session ended</summary>",
+  [
+    "<note>No completion record was found for it in the previous session.",
+    " It may have been stopped (via the UI, Monitor timeout, or agent teardown \u2014 these leave no transcript marker),",
+    " or it may have been running when the previous Claude Code process exited.",
+    " Check the output file for partial results before assuming it completed.</note>",
+  ].join(""),
+  "</task-notification>",
+  "</system-reminder>",
+  "",
+].join("\n");
+// The notification the harness delivers when the command `id` finishes, hand-authored to the delivered form: the
+// output file named, no note.
+function shellDelivered(id: string): string {
+  return [
+    "<task-notification>",
+    `<task-id>${id}</task-id>`,
+    `<tool-use-id>${BASH_CALL}</tool-use-id>`,
+    "<status>completed</status>",
+    '<summary>Background command "ls missing/" completed (exit code 2)</summary>',
+    `<output-file>/home/example/project/.tasks/${id}.output</output-file>`,
+    "</task-notification>",
+  ].join("\n");
+}
+
+/** The rows a written session holds right after its background launch's result row: none, one of the three silencers, or the queue row that silences nothing. */
+type Inserted = "none" | "delivered row" | "queued attachment" | "TaskStop call" | "queue row";
+
+/** One shell session: the rows inserted after the launch's result row, the task they name, a queued command's origin kind, and the notices the resume queues before the turn's text. */
+interface ShellCase {
+  readonly name: string;
+  readonly inserted: Inserted;
+  readonly task: string;
+  readonly queuedOrigin: string;
+  readonly notices: readonly string[];
+}
+
+const NOTIFICATION_ORIGIN = "task-notification";
+const ALONE: ShellCase = {
+  name: "alone",
+  inserted: "none",
+  task: SHELL_ID,
+  queuedOrigin: NOTIFICATION_ORIGIN,
+  notices: [SHELL_UNFINISHED],
+};
+// A silencer naming the launch's task silences it; one naming another task, a queued command of another origin,
+// and the queue row leave the notice standing.
+const SILENCER_CASES: readonly ShellCase[] = [
+  { ...ALONE, name: "delivered row", inserted: "delivered row", notices: [] },
+  { ...ALONE, name: "delivered row of another task", inserted: "delivered row", task: OTHER_ID },
+  { ...ALONE, name: "queued attachment", inserted: "queued attachment", notices: [] },
+  {
+    ...ALONE,
+    name: "queued attachment of another task",
+    inserted: "queued attachment",
+    task: OTHER_ID,
+  },
+  {
+    ...ALONE,
+    name: "queued attachment of another origin",
+    inserted: "queued attachment",
+    queuedOrigin: "example-kind",
+  },
+  { ...ALONE, name: "TaskStop call", inserted: "TaskStop call", notices: [] },
+  { ...ALONE, name: "TaskStop call of another task", inserted: "TaskStop call", task: OTHER_ID },
+  { ...ALONE, name: "queue row", inserted: "queue row" },
+];
+
+// The full fixture's rows before its compaction with the task id on the first Read's result row and its Bash call
+// left as the fixture has it: the field on another tool's result launches no shell command.
+function fieldOnReadWritten(home: string): Promise<SessionDocument> {
+  return cutSession(home, (rows) => {
+    const kept = rows.toSpliced(callRowIndex(rows, "Agent"), 2);
+    const at = resultRowIndex(kept, "toolu_001");
+    const read = kept[at] as LaunchRow;
+
+    return kept.with(at, {
+      ...read,
+      toolUseResult: { ...read.toolUseResult, backgroundTaskId: SHELL_ID },
+    });
+  });
+}
+
+// The full fixture's rows before its compaction with its Bash call's result row as the harness writes a
+// `run_in_background` call's: the task id in its `toolUseResult`, the launch line as its content; the Agent launch
+// kept or removed; the case's rows inserted right after the launch's result row, each built from a row of the
+// fixture with the fields the harness writes on it, naming the case's task.
+function shellWritten(
+  home: string,
+  agent: boolean,
+  { inserted, task, queuedOrigin }: ShellCase,
+): Promise<SessionDocument> {
+  return cutSession(home, (rows) => {
+    const kept = agent ? rows : rows.toSpliced(callRowIndex(rows, "Agent"), 2);
+    const at = resultRowIndex(kept, BASH_CALL);
+    const result = kept[at] as LaunchRow;
+    const call = kept[callRowIndex(kept, "Bash")] as LaunchRow;
+    const chain = omit(result, [
+      "message",
+      "promptId",
+      "sandboxed",
+      "sourceToolAssistantUUID",
+      "toolUseResult",
+    ]);
+    const launched = {
+      ...result,
+      message: {
+        ...result.message,
+        content: [
+          {
+            type: "tool_result",
+            content: `Command running in background with ID: ${SHELL_ID}`,
+            tool_use_id: BASH_CALL,
+          },
+        ],
+      },
+      toolUseResult: {
+        backgroundTaskId: SHELL_ID,
+        command: "ls missing/",
+        outputFile: `/home/example/project/.tasks/${SHELL_ID}.output`,
+      },
+    };
+    const delivered = {
+      ...chain,
+      type: "user",
+      uuid: "00000000-0000-4000-8000-0000000000b1",
+      message: { role: "user", content: shellDelivered(task) },
+      origin: { kind: "task-notification", producer: "session-task" },
+      promptSource: "system",
+      queueSkipAttachments: true,
+      queueTranscriptOnly: true,
+      rowSource: "harness",
+    };
+    const queued = {
+      ...chain,
+      type: "attachment",
+      uuid: "00000000-0000-4000-8000-0000000000b2",
+      attachment: {
+        type: "queued_command",
+        prompt: shellDelivered(task),
+        origin: { kind: queuedOrigin },
+        isMeta: true,
+      },
+    };
+    const stopCall = {
+      ...call,
+      uuid: "00000000-0000-4000-8000-0000000000b3",
+      message: {
+        ...call.message,
+        id: "msg_0b3",
+        content: [{ type: "tool_use", id: STOP_CALL, name: "TaskStop", input: { task_id: task } }],
+      },
+    };
+    const stopResult = {
+      ...result,
+      uuid: "00000000-0000-4000-8000-0000000000b4",
+      message: {
+        role: "user",
+        content: [
+          { type: "tool_result", content: `Task ${task} stopped.`, tool_use_id: STOP_CALL },
+        ],
+      },
+      toolUseResult: `Task ${task} stopped.`,
+    };
+    const enqueued = {
+      type: "queue-operation",
+      operation: "enqueue",
+      timestamp: result.timestamp,
+      sessionId: result.sessionId,
+      content: shellDelivered(SHELL_ID),
+    };
+    const insertedRows: Record<Inserted, readonly LinkedRow[]> = {
+      none: [],
+      "delivered row": [delivered],
+      "queued attachment": [queued],
+      "TaskStop call": [stopCall, stopResult],
+      "queue row": [enqueued],
+    };
+
+    return [...kept.slice(0, at), launched, ...insertedRows[inserted], ...kept.slice(at + 1)];
+  });
+}
+
+test(
+  "a resume names the background shell command never heard back from, after the agents' notice and before the turn's text; " +
+    "a task-notification row, a queued_command of that origin, or a TaskStop call naming the id silences it, a queue-operation row does not; none on a compaction",
+  async () => {
+    const turn = { type: "user", text: "And now?" } as const;
+    const profile = systemTurnsProfile([...CONTEXT_PIECES, PIECES.budget, PIECES.date]);
+    // The delivered row's text as every request frames a task notification (GAPS `result-reminders`).
+    const framed = (id: string): string =>
+      JSON.stringify(
+        `${NOTIFICATION_REMINDER_OPENING}${shellDelivered(id)}\n</system-reminder>`,
+      ).slice(1, -1);
+    await withScratch(async (scratch) => {
+      const { placement, fixturePlacement } = placementsUnder(scratch);
+      const alone = await shellWritten(join(scratch, "alone"), false, ALONE);
+      // Each case's document, the notices expected, and the task whose delivered row the session holds, if any.
+      const cases: (readonly [string, SessionDocument, readonly string[], string | undefined])[] = [
+        ["alone", alone, ALONE.notices, undefined],
+        [
+          "beside the agent",
+          await shellWritten(join(scratch, "agent"), true, ALONE),
+          [UNFINISHED, SHELL_UNFINISHED],
+          undefined,
+        ],
+        [
+          "the field on a Read result",
+          await fieldOnReadWritten(join(scratch, "read")),
+          [],
+          undefined,
+        ],
+      ];
+      for (const [index, shellCase] of SILENCER_CASES.entries()) {
+        cases.push([
+          shellCase.name,
+          await shellWritten(join(scratch, `silencer-${index}`), false, shellCase),
+          shellCase.notices,
+          shellCase.inserted === "delivered row" ? shellCase.task : undefined,
+        ]);
+      }
+      for (const [name, document, notices, delivered] of cases) {
+        const values = fixtureValues(fixturePlacement, { date: FULL_SLOTS.date });
+        const request = deriveRequest(
+          document,
+          ownProfile(profile),
+          turn,
+          fixturePlacement,
+          values,
+        );
+        const message = request.messages?.find((candidate) => texts(candidate).includes(turn.text));
+        expect(texts(message), name).toEqual([
+          expect.stringMatching(ATTRIBUTION_OPENING),
+          ...notices,
+          turn.text,
+        ]);
+        expect(
+          message?.parts.slice(1, -1).map((part) => part.origin),
+          name,
+        ).toEqual(
+          notices.map((notice) => ({
+            from: "injected",
+            kind: notice === UNFINISHED ? "agents-unfinished" : "shell-unfinished",
+          })),
+        );
+        // A delivered row goes out framed once and nowhere else, whichever task it names; the silencers leave no
+        // stopped status anywhere in the request, and the agents' notice says failed, not stopped.
+        const wire = JSON.stringify(request.messages);
+        const shells = notices.filter((notice) => notice === SHELL_UNFINISHED).length;
+        expect(wire, name).toIncludeRepeated("<status>stopped</status>", shells);
+        for (const id of [SHELL_ID, OTHER_ID]) {
+          expect(wire, `${name}, ${id}`).toIncludeRepeated(framed(id), delivered === id ? 1 : 0);
+        }
+      }
+
+      // Where the placement lacks the session's CLAUDE.md the re-read notice stands, and the notice follows it.
+      const values = fixtureValues(placement, { date: FULL_SLOTS.date });
+      const reread = deriveRequest(alone, ownProfile(profile), turn, placement, values);
+      expect(turnTexts(reread)).toEqual([
+        expect.stringMatching(REREAD_OPENING),
+        expect.stringMatching(ATTRIBUTION_OPENING),
+        SHELL_UNFINISHED,
+        turn.text,
+      ]);
+
+      const compaction = deriveRequest(
+        alone,
+        ownProfile(profile),
+        { type: "compact" },
+        fixturePlacement,
+        values,
+      );
+      expect(JSON.stringify(compaction.messages)).not.toContain("[SYSTEM NOTIFICATION");
+    });
+  },
+);
 
 // A call the conversation's last response made with no result row (GAPS `dangling-call`), measured in the fence at
 // 2.1.358 on hand-authored sessions cut from the full fixture: the resume keeps the call and answers it with its own
