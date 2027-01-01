@@ -8,12 +8,14 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
+import { jsonl } from "js-jsonl";
 import { apply as applyMergePatch } from "json-merge-patch";
 import {
   catalogUpdates,
   declaredHashes,
   namespacesListing,
 } from "../../../../src/harnesses/codex/resumed/catalog.ts";
+import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import type {
   Placement,
   SessionDocument,
@@ -21,8 +23,18 @@ import type {
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { layUnder } from "../../../helpers/host/fs.ts";
 import { planted, without } from "../../census/record-contract.ts";
-import { FIXTURES, linesOf, PROFILE, readFixtureDocument } from "../harness/fixtures.ts";
+import {
+  FIXTURES,
+  type Line,
+  linesOf,
+  ordinalOf,
+  PROFILE,
+  REVERTED,
+  readFixtureDocument,
+  withHome,
+} from "../harness/fixtures.ts";
 import {
   FRESH_THREAD,
   fresh,
@@ -34,6 +46,7 @@ import {
   PROFILE_OPENAI,
   RECORDED,
   requestFor,
+  settingsEvent,
   texts,
   withPlacement,
   worldStatePath,
@@ -701,6 +714,104 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
       RECORDED,
     ),
   ).rejects.toThrow("a Codex built-in the launcher does not point at its endpoint");
+});
+
+// The reverted pair laid under `directory` with one settings event added, naming the launcher's provider as the
+// writer fills it, `fields` whole or bare of the two the writer supplies (cwd and the provider): first in the base's
+// retained prefix (every later ordinal and the cut moved up one) or last in the child; the base a day before the
+// child, as Codex lays a thread whose revert came the next day. The child's path.
+function layPairWithSettings(
+  directory: string,
+  segment: "base" | "child",
+  fields: "whole" | "bare",
+): string {
+  const shift = segment === "base" ? 1 : 0;
+  const renumbered = (line: Line): Line => ({ ...line, ordinal: ordinalOf(line) + shift });
+  const event = (ordinal: number, timestamp: string): Line => {
+    const whole = settingsEvent(REVERTED.thread, ordinal, {
+      model: "example-model",
+      model_provider_id: "verbatim",
+    });
+    const settings = whole.payload.thread_settings as JsonObject;
+    const thread_settings =
+      fields === "whole" ? settings : omit(settings, ["model_provider_id", "cwd"]);
+
+    return { ...whole, timestamp, payload: { ...whole.payload, thread_settings } };
+  };
+  const [baseHeader, ...baseRest] = linesOf(join(REVERTED.dir, REVERTED.base)) as [Line, ...Line[]];
+  const base =
+    segment === "base"
+      ? [baseHeader, event(1, "2026-03-04T12:00:00.050Z"), ...baseRest.map(renumbered)]
+      : [baseHeader, ...baseRest];
+  const cut = REVERTED.cut + shift;
+  const retained = base.filter((line, k) => k === 0 || ordinalOf(line) < cut);
+  const [childHeader, ...childRest] = linesOf(join(REVERTED.dir, REVERTED.child)).map(
+    renumbered,
+  ) as [Line, ...Line[]];
+  const last = childRest.at(-1) as Line;
+  const child: Line[] = [
+    {
+      ...childHeader,
+      payload: {
+        ...childHeader.payload,
+        history_base: {
+          thread_id: REVERTED.thread,
+          end_ordinal_exclusive: cut,
+          end_byte_offset: Buffer.byteLength(`${jsonl.stringify(retained)}\n`),
+        },
+      },
+    },
+    ...childRest,
+    ...(segment === "child" ? [event(ordinalOf(last) + 1, "2026-03-04T12:10:01.200Z")] : []),
+  ];
+  const basePath = join("sessions", "2026", "03", "03", REVERTED.base);
+  const childPath = join("sessions", "2026", "03", "04", REVERTED.child);
+  layUnder(directory, {
+    [basePath]: `${jsonl.stringify(base)}\n`,
+    [childPath]: `${jsonl.stringify(child)}\n`,
+  });
+
+  return join(directory, childPath);
+}
+
+// Codex's startup backfill reads a thread's provider from its newest file alone (measured on 0.179.0, GAPS
+// `model-provider`), and the writer drops a kept header's provider where the trajectory names none: a reverted
+// thread whose only settings event sits in its retained base records no provider once written, so a home naming
+// another provider is the one Codex follows, refused by name; the same event in the leaf records one and the home's
+// key is inert, with or without the cwd and provider the writer supplies on every event it writes. A derive that
+// read the whole lineage let the home's key pass on the base's event; one that decoded the kept event as read
+// refused on the bare one.
+test("a providerless trajectory over a reverted pair: a settings event in the retained base alone records no provider, one in the leaf records it, bare of the writer's fields too", async () => {
+  const agentProvider = ["trajectories", 0, "trajectory", "agent", "model", "provider"];
+  await withHome(async (home) => {
+    for (const [name, segment, fields, refused] of [
+      ["base", "base", "whole", true],
+      ["child", "child", "whole", false],
+      ["child-bare", "child", "bare", false],
+    ] as const) {
+      const laid = await read(layPairWithSettings(join(home, name), segment, fields));
+      const document = without(laid, agentProvider);
+      await withPlacement(
+        { "home/config.toml": 'model_provider = "other"\n' },
+        async (placement) => {
+          const run = requestFor(
+            document,
+            PROFILE,
+            { type: "user", text: "x" },
+            placement,
+            RECORDED,
+          );
+          if (refused) {
+            await expect(run).rejects.toThrow(
+              'sets model_provider = "other" and the thread records no provider',
+            );
+          } else {
+            await expect(run).resolves.toBeDefined();
+          }
+        },
+      );
+    }
+  });
 });
 
 // The probe runner's document before a build's first turn names the build's provider, as the session Codex writes

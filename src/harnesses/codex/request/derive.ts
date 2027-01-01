@@ -128,8 +128,8 @@ import { type AdmittedTrajectory, type Plan, type PlannedLine, planLines } from 
 import {
   keptExtension,
   laterHeaderOrdinals,
+  leafLines,
   loadedOnResume,
-  providerOf,
   threadIdOf,
   trimWhiteSpace,
   uuidSpelled,
@@ -169,6 +169,7 @@ import {
   homeConfig,
   projectTrust,
   type ResumeState,
+  recordsProvider,
   refuseStrippedPersonality,
   resumeState,
   type SettingsRecord,
@@ -1190,12 +1191,13 @@ function refuseUnmeasuredResume(
   );
   refuseSelectedRoots(header);
   refuseNonRootSource(header.source);
-  // The thread records a provider where the trajectory names one (the writer puts it in the header of the rollout
-  // it produces) or where the kept rollout names one as Codex's startup backfill reads it (`providerOf`: the
-  // header's, displaced by each decodable settings event's).
+  // The thread records a provider where the trajectory names one (the writer puts it on every header it lays and
+  // drops a kept header's otherwise) or where the kept leaf segment holds a settings event that decodes once
+  // written (`recordsProvider`: the writer supplies its cwd and a provider); Codex's backfill reads the newest file
+  // alone (GAPS `model-provider`).
   const recorded =
     trajectory.trajectory.agent.model?.provider !== undefined ||
-    (kept !== undefined && providerOf(kept.rollout.meta.payload, kept.rollout.lines) !== undefined);
+    (kept !== undefined && leafLines(kept).some(recordsProvider));
   refuseHomeDifference(
     homeDifference(config, laidTable(model, laidProvider(trajectory)), recorded),
   );

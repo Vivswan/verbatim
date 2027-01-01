@@ -138,7 +138,8 @@ function homesOf(placement: Roots): Record<string, string> {
 
 // The provider the config names is the thread's own: Codex resumes a rollout under the provider its newest file
 // records, the header's `model_provider` displaced by each later settings event's `model_provider_id`, any
-// thread's (`providerOf`, the reading the reader shares, measured in the fence; `extract.rs` in the state crate),
+// thread's (`providerOf`, measured in the fence; `extract.rs` in the state crate; the reader gives the launcher's
+// own name under a header naming none back as none, `namedProvider` in read.ts),
 // and refuses one the config has no table for (`modelProviderNotConfigured`), so the endpoint goes under that id;
 // a thread not yet written takes the provider the run asks for, else the launcher's name, and the seed then
 // records it; a thread recording none takes the launcher's name. A built-in other than `openai` takes overrides

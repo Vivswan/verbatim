@@ -750,7 +750,8 @@ function sessionMeta(
         : roots.map((root) => (root === laid.cwd ? target.workspace : root)),
   };
   // The provider is the trajectory's: present, it is the header's; absent, the header carries none, fresh or kept,
-  // and the settings events carry the launcher's name (`writtenProvider`).
+  // and the settings events carry the launcher's name (`writtenProvider`), which the reader gives back as none
+  // under such a header (`namedProvider`, read.ts).
   const provider = trajectory.trajectory.agent.model?.provider;
   if (provider === undefined) delete payload.model_provider;
   else payload.model_provider = provider;

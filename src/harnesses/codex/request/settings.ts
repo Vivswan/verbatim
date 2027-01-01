@@ -927,15 +927,28 @@ function noteSettings(settings: SettingsLine, readings: SettingsReadings): void 
   if (settings.owner === "own") readings.selection ??= settings.record.selection;
 }
 
+// The record a context line carries where it is a settings event Codex decodes; nothing for any other line.
+function recordOf(line: ContextLine): DecodedRecord | undefined {
+  if (line.type !== "event_msg" || line.payload.type !== SETTINGS_EVENT) return undefined;
+
+  return decodedRecord(line.payload as unknown as JsonObject);
+}
+
+/**
+ * Whether `line` is a settings event Codex decodes once the writer has supplied its cwd and provider, whatever
+ * thread it names: the startup backfill then reads the thread's provider off it (GAPS `model-provider`).
+ */
+export function recordsProvider(line: ContextLine): boolean {
+  return recordOf(line) !== undefined;
+}
+
 // The settings event a context line is, decoded as the reader decodes it, with its owner, ids compared in their one
 // spelling; nothing for any other line, or for one Codex's deserialize fails, which its loaders skip whole.
 function settingsLineOf(line: ContextLine, owners: readonly string[]): SettingsLine | undefined {
-  if (line.type !== "event_msg" || line.payload.type !== SETTINGS_EVENT) return undefined;
-
-  const payload = line.payload as unknown as JsonObject;
-  const record = decodedRecord(payload);
+  const record = recordOf(line);
   if (record === undefined) return undefined;
 
+  const payload = line.payload as unknown as JsonObject;
   const thread = uuidSpelled(payload.thread_id);
   if (thread === undefined) return { record, owner: "none" };
 

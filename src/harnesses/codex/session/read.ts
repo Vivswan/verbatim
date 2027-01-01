@@ -53,11 +53,13 @@ import {
   type KeptUsage,
   type MessageContentPart,
   type MessageItem,
+  MODEL_PROVIDER,
   type PartExtension,
   type ReasoningItem,
   type ResponseItem,
   type ResponseItemLine,
   type Rollout,
+  type SessionMetaLine,
   type StepExtension,
   type TokenUsageLine,
   type ToolSearchOutputItem,
@@ -561,6 +563,23 @@ class Walk {
 }
 
 /**
+ * The provider the trajectory names: the one the thread resumes under (`providerOf`), except the launcher's own
+ * name under a header naming none, which is the writer's fill and reads back as none. The writer leaves the
+ * header's optional `model_provider` out for a trajectory naming no provider, while each settings event's
+ * `model_provider_id` is required and gets the launcher's name. Codex's own recorder always writes the header's,
+ * so its absence is the writer's mark. Another name under such a header is a provider the thread was moved under,
+ * which Codex resumes under (GAPS `model-provider`).
+ */
+function namedProvider(
+  meta: SessionMetaLine["payload"],
+  lines: readonly BodyLine[],
+): string | undefined {
+  const provider = providerOf(meta, lines);
+
+  return meta.model_provider === undefined && provider === MODEL_PROVIDER ? undefined : provider;
+}
+
+/**
  * Read a rollout file, with the lineage its header names before it, into a session document: one session, one
  * trajectory, one extension record, and the bytes of every image the thread carried inline, by digest. The
  * thread starts where its oldest rollout did; its agent, model and base instructions are the leaf's, which Codex
@@ -601,7 +620,7 @@ export async function read(path: string): Promise<SessionDocument> {
   // A rollout with no turn context and no provider names no model; an empty record would be one the walk refuses.
   const model = compact({
     name: lastTurn?.payload.model,
-    provider: providerOf(meta, leaf.lines),
+    provider: namedProvider(meta, leaf.lines),
   });
   // The last turn's end, where the event lines close one; a turn still open leaves the status to the file.
   const end = turnEndOf(context);

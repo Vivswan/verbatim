@@ -353,7 +353,8 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
     });
   });
   // A trajectory naming no provider leaves the launcher's own on the event, whose snapshot requires one, the
-  // provider the launcher then configures.
+  // provider the launcher then configures; the fill is the writer's, not the trajectory's, so under the header it
+  // leaves without one the file reads back naming none.
   await withHome(async (home) => {
     const named = withoutFields(document.trajectory, ["agent.model.provider"]);
     const unnamed = {
@@ -363,20 +364,25 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
         unsupportedFields(named, document.blobs).map((field) => field.path),
       ),
     };
-    const { lines } = await writeInto(home, unnamed, "/home/example/elsewhere");
+    const { path, lines } = await writeInto(home, unnamed, "/home/example/elsewhere");
     const settings = lines.find(
       (line) => line.type === "event_msg" && line.payload.type === "thread_settings_applied",
     );
 
+    expect(lines[0]?.payload).not.toHaveProperty("model_provider");
     expect(settings?.payload.thread_settings).toMatchObject({ model_provider_id: "verbatim" });
+    const back = await read(path);
+    expect(back.trajectory.trajectories[0]?.trajectory.agent.model?.provider).toBeUndefined();
   });
 });
 
 // Codex resumes a thread under the provider its newest file records: the header's, displaced by each later settings
 // event's, whatever thread the event names, an event whose snapshot does not decode skipped (measured on 0.179.0
 // for another thread's later event, GAPS `model-provider`; the skip from `decode_rollout_line`). A reader taking the
-// thread's own newest event gave a provider the resume does not use.
-test("a thread's provider is its newest file's last decodable settings event's, another thread's included, else the header's; a write puts the trajectory's on the header and every event", async () => {
+// thread's own newest event gave a provider the resume does not use. One reading differs: the launcher's own name
+// under a header naming none is the writer's fill for a trajectory naming no provider (the snapshot requires one,
+// the header does not), read as none; another name there is a provider the thread was moved under.
+test("a thread's provider is its newest file's last decodable settings event's, any thread's, else the header's; the launcher's name under a header naming none reads as none; a write puts the trajectory's on the header and every event", async () => {
   const lines = jsonl.parse<Line>(
     readFileSync(join(FIXTURES, "second-turn.jsonl"), "utf8"),
   ) as Line[];
@@ -435,6 +441,9 @@ test("a thread's provider is its newest file's last decodable settings event's, 
   const unnamedThread = settingsLine(ordinalOf(last) + 3, "not-a-uuid", "skipped-provider");
   const emptied = settingsLine(ordinalOf(last) + 3, thread, "");
   const unprovided = { ...meta, payload: { ...meta.payload, model_provider: "" } } as Line;
+  // The header as the writer leaves it for a trajectory naming no provider, and the event it then fills.
+  const unheaded = { ...meta, payload: omit(meta.payload, ["model_provider"]) } as Line;
+  const filled = settingsLine(ordinalOf(last) + 1, thread, "verbatim");
   const providerOfLaid = async (
     home: string,
     laid: readonly Line[],
@@ -467,6 +476,18 @@ test("a thread's provider is its newest file's last decodable settings event's, 
     expect(
       await providerOfLaid(join(home, "unprovided"), [unprovided, ...lines.slice(1)]),
     ).toBeUndefined();
+    // The writer's fill reads as none under a header naming none; the same event under a header naming the
+    // launcher's own (the probe's threads, which the launcher writes under its name in both places) reads it, and
+    // another name under a header naming none is the provider the thread was moved under.
+    expect(
+      await providerOfLaid(join(home, "filled"), [unheaded, ...lines.slice(1), filled]),
+    ).toBeUndefined();
+    expect(await providerOfLaid(join(home, "probe"), [meta, ...lines.slice(1), filled])).toBe(
+      "verbatim",
+    );
+    expect(await providerOfLaid(join(home, "moved"), [unheaded, ...lines.slice(1), owned])).toBe(
+      "later-provider",
+    );
 
     // The trajectory's provider, the newest event's once read, goes on the header and on every event, so the
     // written thread resumes under it (`writtenProvider`).

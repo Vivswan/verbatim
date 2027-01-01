@@ -115,6 +115,7 @@ export interface HistoryPosition {
  * started on its ordinary route records its base instructions here alone, rebuilding the developer item on each
  * request where the text it sends is non-empty (an incremental-tools window records a fragment item too, GAPS `seed`); a
  * thread started from a seeded line records them nowhere, Codex sending its prompt on each turn without storing it.
+ * Codex's own recorder always writes `model_provider`; the writer leaves it out for a trajectory naming no provider.
  */
 interface SessionMeta {
   readonly id: string;
@@ -130,7 +131,7 @@ interface SessionMeta {
   readonly cli_version: string;
   readonly source: SessionSource;
   readonly thread_source?: string;
-  readonly model_provider: string;
+  readonly model_provider?: string;
   readonly history_mode?: HistoryMode;
   readonly history_base?: HistoryPosition;
   readonly account_scoped: boolean;

@@ -562,10 +562,13 @@ function settingsOf(line: KindedLine): JsonObject | undefined {
 
 /**
  * The provider a thread resumes under, read from one rollout file as Codex's startup backfill reads it
- * (`extract.rs` in the state crate): the header's `model_provider`, displaced by the `model_provider_id` of each
- * later `thread_settings_applied` event whose snapshot decodes, whatever thread the event names; nothing where no
- * line names one. Measured on 0.179.0 in the fence: another thread's later event decides, and a lineage's newest
- * file alone decides, its base's event unread (GAPS `model-provider`). The reader and the launcher share this reading.
+ * (`metadata.rs` in the rollout crate backfills the files in path order, `extract.rs` in the state crate reads
+ * each): the header's `model_provider`, displaced by the `model_provider_id` of each later
+ * `thread_settings_applied` event whose snapshot decodes, whatever thread the event names; nothing where no line
+ * names one. Measured on 0.179.0 in the fence: another thread's later event decides, and a lineage's newest file
+ * alone decides, its base's event unread (GAPS `model-provider`). The launcher reads this; the derivation reads the
+ * provider as written (`writtenProvider`, `recordsProvider` over the leaf lines); the reader gives the launcher's
+ * own name under a header naming none back as none (`namedProvider`, read.ts).
  */
 export function providerOf(
   meta: { readonly model_provider?: string },
@@ -702,6 +705,17 @@ export function keptSegments(kept: TrajectoryExtension | undefined): KeptSegment
   }));
 
   return [...ancestors, { header: kept.rollout.meta, file: kept.rollout.file }];
+}
+
+/**
+ * The kept lines of a lineage's newest segment, the file Codex's startup backfill reads a provider from: every kept
+ * line of a one-file thread, else the lines after the leaf header's ordinal, since a successor's header takes the
+ * first ordinal its base did not retain.
+ */
+export function leafLines(kept: TrajectoryExtension): readonly ContextLine[] {
+  const { meta, lines, ancestors } = kept.rollout;
+
+  return ancestors === undefined ? lines : lines.filter((line) => line.ordinal > meta.ordinal);
 }
 
 /** The kept ordinals of the headers after the first, one per later segment, which the plan places as kept lines. */
