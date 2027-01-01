@@ -1,8 +1,9 @@
 // The plug-in boundary and the documents every plug-in keeps, nine concerns checked in one place, each against a
 // root or texts, so a control plants the drift beside a mention that must not count:
 //   1. a harness name under src/ sits in its own folder and the registry alone, prose included; a name matches at
-//      its own word boundaries (`codeX` is not codex, `launchAntiGravity` is antigravity), and a gaps page cited by
-//      its path in a comment (gaps/<name>.md) is a citation, not a name, where the same path in code counts
+//      its own word boundaries (`codeX` is not codex, `launchAntiGravity` is antigravity), a URL in a comment and
+//      a gaps page cited by its path in a comment (gaps/<name>.md) are citations, not names, where the same path
+//      in code counts, and a reserved documentation domain (example.com, RFC 2606) standing whole is no name
 //   2. an unwritten session in an empty home reads as none yet, with no files and no throw; only absence is none yet
 //   3. README's row, the harness page and the pin list the shipped plug-ins; the example has a page alone
 //   4. README's models cell and the page's gated-models row list exactly the pins' strings
@@ -103,6 +104,15 @@ const PAGE_CITATION = new RegExp(
   `(?<![a-zA-Z0-9_./-])gaps/(?:${HARNESSES.map(({ name }) => name).join("|")})\\.md(?![a-zA-Z0-9_/~-]|\\.[a-zA-Z0-9_~])`,
   "g",
 );
+// A URL in a comment is a citation, blanked whole (a scheme, `://`, the token's non-whitespace rest), so the host it
+// names is no plug-in's name: https://gateway.example.com/llm goes as one unit.
+const URL_CITATION = /[A-Za-z][A-Za-z0-9+.-]*:\/\/\S+/g;
+// The documentation domains RFC 2606 reserves (https://www.rfc-editor.org/rfc/rfc2606#section-3) name no plug-in.
+// One is blanked as a whole token alone: nothing of a longer name before it (a letter, a digit, a dot, a hyphen, an
+// underscore), and after it the end, whitespace, a URL delimiter, closing punctuation, or a sentence's period; so
+// plugins.example.org, example.orgId, example.org._tag and ./example.com.ts stay names.
+const RESERVED_EXAMPLE_DOMAIN =
+  /(?<![A-Za-z0-9._-])example\.(?:com|net|org)(?=$|\s|[/?#:)\]"'`,;]|\.(?:\s|$))/gi;
 
 /** The three places that list the shipped plug-ins, as their text: the README, the gaps pages by harness, and the pins. */
 interface Documents {
@@ -119,7 +129,7 @@ function patternFor(words: readonly string[]): RegExp {
   return new RegExp(`(?<![a-z])${words.join("[^a-z0-9]?")}(?![a-z])`);
 }
 
-// `source` with every page citation inside a comment blanked and every other byte kept. TypeScript's parser reads
+// `source` with every URL and every page citation inside a comment blanked and every other byte kept. TypeScript's parser reads
 // the file, so a string, template or regular expression holding the same characters is never a comment. The parser
 // is the installed typescript's own process, held by `api` for the whole scan.
 //
@@ -152,7 +162,9 @@ async function withoutCitations(api: API, path: string, source: string): Promise
     [([start]) => start],
   )) {
     if (start < cursor) continue;
-    kept += source.slice(cursor, start) + source.slice(start, end).replaceAll(PAGE_CITATION, " ");
+    kept +=
+      source.slice(cursor, start) +
+      source.slice(start, end).replaceAll(URL_CITATION, " ").replaceAll(PAGE_CITATION, " ");
     cursor = end;
   }
 
@@ -165,7 +177,8 @@ async function mentionsOutsideOwnFolder(root: string): Promise<string[]> {
   for (const path of pathsUnder(root, (entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
     if (path === REGISTRY) continue;
 
-    const text = wordsOf(await withoutCitations(api, path, readFileSync(join(root, path), "utf8")));
+    const source = await withoutCitations(api, path, readFileSync(join(root, path), "utf8"));
+    const text = wordsOf(source.replaceAll(RESERVED_EXAMPLE_DOMAIN, " "));
     for (const { name, words, folder } of NAMES) {
       if (path.startsWith(`harnesses/${folder}/`)) continue;
       if (patternFor(words).test(text)) findings.push(`${path} names ${name}`);
@@ -400,7 +413,7 @@ test("no harness name appears under src/ outside its own folder and the registry
   expect(await mentionsOutsideOwnFolder(SRC)).toEqual([]);
 });
 
-test("every spelling is seen, a page path in code or inside a longer path too; unrelated names, data files, allowed places and a page cited in a comment pass", async () => {
+test("every spelling is seen, a page path in code, a file name, a member access and a longer name around a reserved domain too; unrelated names, a cited URL, a whole reserved domain, data files, allowed places and a cited page pass", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-guard-"));
   // Each planted file says in its own text what it pins. The expectation lists the counted ones; the rest pass: a
   // spelling that is no name, a page cited in a comment, a data file, and the planted registry, which the scan
@@ -514,6 +527,43 @@ test("every spelling is seen, a page path in code or inside a longer path too; u
     "// gaps/agy.md is no page: the alias has none of its own.\nexport const alias = 1;\n",
   );
   writeFileSync(
+    join(root.path, "sandbox", "domain.ts"),
+    '// The spec\'s validator takes https://example.com/?a[]=1; example.net and example.org are as free.\nexport const host = "example.com";\n',
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "gateway.ts"),
+    "// The gateway serves https://gateway.example.com/llm to every plug-in.\nexport const gateway = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "hooks.ts"),
+    "// The hooks file is the example plug-in's, not this one's.\nexport const hooks = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "subdomain.ts"),
+    "// plugins.example.org is a longer host, not the reserved domain.\nexport const subdomain = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "member.ts"),
+    "// example.orgId is a member access, not the reserved domain.\nexport const member = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "tag.ts"),
+    "// example.org._tag is a longer name, not the reserved domain.\nexport const tag = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "filename.ts"),
+    "// ./example.com.ts is a module name, not the reserved domain.\nexport const filename = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "copy.ts"),
+    "// ./example.com._bak is a copy's name, not the reserved domain.\nexport const copy = 1;\n",
+  );
+  writeFileSync(
+    join(root.path, "sandbox", "session.ts"),
+    "// The session is read through codex.session.\nexport const session = 1;\n",
+  );
+  writeFileSync(join(root.path, "sandbox", "database.ts"), 'export const file = "opencode.db";\n');
+  writeFileSync(
     join(root.path, REGISTRY),
     'import { harness as codex } from "../../codex/harness.ts";\n',
   );
@@ -527,9 +577,14 @@ test("every spelling is seen, a page path in code or inside a longer path too; u
     "sandbox/alias.ts names agy",
     "sandbox/backup.ts names codex",
     "sandbox/block.ts names codex",
+    "sandbox/copy.ts names example",
+    "sandbox/database.ts names opencode",
     "sandbox/dotted.ts names codex",
+    "sandbox/filename.ts names example",
     "sandbox/home.ts names codex",
+    "sandbox/hooks.ts names example",
     "sandbox/jsdoc.ts names codex",
+    "sandbox/member.ts names example",
     "sandbox/near-inner.ts names codex",
     "sandbox/near-left.ts names codex",
     "sandbox/near-right.ts names codex",
@@ -539,9 +594,12 @@ test("every spelling is seen, a page path in code or inside a longer path too; u
     "sandbox/run.ts names codex",
     "sandbox/run.ts names opencode",
     "sandbox/run.ts names antigravity",
+    "sandbox/session.ts names codex",
     "sandbox/string.ts names codex",
+    "sandbox/subdomain.ts names example",
     "sandbox/suffix.ts names claude-code",
     "sandbox/suffix.ts names codex",
+    "sandbox/tag.ts names example",
     "sandbox/template.ts names codex",
     "sandbox/upper.ts names codex",
     "sandbox/url.ts names codex",
