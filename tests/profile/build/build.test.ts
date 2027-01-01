@@ -1475,7 +1475,6 @@ test("two runs' heads vary like bodies: an owned token in a header is its leaf, 
 // Codex under its built-in provider stamps a fresh item with its creation time in fractional seconds, a number leaf,
 // which varies between two runs as a clock does: the walk reads a number pair by its decimal spellings and the
 // grammar names it, where a string against a number is a difference of shape and no leaf of both.
-
 test("a number leaf the two runs disagree in is a varied leaf by its decimal spelling, named by the grammar; a string against a number is none", () => {
   const seconds = {
     slots: [] as const,
