@@ -16,6 +16,8 @@ Bun develops the code and Node 24 runs it: code under `src/` uses `node:` APIs o
 
 A temp directory the library makes comes from `src/shared/temp.ts` alone (`tests/shared/temp.test.ts` refuses another reader of `tmpdir()` under `src/`): it goes when disposed, and, on the main thread, when the process ends by SIGINT, SIGTERM, SIGHUP, or `process.exit` while it is live, the children registered as writing under it stopped first; one that cannot be removed is named on stderr and left, and SIGKILL, which no handler sees, leaves it behind.
 
+A sandbox root carries an owner marker, the pid that opened it with its procfs start time, and the next sandbox open removes the roots whose owner is gone, naming each on stderr (`src/sandbox/process/home.ts`); a root whose owner runs, and one without a marker, stay.
+
 The unit tier measures that under bun and under the job's Node 24, through the sandbox's own spawn; what a fence does with its group's signal (bwrap's parent-death kill, the container client's stop) it does not.
 
 Inside the fence, `TMPDIR`, `TMP`, `TEMP`, and bun's `BUN_TMPDIR` name a tmp directory under the sandbox's root, and a harness whose scratch or socket follows a variable of its own (Claude Code's `CLAUDE_CODE_TMPDIR`, OpenCode's `OPENCODE_PTY_SOCKET_DIR`) is pointed at that directory or at the sandbox's short runtime directory under `XDG_RUNTIME_DIR`, else `/tmp`; all of it goes with the sandbox.

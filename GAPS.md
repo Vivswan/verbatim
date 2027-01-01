@@ -36,6 +36,8 @@ Across harnesses, a live run whose session claims a cwd needs a fence that can b
 
 Across harnesses, a fence holding a mount namespace (bwrap, `unshare` while it shows a claim) covers the host's `/tmp` with a tmpfs and binds the run's trees back under it, so a harness spelling `/tmp` leaves nothing on the host; the container's `/tmp` is the image's own; under `unshare` with no claim and under `none`, the temp variables alone point the harness at the sandbox's temp directory.
 
+Across harnesses, a sandbox root holds a marker naming the process that opened it, its pid and its procfs start time, and every open removes the sibling roots whose owner is gone, naming each on stderr, since SIGKILL and a crash reach no handler; a root whose owner runs, and one without a marker, stay. The runtime directory beside the root holds no marker and is not swept.
+
 In a pod under the containerd default AppArmor profile, which carries `deny mount`, the `unshare` fence's `open_tree` succeeds and `move_mount` returns EACCES, which util-linux prints as `bind / failed`; the refusal quotes that line, spelled in the C locale on every host.
 
 Across harnesses, the package root verbatim runs from reaches the harness at `package` under the temp root, so a session claiming a cwd over or inside that checkout is fenced like any other while the harness binary lives outside it; a fenced run at such a claim is unmeasured. A source checkout holds its own node_modules, since its scripts run from that path.

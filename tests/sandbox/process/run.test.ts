@@ -10,7 +10,7 @@
 // itself outside the container; one that mounted an npm launcher's package alone would leave the platform package
 // it resolves outside; one that took any package.json above a binary as its package would mount a home; one that
 // bound the package root at its host path alone would refuse a session recorded in the checkout verbatim runs from.
-import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
+import { expect, onTestFinished, setDefaultTimeout, spyOn, test, vi } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
@@ -55,8 +55,12 @@ import { readLog } from "../../../src/recorder/log.ts";
 import { NONE_UNPLACED } from "../../../src/sandbox/fence/backends/none.ts";
 import { planFor, treesFor } from "../../../src/sandbox/fence/select/plan.ts";
 import { type FenceChoice, NoFenceError } from "../../../src/sandbox/fence/select/records.ts";
-import { sandboxPlacement } from "../../../src/sandbox/process/home.ts";
-import type { SandboxOptions } from "../../../src/sandbox/process/records.ts";
+import { claimRoot, OWNER_FILE, sandboxPlacement } from "../../../src/sandbox/process/home.ts";
+import {
+  type RootOwner,
+  rootOwnerFile,
+  type SandboxOptions,
+} from "../../../src/sandbox/process/records.ts";
 import {
   commandResultOf,
   insideResultOf,
@@ -383,6 +387,48 @@ test("SIGTERM to a process with a turn in flight ends the harness, removes the t
   expect(await finishing.exited).toBe(0);
   expect(calls).toBe("calls=1");
   expect(existsSync(finished)).toBe(false);
+});
+
+// A root of the sandbox's family planted beside the test's own, with the owner its marker names, or no marker.
+function plantedRoot(parent: string, name: string, owner?: RootOwner): string {
+  const root = join(parent, `verbatim-sandbox-${name}`);
+  mkdirSync(root);
+  if (owner !== undefined) writeFileSync(join(root, OWNER_FILE), rootOwnerFile.write(owner));
+
+  return root;
+}
+
+// An uncatchable stop (SIGKILL, a crash) leaves a root that no handler of the temp module sees, and the sweep at the
+// next open is all that takes it. The rule's cases stand beside the root the open makes, whose own marker is read
+// back: an owner that exited, this process under another start time (the pid the kernel gave a later process), this
+// process as the live owner with its start time recorded and with none, and no marker at all.
+test("at open, the root made is claimed, and a sibling root whose owner is gone is removed and named on stderr, a pid reused since the owner died included; one whose owner runs, its start time recorded or not, and one without a marker, stay", async () => {
+  using tmp = tmpdirScope("verbatim-run-test-");
+  const exited = Bun.spawn([process.execPath, "--version"], { stdout: "ignore" });
+  await exited.exited;
+  const dead = plantedRoot(tmp.path, "dead", { pid: exited.pid, start: null });
+  const live = plantedRoot(tmp.path, "live");
+  await claimRoot(live);
+  const own = rootOwnerFile.read(readFileSync(join(live, OWNER_FILE), "utf8"));
+  const unread = plantedRoot(tmp.path, "unread", { pid: process.pid, start: null });
+  const reused = plantedRoot(tmp.path, "reused", {
+    pid: process.pid,
+    start: (own?.start ?? 0) + 1,
+  });
+  const bare = plantedRoot(tmp.path, "bare");
+  using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+  await using sandbox = await openSandbox(options("none", []));
+
+  expect(own?.pid).toBe(process.pid);
+  expect(rootOwnerFile.read(readFileSync(join(sandbox.root, OWNER_FILE), "utf8"))).toEqual(own);
+  expect(tmp.leftovers()).toEqual(
+    [basename(bare), basename(live), basename(unread), basename(sandbox.root)].sort(),
+  );
+  expect(write.mock.calls.map(([line]) => line).sort()).toEqual([
+    `sandbox root ${dead} removed: its owner, pid ${exited.pid}, is gone\n`,
+    `sandbox root ${reused} removed: its owner, pid ${process.pid}, is gone\n`,
+  ]);
 });
 
 // Hand-written result records, read as the inner program's file would hold them.

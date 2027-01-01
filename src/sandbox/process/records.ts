@@ -144,7 +144,11 @@ const CommandResultSchema = Schema.Union([
     stderr: Schema.String,
   }),
 ]) satisfies Schema.Schema<CommandResult>;
-// The four files' codecs (`fileCodec`, below the types): a record written as the file's fields, a text read exactly.
+const RootOwnerSchema = Schema.Struct({
+  pid: Schema.Int,
+  start: Schema.NullOr(Schema.Int),
+}) satisfies Schema.Schema<RootOwner>;
+// The five files' codecs (`fileCodec`, below the types): a record written as the file's fields, a text read exactly.
 /** The inner program's input file. */
 export const insideInputFile: FileCodec<InsideInput> = fileCodec(InsideInputSchema);
 
@@ -156,6 +160,9 @@ export const commandInputFile: FileCodec<CommandInput> = fileCodec(CommandInputS
 
 /** The command program's result file. */
 export const commandResultFile: FileCodec<CommandResult> = fileCodec(CommandResultSchema);
+
+/** The owner marker a sandbox root holds. */
+export const rootOwnerFile: FileCodec<RootOwner> = fileCodec(RootOwnerSchema);
 
 /** One protocol file of the sandbox's: the text a record is written as, the file's fields alone, and the record a text reads as, or nothing where the text is not one. */
 export interface FileCodec<Record> {
@@ -255,6 +262,15 @@ export interface SandboxPaths extends Placement {
 
   /** The sandbox's own runtime directory, which a harness's socket variable names inside the fence: a short name under `XDG_RUNTIME_DIR`, else `/tmp`, else the OS temp directory; the launcher that binds a socket there judges the path's length. */
   readonly runtimeDir: string;
+}
+
+/** The process that opened a sandbox root, as the root's owner marker records it, which the next open's sweep reads. */
+export interface RootOwner {
+  /** The pid that opened the root. */
+  readonly pid: number;
+
+  /** The start time procfs gives that pid, in clock ticks since boot, so a pid reused since is not mistaken for the owner; null where the platform gives none, and liveness alone tells. */
+  readonly start: number | null;
 }
 
 /** One run inside an open sandbox: the turn to take, the session it continues, and what the recorder answers. */

@@ -4,15 +4,26 @@
 // Linux. The workspace the plug-in is told is the path the run claims, which the fence shows the tree at, so a
 // path derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
 // laying fails.
+//
+// The root holds an owner marker, this process's pid and start time, and every open removes the sibling roots whose
+// owner is gone, since an uncatchable stop (SIGKILL, a crash) reaches no handler of the temp module. No library
+// owns a directory this way: proper-lockfile's staleness is an mtime heartbeat, which reads a stopped but living
+// owner as gone, and pidusage reads a pid's liveness without owning anything.
 
-import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { chmod, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { Placement } from "../../harnesses/contract/records/records.ts";
-import { isMissing, within } from "../../shared/fs.ts";
-import { type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
-import type { HomeLayout, Laid, SandboxPaths } from "./records.ts";
+import { isMissing, isUnreached, within } from "../../shared/fs.ts";
+import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
+import {
+  type HomeLayout,
+  type Laid,
+  type RootOwner,
+  rootOwnerFile,
+  type SandboxPaths,
+} from "./records.ts";
 import { listedThenMissing } from "./util.ts";
 
 const ROOT_PREFIX = "verbatim-sandbox-";
@@ -23,9 +34,13 @@ const WORKSPACE_DIR = "workspace";
 const TEMP_DIR = "tmp";
 const RUNTIME_PARENT_VARIABLE = "XDG_RUNTIME_DIR";
 const RUNTIME_PARENT_FALLBACK = "/tmp";
+const START_FIELD = 19;
 
 /** The prefix of a sandbox's runtime directory, short so a socket path under it fits; the release tier watches its parent for one left behind. */
 export const RUNTIME_PREFIX = "vs-";
+
+/** The owner marker's name under a sandbox root. */
+export const OWNER_FILE = "owner.json";
 
 /** An open temp tree: its paths, and a dispose that removes it whole, the runtime directory with it. */
 export interface SandboxHome extends AsyncDisposable {
@@ -134,8 +149,67 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
   }
 }
 
+// The start time procfs gives `pid`, in clock ticks since boot: the 22nd field of /proc/<pid>/stat, counted past
+// the command's closing paren since the command may hold spaces; null where procfs gives none (no procfs, or the
+// pid gone).
+function startOf(pid: number): number | null {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return null;
+  }
+
+  const start = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[START_FIELD]);
+
+  return Number.isInteger(start) ? start : null;
+}
+
+/** Claim `root` for this process: its owner marker written, naming this pid and its start time, for the next open's sweep. */
+export async function claimRoot(root: string): Promise<void> {
+  const owner: RootOwner = { pid: process.pid, start: startOf(process.pid) };
+  await writeFile(join(root, OWNER_FILE), rootOwnerFile.write(owner));
+}
+
+// The owner a root's marker names; none for a root without one (an older shape, or a run mid-creation), or with a
+// file there that is no marker.
+async function ownerOf(root: string): Promise<RootOwner | undefined> {
+  try {
+    return rootOwnerFile.read(await readFile(join(root, OWNER_FILE), "utf8"));
+  } catch (error) {
+    if (isUnreached(error)) return undefined;
+
+    throw error;
+  }
+}
+
+// Whether the owner is gone: no process has the pid, or one started since has it; a marker with no start time
+// (procfs gave none at the claim) leaves liveness alone to tell.
+function isGone(owner: RootOwner): boolean {
+  if (!isRunning(owner.pid)) return true;
+
+  return owner.start !== null && startOf(owner.pid) !== owner.start;
+}
+
+// The roots beside `root` whose owner is gone, each removed and named once on stderr; one whose owner runs, `root`
+// itself among them once claimed, and one without a marker, stay.
+async function sweepStale(root: string): Promise<void> {
+  const parent = dirname(root);
+  for (const name of await readdir(parent)) {
+    if (!name.startsWith(ROOT_PREFIX)) continue;
+
+    const sibling = join(parent, name);
+    const owner = await ownerOf(sibling);
+    if (owner === undefined || !isGone(owner)) continue;
+
+    await rm(sibling, { recursive: true, force: true });
+    process.stderr.write(`sandbox root ${sibling} removed: its owner, pid ${owner.pid}, is gone\n`);
+  }
+}
+
 /**
- * Make the temp tree with the placement files in place.
+ * Make the temp tree with the placement files in place, claimed for this process, the sibling roots whose owner is
+ * gone removed on the way.
  *
  * @param layout - whether the harness home is the plug-in's default under the user home or a directory apart
  * @param homeUnder - the plug-in's rule for the harness home under an user home
@@ -144,8 +218,8 @@ async function lay(paths: SandboxPaths, entries: readonly Laid[]): Promise<void>
  *   (a memory file under the tree's own project root)
  * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
  * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, a
- *   copy's source is gone since the walk listed it, or the tree or the runtime directory could not be made; nothing
- *   is left behind
+ *   copy's source is gone since the walk listed it, the tree, its marker, or the runtime directory could not be
+ *   made, or a root an earlier run left could not be removed; nothing is left behind
  */
 export async function makeHome(
   layout: HomeLayout,
@@ -155,6 +229,8 @@ export async function makeHome(
 ): Promise<SandboxHome> {
   await using stack = new AsyncDisposableStack();
   const root = stack.use(tempRoot(ROOT_PREFIX));
+  await claimRoot(root.path);
+  await sweepStale(root.path);
   const runtime = stack.use(runtimeRoot());
 
   const paths = pathsUnder(root.path, runtime.path, layout, homeUnder, claim);
