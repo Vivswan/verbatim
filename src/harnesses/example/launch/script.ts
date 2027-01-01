@@ -637,21 +637,26 @@ export async function main(
 }
 
 /**
- * The program as a launcher runs it: `main`, a failure written as its one line on stderr with exit 1, as a harness
+ * Run `body` as the program a launcher runs: a failure written as its one line on stderr with exit 1, as a harness
  * reports its own refusal, so the launcher's error carries the reason in place of a runtime's trace.
  */
+export async function asProgram(body: () => Promise<void>): Promise<void> {
+  try {
+    await body();
+  } catch (error) {
+    process.stderr.write(`${messageOf(error)}\n`);
+    process.exitCode = 1;
+  }
+}
+
+/** The program as a launcher runs it: `main` under `asProgram`. */
 export async function program(
   argv: readonly string[],
   env: Readonly<Record<string, string | undefined>>,
   cwd: string,
   version?: string,
 ): Promise<void> {
-  try {
-    await main(argv, env, cwd, version);
-  } catch (error) {
-    process.stderr.write(`${messageOf(error)}\n`);
-    process.exitCode = 1;
-  }
+  await asProgram(() => main(argv, env, cwd, version));
 }
 
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {

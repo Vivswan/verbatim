@@ -12,6 +12,7 @@
     "src/harnesses/example/launch/script.ts",
     "tests/profile/build/minting_example.ts",
     "tests/profile/build/day_example.ts",
+    "tests/profile/build/asking_example.ts",
     "tests/shared/temp_child.ts",
     "tests/sandbox/process/run_child.ts",
     "tests/profile/store/binaries_child.ts",

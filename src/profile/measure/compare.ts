@@ -450,7 +450,7 @@ function unservedLines(names: readonly string[]): string[] {
   return names.length === 0
     ? []
     : [
-        `${UNSERVED_LABEL}: ${names.join(", ")}; the live run offers none of these the trajectory declares, so ${TOOLS_PATH} stands aside and the derived list is the trajectory's`,
+        `${UNSERVED_LABEL}: ${names.join(", ")}; the live run offers none of these the trajectory declares, so ${TOOLS_PATH} stands aside`,
       ];
 }
 

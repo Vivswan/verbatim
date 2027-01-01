@@ -107,10 +107,10 @@ import type { CapturedTurn, ProbeCapture } from "../probe/runner/run.ts";
 import {
   capturedTurn,
   compactsRemotely,
+  liveTurns,
   runContinuousProbe,
   runProbe,
   runTurn,
-  SUMMARY_TURN,
   sessionSnapshot,
 } from "../probe/runner/run.ts";
 import type { SuiteTrajectory } from "../probe/suite/records.ts";
@@ -1514,12 +1514,12 @@ function withMembers<T extends ProfileFields>(fields: T, requests: readonly Memb
 }
 
 // One suite member: its trajectory, naming the build's model, written through the plug-in, continued live by its
-// turn (and, for the writer's suite, a compaction), and derived from the trajectory as written for the turn and as
-// the harness then holds it for the compaction, which is what `request` and `to` do. The paths the writer refused
-// are dropped first and settled once per member, so the turns and the derive judge what was written; any other
-// throw from the writer is this member's open gap, not the build's failure. A member whose field the writer refuses
-// under this profile (a compaction where the profile holds no compacted record) is written less that field, the
-// refusal its settled gap.
+// turn (and, for the writer's suite, a compaction), the recorder answering each as it answers a live request's
+// (`liveTurns`), and derived from the trajectory as written for the turn and as the harness then holds it for the
+// compaction, which is what `request` and `to` do. The paths the writer refused are dropped first and settled once
+// per member, so the turns and the derive judge what was written; any other throw from the writer is this member's
+// open gap, not the build's failure. A member whose field the writer refuses under this profile (a compaction where
+// the profile holds no compacted record) is written less that field, the refusal its settled gap.
 async function memberGaps(
   input: BuildInput,
   picked: PickedFence,
@@ -1570,7 +1570,13 @@ async function memberGaps(
     const label = `${MEMBER_LABELS[kind]} ${entry.name} ${turn.type} turn`;
     let outcome: Awaited<ReturnType<typeof runTurn>>;
     try {
-      outcome = await runTurn(sandbox, turn, written.sessionId, [SUMMARY_TURN], label);
+      outcome = await runTurn(
+        sandbox,
+        turn,
+        written.sessionId,
+        liveTurns(input.plugin, input.model),
+        label,
+      );
     } catch (error) {
       open.push(resumedFailure(messageOf(error)));
       break;

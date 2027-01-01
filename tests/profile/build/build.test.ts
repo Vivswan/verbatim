@@ -72,6 +72,7 @@ import {
 } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer, UUID_PATTERN } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
+import type { ModelStep, ProbeStep } from "../../../src/profile/probe/runner/records.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import type { SuiteMembers } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
@@ -198,6 +199,16 @@ const PROCESS_TURNS: readonly string[] = example.probe(PROBE_MODEL).flatMap((sui
 
 /** The flag under which the stand-in prints the model variable it was started with, and nothing else. */
 const LISTING_FLAG = "--listing";
+
+// The example's script with a compaction that asks again, judging a summary by its heading.
+const ASKING_SCRIPT = resolve(import.meta.dir, "asking_example.ts");
+
+// The probe reply after each compact step under the asking example, which its heading takes.
+const ASKING_REPLY: ModelStep = {
+  type: "model",
+  text: "## Summary\n- The probe's own, which the asking example takes.",
+  tool_calls: [],
+};
 
 let binary: Binary;
 let exactBuilt: Promise<Profile> | undefined;
@@ -532,6 +543,40 @@ test.concurrent(
       /^writer long user turn: the user turn exited [1-9]/,
     );
     expect(openUnder(profile, "continuous")).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// The writer suite's compaction is answered as a live request's is (`liveTurns`): the generic summary first, and the
+// probe's own reply after its compact step second where the plug-in's compaction asks again. The asking example
+// judges a summary by its heading, asks once more on a miss, and exits on a second miss, so under the generic
+// summary alone every writer member's compaction would open on that exit.
+function askingExample(): Harness {
+  return {
+    ...example,
+    launch: { ...example.launch, compactionAsksAgain: true },
+    probe: (model) =>
+      example.probe(model).map((suite) => ({
+        ...suite,
+        steps: suite.steps.flatMap((step): ProbeStep[] =>
+          step.type === "compact" ? [step, ASKING_REPLY] : [step],
+        ),
+      })),
+  };
+}
+
+test.concurrent(
+  "a writer-suite compaction under a plug-in whose compaction asks again is answered the probe's summary second, so a harness refusing the generic one compacts exact",
+  async () => {
+    const asking = {
+      ...input(askingExample()),
+      binary: { path: ASKING_SCRIPT, version: binary.version },
+    };
+
+    const profile = await buildProfile(asking);
+
+    expect(profile.gaps.open).toEqual([]);
+    expect(profile.derived_exact).toBe(true);
   },
   BUILD_CAP,
 );

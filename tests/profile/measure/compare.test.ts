@@ -108,7 +108,7 @@ test("unserved declared tools set body.tools aside whole, named in one report li
   expect(aside.entries).toEqual([]);
   expect(aside.gaps).toEqual([]);
   expect(aside.report).toBe(
-    "unserved tools: write_file; the live run offers none of these the trajectory declares, so body.tools stands aside and the derived list is the trajectory's\n",
+    "unserved tools: write_file; the live run offers none of these the trajectory declares, so body.tools stands aside\n",
   );
   expect(counted.entries.map((entry) => entry.path)).toEqual([
     "body.tools[0].description",

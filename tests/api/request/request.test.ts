@@ -896,7 +896,7 @@ test(
     expect(mapped.alignment.messages).toContainEqual({ from: "turn" });
     expect(checked.entries).toEqual([]);
     expect(checked.report).toBe(
-      "unserved tools: run_shell, spawn_subagent; the live run offers none of these the trajectory declares, so body.tools stands aside and the derived list is the trajectory's\n",
+      "unserved tools: run_shell, spawn_subagent; the live run offers none of these the trajectory declares, so body.tools stands aside\n",
     );
     expect(declaring.request.tools).toEqual(offered);
   },
