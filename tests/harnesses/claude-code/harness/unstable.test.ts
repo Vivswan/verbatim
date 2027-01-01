@@ -229,6 +229,8 @@ test("cli prints at all three sites with the user-agent's tail kept; a headless 
       { kind: "entrypoint", path: "body.system[0].text" },
     ]);
 
+    // A one-field first clause: the fill leaves the header as measured, and an entrypoint word changed in a later
+    // clause is drift.
     const shifted = deriveRequest(
       session,
       ownProfile(profileWithAgent((agent) => agent.replace(" (", " (linux) example-sdk/1.0.0 ("))),
@@ -238,14 +240,14 @@ test("cli prints at all three sites with the user-agent's tail kept; a headless 
     );
     const unowned = compareRequests(
       shifted,
-      headless(shifted),
+      headless(shifted, undefined, (header) => header.replace("sdk-cli", "cli")),
       NO_PROMPT,
       ANTHROPIC,
       setAside,
       UNPLACED,
     );
     expect(shifted.headers["user-agent"]).toBe(
-      "example-cli/2.1.353 (linux) example-sdk/1.0.0 (external, cli)",
+      "example-cli/2.1.353 (linux) example-sdk/1.0.0 (external, sdk-cli)",
     );
     expect(unowned.entries.map((entry) => entry.path)).toEqual(["headers.user-agent"]);
     expect(unowned.launcherOwned).toEqual([

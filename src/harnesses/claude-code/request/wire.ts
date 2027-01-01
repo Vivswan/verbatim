@@ -85,8 +85,8 @@ const BILLING_VERSION = /(cc_version=)(\d+\.\d+\.\d+)\.[0-9a-f]+;/;
 // The billing header's entrypoint clause, filled from the session's rows (GAPS `launcher-owned`).
 const BILLING_ENTRYPOINT = /(cc_entrypoint=)([^;]*);/;
 
-// The entrypoint word of the user-agent header's clause (`(external, sdk-cli)`), filled from the rows too.
-const AGENT_ENTRYPOINT = /(\([a-z]+, )([^),]*)/;
+/** The entrypoint word of the user-agent header's first clause (`(external, sdk-cli)`): the rows fill it, and the launcher-owned token (harness.ts) is composed from this source. */
+export const AGENT_ENTRYPOINT = /(?<=^[^(]*\([a-z]+, )[^),]*/;
 
 /** The role of the system turn the harness sends under the system-turns layout. */
 export const SYSTEM_ROLE = "system";
@@ -506,18 +506,15 @@ export function withoutAdvancedToolUse(headers: Head["headers"]): Head["headers"
 }
 
 /**
- * The head's user-agent with the entrypoint word of its clause replaced by `entrypoint`, the session's rows' word,
- * as the billing header's clause and the user_id member name it (GAPS `launcher-owned`), the rest of the header as
- * measured; a head without the header, or one whose user-agent carries no clause, is sent as measured.
+ * The head's user-agent with the entrypoint word of its first clause replaced by `entrypoint`, the session's rows'
+ * word, as the billing header's clause and the user_id member name it (GAPS `launcher-owned`), the rest of the header
+ * as measured; a head without the header, or one whose first clause carries no such word, is sent as measured.
  */
 export function withAgentEntrypoint(headers: Head["headers"], entrypoint: string): Head["headers"] {
   const agent = headers[USER_AGENT_HEADER];
   if (agent === undefined) return headers;
 
-  const named = agent.replace(
-    AGENT_ENTRYPOINT,
-    (_match: string, key: string) => `${key}${entrypoint}`,
-  );
+  const named = agent.replace(AGENT_ENTRYPOINT, () => entrypoint);
 
   return { ...headers, [USER_AGENT_HEADER]: named };
 }

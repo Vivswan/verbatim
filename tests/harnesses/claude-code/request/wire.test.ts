@@ -35,6 +35,7 @@ import {
   sentForms,
   type TurnAttachment,
   turnControlOf,
+  withAgentEntrypoint,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
@@ -2344,4 +2345,22 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   ).seen;
   expect(fullForms.length).toBeGreaterThan(0);
   expect(fullForms.flatMap(sentForms)).toHaveLength(fullForms.length);
+});
+
+// The fill names the first parenthetical's second word, as the launcher-owned token does (harness.ts): a header whose
+// first clause has one field and a later one two is sent as measured, where a later-clause fill would read as drift.
+test("withAgentEntrypoint fills the first clause's entrypoint word, and sends a header whose first clause has one field as measured", () => {
+  const filled = withAgentEntrypoint(
+    { "user-agent": "example-cli/2.1.353 (external, sdk-cli)" },
+    "cli",
+  );
+  const later = withAgentEntrypoint(
+    { "user-agent": "example-cli/2.1.353 (linux) example-sdk/1.0.0 (linux, x64)" },
+    "cli",
+  );
+
+  expect(filled).toEqual({ "user-agent": "example-cli/2.1.353 (external, cli)" });
+  expect(later).toEqual({
+    "user-agent": "example-cli/2.1.353 (linux) example-sdk/1.0.0 (linux, x64)",
+  });
 });

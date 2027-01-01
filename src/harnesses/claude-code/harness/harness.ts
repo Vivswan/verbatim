@@ -26,6 +26,7 @@ import {
   slotProse,
   slotSite,
 } from "../request/derive.ts";
+import { AGENT_ENTRYPOINT } from "../request/wire.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
@@ -84,7 +85,10 @@ export const harness: Harness = {
       owner: "launcher",
       kind: "entrypoint",
       paths: ["body.metadata.user_id", "body.system[0].text", "headers.user-agent"],
-      pattern: /"cc_entrypoint":"[^"]*"|cc_entrypoint=[^;]*;|(?<=^[^(]*\([a-z]+, )[^),]*/g,
+      pattern: new RegExp(
+        `"cc_entrypoint":"[^"]*"|cc_entrypoint=[^;]*;|${AGENT_ENTRYPOINT.source}`,
+        "g",
+      ),
     },
   ],
   slotSite,
