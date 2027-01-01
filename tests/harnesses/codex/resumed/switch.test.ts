@@ -360,7 +360,7 @@ test(
     // the window opened anew) and the checkpoint's settings stand, announced merged; a completion naming the
     // companion's turn, even after a later start event, closes the segment and its turn context stands.
     const companion = "00000000-0000-4000-8000-0000000000b7";
-    const otherTurn = withEvent(keptCheckpoint, 15, {
+    const otherTurn = withEvent(keptCheckpoint, 18, {
       type: "task_complete",
       turn_id: "00000000-0000-4000-8000-0000000000c9",
       last_agent_message: null,
@@ -368,11 +368,11 @@ test(
     expectMerged(await switchDerive(otherTurn, RECORDED), switchText);
     expect(announces(await switchDerive(otherTurn, keptModel))).toBe(false);
     const lateCompletion = withEvent(
-      withEvent(keptCheckpoint, 15, {
+      withEvent(keptCheckpoint, 18, {
         type: "task_started",
         turn_id: "00000000-0000-4000-8000-0000000000c8",
       }),
-      16,
+      19,
       { type: "task_complete", turn_id: companion, last_agent_message: null },
     );
     expect(announces(await switchDerive(lateCompletion, RECORDED))).toBe(false);

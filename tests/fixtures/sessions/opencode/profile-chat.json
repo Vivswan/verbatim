@@ -9,6 +9,7 @@
   "os": "linux",
   "built_at": "2026-01-15T09:00:00Z",
   "probe_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "rules_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "fence": "unshare",
   "prompt": {
     "text": "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.\n\n# Your Model\n- Name: {model}\n- Provider ID: github-copilot\n- Model ID: {model}\n# Code Mode\n\nThe tools and namespaces below cannot be called directly: they only work as JavaScript inside `execute`.\n\n## Tools\n\n- tools.example_tool({ query: string }): Promise<string> // An example tool.\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n  <skill>\n    <id>opencode</id>\n    <name>OpenCode</name>\n    <description>Use this skill for any question about OpenCode itself.</description>\n  </skill>\n  <skill>\n    <id>probe-skill</id>\n    <name>probe-skill</name>\n    <description>A probe skill that marks the session</description>\n  </skill>\n  <skill>\n    <id>report</id>\n    <name>Report</name>\n    <description>Use when the user wants to report an opencode issue or bug.</description>\n  </skill>\n</available_skills>\n\nInstructions from: {home}/.config/opencode/AGENTS.md\n# Probe memory\n\nThe user prefers short answers.\n\n\nInstructions from: {cwd}/AGENTS.md\n# Probe placement\n\nAlways answer in one line.\n\n\nToday's date: {date}\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: {cwd}\n  Workspace root folder: {cwd}\n  Is directory a git repo: {git}\n  Platform: {os}\n</env>\n\nPrefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n\nWhen you create a worktree outside the current working directory, consider making it the session's working directory.",
@@ -48,8 +49,14 @@
     }
   ],
   "wrapping": {
-    "first_turn_prefix": [],
-    "first_turn_suffix": [],
+    "first_turn": {
+      "blocks_before": [],
+      "text": {
+        "prefix": "",
+        "suffix": ""
+      },
+      "blocks_after": []
+    },
     "tool_result": {
       "prefix": "",
       "suffix": ""
@@ -200,7 +207,9 @@
         },
         "max_completion_tokens": 3000
       }
-    }
+    },
+    "process": null,
+    "members": {}
   },
   "exemplars": {
     "schema": {
@@ -369,8 +378,11 @@
     "settled": []
   },
   "unstable_leaves": [],
+  "owned_leaves": [],
   "sessions": {
     "turn": "session-opencode-fixture",
-    "compact": "session-opencode-compaction"
+    "compact": "session-opencode-compaction",
+    "process": null,
+    "members": {}
   }
 }

@@ -53,7 +53,7 @@ import {
 import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" with {
   type: "json",
 };
-import { threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
+import { spelledId, threadIdOf, uuidSpelled } from "../../../../src/harnesses/codex/store/util.ts";
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { schemaAt, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
@@ -87,6 +87,12 @@ import {
   WORKSPACE,
   withHome,
 } from "../harness/fixtures.ts";
+import {
+  pairStands,
+  turnedByCompaction,
+  type UsageBefore,
+  usageBeforeCompactions,
+} from "./pairs.ts";
 
 export type AtifClass = "carried" | "refused" | "own" | "derived";
 
@@ -2136,12 +2142,10 @@ function keptProviderPaths(
   return headerFieldPaths(data, index, "model_provider");
 }
 
-// A kept usage record no turn context precedes in the plan has no turn to carry its ids: it goes by its path.
-
 // A usage record carries the ids of the turn active at its place: a kept context usage line that no turn context
-// precedes in the plan (the empty turns gone) goes by its path (a kept step's own always has one: the plan opens
-// a turn before a counted step outside every turn, and displaces a step whose first kept line the lines before it
-// passed).
+// precedes in the plan (the empty turns gone) goes by its path, unless a compaction's own turn context gives it
+// its ids (turnedByCompaction); a kept step's own always has one (the plan opens a turn before a counted step
+// outside every turn, and displaces a step whose first kept line the lines before it passed).
 function usageBeforeTurnPaths(
   record: { readonly index: number; readonly data: TrajectoryExtension } | undefined,
   body: ReturnType<typeof plannedBody>,
@@ -2150,6 +2154,7 @@ function usageBeforeTurnPaths(
   if (record === undefined) return [];
 
   const out: string[] = [];
+  const byCompaction = turnedByCompaction(body, compactionIdOf);
   let turned = false;
   for (const line of body.plan.lines) {
     turned ||=
@@ -2157,7 +2162,10 @@ function usageBeforeTurnPaths(
       (line.kind === "context" && line.line.type === "turn_context");
     if (turned || line.kind !== "context" || line.line.type !== "token_usage_record") continue;
 
-    const at = `extensions[${record.index}].extension.data.rollout.lines[${body.lines[line.index] ?? line.index}]`;
+    const j = body.lines[line.index] ?? line.index;
+    if (byCompaction.has(j)) continue;
+
+    const at = `extensions[${record.index}].extension.data.rollout.lines[${j}]`;
     if (!underAny(at, paths)) out.push(at);
   }
 
@@ -2308,31 +2316,49 @@ function settledByCensus(step: Step, position: number, ids: IdCensus): ReadonlyS
   return settled;
 }
 
-/** The ids a document's holders claim while the duplicate check runs, and the paths named before it ran. */
+/**
+ * The ids a document's holders claim while the duplicate check runs, the step (by position) whose own claim each
+ * response id is, the paths named before the check ran, and the usage record written last before each kept
+ * compaction that carries its id (by the compaction's position).
+ */
 interface Claims {
   readonly out: string[];
   readonly items: Set<string>;
   readonly responses: Set<string>;
+  readonly holders: Map<string, number>;
+  readonly pairedLines: Set<number>;
   readonly named: readonly string[];
   readonly ids: IdCensus;
+  readonly usageBefore: ReadonlyMap<number, UsageBefore>;
 }
 
-// A holder claims its ids together: the first taken names the holder, which then claims none of them.
+// A kept compaction's response id, read from the record the model reads (recordOf); none without one.
+function compactionIdOf(step: Step): string | undefined {
+  const compacted = recordOf<CompactionExtension>(step, "step");
+
+  return compacted !== undefined && "compacted" in compacted
+    ? compacted.compacted.payload.compaction_response_id
+    : undefined;
+}
+
+// A holder claims its ids together: the first taken names the holder, which then claims none of them. True
+// when the claims registered.
 function claim(
   claims: Claims,
   path: string,
   ids: readonly (readonly [unknown, Set<string>])[],
-): void {
-  if (underAny(path, claims.named)) return;
-  const spelled = ids.filter(
-    (entry): entry is readonly [string, Set<string>] =>
-      typeof entry[0] === "string" && entry[0] !== "",
+): boolean {
+  if (underAny(path, claims.named)) return false;
+  const spelled = ids.filter((entry): entry is readonly [string, Set<string>] =>
+    spelledId(entry[0]),
   );
   if (spelled.some(([id, seen]) => seen.has(id))) {
     claims.out.push(path);
-    return;
+    return false;
   }
   for (const [id, seen] of spelled) seen.add(id);
+
+  return true;
 }
 
 // One step's claims: each kept item's written id (its markers going with a call taken), each output's, the
@@ -2351,13 +2377,22 @@ function claimStepIds(claims: Claims, step: Step, position: number): void {
     const record = spell(`${at}.actions[${j}]`, "extensions", VERBATIM_EXTENSION_NAMESPACE);
     once(output?.item.id, `${record}.output.item.id`, items);
   }
-  once(step.metrics?.response_id, `${at}.metrics.response_id`, responses);
+  const responseId = step.metrics?.response_id;
+  const claimed = once(responseId, `${at}.metrics.response_id`, responses);
+  if (claimed && spelledId(responseId)) claims.holders.set(responseId, position);
   const compacted = recordOf<CompactionExtension>(step, "step");
   if (compacted !== undefined && "compacted" in compacted) {
-    claim(claims, own, [
-      [compacted.compacted.payload.compaction_response_id, responses],
+    const id = compacted.compacted.payload.compaction_response_id;
+    const before = claims.usageBefore.get(position);
+    const paired = pairStands(claims, before, id);
+    const registered = claim(claims, own, [
+      [paired ? undefined : id, responses],
       [keptSummaryIdOf(step, compacted), items],
     ]);
+    if (registered && paired && before?.kind === "context") {
+      responses.add(id);
+      claims.pairedLines.add(before.line);
+    }
   }
 }
 
@@ -2366,17 +2401,21 @@ function duplicateIdPaths(
   kept: readonly number[],
   record: { readonly index: number; readonly data: TrajectoryExtension } | undefined,
   named: string[],
+  usageBefore: ReadonlyMap<number, UsageBefore>,
 ): string[] {
   const claims: Claims = {
     out: [],
     items: new Set(),
     responses: new Set(),
+    holders: new Map(),
+    pairedLines: new Set(),
     named,
     ids: idCensusOf({ steps } as TrajectoryWithSteps),
+    usageBefore,
   };
-  for (const index of kept) claimStepIds(claims, steps[index] as Step, index);
+  for (const position of kept) claimStepIds(claims, steps[position] as Step, position);
   for (const [j, line] of (record?.data.rollout.lines ?? []).entries()) {
-    if (line.type !== "token_usage_record") continue;
+    if (line.type !== "token_usage_record" || claims.pairedLines.has(j)) continue;
 
     const path = `extensions[${record?.index}].extension.data.rollout.lines[${j}]`;
     claim(claims, path, [[line.payload.response_id, claims.responses]]);
@@ -2493,7 +2532,7 @@ function retainedIds(root: TrajectoryWithSteps): { id: string; holder: string }[
     const summary = { id: rawSummaryId(step), holder: `${position}:summary` };
 
     return [...own, summary, ...outputs].flatMap(({ id, holder }) =>
-      typeof id === "string" && id !== "" ? [{ id, holder }] : [],
+      spelledId(id) ? [{ id, holder }] : [],
     );
   });
 }
@@ -2848,6 +2887,8 @@ function reduced(document: AtifTrajectory, paths: readonly string[]): AtifTrajec
 /** The plan of the body the paths so far leave, and the given index of each context line the plan reads. */
 interface PlannedBody {
   readonly plan: ReturnType<typeof planLines>;
+  /** The steps the plan was made from; the plan's step index is theirs. */
+  readonly steps: readonly Step[];
   readonly lines: readonly number[];
 }
 
@@ -2879,12 +2920,15 @@ function plannedBody(
     .slice(1)
     .flatMap((header) => (header === undefined ? [] : [header.ordinal]));
 
+  const { steps } = rootTrajectory(left);
+
   return {
     plan: planLines(
-      rootTrajectory(left).steps.map((step) => admittedStep(step, blobs)),
+      steps.map((step) => admittedStep(step, blobs)),
       context?.rollout.lines ?? [],
       headers,
     ),
+    steps,
     lines,
   };
 }
@@ -3023,9 +3067,21 @@ export async function expectedUnsupported(document: SessionDocument): Promise<st
     ...keptRecordPaths(document.trajectory, index),
     ...keptBasePaths(document.trajectory, index, root, survivors),
   ];
-  // The plan reads the document less every path so far, a record named for the id it carries included.
+  // A compaction's pair with the usage record before it is read off the written order, planned before the ids.
   const steps = walked.map((entry) => entry.step);
-  const named = foldUnder([...before, ...duplicateIdPaths(steps, kept, record, before)]);
+  const pairing = plannedBody(
+    document.trajectory,
+    foldUnder(before),
+    record,
+    root.trajectory_id,
+    document.blobs,
+  );
+  const usageBefore = usageBeforeCompactions(pairing, kept, compactionIdOf);
+  // The plan reads the document less every path so far, a record named for the id it carries included.
+  const named = foldUnder([
+    ...before,
+    ...duplicateIdPaths(steps, kept, record, before, usageBefore),
+  ]);
   const body = plannedBody(document.trajectory, named, record, root.trajectory_id, document.blobs);
   const paths = [
     ...named,

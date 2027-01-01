@@ -25,7 +25,7 @@ import type {
   PartExtension,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { extensionOf, spelledId } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -1682,7 +1682,10 @@ function kindCases(document: SessionDocument): Case[] {
 /** Every case the vocabulary yields for one fixture, by family. */
 // A kept compaction claims its response id and its kept summary's id together (checkStepIds): a summary id a
 // kept item carries takes the compaction whole, and a compaction so refused claims neither, so a later response
-// carrying its response id stands.
+// carrying its response id stands. The fixture's compaction names the response of the usage record before it,
+// its summary reply's, as Codex records the pair (GAPS `compaction-usage`): one response, which every case of
+// the vocabulary carries through. The controls: the compaction given an earlier response's id is a duplicate
+// that takes it whole, and a later response given the pair's id is the duplicate itself.
 function compactionCases(document: SessionDocument, steps: readonly Step[]): Case[] {
   return steps.flatMap((step, at): Case[] => {
     const kept = extensionOf<CompactionExtension>(step)?.compacted;
@@ -1690,11 +1693,14 @@ function compactionCases(document: SessionDocument, steps: readonly Step[]): Cas
 
     const history = kept.payload.replacement_history;
     const summaryAt = history.length - 1;
-    const retained = history
-      .map(itemId)
-      .find((id, index) => index !== summaryAt && id !== undefined && id !== "");
-    const later = steps.slice(at + 1).find((s) => s.metrics?.response_id !== undefined)
-      ?.metrics?.response_id;
+    const retained = history.map(itemId).find((id, index) => index !== summaryAt && spelledId(id));
+    const laterAt = steps.findIndex((s, i) => i > at && s.metrics?.response_id !== undefined);
+    const later = steps[laterAt]?.metrics?.response_id;
+    const pair = kept.payload.compaction_response_id;
+    const earlier = steps
+      .slice(0, at)
+      .map((s) => s.metrics?.response_id)
+      .findLast((id) => id !== undefined && id !== pair);
     if (retained === undefined || later === undefined) return [];
 
     const payload = [
@@ -1712,6 +1718,16 @@ function compactionCases(document: SessionDocument, steps: readonly Step[]): Cas
       [...payload, "replacement_history", summaryAt, "id"],
       retained,
     );
+    const earlierCase: Case[] =
+      earlier === undefined
+        ? []
+        : [
+            {
+              name: `step ${at}: set the compaction's response id to an earlier response's`,
+              document: planted(document, [...payload, "compaction_response_id"], earlier),
+              refused: [`steps[${at}].extensions`],
+            },
+          ];
 
     return [
       {
@@ -1723,6 +1739,15 @@ function compactionCases(document: SessionDocument, steps: readonly Step[]): Cas
         name: `step ${at}: set the kept summary's id to a kept item's and the response id to a later response's`,
         document: planted(collided, [...payload, "compaction_response_id"], later),
         refused: [`steps[${at}].extensions`],
+      },
+      ...earlierCase,
+      {
+        name: `step ${laterAt}: set a later response's id to the compaction's, its summary reply's`,
+        document: replacing(document, laterAt, (s) => ({
+          ...s,
+          metrics: { ...s.metrics, response_id: pair },
+        })),
+        refused: [`steps[${laterAt}].metrics.response_id`],
       },
     ];
   });

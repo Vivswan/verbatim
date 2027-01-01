@@ -560,10 +560,11 @@ test("a retained record not of the reader's shape is refused whole, and a repeat
   });
 });
 
-// A compaction's record names the response it compacted; the rollout indexes that id with the usage records', so
-// a response naming it goes by its path when it comes after the compaction, and the compaction's record goes
-// whole when the response came first.
-test("a response id a kept compaction's record carries is refused on the later holder, and a usage record beside the compacted line takes the record whole", async () => {
+// A compaction's record names the response it compacted, the summary reply's before it (the fixture's pair): one
+// response. The rollout indexes that id with the usage records', so a response before the pair naming it makes
+// the reply the later holder, which goes by its path, and the compaction, its record no longer holding the id,
+// goes whole on the same pass.
+test("a response id a kept compaction's pair carries, given to an earlier response: the reply's id and the compaction's record go on one pass, and a usage record beside the compacted line takes the record whole", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
   const steps = stepsOf(document);
   const compacted = steps.findIndex(
@@ -571,7 +572,10 @@ test("a response id a kept compaction's record carries is refused on the later h
   );
   const id = extensionOf<CompactionExtension>(steps[compacted] as Step)?.compacted.payload
     .compaction_response_id;
+  const reply = steps.findIndex((step) => step.metrics?.response_id === id);
   const response = steps.findIndex((step) => step.metrics?.response_id !== undefined);
+  expect(reply).toBe(compacted - 1);
+  expect(response).toBeLessThan(reply);
   const named = replacing(document, response, (step) => ({
     ...step,
     metrics: { ...step.metrics, response_id: String(id) },
@@ -590,13 +594,10 @@ test("a response id a kept compaction's record carries is refused on the later h
     },
   }));
   await withHome(async (home) => {
-    await runCase(
-      join(home, "named"),
-      named,
-      response < compacted
-        ? [`steps[${compacted}].extensions`]
-        : [`steps[${response}].metrics.response_id`],
-    );
+    await runCase(join(home, "named"), named, [
+      `steps[${reply}].metrics.response_id`,
+      `steps[${compacted}].extensions`,
+    ]);
     await runCase(join(home, "usage"), beside, [`steps[${compacted}].extensions`]);
   });
 });

@@ -73,6 +73,7 @@ import {
   laterHeaderOrdinals,
   type RolloutName,
   rolloutPath,
+  spelledId,
   THREAD_SETTINGS_APPLIED,
   threadIdOf,
   usageOf,
@@ -90,6 +91,7 @@ const THREAD_ID = "thread_id";
 const COMPACTED = "compacted";
 const SESSION_META = "session_meta";
 const RESPONSE_ITEM = "response_item";
+const WORLD_STATE = "world_state";
 const NO_USAGE: TokenUsage = {
   input_tokens: 0,
   cached_input_tokens: 0,
@@ -258,7 +260,7 @@ function historyMetadata(placed: Placed): JsonObject[] {
 function retainingId(item: unknown): string | undefined {
   const id = isJsonObject(item) ? item.id : undefined;
 
-  return typeof id === "string" && id !== "" ? id : undefined;
+  return spelledId(id) ? id : undefined;
 }
 
 /** The id each item of one history retains by, in order: its retaining id where one item of the history alone carries it; an id two items share is ambiguous, so neither retains by it. */
@@ -484,18 +486,74 @@ function numberHistory(sorted: readonly Placed[], _pass: FinalPass): void {
   }
 }
 
-// A usage record belongs to the turn active where it sits and carries that turn's ids, kept or fresh. Its turn
+// Codex writes a compaction's own usage record before the `compacted` line (its count event between) and the
+// compaction's turn context after it (a world line between: `replace_compacted_history`; GAPS `compaction-usage`),
+// so the record carries that turn, found in the final order since an edit may have moved lines around the pair.
+function compactionTurns(sorted: readonly Placed[]): Map<number, TurnIds> {
+  const turns = new Map<number, TurnIds>();
+  let opened: TurnIds | undefined;
+  let naming: { readonly id: string; readonly turn: TurnIds } | undefined;
+  for (let index = sorted.length - 1; index >= 0; index -= 1) {
+    const placed = sorted[index] as Placed;
+    const payload = payloadOf(placed);
+    switch (placed.line.type) {
+      case WORLD_STATE:
+        break;
+      case EVENT_MSG:
+        opened = undefined;
+        break;
+      case TURN_CONTEXT:
+        opened = turnIdsOf(payload);
+        naming = undefined;
+        break;
+      case COMPACTED: {
+        const id = payload.compaction_response_id;
+        naming = opened !== undefined && spelledId(id) ? { id, turn: opened } : undefined;
+        opened = undefined;
+        break;
+      }
+      case TOKEN_USAGE:
+        if (naming !== undefined && payload.response_id === naming.id) {
+          turns.set(index, naming.turn);
+        }
+        naming = undefined;
+        opened = undefined;
+        break;
+      default:
+        naming = undefined;
+        opened = undefined;
+    }
+  }
+
+  return turns;
+}
+
+/** The ids a turn context carries onto the usage records of its turn: its own, and the root of its spawn tree (`root_turn_id`, apart from a spawned agent's `parent_turn_id`, spawn.rs). */
+interface TurnIds {
+  readonly turn: string;
+  readonly root: string;
+}
+
+function turnIdsOf(payload: Record<string, JsonValue>): TurnIds {
+  const turn = String(payload.turn_id);
+
+  return { turn, root: spelledId(payload.root_turn_id) ? payload.root_turn_id : turn };
+}
+
+// A usage record belongs to the turn active where it sits and carries that turn context's ids (its turn and its
+// root), kept or fresh; a compaction's own record carries the turn the compaction opens (compactionTurns). Its turn
 // total is the sum of the records in that turn so far and its thread total the sum of every record so far,
 // whatever the record said when read. Every compaction names the usage record before it, and a fresh token_count
 // event carries the thread total as of the record before it.
 function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
   const turns = new Map<string, TokenUsage>();
   let thread = NO_USAGE;
-  let activeTurn = "";
+  let active: TurnIds = { turn: "", root: "" };
   let latest: JsonObject | null = null;
-  for (const placed of sorted) {
+  const opened = compactionTurns(sorted);
+  for (const [index, placed] of sorted.entries()) {
     const payload = payloadOf(placed);
-    if (placed.line.type === TURN_CONTEXT) activeTurn = String(payload.turn_id);
+    if (placed.line.type === TURN_CONTEXT) active = turnIdsOf(payload);
 
     if (placed.line.type === COMPACTED) payload.latest_token_usage_record = latest;
 
@@ -507,12 +565,13 @@ function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
 
     if (placed.line.type !== TOKEN_USAGE) continue;
 
-    const turn = addUsage(turns.get(activeTurn) ?? NO_USAGE, usageIn(payload, "usage"));
+    const ids = opened.get(index) ?? active;
+    const turn = addUsage(turns.get(ids.turn) ?? NO_USAGE, usageIn(payload, "usage"));
     thread = addUsage(thread, usageIn(payload, "usage"));
-    turns.set(activeTurn, turn);
+    turns.set(ids.turn, turn);
     Object.assign(payload, {
-      turn_id: activeTurn,
-      root_turn_id: activeTurn,
+      turn_id: ids.turn,
+      root_turn_id: ids.root,
       turn_token_usage: { ...turn },
       thread_token_usage: { ...thread },
     });

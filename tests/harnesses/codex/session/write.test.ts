@@ -761,10 +761,46 @@ test("an edited reasoning text renders from the text; an unchanged one keeps the
   });
 });
 
+// A spawned agent's turn context names its own turn and the root of its spawn tree (`root_turn_id`, apart from
+// its parent's id, spawn.rs and turn_context.rs at rust-v0.180.0), and Codex stamps both onto the usage records of
+// that turn, the compaction's own included (state/session.rs); the writer carries both from the turn context it
+// settles a record under.
+test("to(from(a thread whose second turn is a spawned agent's)) keeps the root turn on every usage record of that turn, the compaction's included", async () => {
+  const lines = linesOf(join(FIXTURES, "compaction.jsonl"));
+  const [first, second] = lines.filter((line) => line.type === "turn_context");
+  if (first === undefined || second === undefined) throw new Error("two turn contexts expected");
+
+  const root = first.payload.turn_id;
+  second.payload.root_turn_id = root;
+  for (const line of lines) {
+    if (line.type === "token_usage_record" && line.payload.turn_id === second.payload.turn_id) {
+      line.payload.root_turn_id = root;
+    }
+    if (line.type === "compacted") {
+      (line.payload.latest_token_usage_record as Record<string, unknown>).root_turn_id = root;
+    }
+  }
+  await withHome(async (home) => {
+    const document = await read(writeRollout(join(home, "rollout"), lines));
+    const { lines: written } = await writeInto(join(home, "written"), document);
+
+    expect(written).toEqual(lines);
+    expect(
+      written
+        .filter((line) => line.type === "token_usage_record")
+        .map((line) => [line.payload.turn_id, line.payload.root_turn_id]),
+    ).toEqual([
+      [root, root],
+      [second.payload.turn_id, root],
+      [second.payload.turn_id, root],
+    ]);
+  });
+});
+
 test("an edited compaction summary rebuilds the replacement history; a fresh compaction after a kept one continues the window chain", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
   const edited = withSteps(document, (steps) => [
-    ...setInUnsafe(steps, [4, "compaction"], { summary: "New summary." }),
+    ...setInUnsafe(steps, [5, "compaction"], { summary: "New summary." }),
     { source: "system", compaction: { summary: "Second summary." } },
   ]);
   await withHome(async (home) => {
@@ -1127,8 +1163,8 @@ test("a fresh user inserted before a kept response renumbers the kept compaction
       history_sequence: number;
     }[];
 
-    expect(numbers).toEqual([1, 2, 3, 4, 5, 7, 8]);
-    expect(history.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 4, 6]);
+    expect(numbers).toEqual([1, 2, 3, 4, 5, 6, 8, 9]);
+    expect(history.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 4, 7]);
   });
 });
 

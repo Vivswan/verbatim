@@ -488,14 +488,15 @@ test("a request read off the wire with a custom tool call is placed by the call 
 test("a request read off the wire after a compaction: the retained items before the summary take their own steps once the compaction names what it replaced, the summary the compaction's, and the rest the steps after it", async () => {
   const read_ = await readFixtureDocument("compaction.jsonl");
   // The reader keeps no range on the compaction step; this is the range the rollout's replacement history
-  // implies (the first reply alone replaced), as ATIF spells it. A base step stands first so the order-based
-  // map, which knows no origins, has a step for the base item Codex rebuilds (the read rollout holds none).
+  // implies (the first reply and the compaction's own summary reply replaced), as ATIF spells it. A base step
+  // stands first so the order-based map, which knows no origins, has a step for the base item Codex rebuilds
+  // (the read rollout holds none).
   const document = withSteps(read_, (steps) => [
     baseStep(BASE_TEXT),
     ...steps.map((step) =>
       step.compaction === undefined
         ? step
-        : { ...step, compaction: { ...step.compaction, step_id_start: 5, step_id_end: 5 } },
+        : { ...step, compaction: { ...step.compaction, step_id_start: 5, step_id_end: 6 } },
     ),
   ]);
   const root = rootTrajectory(document.trajectory);
@@ -514,9 +515,9 @@ test("a request read off the wire after a compaction: the retained items before 
     { from: "step", step: 2 },
     { from: "step", step: 3 },
     { from: "step", step: 4 },
-    { from: "step", step: 6 },
     { from: "step", step: 7 },
     { from: "step", step: 8 },
+    { from: "step", step: 9 },
   ]);
   expect(placed.slice(7)).toEqual([undefined, undefined, undefined]);
 });
@@ -982,7 +983,8 @@ test("a session_meta naming selected capability roots refuses by name; an empty 
   // The restored tools read the checkpoints the derive's one scan loads: a fresh compaction (an owned clear, the
   // exemplar's snapshot under the written id) before the kept checkpoint without a snapshot is out of sight under
   // the fixture's paginated header, so the header's list is restored and refuses; under a legacy header every
-  // checkpoint loads and the clear stands.
+  // checkpoint loads and the clear stands. The clear goes before the kept compaction's summary reply, so the
+  // reply's usage record stays right before the kept line and the kept record stands (GAPS `compaction-usage`).
   const compacted = await readFixtureDocument("compaction.jsonl");
   const toolsPath = [...keptRollout(compacted).path, "meta", "payload", "dynamic_tools"];
   const keptAt =
@@ -990,9 +992,9 @@ test("a session_meta naming selected capability roots refuses by name; an empty 
       (step) => step.compaction !== undefined,
     ) ?? -1;
   const cleared = withSteps(planted(compacted, toolsPath, [tool]), (steps) => [
-    ...steps.slice(0, keptAt),
+    ...steps.slice(0, keptAt - 1),
     { source: "system", compaction: { summary: "Cleared." } },
-    ...steps.slice(keptAt),
+    ...steps.slice(keptAt - 1),
   ]);
   await expect(derive(cleared)).rejects.toThrow(
     "the thread restores 1 dynamic tool(s) from session_meta.dynamic_tools",
@@ -1559,11 +1561,11 @@ test("after a kept compaction, input is the base item, the kept history, what ca
 
 test("a compaction step the trajectory added, and an edited summary, are honoured the way the writer honours them", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
-  const added = replacing(document, 4, () => ({
+  const added = replacing(document, 5, () => ({
     source: "system",
     compaction: { summary: "Fresh summary." },
   }));
-  const edited = replacing(document, 4, (step) => ({
+  const edited = replacing(document, 5, (step) => ({
     ...step,
     compaction: { summary: "New summary." },
   }));

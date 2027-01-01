@@ -298,7 +298,7 @@ test("an edited or emptied message is written from the ATIF under its retained i
 // passthrough described the exemplar's own content, and a user exemplar from a live rollout carries one.
 test("a fresh compaction summary message carries no passthrough from the user exemplar, while a kept summary goes back as it was", async () => {
   const document = await readFixtureDocument("compaction.jsonl");
-  const edited = replacing(document, 4, (step) => ({
+  const edited = replacing(document, 5, (step) => ({
     ...step,
     compaction: { summary: "Edited summary." },
   }));
@@ -924,7 +924,7 @@ test("an empty id retains nothing: a summary entry with an empty id takes a new 
       // The first reply is the item the history replaced, so its line is one the history retains nothing of.
       if (index === 3) return withBlankItemId(step);
 
-      return index === 4 ? withBlankSummaryId(step) : step;
+      return index === 5 ? withBlankSummaryId(step) : step;
     }),
   );
   await withHome(async (home) => {
@@ -933,7 +933,7 @@ test("an empty id retains nothing: a summary entry with an empty id takes a new 
       .replacement_history_metadata as { history_sequence: number }[];
 
     expect(lines[7]?.payload.id).toBe("");
-    expect(entries.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 5]);
+    expect(entries.map((entry) => entry.history_sequence)).toEqual([1, 2, 3, 6]);
   });
 });
 

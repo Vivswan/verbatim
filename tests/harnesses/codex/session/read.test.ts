@@ -867,7 +867,10 @@ test("two text responses in a row are two agent steps, each with its own usage r
   expect(steps[3]?.metrics?.response_id).toBe("resp_0002");
 });
 
-test("a compaction is a system step with the summary, its replacement history kept whole", async () => {
+// Codex records the compaction's summary reply as an assistant message with its usage record before the
+// `compacted` line naming that response (GAPS `compaction-usage`): the reply is the agent step before the
+// compaction step, its response id the compaction's.
+test("a compaction is a system step with the summary, its replacement history kept whole, after the agent step of its summary reply", async () => {
   const { steps, data } = await readFixture("compaction.jsonl");
 
   expect(steps.map((step) => step.source)).toEqual([
@@ -875,15 +878,21 @@ test("a compaction is a system step with the summary, its replacement history ke
     "system",
     "user",
     "agent",
+    "agent",
     "system",
     "user",
     "agent",
   ]);
-  expect(steps[4]?.compaction?.summary).toMatch(/^Another language model started/);
-  expect(steps[4]?.content).toBeUndefined();
-  expect(ext<CompactionExtension>(steps[4])).toMatchObject({
+  expect(texts(steps[4])).toEqual(["The user asked a first question and got a first answer."]);
+  expect(steps[4]?.metrics?.response_id).toBe("resp_0002");
+  expect(ext<StepExtension>(steps[4])?.items[0]?.line.metadata).toMatchObject({
+    compaction_output: true,
+  });
+  expect(steps[5]?.compaction?.summary).toMatch(/^Another language model started/);
+  expect(steps[5]?.content).toBeUndefined();
+  expect(ext<CompactionExtension>(steps[5])).toMatchObject({
     compacted: {
-      line: { timestamp: "2026-03-04T13:05:00.000Z", ordinal: 9 },
+      line: { timestamp: "2026-03-04T13:05:00.000Z", ordinal: 12 },
       payload: {
         window_number: 1,
         compaction_response_id: "resp_0002",
@@ -891,8 +900,8 @@ test("a compaction is a system step with the summary, its replacement history ke
       },
     },
   });
-  expect(ext<CompactionExtension>(steps[4]).compacted.payload.replacement_history).toHaveLength(4);
-  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([2, 3, 5, 10, 11]);
+  expect(ext<CompactionExtension>(steps[5]).compacted.payload.replacement_history).toHaveLength(4);
+  expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([2, 3, 5, 11, 13, 14]);
 });
 
 test("assistant messages in one response are one step whose parts name their items, an empty one among them kept without a part; a lone empty message is a step without content", async () => {

@@ -9,6 +9,7 @@
   "os": "linux",
   "built_at": "2026-03-04T08:00:00Z",
   "probe_digest": "sha256:0",
+  "rules_digest": "sha256:0",
   "fence": "unshare",
   "prompt": {
     "text": "You are an example lite agent.",
@@ -17,8 +18,11 @@
   },
   "tools": [],
   "wrapping": {
-    "first_turn_prefix": [],
-    "first_turn_suffix": [],
+    "first_turn": {
+      "blocks_before": [],
+      "text": { "prefix": "", "suffix": "" },
+      "blocks_after": []
+    },
     "tool_result": {
       "prefix": "",
       "suffix": ""
@@ -299,7 +303,9 @@
         ]
       }
     },
-    "compact": null
+    "compact": null,
+    "process": null,
+    "members": {}
   },
   "exemplars": {
     "system_marker": { "type": "system_marker", "payload": "1c4a52356a7ca1c0" },
@@ -690,6 +696,8 @@
   "owned_leaves": [],
   "sessions": {
     "turn": "session-codex-lite-fixture",
-    "compact": null
+    "compact": null,
+    "process": null,
+    "members": {}
   }
 }

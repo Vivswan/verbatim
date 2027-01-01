@@ -33,13 +33,13 @@ export function fixtureProfile(harness: Harness, stem = "profile"): Profile {
   const rules = RULES_DIGESTS.get(harness.name);
   if (rules === undefined) throw new Error(`${harness.name} is not a registered plug-in`);
 
-  const authored = JSON.parse(
+  const profile = JSON.parse(
     readFileSync(join(FIXTURES, harness.name, `${stem}.json`), "utf8"),
   ) as Profile;
 
   return {
-    ...authored,
-    probe_digest: probeDigest(harness, authored.model, authored.provider),
+    ...profile,
+    probe_digest: probeDigest(harness, profile.model, profile.provider),
     rules_digest: rules,
   };
 }

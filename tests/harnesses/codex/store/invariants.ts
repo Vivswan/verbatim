@@ -1,10 +1,13 @@
 // The rollout invariants a written file must hold whatever was edited: ordinals and history numbers contiguous,
 // every sampled point an earlier existing item or 0, a compaction's history numbered in step with its items (an
 // entry that retains an item of the file carries that item's number, any other the next one), every usage record
-// inside the turn active at its position with numeric counts and totals that are the sums of the records so far in
-// its turn and in the thread, every compaction carrying the usage record before it whole, the window chain
-// consecutive, no turn context left without an item before the next, authorship a boolean where named.
+// inside the turn active at its position (a compaction's own record inside the turn the compaction opens), under
+// that turn context's own and root turn ids, with numeric counts and totals that are the sums of the records so
+// far in its turn and in the thread, every compaction
+// carrying the usage record before it whole, the window chain consecutive, no turn context left without an item
+// before the next (a compaction's own turn context after its line excepted), authorship a boolean where named.
 import { isDeepStrictEqual } from "node:util";
+import { spelledId } from "../../../../src/harnesses/codex/store/util.ts";
 // Each write test runs this over the final line list. Every finding is `<relation>: <detail>`, the relation one of
 // RELATIONS; invariants.test.ts breaks each relation once and holds the checker to naming it.
 
@@ -109,7 +112,13 @@ interface Walk {
   readonly turnCounts: Map<string, Counts>;
   itemCount: number;
   activeTurn: string;
+  /** The active turn context's root turn: a spawned agent's names the root of its spawn tree. */
+  activeRoot: string;
   turnItems: number;
+  /** The last line that was no world line was a compacted one, so a turn context here is the compaction's own. */
+  afterCompaction: boolean;
+  /** The active turn context is a compaction's own, which needs no item. */
+  compactionTurn: boolean;
   latestUsage: UsageLike | null;
   threadCounts: Counts;
   windowCount: number;
@@ -138,8 +147,7 @@ function checkItem(walk: Walk, line: Line): void {
   checkAuthorship(walk, `item ${sequence}`, line.metadata);
   walk.seen.add(sequence);
   const id = line.payload.id;
-  if (typeof id === "string" && id !== "")
-    walk.numberById.set(id, numbersOf(sequence, line.metadata));
+  if (spelledId(id)) walk.numberById.set(id, numbersOf(sequence, line.metadata));
 }
 
 // Authorship, where metadata names it, is a boolean (the writer reads the flag as one); a value of another kind
@@ -177,7 +185,7 @@ function checkHistoryEntry(
 ): void {
   const value = number(entry.history_sequence);
   checkAuthorship(walk, `${where} entry ${value}`, entry);
-  const retained = typeof id === "string" && id !== "" ? walk.numberById.get(id) : undefined;
+  const retained = spelledId(id) ? walk.numberById.get(id) : undefined;
   if (retained !== undefined) {
     const sampled =
       entry.sampled_through_sequence === undefined
@@ -211,7 +219,7 @@ function checkHistoryEntry(
   walk.seen.add(value);
   // A later history may retain this entry (a summary carried forward) and must carry its metadata, an absent
   // key of it included.
-  if (typeof id === "string" && id !== "") walk.numberById.set(id, numbersOf(value, entry));
+  if (spelledId(id)) walk.numberById.set(id, numbersOf(value, entry));
 }
 
 function checkHistoryNumbers(walk: Walk, line: Line): void {
@@ -271,14 +279,52 @@ function checkCompaction(walk: Walk, line: Line, firstWindowId: string): void {
   walk.previousWindow = String(payload.window_id);
 }
 
-function checkUsage(walk: Walk, line: Line): void {
+// The turn a usage record belongs to: the active one, unless the `compacted` line after it (events and world lines
+// alone between) names its response, which Codex records under the turn context it writes right after that line
+// (a world line alone between).
+function usageTurnOf(lines: readonly Line[], index: number, active: TurnIds): TurnIds {
+  const response = lines[index]?.payload.response_id;
+  if (!spelledId(response)) return active;
+
+  const nextAt = pastLines(lines, index, ["world_state", "event_msg"]);
+  const next = lines[nextAt];
+  if (next?.type !== "compacted" || next.payload.compaction_response_id !== response) return active;
+
+  const opened = lines[pastLines(lines, nextAt, ["world_state"])];
+
+  return opened?.type === "turn_context" ? turnIdsOf(opened) : active;
+}
+
+// The index of the first line after `from` whose type is not among `skipped`; the length when none is.
+function pastLines(lines: readonly Line[], from: number, skipped: readonly string[]): number {
+  let at = from + 1;
+  while (at < lines.length && skipped.includes(lines[at]?.type ?? "")) at += 1;
+
+  return at;
+}
+
+/** A turn context's own turn and its root turn, which the usage records of its turn carry apart. */
+interface TurnIds {
+  readonly turn: string;
+  readonly root: string;
+}
+
+function turnIdsOf(line: Line): TurnIds {
+  const turn = String(line.payload.turn_id);
+
+  return { turn, root: spelledId(line.payload.root_turn_id) ? line.payload.root_turn_id : turn };
+}
+
+function checkUsage(walk: Walk, lines: readonly Line[], index: number): void {
+  const line = lines[index] as Line;
   const { turn_id, root_turn_id, response_id } = line.payload;
   const where = `usage ${String(response_id)}`;
-  if (walk.activeTurn === "" || turn_id !== walk.activeTurn || root_turn_id !== walk.activeTurn) {
+  const ids = usageTurnOf(lines, index, { turn: walk.activeTurn, root: walk.activeRoot });
+  if (ids.turn === "" || turn_id !== ids.turn || root_turn_id !== ids.root) {
     fail(
       walk,
       "usage-turn",
-      `${where} carries turn_id ${String(turn_id)} and root_turn_id ${String(root_turn_id)} under turn ${walk.activeTurn || "(none)"}`,
+      `${where} carries turn_id ${String(turn_id)} and root_turn_id ${String(root_turn_id)} under turn ${ids.turn || "(none)"} of root ${ids.root || "(none)"}`,
     );
   }
 
@@ -296,8 +342,8 @@ function checkUsage(walk: Walk, line: Line): void {
   if (!numeric) return;
 
   const own = countsOf(line.payload.usage);
-  const turn = addCounts(walk.turnCounts.get(walk.activeTurn) ?? NO_COUNTS, own);
-  walk.turnCounts.set(walk.activeTurn, turn);
+  const turn = addCounts(walk.turnCounts.get(ids.turn) ?? NO_COUNTS, own);
+  walk.turnCounts.set(ids.turn, turn);
   walk.threadCounts = addCounts(walk.threadCounts, own);
   if (!sameCounts(countsOf(line.payload.turn_token_usage), turn)) {
     fail(walk, "usage-turn-total", `${where}: not the sum of the turn's records so far`);
@@ -319,16 +365,21 @@ function checkOrdinal(walk: Walk, line: Line, index: number): void {
   }
 }
 
-function checkLine(walk: Walk, line: Line, index: number, firstWindowId: string): void {
+function checkLine(walk: Walk, lines: readonly Line[], index: number, firstWindowId: string): void {
+  const line = lines[index] as Line;
   checkOrdinal(walk, line, index);
 
   if (line.type === "turn_context") {
-    if (walk.activeTurn !== "" && walk.turnItems === 0)
+    if (walk.activeTurn !== "" && walk.turnItems === 0 && !walk.compactionTurn)
       fail(walk, "turn-empty", `turn ${walk.activeTurn} has no item before the turn at ${index}`);
 
-    walk.activeTurn = String(line.payload.turn_id);
+    const ids = turnIdsOf(line);
+    walk.activeTurn = ids.turn;
+    walk.activeRoot = ids.root;
     walk.turnItems = 0;
+    walk.compactionTurn = walk.afterCompaction;
   }
+  if (line.type !== "world_state") walk.afterCompaction = line.type === "compacted";
 
   if (line.type === "response_item") {
     walk.turnItems += 1;
@@ -336,7 +387,7 @@ function checkLine(walk: Walk, line: Line, index: number, firstWindowId: string)
   }
 
   if (line.type === "compacted") checkCompaction(walk, line, firstWindowId);
-  if (line.type === "token_usage_record") checkUsage(walk, line);
+  if (line.type === "token_usage_record") checkUsage(walk, lines, index);
 }
 
 /**
@@ -352,16 +403,19 @@ export function brokenInvariants(lines: readonly Line[], firstWindowId: string):
     turnCounts: new Map(),
     itemCount: 0,
     activeTurn: "",
+    activeRoot: "",
     turnItems: 0,
+    afterCompaction: false,
+    compactionTurn: false,
     latestUsage: null,
     threadCounts: NO_COUNTS,
     windowCount: 0,
     previousWindow: firstWindowId,
     paginated: false,
   };
-  for (const [index, line] of lines.entries()) checkLine(walk, line, index, firstWindowId);
+  for (const index of lines.keys()) checkLine(walk, lines, index, firstWindowId);
 
-  if (walk.activeTurn !== "" && walk.turnItems === 0)
+  if (walk.activeTurn !== "" && walk.turnItems === 0 && !walk.compactionTurn)
     fail(walk, "turn-empty", `turn ${walk.activeTurn} has no item before the end of the file`);
 
   return walk.broken;

@@ -2,6 +2,7 @@
 // lands at, where each kept step's turn ends, and which kept steps the trajectory moved out of their file order.
 
 import { Order } from "effect";
+import { sortedLastIndex } from "es-toolkit/compat";
 import type { Step } from "../../../atif/document/records.ts";
 import type { ActionExtension, CompactionExtension, StepExtension } from "../harness/records.ts";
 import { extensionOf } from "./util.ts";
@@ -61,7 +62,9 @@ export function firstKeptOrdinal(step: Step): number | undefined {
 /**
  * Where each kept step's turn ends in the kept file: just before the next kept step or the next kept turn
  * context, whichever comes first after the step's last kept line, or past every kept line when neither does.
- * A fresh step placed after it then lands after the context lines that trail it and inside the same turn.
+ * A fresh step placed after it then lands after the context lines that trail it and inside the same turn. A kept
+ * compaction's reaches over the turn context Codex wrote after its line (the first one after it), so a step put
+ * behind the compaction lands in the turn that context opens, after it (GAPS `compaction-usage`).
  */
 export function tailsOf(
   steps: readonly Step[],
@@ -74,11 +77,21 @@ export function tailsOf(
     return first === undefined ? [] : [first];
   });
   const boundaries = [...starts, ...turnContexts].toSorted((a, b) => a - b);
+  const contexts = new Set(turnContexts);
 
   return steps.map((step) => {
     const last = Math.max(-1, ...keptOrdinals(step));
-    const boundary = boundaries.find((ordinal) => ordinal > last);
+    const after = sortedLastIndex(boundaries, last);
+    const next = boundaries[after];
+    const own = isKeptCompaction(step) && next !== undefined && contexts.has(next);
+    const boundary = boundaries[own ? after + 1 : after];
 
     return boundary === undefined ? maxKept : boundary - 1;
   });
+}
+
+function isKeptCompaction(step: Step): boolean {
+  return (
+    step.compaction !== undefined && extensionOf<CompactionExtension>(step)?.compacted !== undefined
+  );
 }

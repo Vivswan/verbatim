@@ -5,7 +5,12 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { join, resolve } from "node:path";
 import type { Mutable } from "../../../../src/atif/document/util.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { linesOf, ordinalOf, type Line as Written } from "../harness/fixtures.ts";
+import {
+  linesOf,
+  ordinalOf,
+  postTurnCompaction,
+  type Line as Written,
+} from "../harness/fixtures.ts";
 import { brokenInvariants, RELATIONS } from "./invariants.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -145,9 +150,9 @@ const CONTROLS: readonly {
     fixture: "compaction.jsonl",
     breakIt: (lines) => {
       const last = entriesOf(at(lines, "compacted")).at(-1);
-      if (last !== undefined) last.history_sequence = 7;
+      if (last !== undefined) last.history_sequence = 9;
     },
-    named: /new history number 7, expected 5$/,
+    named: /new history number 9, expected 6$/,
   },
   {
     relation: "history-new",
@@ -180,7 +185,7 @@ const CONTROLS: readonly {
       (at(lines, "compacted").payload.latest_token_usage_record as Record<string, unknown>).model =
         "other-model";
     },
-    named: /the record before it is resp_0001, or the record differs$/,
+    named: /the record before it is resp_0002, or the record differs$/,
   },
   {
     relation: "sampled",
@@ -188,9 +193,9 @@ const CONTROLS: readonly {
     fixture: "compaction.jsonl",
     breakIt: (lines) => {
       const last = entriesOf(at(lines, "compacted")).at(-1);
-      if (last !== undefined) last.sampled_through_sequence = 5;
+      if (last !== undefined) last.sampled_through_sequence = 6;
     },
-    named: /entry 5 sampled through 5, which is not an earlier item$/,
+    named: /entry 6 sampled through 6, which is not an earlier item$/,
   },
   {
     relation: "window-number",
@@ -226,7 +231,7 @@ const CONTROLS: readonly {
     breakIt: (lines) => {
       at(lines, "compacted").payload.latest_token_usage_record = { response_id: "resp_9999" };
     },
-    named: /names usage resp_9999, the record before it is resp_0001/,
+    named: /names usage resp_9999, the record before it is resp_0002/,
   },
   {
     relation: "usage-turn",
@@ -276,6 +281,36 @@ const CONTROLS: readonly {
   },
   {
     relation: "usage-turn",
+    edit: "a compaction's usage record carries the turn the compaction opens, not the active one",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      const usage = at(lines, "token_usage_record", 1);
+      const before = at(lines, "turn_context").payload.turn_id;
+      // The compacted line carries the record whole, so its copy moves with it and latest-usage stays quiet.
+      const copy = at(lines, "compacted").payload.latest_token_usage_record as Record<
+        string,
+        unknown
+      >;
+      for (const record of [usage.payload, copy]) {
+        record.turn_id = before;
+        record.root_turn_id = before;
+      }
+    },
+    named:
+      /^usage resp_0002 carries turn_id [0-9a-f-]+b6 and root_turn_id [0-9a-f-]+b6 under turn [0-9a-f-]+b7 of root [0-9a-f-]+b7$/,
+  },
+  {
+    relation: "usage-turn",
+    edit: "a usage record carries its turn context's root turn apart from its turn (a spawned agent's turn)",
+    fixture: "compaction.jsonl",
+    breakIt: (lines) => {
+      at(lines, "turn_context", 1).payload.root_turn_id = at(lines, "turn_context").payload.turn_id;
+    },
+    named:
+      /^usage resp_0003 carries turn_id [0-9a-f-]+b7 and root_turn_id [0-9a-f-]+b7 under turn [0-9a-f-]+b7 of root [0-9a-f-]+b6$/,
+  },
+  {
+    relation: "usage-turn",
     edit: "a usage record's root turn is the active turn too",
     fixture: "text-turn.jsonl",
     breakIt: (lines) => {
@@ -294,7 +329,7 @@ const CONTROLS: readonly {
       lines.splice(lines.indexOf(turn), 0, usage);
       for (const [index, line] of lines.entries()) line.ordinal = index;
     },
-    named: /under turn \(none\)$/,
+    named: /under turn \(none\) of root \(none\)$/,
   },
   {
     relation: "usage-numeric",
@@ -358,7 +393,7 @@ function appendSecondCompaction(lines: Line[]): void {
       replacement_history: [summary, { ...summary, id: "msg_sum_2" }],
       replacement_history_metadata: [
         { ...entry },
-        { history_sequence: 8, sampled_through_sequence: 7, client_authored: false },
+        { history_sequence: 9, sampled_through_sequence: 8, client_authored: false },
       ],
       window_number: 2,
       previous_window_id: payload.window_id,
@@ -406,6 +441,21 @@ const ABSENCES: readonly {
     named: /carries 1\/0\/false, its line 1\/undefined\/false$/,
   },
   {
+    edit: "a compaction's turn context after its line needs no item before the next turn's (a post-turn compaction's is the completed turn's again)",
+    fixture: "compaction.jsonl",
+    absent: (lines) => {
+      lines.splice(0, lines.length, ...postTurnCompaction(lines));
+    },
+    breakIt: (lines) => {
+      const last = at(lines, "turn_context", 2);
+      const copy = JSON.parse(JSON.stringify(last)) as Line;
+      lines.splice(lines.indexOf(last), 0, copy);
+      for (const [index, line] of lines.entries()) line.ordinal = index;
+    },
+    relation: "turn-empty",
+    named: /^turn [0-9a-f-]+b7 has no item before the turn at \d+$/,
+  },
+  {
     edit: "a prior entry without a sampled point is carried without one into a second compaction",
     fixture: "compaction.jsonl",
     absent: (lines) => {
@@ -417,7 +467,7 @@ const ABSENCES: readonly {
       if (entry !== undefined) entry.sampled_through_sequence = 4;
     },
     relation: "history-retained",
-    named: /carries 5\/4\/false, its line 5\/undefined\/false$/,
+    named: /carries 6\/4\/false, its line 6\/undefined\/false$/,
   },
 ];
 

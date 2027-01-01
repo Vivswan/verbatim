@@ -9,6 +9,7 @@
   "os": "linux",
   "built_at": "2026-01-15T09:00:00Z",
   "probe_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "rules_digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "fence": "unshare",
   "prompt": {
     "text": "",
@@ -48,8 +49,14 @@
     }
   ],
   "wrapping": {
-    "first_turn_prefix": [],
-    "first_turn_suffix": [],
+    "first_turn": {
+      "blocks_before": [],
+      "text": {
+        "prefix": "",
+        "suffix": ""
+      },
+      "blocks_after": []
+    },
     "tool_result": {
       "prefix": "",
       "suffix": ""
@@ -218,7 +225,9 @@
           }
         ]
       }
-    }
+    },
+    "process": null,
+    "members": {}
   },
   "exemplars": {
     "schema": {
@@ -387,8 +396,11 @@
     "settled": []
   },
   "unstable_leaves": [],
+  "owned_leaves": [],
   "sessions": {
     "turn": "session-opencode-fixture",
-    "compact": "session-opencode-compaction"
+    "compact": "session-opencode-compaction",
+    "process": null,
+    "members": {}
   }
 }

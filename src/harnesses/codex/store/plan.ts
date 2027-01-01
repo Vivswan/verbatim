@@ -920,11 +920,26 @@ class Planner {
   }
 }
 
+// Whether the line at `index` follows a compacted line, world lines alone between them: the turn context a
+// compaction writes after its line.
+function afterCompaction(sorted: readonly PlannedLine[], index: number): boolean {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const before = sorted[at];
+    if (before?.kind === "context" && before.line.type === "world_state") continue;
+
+    return before?.kind === "compacted";
+  }
+
+  return false;
+}
+
 // A turn is its items: a turn context that no item follows before the next turn context, or the end of the file,
-// opened a turn whose steps the trajectory removed, and goes with them.
+// opened a turn whose steps the trajectory removed, and goes with them. The turn context a compaction writes after
+// its line is the compaction's, not a turn's opening, and stays: a post-turn compaction's is the completed turn's
+// again, the next turn's context right behind it (GAPS `compaction-usage`).
 function withoutEmptyTurns(sorted: readonly PlannedLine[]): PlannedLine[] {
   return sorted.filter((line, index) => {
-    if (!isTurnContextLine(line)) return true;
+    if (!isTurnContextLine(line) || afterCompaction(sorted, index)) return true;
 
     const rest = sorted.slice(index + 1);
     const next = rest.findIndex(isTurnContextLine);

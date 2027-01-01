@@ -46,10 +46,12 @@ import {
   baseTextOf,
   FIXTURES,
   foreign,
+  inserting,
   keptRecordIndex,
   type Line,
   linesOf,
   MIRROR_PATH,
+  postTurnCompaction,
   readFixtureDocument,
   replacing,
   stepsOf,
@@ -65,6 +67,15 @@ import {
 import { runCase } from "./differential.ts";
 
 setDefaultTimeout(STORE_CAP);
+
+const ZERO_USAGE = {
+  input_tokens: 0,
+  cached_input_tokens: 0,
+  cache_write_input_tokens: 0,
+  output_tokens: 0,
+  reasoning_output_tokens: 0,
+  total_tokens: 0,
+};
 
 const UNSPELLED = "a\uD800b";
 
@@ -1200,6 +1211,191 @@ test("a rollout whose developer base message is an output_text element reads and
   });
 });
 
+// A post-turn compaction records no summary item, its usage record alone under the completed turn, and writes
+// that turn's context again after the `compacted` line, the next turn's right behind it (compact.rs and turn.rs at
+// rust-v0.180.0, unmeasured; GAPS `compaction-usage`).
+test("a compaction that recorded its usage record alone round-trips as read: the record a context line under the completed turn, the compaction's turn context kept, a later response naming the pair's id the duplicate", async () => {
+  const postTurn = postTurnCompaction(linesOf(join(FIXTURES, "compaction.jsonl")));
+  const completed = postTurn.find((line) => line.type === "turn_context")?.payload.turn_id;
+  await withHome(async (home) => {
+    const document = await read(writeRollout(join(home, "rollout"), postTurn));
+    const steps = stepsOf(document);
+    const compacted = steps.findIndex((step) => step.compaction !== undefined);
+    const kept = document.trajectory.extensions[keptRecordIndex(document.trajectory)];
+    const context = (kept?.extension.data.rollout as JsonObject | undefined)?.lines as JsonObject[];
+    const usage = context.find((line) => line.type === "token_usage_record");
+
+    expect(steps.map((step) => step.source)).toEqual([
+      "system",
+      "system",
+      "user",
+      "agent",
+      "system",
+      "user",
+      "agent",
+    ]);
+    expect(usage).toMatchObject({
+      ordinal: 9,
+      payload: { response_id: "resp_0002", turn_id: completed, root_turn_id: completed },
+    });
+    expect(
+      context.filter((line) => line.type === "turn_context").map((line) => line.ordinal),
+    ).toEqual([3, 13, 14]);
+    expect(
+      extensionOf<CompactionExtension>(steps[compacted] as Step)?.compacted.payload
+        .compaction_response_id,
+    ).toBe("resp_0002");
+    await runCase(join(home, "again"), document, []);
+    const { lines: written } = await writeInto(join(home, "written"), document);
+    expect(written).toEqual(postTurn);
+
+    // The completed turn's total holds the compaction's usage; the next turn counts its own alone.
+    const records = written.filter((line) => line.type === "token_usage_record");
+    expect(records.map((line) => [line.payload.turn_id, line.payload.turn_token_usage])).toEqual([
+      [completed, { ...ZERO_USAGE, input_tokens: 1900, output_tokens: 100, total_tokens: 2000 }],
+      [completed, { ...ZERO_USAGE, input_tokens: 3400, output_tokens: 160, total_tokens: 3560 }],
+      [
+        postTurn.at(-1)?.payload.turn_id,
+        { ...ZERO_USAGE, input_tokens: 300, output_tokens: 4, total_tokens: 304 },
+      ],
+    ]);
+
+    const later = steps.findLastIndex((step) => step.source === "agent");
+    const duplicate = replacing(document, later, (step) => ({
+      ...step,
+      metrics: { ...step.metrics, response_id: "resp_0002" },
+    }));
+    await runCase(join(home, "later"), duplicate, [`steps[${later}].metrics.response_id`]);
+
+    // The compaction kept alone: the two turns' contexts go with their emptied turns, while the record before the
+    // compacted line takes its ids from the compaction's own context and stands, the compacted line naming it.
+    const alone = withSteps(document, (all) => [all[compacted] as Step]);
+    const record = keptRecordIndex(document.trajectory);
+    const line = (j: number) => `extensions[${record}].extension.data.rollout.lines[${j}]`;
+    const aloneBack = await runCase(join(home, "alone"), alone, [line(1), line(7)]);
+    const { lines: aloneWritten } = await writeInto(join(home, "alone-written"), aloneBack);
+    const aloneCompacted = aloneWritten.find((written) => written.type === "compacted");
+
+    expect(
+      aloneWritten
+        .filter((written) => written.type === "token_usage_record")
+        .map((written) => [written.payload.response_id, written.payload.turn_id]),
+    ).toEqual([["resp_0002", completed]]);
+    expect(
+      (aloneCompacted?.payload.latest_token_usage_record as JsonObject | undefined)?.response_id,
+    ).toBe("resp_0002");
+  });
+});
+
+// A step the trajectory puts right after a compaction lands after the turn context Codex wrote with the compaction
+// (the plan's tails reach over it): a user turn appended behind a post-turn compaction opens after the completed
+// turn's saved context, which stays, and the compaction's record keeps that turn's cumulative total; an agent
+// step inserted behind an inline compaction lands in the turn the compaction opened.
+test("a step right behind a compaction lands after the compaction's own turn context: a user turn appended behind a post-turn compaction, an agent step inserted behind an inline one", async () => {
+  const lines = postTurnCompaction(linesOf(join(FIXTURES, "compaction.jsonl")));
+  const compactedAt = lines.findIndex((line) => line.type === "compacted");
+  const saved = lines.findIndex(
+    (line, index) => index > compactedAt && line.type === "turn_context",
+  );
+  const completed = lines[saved]?.payload.turn_id;
+  const inline = await readFixtureDocument("compaction.jsonl");
+  const compacted = stepsOf(inline).findIndex((step) => step.compaction !== undefined);
+  const counts = (written: readonly Line[]) =>
+    written
+      .filter((line) => line.type === "token_usage_record")
+      .map((line) => [
+        line.payload.turn_id,
+        (line.payload.turn_token_usage as JsonObject).total_tokens,
+      ]);
+  await withHome(async (home) => {
+    const ended = await read(writeRollout(join(home, "rollout"), lines.slice(0, saved + 1)));
+    const appended = withSteps(ended, (steps) => [
+      ...steps,
+      { source: "user", content: [{ type: "text", text: "Third question." }] },
+    ]);
+    await runCase(join(home, "appended"), appended, []);
+    const { lines: written } = await writeInto(join(home, "appended-written"), appended);
+    const kinds = written
+      .slice(written.findIndex((line) => line.type === "compacted"))
+      .map((line) => line.type);
+
+    expect(kinds).toEqual([
+      "compacted",
+      "world_state",
+      "turn_context",
+      "turn_context",
+      "response_item",
+    ]);
+    expect(counts(written)).toEqual([
+      [completed, 2000],
+      [completed, 3560],
+    ]);
+
+    const inserted = inserting(inline, compacted + 1, {
+      source: "agent",
+      content: [{ type: "text", text: "Inserted." }],
+      metrics: { input_tokens: 9, output_tokens: 2 },
+    });
+    await runCase(join(home, "inserted"), inserted, []);
+    const { lines: after } = await writeInto(join(home, "inserted-written"), inserted);
+    const opened = after.find((line) => line.type === "compacted");
+    const openedTurn = after
+      .slice(after.indexOf(opened as Line) + 1)
+      .find((line) => line.type === "turn_context")?.payload.turn_id;
+
+    expect(counts(after)).toEqual([
+      [lines[3]?.payload.turn_id, 2000],
+      [openedTurn, 1560],
+      [openedTurn, 1571],
+      [openedTurn, 1875],
+    ]);
+  });
+});
+
+// One usage record identifies one compaction, the one written after it (usageBeforeCompactions): a second kept
+// `compacted` line right behind the first has no record of its own before it.
+test("a second kept compacted line right behind the first pairs with nothing: naming the pair's response it goes whole, naming its own it stands in order", async () => {
+  const lines = linesOf(join(FIXTURES, "compaction.jsonl"));
+  const at = lines.findIndex((line) => line.type === "compacted");
+  const first = lines[at];
+  if (first === undefined) throw new Error("no compacted line");
+
+  const doubled = (responseId: string): Line[] => {
+    const second = structuredClone(first);
+    Object.assign(second.payload, {
+      message: "Again.",
+      compaction_response_id: responseId,
+      window_id: "00000000-0000-4000-8000-0000000000a7",
+      previous_window_id: first.payload.window_id,
+      window_number: 2,
+    });
+    const history = second.payload.replacement_history as Record<string, unknown>[];
+    history[history.length - 1] = { ...history[history.length - 1], id: "msg_sum_2" };
+
+    return [...lines.slice(0, at + 1), second, ...lines.slice(at + 1)].map((line, ordinal) => ({
+      ...line,
+      ordinal,
+    }));
+  };
+  await withHome(async (home) => {
+    const samePair = await read(writeRollout(join(home, "same-rollout"), doubled("resp_0002")));
+    const second = stepsOf(samePair).findIndex((step) => step.compaction !== undefined) + 1;
+    await runCase(join(home, "same"), samePair, [`steps[${second}].extensions`]);
+
+    const own = await read(writeRollout(join(home, "own-rollout"), doubled("resp_0009")));
+    await runCase(join(home, "own"), own, []);
+    const { lines: written } = await writeInto(join(home, "own-written"), own);
+    const compactions = written
+      .filter((line) => line.type === "compacted")
+      .map((line) => [line.ordinal, line.payload.compaction_response_id]);
+
+    expect(compactions).toEqual([
+      [at, "resp_0002"],
+      [at + 1, "resp_0009"],
+    ]);
+  });
+});
+
 // A base mark on a text written as an output_text element is one the reader would not derive: it goes by its path
 // on the one pass, and the text stands unmarked under the mirror it matches, no base part read by its text.
 test("a kept developer base message retyped output_text, its part marked: the mark alone goes", async () => {
@@ -1413,17 +1609,30 @@ test("an empty provider is refused by its path, under a turn context and beside 
 // A document whose every kept turn is emptied, and that opens none, writes no turn context, so its agent's model
 // name is refused by its path and the file reads back naming none; a stepless document (the probe runner's fresh
 // one among them) is the same case, session_meta carrying the provider alone, and one with no provider anywhere
-// (the foreign fixture, stepless) loses the record whole.
-test("every kept turn emptied and none opened: the agent's model name is refused by its path, and the file reads back without one", async () => {
+// (the foreign fixture, stepless) loses the record whole. A kept compaction alone is the exception: the turn
+// context the compaction wrote after its line stays (the plan's afterCompaction) and names the model, while the
+// emptied first turn's context goes by its path.
+test("every kept turn emptied and none opened: the agent's model name is refused by its path, and the file reads back without one; a kept compaction alone keeps its own turn context, which names the model", async () => {
   const secondTurn = await readFixtureDocument("second-turn.jsonl");
   const compaction = await readFixtureDocument("compaction.jsonl");
   const textTurn = await readFixtureDocument("text-turn.jsonl");
   const compacted = stepsOf(compaction).findIndex((step) => step.compaction !== undefined);
+  const alone = withSteps(compaction, (steps) => [steps[compacted] as Step]);
+  const alonePaths = unsupportedFields(alone.trajectory, WORKSPACE, alone.blobs).map(
+    (field) => field.path,
+  );
+  const firstTurn = `extensions[${keptRecordIndex(compaction.trajectory)}].extension.data.rollout.lines[1]`;
+
+  expect(alonePaths).toEqual([firstTurn]);
+  await withHome(async (home) => {
+    const back = await runCase(join(home, "alone"), alone, [firstTurn]);
+
+    expect(rootTrajectory(back.trajectory).trajectory.agent.model?.name).toBe("example-model");
+  });
   // Each with whether a provider stands beside the refused name; where none does, the record emptied folds whole
   // in the refusal (refusalOf, through runCase), the walk's own pass naming the name.
   const trimmed: [string, SessionDocument, boolean][] = [
     ["blocks", withSteps(secondTurn, (steps) => steps.slice(0, 1)), true],
-    ["compaction", withSteps(compaction, (steps) => [steps[compacted] as Step]), true],
     ["none", withSteps(textTurn, () => []), true],
     ["fresh", freshDocument("00000000-0000-4000-8000-00000000aa01", "codex", "m", "openai"), true],
     [

@@ -187,6 +187,59 @@ export function linesOf(path: string): Line[] {
   return jsonl.parse<Line>(readFileSync(path, "utf8"));
 }
 
+/**
+ * The compaction fixture's lines as a post-turn compaction leaves them (GAPS `compaction-usage`: read at compact.rs
+ * and turn.rs of rust-v0.180.0, unmeasured): the summary reply never recorded, its usage record under the
+ * completed turn and counted in it, the compaction's turn context that turn's again with the next turn's right
+ * behind it; the history numbers close over the reply, the ordinals run on.
+ */
+export function postTurnCompaction(lines: readonly Line[]): Line[] {
+  const copy = structuredClone(lines) as Line[];
+  const reply = copy.findIndex((line) => line.metadata?.compaction_output === true);
+  const compacted = copy.findIndex((line) => line.type === "compacted");
+  const usage = copy.findIndex(
+    (line, index) => index > reply && index < compacted && line.type === "token_usage_record",
+  );
+  const completed = copy.slice(0, reply).findLast((line) => line.type === "turn_context");
+  const world = copy.findIndex((line, index) => index > compacted && line.type === "world_state");
+  if (reply === -1 || usage === -1 || completed === undefined || world === -1) {
+    throw new Error(
+      "the compaction fixture carries the pair, the completed turn and the world line after",
+    );
+  }
+
+  const replyNumber = Number(copy[reply]?.metadata?.history_sequence);
+  const record = copy[usage]?.payload as Record<string, unknown>;
+  const turnId = completed.payload.turn_id;
+  Object.assign(record, {
+    turn_id: turnId,
+    root_turn_id: turnId,
+    turn_token_usage: record.thread_token_usage,
+  });
+  const payload = copy[compacted]?.payload as Record<string, unknown>;
+  payload.latest_token_usage_record = structuredClone(record);
+  const closing = (entry: Record<string, unknown>) => {
+    for (const key of ["history_sequence", "sampled_through_sequence"]) {
+      if (Number(entry[key]) > replyNumber) entry[key] = Number(entry[key]) - 1;
+    }
+  };
+  for (const line of copy) {
+    if (line.metadata !== undefined) closing(line.metadata);
+    const entries = line.payload.replacement_history_metadata as
+      | Record<string, unknown>[]
+      | undefined;
+    for (const entry of entries ?? []) closing(entry);
+  }
+  const next = copy.slice(compacted).find((line) => line.type === "token_usage_record");
+  if (next !== undefined) {
+    (next.payload as Record<string, unknown>).turn_token_usage = next.payload.usage;
+  }
+  copy.splice(world + 1, 0, structuredClone(completed));
+  copy.splice(reply, 1);
+
+  return copy.map((line, ordinal) => ({ ...line, ordinal }));
+}
+
 export async function writeInto(
   home: string,
   document: SessionDocument,

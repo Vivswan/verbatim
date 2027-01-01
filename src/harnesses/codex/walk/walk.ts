@@ -52,7 +52,7 @@ import type {
   StepExtension,
   TrajectoryExtension,
 } from "../harness/records.ts";
-import { ENCODING, HARNESS_NAME, PAGINATED } from "../harness/records.ts";
+import { ENCODING, HARNESS_NAME, PAGINATED, type TokenUsageLine } from "../harness/records.ts";
 import { keptItemsOf, withoutRecordKey } from "../session/assignments.ts";
 import { keptSummaryOf } from "../store/items.ts";
 import {
@@ -63,6 +63,7 @@ import {
   isTurnContextLine,
   type MessagePart,
   type Plan,
+  type PlannedLine,
   planLines,
   projected,
   startCandidates,
@@ -84,6 +85,7 @@ import {
   keptSegments,
   laterHeaderOrdinals,
   rolloutStamp,
+  spelledId,
   threadIdOf,
   uuidSpelled,
 } from "../store/util.ts";
@@ -448,27 +450,80 @@ function checkKeptProvider(
   }
 }
 
+/** A kept context usage line as the plan places it. */
+type ContextUsage = Extract<PlannedLine, { kind: "context" }> & { readonly line: TokenUsageLine };
+
+// The kept context usage line right before the plan's line at `index`, context lines between; none where an item,
+// a usage line of a step, a turn context or a compaction stands first.
+function contextUsageBefore(
+  lines: readonly PlannedLine[],
+  index: number,
+): ContextUsage | undefined {
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const line = lines[at];
+    if (line?.kind !== "context") return undefined;
+    if (line.line.type === TOKEN_USAGE_RECORD) return line as ContextUsage;
+  }
+
+  return undefined;
+}
+
+// The given index of the kept context usage line the compaction planned at `index` gives its ids: the record
+// right before the `compacted` line naming its response, with a turn context after the line (world lines
+// between), as Codex writes a post-turn compaction's record (GAPS `compaction-usage`); none otherwise.
+function recordTurnedBy(body: PlannedBody, index: number): number | undefined {
+  const { lines } = body.plan;
+  const line = lines[index];
+  if (line?.kind !== "compacted") return undefined;
+
+  const usage = contextUsageBefore(lines, index);
+  const opened = lines
+    .slice(index + 1)
+    .find((later) => !(later.kind === "context" && later.line.type === "world_state"));
+  if (usage === undefined || opened === undefined || !isTurnContextLine(opened)) return undefined;
+
+  const compacted = extensionOf<CompactionExtension>(body.steps[line.step] as Step)?.compacted;
+  const id = compacted?.payload.compaction_response_id;
+  if (!spelledId(id) || usage.line.payload.response_id !== id) return undefined;
+
+  return body.lines[usage.index] ?? usage.index;
+}
+
+function turnedByCompaction(body: PlannedBody): Set<number> {
+  const turned = new Set<number>();
+  for (const index of body.plan.lines.keys()) {
+    const record = recordTurnedBy(body, index);
+    if (record !== undefined) turned.add(record);
+  }
+
+  return turned;
+}
+
 // A usage record carries the ids of the turn active at its place: a kept context usage line that no turn context
-// precedes in the plan (the empty turns gone) goes by its path. A kept step's own usage record always has one: a
-// turn opens before a counted step outside every turn, and a step whose first kept line the lines before it
-// passed is placed after it (the plan's displacement).
+// precedes in the plan (the empty turns gone) goes by its path, unless a compaction's own turn context gives it
+// its ids (turnedByCompaction). A kept step's own usage record always has one: a turn opens before a counted
+// step outside every turn, and a step whose first kept line the lines before it passed is placed after it (the
+// plan's displacement).
 function checkUsageBeforeTurn(out: Out, rollout: KeptRollout | undefined, body: PlannedBody): void {
   if (rollout === undefined) return;
 
   const named = namedKeys(out);
+  const byCompaction = turnedByCompaction(body);
   let turned = false;
   for (const line of body.plan.lines) {
     turned ||= isTurnContextLine(line);
     if (turned || line.kind !== "context" || line.line.type !== "token_usage_record") continue;
 
     const j = body.lines[line.index] ?? line.index;
+    if (byCompaction.has(j)) continue;
+
     const at = ["extensions", rollout.index, "extension", "data", "rollout", "lines", j];
     if (!underNamed(at, named)) refuseField(out, at, USAGE_BEFORE_TURN);
   }
 }
 
-// A kept turn context no item follows goes with the empty turn (the plan's): the line goes by its own path, every
-// key of it with it.
+// A kept turn context no item follows goes with the empty turn (the plan's), save the one a compaction wrote
+// after its line, which stays: the line goes by its own path, every key of it with it.
 function checkRemovedLines(out: Out, rollout: KeptRollout | undefined, body: PlannedBody): void {
   if (rollout === undefined) return;
 
@@ -487,9 +542,9 @@ function checkRemovedLines(out: Out, rollout: KeptRollout | undefined, body: Pla
 }
 
 // The keys the rollout indexes, each written once: a kept item's id (a response_item line's), and a response's
-// id (a usage record's, a compaction's). A second holder of one, in document order, goes by its path: an item
-// then goes id-less, a response takes a minted id as a fresh one does, a compaction's record renders afresh, a
-// kept usage line of the rollout record goes.
+// id (a usage record's, a compaction's, the two one key where the compaction names the record before it). A
+// second holder of one, in document order, goes by its path: an item then goes id-less, a response takes a minted
+// id as a fresh one does, a compaction's record renders afresh, a kept usage line of the rollout record goes.
 
 function underNamed(keys: readonly FieldKey[], named: readonly (readonly FieldKey[])[]): boolean {
   return named.some((prefix) => atOrUnder(keys, prefix));
@@ -499,14 +554,82 @@ function namedKeys(out: Out): FieldKey[][] {
   return out.map((field) => fieldKeys(field.path));
 }
 
-/** The ids seen so far, by what the rollout indexes them for. */
+/** The ids seen so far, by what the rollout indexes them for, and the step (by position) whose own claim each response id is. */
 interface Seen {
   readonly items: Set<string>;
   readonly responses: Set<string>;
+  readonly holders: Map<string, number>;
+  readonly pairedLines: Set<number>;
   readonly named: readonly (readonly FieldKey[])[];
 }
 
+/** The usage record the plan writes right before a kept compaction, carrying its response id: a step's (by position) or a kept context line's (by given index). */
+type UsageBefore =
+  | { readonly kind: "step"; readonly position: number }
+  | { readonly kind: "context"; readonly line: number };
+
+/** A usage record the plan writes, under the id the written file gives it. */
+interface UsageWritten {
+  readonly record: UsageBefore;
+  readonly id: unknown;
+}
+
+// The usage record a planned line writes: a step's under its metrics' response id (by kept position), a kept
+// context line's as read (by given index); none for any other line.
+function usageWritten(
+  body: PlannedBody,
+  kept: readonly number[],
+  line: PlannedLine,
+): UsageWritten | undefined {
+  if (line.kind === "usage") {
+    const position = kept[line.step] as number;
+
+    return { record: { kind: "step", position }, id: body.steps[line.step]?.metrics?.response_id };
+  }
+  if (line.kind !== "context" || line.line.type !== TOKEN_USAGE_RECORD) return undefined;
+
+  const given = body.lines[line.index] ?? line.index;
+
+  return { record: { kind: "context", line: given }, id: line.line.payload.response_id };
+}
+
+// Codex writes a compaction's own usage record right before the `compacted` line naming its response (GAPS
+// `compaction-usage`), so the two are one response and one record pairs once. The pair is read off the plan, the
+// written order, since a moved summary reply reads back where the plan put it.
+function usageBeforeCompactions(
+  body: PlannedBody,
+  kept: readonly number[],
+): Map<number, UsageBefore> {
+  const before = new Map<number, UsageBefore>();
+  let last: UsageWritten | undefined;
+  for (const line of body.plan.lines) {
+    if (line.kind === "item" || isTurnContextLine(line)) last = undefined;
+    last = usageWritten(body, kept, line) ?? last;
+    if (line.kind !== "compacted") continue;
+
+    const compacted = extensionOf<CompactionExtension>(body.steps[line.step] as Step)?.compacted;
+    if (spelledId(last?.id) && compacted?.payload.compaction_response_id === last.id) {
+      before.set(kept[line.step] as number, last.record);
+    }
+    last = undefined;
+  }
+
+  return before;
+}
+
+// Whether the usage record before a compaction still holds the compaction's id as the check reaches it: a step's
+// as its own claim (a later duplicate's record is written under a minted id), a context line's as one no step
+// claimed. Standing, the compaction claims no response id of its own; with a context line it holds the id for
+// the pair from there on (a later response naming it is the duplicate), the line's own claim being that one.
+function pairStands(seen: Seen, before: UsageBefore | undefined, id: unknown): boolean {
+  if (before === undefined || !spelledId(id)) return false;
+  if (before.kind === "context") return !seen.responses.has(id);
+
+  return seen.holders.get(id) === before.position;
+}
+
 // Register a key's holder: the second holder of one id goes by its path, unless a refusal already names it.
+// True when the holder's claim registered.
 function once(
   out: Out,
   seen: Seen,
@@ -514,8 +637,8 @@ function once(
   keys: FieldKey[],
   set: Set<string>,
   why: string,
-): void {
-  allOnce(out, seen, [[id, set, why]], keys);
+): boolean {
+  return allOnce(out, seen, [[id, set, why]], keys);
 }
 
 // The kept call items whose written id the census settled (IdCensus): one an edited action writes, and one
@@ -543,8 +666,9 @@ function checkStepIds(
   step: Step,
   stepAt: readonly FieldKey[],
   read: Read,
+  usageBefore: UsageBefore | undefined,
 ): void {
-  const own = [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE];
+  const ownKeys = [...stepAt, "extensions", VERBATIM_EXTENSION_NAMESPACE];
   const settled = settledByCensus(step, read.position, read.ids);
   for (const [k, item] of keptItemsOf(step).entries()) {
     if (settled.has(k)) continue;
@@ -553,7 +677,7 @@ function checkStepIds(
       out,
       seen,
       item.item.id,
-      [...own, "items", k, "item", "id"],
+      [...ownKeys, "items", k, "item", "id"],
       seen.items,
       DUPLICATE_ITEM_ID,
     );
@@ -564,39 +688,51 @@ function checkStepIds(
     once(out, seen, output?.item.id, [...keys, "item", "id"], seen.items, DUPLICATE_ITEM_ID);
   }
   const response = [...stepAt, "metrics", "response_id"];
-  once(out, seen, step.metrics?.response_id, response, seen.responses, DUPLICATE_RESPONSE_ID);
+  const responseId = step.metrics?.response_id;
+  const claimed = once(out, seen, responseId, response, seen.responses, DUPLICATE_RESPONSE_ID);
+  if (claimed && spelledId(responseId)) seen.holders.set(responseId, read.position);
   const compacted = extensionOf<StepExtension | CompactionExtension>(step);
   if (compacted !== undefined && "compacted" in compacted) {
-    // A kept compaction claims two ids at once: its response id, and the id of a summary the builder keeps
-    // (keptSummaryOf), since one a kept item carries would put two items under one id in the rebuilt history.
-    // Either taken, the compaction goes whole and is built afresh with ids of its own, claiming neither.
+    // A kept compaction claims two ids at once: its response id, unless the usage record before it holds it
+    // (pairStands), and the id of a summary the builder keeps (keptSummaryOf), since one a kept item carries
+    // would put two items under one id in the rebuilt history. Either taken, the compaction goes whole and is
+    // built afresh with ids of its own, claiming neither.
+    const { payload } = compacted.compacted;
+    const own = payload.compaction_response_id;
+    const paired = pairStands(seen, usageBefore, own);
     const claims: readonly (readonly [unknown, Set<string>, string])[] = [
-      [compacted.compacted.payload.compaction_response_id, seen.responses, DUPLICATE_RESPONSE_ID],
+      [paired ? undefined : own, seen.responses, DUPLICATE_RESPONSE_ID],
       [keptSummaryOf(step)?.id, seen.items, DUPLICATE_ITEM_ID],
     ];
-    allOnce(out, seen, claims, own);
+    const registered = allOnce(out, seen, claims, ownKeys);
+    if (registered && paired && usageBefore?.kind === "context") {
+      seen.responses.add(own);
+      seen.pairedLines.add(usageBefore.line);
+    }
   }
 }
 
 // Register one holder's ids together: the first taken refuses the holder whole and registers none of them.
+// True when the holder's claims registered.
 function allOnce(
   out: Out,
   seen: Seen,
   claims: readonly (readonly [id: unknown, set: Set<string>, why: string])[],
   keys: FieldKey[],
-): void {
-  if (underNamed(keys, seen.named)) return;
+): boolean {
+  if (underNamed(keys, seen.named)) return false;
 
-  const spelled = claims.filter(
-    (claim): claim is readonly [string, Set<string>, string] =>
-      typeof claim[0] === "string" && claim[0] !== "",
+  const spelled = claims.filter((claim): claim is readonly [string, Set<string>, string] =>
+    spelledId(claim[0]),
   );
   const taken = spelled.find(([id, set]) => set.has(id));
   if (taken !== undefined) {
     refuseWhole(out, keys, taken[2]);
-    return;
+    return false;
   }
   for (const [id, set] of spelled) set.add(id);
+
+  return true;
 }
 
 function checkUniqueIds(
@@ -605,16 +741,24 @@ function checkUniqueIds(
   at: readonly FieldKey[],
   kept: readonly number[],
   rollout: KeptRollout | undefined,
+  usageBefore: ReadonlyMap<number, UsageBefore>,
 ): void {
-  const seen: Seen = { items: new Set(), responses: new Set(), named: namedKeys(out) };
+  const seen: Seen = {
+    items: new Set(),
+    responses: new Set(),
+    holders: new Map(),
+    pairedLines: new Set(),
+    named: namedKeys(out),
+  };
   for (const position of kept) {
     const entry = walked[position] as StepWalk;
-    checkStepIds(out, seen, entry.step, [...at, "steps", position], entry.read);
+    const stepAt = [...at, "steps", position];
+    checkStepIds(out, seen, entry.step, stepAt, entry.read, usageBefore.get(position));
   }
   if (rollout === undefined) return;
 
   for (const [j, line] of rollout.data.rollout.lines.entries()) {
-    if (line.type !== TOKEN_USAGE_RECORD) continue;
+    if (line.type !== TOKEN_USAGE_RECORD || seen.pairedLines.has(j)) continue;
 
     const keys: FieldKey[] = [
       "extensions",
@@ -805,9 +949,7 @@ function retainedIds(root: TrajectoryWithSteps): RetainedId[] {
       })),
     ];
 
-    return [...own, ...rest].flatMap(({ id, holder }) =>
-      typeof id === "string" && id !== "" ? [{ id, holder }] : [],
-    );
+    return [...own, ...rest].flatMap(({ id, holder }) => (spelledId(id) ? [{ id, holder }] : []));
   });
 }
 
@@ -1129,9 +1271,10 @@ function admitSteps(out: Out, at: readonly FieldKey[], walked: readonly StepWalk
   return kept;
 }
 
-/** The plan of the body the drops so far leave, and the given index of each context line the plan reads. */
+/** The plan of the body the drops so far leave, the steps it was planned from (the plan's step index is theirs), and the given index of each context line the plan reads. */
 interface PlannedBody {
   readonly plan: Plan;
+  readonly steps: readonly Step[];
   readonly lines: readonly number[];
 }
 
@@ -1159,9 +1302,10 @@ function plannedBody(
         });
 
   const headers = laterHeaderOrdinals(kept?.extension.data as TrajectoryExtension | undefined);
-  const steps = rootTrajectory(left).steps.map((step) => admittedStep(step, blobs));
+  const { steps } = rootTrajectory(left);
+  const admitted = steps.map((step) => admittedStep(step, blobs));
 
-  return { plan: planLines(steps, context, headers), lines };
+  return { plan: planLines(admitted, context, headers), steps, lines };
 }
 
 // The reader gives a usage line to the response open when it arrives while that response has none, so a kept
@@ -1291,7 +1435,9 @@ export function admission(
   });
   const rollout = checkKeptRecord(out, document, root.trajectory_id);
   checkKeptBase(out, rollout, root, walked);
-  checkUniqueIds(out, walked, at, kept, rollout);
+  // A compaction's pair with the usage record before it is read off the written order, planned before the ids.
+  const pairing = plannedBody(document, out, rollout, root.trajectory_id, blobs);
+  checkUniqueIds(out, walked, at, kept, rollout, usageBeforeCompactions(pairing, kept));
   // The plan reads the document less every drop so far, a record refused for the id it carries included.
   const body = plannedBody(document, out, rollout, root.trajectory_id, blobs);
   // The thread's start is judged before the times, on the first surviving step as the writer lays it (its first

@@ -96,6 +96,9 @@ export function isSpelled(value: unknown): boolean {
   return typeof value !== "string" || value.isWellFormed();
 }
 
+/** Whether a value is an id the rollout indexes by: a non-empty string (the walk claims no other, and no other pairs). */
+export const spelledId: (value: unknown) => value is string = Schema.is(Schema.NonEmptyString);
+
 /**
  * The hyphenated lower-case spelling of a UUID Codex's parser would take in any of its four forms, the one every
  * thread id is compared and written in; nothing for a value that is no such text.

@@ -136,8 +136,12 @@ function unpairedMembers(profile: Profile): string[] {
   return xor(requests, sessions).sort();
 }
 
-// A profile is this tool's own output: the schema holds its shape, and the rules below reach across its fields.
-function malformation(value: unknown): string | undefined {
+/**
+ * Why a value is no profile, or nothing when it is one: a profile is this tool's own output, so the schema holds
+ * its shape and the rules below reach across its fields. The reads refuse by this reason, and the registry census
+ * holds every authored fixture profile to it.
+ */
+export function profileMalformation(value: unknown): string | undefined {
   if (!validateShape(value)) {
     const error = deepestError(validateShape.errors);
     const where = error?.instancePath === "" ? "" : ` at ${error?.instancePath}`;
@@ -195,7 +199,7 @@ function parsedProfile(text: string, path: string, key: ProfileKey): Profile {
     throw new UnreadableProfileError(key, path, "is not JSON");
   }
 
-  const why = malformation(parsed);
+  const why = profileMalformation(parsed);
   if (why !== undefined) throw new UnreadableProfileError(key, path, why);
 
   return parsed as Profile;
@@ -262,7 +266,7 @@ export async function writeProfile(root: CacheRoot, profile: Profile): Promise<s
   const key = profileKeyOf(profile);
   const path = profilePath(root, key);
   const text = `${JSON.stringify(profile, null, 2)}\n`;
-  const why = malformation(JSON.parse(text));
+  const why = profileMalformation(JSON.parse(text));
   if (why !== undefined) throw new Error(`refusing to write ${path}: it ${why}`);
 
   await mkdir(dirname(path), { recursive: true });

@@ -37,6 +37,7 @@ import {
   asciiLower,
   foldWorld,
   kindOf,
+  spelledId,
   trimLeadingWhiteSpace,
   trimTrailingWhiteSpace,
   trimWhiteSpace,
@@ -783,7 +784,7 @@ function acceptanceOrder(entry: ReplayedItem): number | undefined {
 function itemTurnId(entry: ReplayedItem): string | undefined {
   const turnId = entry.passthrough?.turn_id;
 
-  return typeof turnId === "string" && turnId !== "" ? turnId : undefined;
+  return spelledId(turnId) ? turnId : undefined;
 }
 
 function isMessageOf(entry: ReplayedItem, role: string): boolean {
@@ -965,7 +966,7 @@ function outputKey(item: JsonObject): `${PairKind}:${string}` | undefined {
 // `synthetic_output_id` (normalize.rs L178-187): `<prefix>_` and the v5 UUID of `<prefix>:<call item id>` under
 // the synthetic namespace; none for a call without an id.
 function syntheticOutputId(prefix: string, call: JsonObject): Record<string, string> {
-  const id = typeof call.id === "string" && call.id !== "" ? call.id : undefined;
+  const id = spelledId(call.id) ? call.id : undefined;
 
   return id === undefined
     ? {}
