@@ -21,7 +21,7 @@
 // metadata, agents, skills) ride on any edit. Identity (ids, times, ordinals) always comes from the record.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
@@ -42,7 +42,7 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { SQLITE_SIDECARS } from "../../../shared/fs.ts";
+import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   Placement,
@@ -1177,39 +1177,13 @@ function projectRow(
   return row;
 }
 
-// The directories the database's path still lacks, deepest first: what opening a fresh store creates.
-function missingDirectories(database: string): string[] {
-  const missing: string[] = [];
-  for (let dir = dirname(database); !existsSync(dir); dir = dirname(dir)) missing.push(dir);
-
-  return missing;
-}
-
-// The file, its sidecars, and the directories this write made for it go; what stood before the write stays.
-function removeStore(database: string, created: readonly string[]): void {
+// The file, its sidecars, and the directories this write made for it go, deepest first and only while empty (the
+// shared unmade takes a directory's contents with it); what stood before the write stays.
+function removeStore(database: string, made: readonly Buffer[]): void {
   for (const suffix of ["", ...SQLITE_SIDECARS]) rmSync(database + suffix, { force: true });
-  for (const dir of created) {
+  for (const dir of made.toReversed()) {
     if (existsSync(dir) && readdirSync(dir).length === 0) rmdirSync(dir);
   }
-}
-
-function openStore(database: string, created: readonly string[], profile: Profile): DatabaseSync {
-  const fresh = !existsSync(database);
-  if (fresh) mkdirSync(dirname(database), { recursive: true });
-
-  const db = new DatabaseSync(database);
-  try {
-    if (fresh) bootstrap(db, exemplarOf(profile, "schema"));
-
-    checkSchema(db);
-  } catch (error) {
-    db.close();
-    if (fresh) removeStore(database, created);
-
-    throw error;
-  }
-
-  return db;
 }
 
 // Each trajectory's session id, by `sessionIdOf`.
@@ -1292,49 +1266,58 @@ export async function write(
   const { root } = walked;
   const database = databasePath(target.home);
   const fresh = !existsSync(database);
-  const created = fresh ? missingDirectories(database) : [];
-  const db = openStore(database, created, profile);
+  // A fresh store's directories come from madeDirectory, which names every one it made for removeStore.
+  const made = fresh
+    ? madeDirectory(dirname(database), "name a home whose resolved path is UTF-8").made
+    : [];
   let written = false;
-  try {
-    const ids = sessionIds(trajectory);
-    const exists = db.prepare("SELECT id FROM session_v2 WHERE id = ?");
-    db.exec("BEGIN");
-    try {
-      const rootRecord = (verbatimExtension("trajectory", root.entry.trajectory)?.record ??
-        {}) as JsonObject;
-      const keptProject = (rootRecord.project ?? {}) as JsonObject;
-      const project = projectRow(db, profile, target, keptProject);
-      for (const session of walked.sessions) {
-        const base = trajectoryKeys(trajectory, session.index);
-        const row = sessionRow(session, ids, project, profile, target);
-        const titledRow = titled(row, session === root ? storeSession(trajectory) : undefined);
-        // A session already in the store is the destination's state, not a document no drop makes writable,
-        // so it is a plain error, raised after the store is opened.
-        if (exists.get(titledRow.id) !== undefined) {
-          throw new Error(
-            `${HARNESS_NAME} refuses ${fieldPath(...base, "trajectory_id")}: session ${titledRow.id} is already in ${database}`,
-          );
-        }
+  using stack = new DisposableStack();
+  // Registered before the open, so it runs after the close: a fresh store the write did not finish goes again, an
+  // open that failed included.
+  if (fresh) {
+    stack.defer(() => {
+      if (!written) removeStore(database, made);
+    });
+  }
+  const db = stack.use(new DatabaseSync(database));
+  if (fresh) bootstrap(db, exemplarOf(profile, "schema"));
+  checkSchema(db);
 
-        writeSession(db, session, titledRow, profile);
+  const ids = sessionIds(trajectory);
+  const exists = db.prepare("SELECT id FROM session_v2 WHERE id = ?");
+  db.exec("BEGIN");
+  try {
+    const rootRecord = (verbatimExtension("trajectory", root.entry.trajectory)?.record ??
+      {}) as JsonObject;
+    const keptProject = (rootRecord.project ?? {}) as JsonObject;
+    const project = projectRow(db, profile, target, keptProject);
+    for (const session of walked.sessions) {
+      const base = trajectoryKeys(trajectory, session.index);
+      const row = sessionRow(session, ids, project, profile, target);
+      const titledRow = titled(row, session === root ? storeSession(trajectory) : undefined);
+      // A session already in the store is the destination's state, not a document no drop makes writable,
+      // so it is a plain error, raised after the store is opened.
+      if (exists.get(titledRow.id) !== undefined) {
+        throw new Error(
+          `${HARNESS_NAME} refuses ${fieldPath(...base, "trajectory_id")}: session ${titledRow.id} is already in ${database}`,
+        );
       }
 
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
+      writeSession(db, session, titledRow, profile);
     }
 
-    written = true;
-
-    return {
-      sessionId: ids.get(root.entry.trajectory_id) ?? root.entry.trajectory_id,
-      paths: [database],
-    };
-  } finally {
-    db.close();
-    if (!written && fresh) removeStore(database, created);
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
+
+  written = true;
+
+  return {
+    sessionId: ids.get(root.entry.trajectory_id) ?? root.entry.trajectory_id,
+    paths: [database],
+  };
 }
 
 /** A fresh session id as the harness mints one (`Session.ID.create`): a 12-hex prefix combining the descending timestamp and a counter, then 14 random characters; the harness's listing sorts by time_updated with the id as the tie-break. */
