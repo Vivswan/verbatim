@@ -16,7 +16,7 @@ export const HARNESS_NAME = "claude-code";
 export const STORE_VERSION = verified.version;
 
 /** The locale the harness collates listed names under: English, which Node resolves the fence's C.UTF-8 to; the caller's own locale would reorder them (Turkish puts `Issue` before `init`), so every listing sorts with it. */
-export const LISTING_LOCALE = "en";
+const LISTING_LOCALE = "en";
 
 /** The mark the reader gives a text the harness wrote in the user's voice: a compaction's summary, or any other. */
 export const COMPACT_SUMMARY_KIND = "compact_summary";
@@ -38,10 +38,10 @@ export const INLINE_TOOLS_MEMBER = memberNameOf("inline-tools", "the claude-code
 export const CONFIG_DIR_VARIABLE = "CLAUDE_CONFIG_DIR";
 
 /** The config directory under the user home when the variable is not set. */
-export const DEFAULT_CONFIG_DIR = ".claude";
+const DEFAULT_CONFIG_DIR = ".claude";
 
 /** The config file whose `userID` is the request's `device_id`. */
-export const CONFIG_FILE = ".claude.json";
+const CONFIG_FILE = ".claude.json";
 
 /** The user settings file under the config directory, the one settings file a request reads outside the workspace. */
 export const SETTINGS_FILE = "settings.json";
@@ -218,7 +218,7 @@ export interface StoreRow {
 }
 
 /** What every chain row carries. */
-export interface ChainFields extends StoreRow {
+interface ChainFields extends StoreRow {
   readonly uuid: string;
   readonly parentUuid: string | null;
   readonly isSidechain: boolean;
@@ -239,7 +239,7 @@ export interface Block {
 }
 
 /** A user message: the user's text as a string, or blocks (a tool result, an image, a text). */
-export interface UserMessage {
+interface UserMessage {
   readonly role: "user";
   readonly content: string | readonly Block[];
 }
@@ -254,7 +254,7 @@ export interface UserRow extends ChainFields {
 }
 
 /** The Messages API response object, as the harness stores it: one block of its content per row in the measured store, several under a write path no probe drives (GAPS `several-block-row`). */
-export interface AssistantMessage {
+interface AssistantMessage {
   readonly [key: string]: unknown;
   readonly id: string;
   readonly type: "message";
@@ -281,7 +281,7 @@ export interface AssistantRow extends ChainFields {
 export type AssistantFieldKind = "response" | "identity" | "call";
 
 /** What a compaction replaced and what it cost. */
-export interface CompactMetadata {
+interface CompactMetadata {
   readonly [key: string]: unknown;
   readonly trigger: string;
   readonly preTokens: number;
@@ -289,7 +289,7 @@ export interface CompactMetadata {
 }
 
 /** The compaction boundary: a new chain root whose `logicalParentUuid` points at the row it follows. */
-export interface BoundaryRow extends ChainFields {
+interface BoundaryRow extends ChainFields {
   readonly type: "system";
   readonly subtype: typeof COMPACT_BOUNDARY;
   readonly content: string;
@@ -303,7 +303,7 @@ export type NoticeSubtype = (typeof NOTICE_SUBTYPES)[number];
  * A notice in the chain: a hook summary, a turn's duration, an API error, a fired schedule, an away summary, a
  * local command, or a note; its text, where it has one, stays in the row.
  */
-export interface NoticeRow extends ChainFields {
+interface NoticeRow extends ChainFields {
   readonly type: "system";
   readonly subtype: NoticeSubtype;
   readonly content?: string;
@@ -335,7 +335,7 @@ export interface AttachmentRow extends ChainFields {
 }
 
 /** Where a cache breakpoint sat in the sent request, as a path into its body. */
-export interface CacheControlPath {
+interface CacheControlPath {
   readonly path: readonly (string | number)[];
   readonly value: JsonObject;
 }
@@ -378,7 +378,7 @@ export interface ApiRequestBlobRow extends StoreRow {
 }
 
 /** A bookkeeping row whose fields this plug-in carries but does not read. */
-export interface BookkeepingRow extends StoreRow {
+interface BookkeepingRow extends StoreRow {
   readonly type: Exclude<SideKind, "api-request" | "api-request-shape" | "api-request-blob">;
 }
 
@@ -386,7 +386,7 @@ export interface BookkeepingRow extends StoreRow {
 export type ChainRow = UserRow | AssistantRow | SystemRow | AttachmentRow;
 
 /** A row written between chain rows. */
-export type SideRow = ApiRequestRow | ApiRequestShapeRow | ApiRequestBlobRow | BookkeepingRow;
+type SideRow = ApiRequestRow | ApiRequestShapeRow | ApiRequestBlobRow | BookkeepingRow;
 
 /** Any row of a session file. */
 export type Row = ChainRow | SideRow;
@@ -415,7 +415,7 @@ export type NamespaceKey<K extends keyof typeof NAMESPACE_KEYS> =
 export type SubagentMeta = LinkedMeta | UnlinkedMeta;
 
 /** The meta that names the call that spawned the sidechain, as the file and a retained meta both do. */
-export interface LinkedMeta {
+interface LinkedMeta {
   /** The agent's type, description, model, and whatever else the harness wrote beside the call. */
   readonly [key: string]: unknown;
 
@@ -424,7 +424,7 @@ export interface LinkedMeta {
 }
 
 /** The meta that names no call: the teammate's or the forked skill's keys, carried as read. */
-export interface UnlinkedMeta {
+interface UnlinkedMeta {
   /** The agent's type, model, and whatever else the harness wrote. */
   readonly [key: string]: unknown;
 
@@ -515,7 +515,7 @@ export function referencesOf(type: string): readonly ReferenceField[] {
 }
 
 /** What a reference names: a chain row by uuid, a request row by id, or a tool call by its block id. */
-export type ReferenceTarget = "row" | "request" | "call";
+type ReferenceTarget = "row" | "request" | "call";
 
 /** One field of a row kind that carries a reference, by its dotted path; `list` where it holds several. */
 export interface ReferenceField {

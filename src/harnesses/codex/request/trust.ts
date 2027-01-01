@@ -364,7 +364,7 @@ export function trustLookup(placement: Placement, trust: CheckoutTrust): string[
  * table keys with one, an entry without `trust_level` deciding nothing, as the loader's trust map leaves it out
  * (`projects_trust` in config/src/loader/mod.rs); nothing where no path has a level.
  */
-export function layerTrust(
+function layerTrust(
   projects: ProjectsTable | undefined,
   paths: readonly string[],
 ): TrustLevel | undefined {

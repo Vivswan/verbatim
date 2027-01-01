@@ -157,7 +157,7 @@ export type WrittenTime =
  * follows, since the user's text sits inside the frame and a close pasted into that text is followed by the frame's
  * own.
  */
-export type ClockFrame =
+type ClockFrame =
   | { readonly kind: "message" }
   | { readonly kind: "head" }
   | { readonly kind: "afterLastClose"; readonly close: string };
@@ -176,7 +176,7 @@ export interface CallExtras {
 }
 
 /** One model call agy recorded in `gen_metadata`: the rows it produced, its model's placeholder and configured name, and what its usage reported. */
-export interface Generation {
+interface Generation {
   readonly lastRow: number;
   readonly placeholder: string | undefined;
   readonly name: string | undefined;

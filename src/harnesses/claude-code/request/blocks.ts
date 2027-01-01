@@ -239,7 +239,7 @@ export function notificationReminder(body: string): string {
 }
 
 /** The lines a string's attribution reminder asks for, each the line after its heading, which the attribution row records as `commit` and `pr`. */
-export interface AttributionLines {
+interface AttributionLines {
   readonly commit: string;
   readonly pr: string;
 }
@@ -256,7 +256,7 @@ export function attributionReminder(reminders: readonly Block[]): Block | undefi
  * opening carries no reminder or a heading is missing, and then the reminder is never sent again, having no lines
  * a row could hold.
  */
-export function attributionLinesOf(reminder: Block | undefined): AttributionLines | undefined {
+function attributionLinesOf(reminder: Block | undefined): AttributionLines | undefined {
   const text = reminder?.text;
   const lines = typeof text === "string" ? text.split("\n") : [];
   const after = (heading: string): string | undefined => {

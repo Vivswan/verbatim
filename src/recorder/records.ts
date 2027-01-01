@@ -16,7 +16,7 @@ import type { JsonObject } from "../shared/json.ts";
 export type StopReason = "end_turn" | "tool_use" | "max_tokens";
 
 /** One tool call a scripted turn makes, under the id the harness answers to. */
-export interface ScriptedToolCall {
+interface ScriptedToolCall {
   readonly id: string;
   readonly name: string;
   readonly arguments: JsonObject;
@@ -63,7 +63,7 @@ export interface Answered extends CallRecord {
 }
 
 /** A call at a voice's path whose body the dialect refused, answered 400. */
-export interface Rejected extends CallRecord {
+interface Rejected extends CallRecord {
   readonly answer: "rejected";
   readonly dialect: DialectName;
   readonly request: null;
@@ -71,7 +71,7 @@ export interface Rejected extends CallRecord {
 }
 
 /** A call at a route asking to upgrade the connection, answered 426: the recorder speaks HTTP alone. */
-export interface UpgradeRefused extends CallRecord {
+interface UpgradeRefused extends CallRecord {
   readonly answer: "upgrade_refused";
   readonly dialect: DialectName;
   readonly request: null;
@@ -79,7 +79,7 @@ export interface UpgradeRefused extends CallRecord {
 }
 
 /** A call at a path, or with a method, no route owns, answered 404. */
-export interface NotFound extends CallRecord {
+interface NotFound extends CallRecord {
   readonly answer: "not_found";
   readonly dialect: null;
   readonly request: null;
@@ -87,7 +87,7 @@ export interface NotFound extends CallRecord {
 }
 
 /** A call whose body could not be read, the client having dropped it; answered 400 into what is left of the socket. */
-export interface Unreadable extends CallRecord {
+interface Unreadable extends CallRecord {
   readonly answer: "unreadable";
   readonly dialect: null;
   readonly request: null;

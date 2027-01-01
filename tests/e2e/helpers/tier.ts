@@ -109,7 +109,7 @@ function providerOf(
 }
 
 /** The fence choice the tier's runs open: VERBATIM_E2E_FENCE as the CLI's --fence reads it, auto when absent or empty. */
-export const FENCE_CHOICE = createCommand()
+const FENCE_CHOICE = createCommand()
   .exitOverride()
   .addOption(fenceOption("the tier's runs"))
   .parse(FENCE_GIVEN === undefined || FENCE_GIVEN === "" ? [] : ["--fence", FENCE_GIVEN], {
@@ -133,7 +133,7 @@ export const SUBJECT = SUBJECT_PIN?.plugin.name;
 export const MODEL = modelOf(process.env[CELL_VARIABLES.model], SUBJECT_PIN);
 
 /** The provider identity the string's run goes under, one the subject's plug-in declares; the launcher's own route when the variable is absent or empty. */
-export const PROVIDER = providerOf(process.env[CELL_VARIABLES.provider], SUBJECT_PIN, MODEL);
+const PROVIDER = providerOf(process.env[CELL_VARIABLES.provider], SUBJECT_PIN, MODEL);
 
 /** Where a run's scratch lives, under the launcher's HOME. */
 export const SCRATCH = join(HOME, "e2e");

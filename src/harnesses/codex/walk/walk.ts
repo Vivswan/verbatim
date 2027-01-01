@@ -658,7 +658,7 @@ function requiredModel(document: AtifTrajectory): string {
 }
 
 /** What the writer and the derivation build from, settled by the contract's admit on the pass that names no field (session/write.ts admitted). */
-export interface Admitted {
+interface Admitted {
   /** The model every turn context and usage record names; none when the document writes neither line. */
   readonly model: string | undefined;
 

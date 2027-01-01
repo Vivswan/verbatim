@@ -48,7 +48,7 @@ _setVFSConfig({ checkAccess: false, resolveFullWalk: true });
  * host, its place under the laid tree); a directory the fence makes fresh has no host path, nothing on this host
  * standing for it.
  */
-export type Place = {
+type Place = {
   readonly path: string;
 } & (
   | { readonly layer: "host" | "laid"; readonly hostPath: string }
@@ -56,10 +56,10 @@ export type Place = {
 );
 
 /** A link a walk read: its place, and the text the walk followed (as written on this host; as the placement lays a link in the tree). */
-export type Link = Place & { readonly target: string };
+type Link = Place & { readonly target: string };
 
 /** What no walk opens: a loop of links, an empty path, a NUL byte. */
-export type UnopenableCode = "ELOOP" | "ENOENT" | "EINVAL";
+type UnopenableCode = "ELOOP" | "ENOENT" | "EINVAL";
 
 // What one name holds in a view, as a backend answered zenfs and recorded it: a directory, a file, a link, nothing,
 // or a halt met inside the laid tree's own host walk of a link (its input: a link in the tree whose text leads under
@@ -73,7 +73,7 @@ type Entry =
 export type Halt = (path: string) => boolean;
 
 /** The kernel's code for a walk that stopped short: nothing at a name, a name under a file, a trailing separator over one. */
-export type StopCode = "ENOENT" | "ENOTDIR";
+type StopCode = "ENOENT" | "ENOTDIR";
 
 interface Walked {
   /** The links the walk read on its way, in order. */

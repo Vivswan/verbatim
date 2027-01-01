@@ -94,7 +94,7 @@ function keyModel(model: string | undefined): string {
 }
 
 /** The model strings a command builds under, each settled by the same rule (an empty string is the probe name), once each, in the order given; the probe name alone when none is given. */
-export function modelsOf(models: readonly string[] | undefined): readonly [string, ...string[]] {
+function modelsOf(models: readonly string[] | undefined): readonly [string, ...string[]] {
   const [first, ...rest] = uniq((models ?? []).map(keyModel));
 
   return first === undefined ? [PROBE_MODEL] : [first, ...rest];

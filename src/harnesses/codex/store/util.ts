@@ -347,7 +347,7 @@ export function stampedByCodex(text: string): boolean {
 // Codex parses the stamp as a calendar time (rollout_file_name.rs) and lists no file named otherwise: the
 // repository's RFC 3339 parser refuses the same stamps once the clock is spelled its way, a leap second apart,
 // which it names and Codex's parser takes no 60th of.
-export function isUnlistableStamp(stamp: string): boolean {
+function isUnlistableStamp(stamp: string): boolean {
   const clock = stamp.slice(STAMP_DATE_LENGTH + 1).replaceAll("-", ":");
   const parsed = parseTimestamp(`${stamp.slice(0, STAMP_DATE_LENGTH)}T${clock}Z`);
 
@@ -533,7 +533,7 @@ export function lacksRequired(object: JsonObject, keys: readonly string[]): bool
  * Whether `settings` decodes as a settings snapshot: every required field present and not null, the string ones
  * strings, `cwd` an absolute path (`AbsolutePathBuf`; whether a relative one passes under a guard is unverified).
  */
-export function decodesAsSettings(settings: unknown): settings is JsonObject {
+function decodesAsSettings(settings: unknown): settings is JsonObject {
   if (!isJsonObject(settings) || lacksRequired(settings, SETTINGS_REQUIRED)) return false;
   if (!["model", "model_provider_id", "cwd"].every((key) => typeof settings[key] === "string")) {
     return false;
@@ -547,7 +547,7 @@ export function decodesAsSettings(settings: unknown): settings is JsonObject {
  * another line or one Codex skips: a snapshot that does not decode, or a `thread_id` present and no UUID
  * (`Option<ThreadId>`, absent or null allowed).
  */
-export function settingsOf(line: KindedLine): JsonObject | undefined {
+function settingsOf(line: KindedLine): JsonObject | undefined {
   if (line.type !== EVENT_MSG || !isJsonObject(line.payload)) return undefined;
   if (line.payload.type !== THREAD_SETTINGS_APPLIED) return undefined;
 
@@ -649,7 +649,7 @@ function rolloutIdUnder(
  * the original's. A thread whose id is another's counted up shares it, which checkHomeHolds refuses by the
  * file's name.
  */
-export function successorRolloutId(threadId: string, position: number): string {
+function successorRolloutId(threadId: string, position: number): string {
   const hex = (BigInt(`0x${threadId.replaceAll("-", "")}`) + BigInt(position))
     .toString(16)
     .padStart(UUID_HEX_LENGTH, "0")

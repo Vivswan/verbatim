@@ -135,7 +135,7 @@ export interface Variation {
  * is, and owned by that rule alone. A stamped rule's leaf carries `token` too, the token its spans hold as its
  * pattern spells, so a moved token moves the probe digest.
  */
-export interface DeclaredLeaf {
+interface DeclaredLeaf {
   readonly path: string;
   readonly kind: string;
   readonly grammar: string;

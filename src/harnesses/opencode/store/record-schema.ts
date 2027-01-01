@@ -20,7 +20,7 @@ export type RecordKind =
 
 const NUMBER = { type: "number" } as const;
 /** The furthest instant in milliseconds a Date represents, either way; 2.7.0 decodes a message's, a part's, and a session's times into one. */
-export const INSTANT_LIMIT = 8640000000000000;
+const INSTANT_LIMIT = 8640000000000000;
 // Such an instant: whole milliseconds within that range, so the reader's ISO spelling never throws past the
 // message's name. A project's times are plain counts (2.7.0 project.ts Project.Time, non-negative integers).
 const TIME = { type: "integer", minimum: -INSTANT_LIMIT, maximum: INSTANT_LIMIT } as const;

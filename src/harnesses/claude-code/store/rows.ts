@@ -140,7 +140,7 @@ function checkedRow(row: StoreRow, shape: string, where: Where): Row {
  *
  * @throws {StoreError} the line is not a row of a kind the store has, in that kind's shape
  */
-export function rowOf(value: unknown, where: Where): Row {
+function rowOf(value: unknown, where: Where): Row {
   const at = isJsonObject(value) ? whereOf(where.file, where.line, value) : where;
   if (!isJsonObject(value) || typeof value.type !== "string") {
     throw new StoreError(at, { rule: "no-row" });

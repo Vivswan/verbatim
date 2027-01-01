@@ -234,10 +234,7 @@ export function neutralRole(read: WireReader): Role {
 }
 
 /** The value under key taken out of the extras, and the extras without it. */
-export function takeExtra(
-  extras: Extras | undefined,
-  key: string,
-): [JsonValue | undefined, Extras] {
+function takeExtra(extras: Extras | undefined, key: string): [JsonValue | undefined, Extras] {
   const { [key]: value, ...rest } = extras ?? {};
 
   return [value, rest];

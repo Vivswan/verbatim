@@ -697,12 +697,12 @@ export interface VerbatimTrajectoryExtension extends JsonObject {
 }
 
 /** On a step or an action: the identity fields of the harness's own record, so `to` can write them back. */
-export interface VerbatimRecordExtension extends JsonObject {
+interface VerbatimRecordExtension extends JsonObject {
   readonly record: JsonObject;
 }
 
 /** On a content part: a block the harness injected rather than the user: a system reminder, a date, an environment. */
-export interface VerbatimInjectedExtension extends JsonObject {
+interface VerbatimInjectedExtension extends JsonObject {
   readonly injected: { readonly kind: string };
 }
 

@@ -149,7 +149,7 @@ export function entriesOf(record: JsonObject): JsonObject[] {
 }
 
 /** The uuids of a step's retained rows, in entry order. */
-export function rowUuids(step: Step | undefined): unknown[] {
+function rowUuids(step: Step | undefined): unknown[] {
   return step === undefined
     ? []
     : entriesOf(recordOf(step)).map((entry) => (entry.row as JsonObject).uuid);
@@ -200,7 +200,7 @@ function resultRecordUuids(step: Step | undefined): Record<string, unknown> {
 
 // The step as given with the fields the rows fill where it names none, taken from the read: a response's end and
 // a call's end, which GAPS lists as the store's own on read back.
-export function withOwn(given: Step | undefined, back: Step | undefined): Step | undefined {
+function withOwn(given: Step | undefined, back: Step | undefined): Step | undefined {
   if (given === undefined || back === undefined) return given;
 
   const actions = given.actions?.map((action) => {

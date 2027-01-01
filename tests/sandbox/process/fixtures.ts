@@ -47,14 +47,14 @@ export const CLAIMABLE = !(
 export const OUTSIDE_ENTRY = ["/dev/shm"].find(writable);
 
 /** The fence auto picks here shows a tree at the claim: which fence, and its tool. */
-export interface ClaimShown {
+interface ClaimShown {
   readonly placed: true;
   readonly fence: string;
   readonly tool: string;
 }
 
 /** No fence here shows a tree at the claim: every backend's probe, each failed by a reason the host gave. */
-export interface ClaimRefused {
+interface ClaimRefused {
   readonly placed: false;
   readonly probes: readonly FailedFence[];
 }

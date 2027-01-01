@@ -18,7 +18,7 @@ const START_MS = Date.UTC(2026, 0, 2, 10, 0, 0);
 const SECOND_MS = 1000;
 
 /** The agent every suite trajectory names; a build renames the model to the one it runs under (`underModel`). */
-export const PROBE_AGENT = {
+const PROBE_AGENT = {
   name: "verbatim-probe",
   version: "0",
   model: { name: PROBE_MODEL },

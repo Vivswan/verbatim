@@ -55,7 +55,7 @@ export interface Readings {
 export type WorkerRequest = Readings[keyof Readings]["request"];
 
 /** What the worker answers a request of `kind` with. */
-export type OutcomeOf<K extends keyof Readings> = Readings[K]["outcome"];
+type OutcomeOf<K extends keyof Readings> = Readings[K]["outcome"];
 
 /** What the worker is handed at its start: its end of the channel and the flag it raises per answer. */
 export interface WorkerHandles {

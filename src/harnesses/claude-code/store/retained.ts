@@ -188,10 +188,7 @@ export function recordedBlocks(record: RowRecord): RecordedBlock[] {
  * block), with the same identities in the same order; the writer renders the response otherwise, and the walk
  * reads the end back by the same rule.
  */
-export function restoredInPlace(
-  parts: readonly ContentPart[],
-  record: RowRecord | undefined,
-): boolean {
+function restoredInPlace(parts: readonly ContentPart[], record: RowRecord | undefined): boolean {
   if (record === undefined) return false;
 
   const live = blockIdentities(identityBlocksOf(parts));

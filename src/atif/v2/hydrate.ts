@@ -191,7 +191,7 @@ export function endAfter(end: Timestamp | undefined, step: Step): Timestamp | un
 }
 
 /** The latest time among the steps' and their actions' starts and ends, as a trajectory's end derives. */
-export function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
+function deriveEnd(steps: readonly Step[]): Timestamp | undefined {
   return steps.reduce<Timestamp | undefined>(endAfter, undefined);
 }
 

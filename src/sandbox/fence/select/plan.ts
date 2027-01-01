@@ -58,10 +58,10 @@ export const CROSSES_CLAIM =
 export const AT_FRESH_ROOT = "is the root of an entry the fence makes fresh";
 /** The control characters, C0 and C1, and the line separators: a NUL cannot reach a spawn, and no cwd a harness prints on one line holds the rest. */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are what is refused
-export const CONTROL_CHARACTER = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
+const CONTROL_CHARACTER = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 
 /** What a fence makes fresh, where every path the run needs is bound back: the whole root of an image of its own, or, over the host's tree, the claim's top-level entry and the host entries the backend remakes, listed. */
-export type Fresh = "root" | readonly string[];
+type Fresh = "root" | readonly string[];
 
 // The entries a fence remakes besides the claim's, which no bind may cover: bwrap mounts a new /dev (`--dev`), the
 // entries it makes there (the device nodes null, zero, full, random, urandom and tty, the fd and stream links,

@@ -236,7 +236,7 @@ const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
  *   name  a string only the slot spells (a model id, a date, a zone) -> declared sites alone; a spelling elsewhere is listed
  *   word  a word prose spells too (a git state, a shell's name)      -> declared sites alone; a spelling elsewhere is prose
  */
-export type SlotKind = "path" | "name" | "word";
+type SlotKind = "path" | "name" | "word";
 
 /** One rule: what the slot's value is like, what the slot stands for, and its value for a given request. */
 export interface SlotRule extends SlotValueRule {

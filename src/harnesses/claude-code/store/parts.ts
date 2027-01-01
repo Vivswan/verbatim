@@ -152,7 +152,7 @@ function toolUsePartOf(block: CallBlock): ReadPart {
 }
 
 /** The part a block reads as; `injected` names the attachment kind when the harness, not the user, wrote it. */
-export function partOfBlock(block: Block, injected?: string): ReadPart {
+function partOfBlock(block: Block, injected?: string): ReadPart {
   if (block.type === "text" && typeof block.text === "string") {
     return { part: textPartOf(block, block.text, injected) };
   }

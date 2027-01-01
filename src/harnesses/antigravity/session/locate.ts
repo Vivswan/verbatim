@@ -15,7 +15,7 @@ const DB_SUFFIX = ".db";
 const BRAIN_DIR = "brain";
 
 /** The conversation directory of a home. */
-export function conversationsDir(home: string): string {
+function conversationsDir(home: string): string {
   return join(home, STORE_DIR, CONVERSATIONS_DIR);
 }
 

@@ -1101,7 +1101,7 @@ export function probeDigest(plugin: Digested, model: string): string {
  * The digests a stored profile was built under that differ from the plug-in's now, so its verdicts no longer stand:
  * the probe digest, the rules digest, or both, in DIGEST_KINDS order; nothing when the profile is current.
  */
-export async function staleDigests(
+async function staleDigests(
   profile: Profile,
   plugin: Digested,
 ): Promise<ChangedDigests | undefined> {

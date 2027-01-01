@@ -35,7 +35,7 @@ const ROOT_NAMES: Readonly<Record<PlacementRoot, string>> = {
 };
 
 /** The most directory entries one laid tree may hold, the workspace or a listed home path: a checkout with its node_modules is tens of thousands, a home directory hundreds of thousands. */
-export const LAID_ENTRY_BOUND = 100_000;
+const LAID_ENTRY_BOUND = 100_000;
 
 // The errors by which a link reaches nothing: no target, a file where a directory was needed, a loop of links.
 const UNREACHED = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);

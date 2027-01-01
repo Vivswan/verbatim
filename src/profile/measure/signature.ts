@@ -24,7 +24,7 @@ const WORD = /^[\p{L}\p{N}_]/u;
 export type Side = Role | "harness";
 
 /** The kind of a part for pairing: a call and a result told apart whatever the provider's shape. */
-export type PartKind = "text" | "image" | "reasoning" | "call" | "result" | "opaque";
+type PartKind = "text" | "image" | "reasoning" | "call" | "result" | "opaque";
 
 /** What tells one message from another: its side, its parts' kinds in order, its call ids in order, and its canonical text. */
 export interface Signature {
@@ -87,7 +87,7 @@ export function callIds(message: Message): string[] {
 }
 
 /** A result: a tool result, or an item carried whole that answers a call, carrying its `call_id` and an `output` as the Responses API's two output items do. */
-export function isResult(part: Part): boolean {
+function isResult(part: Part): boolean {
   if (part.type === "tool_result") return true;
 
   return part.type === "opaque" && typeof part.body.call_id === "string" && "output" in part.body;

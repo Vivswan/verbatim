@@ -107,7 +107,7 @@ export interface NetworkCheck {
 }
 
 /** A backend that passed every control asked of it here: the network control, and the placement control when a run claimed a path. */
-export interface WorkingFence {
+interface WorkingFence {
   readonly fence: Fence;
   readonly tool: string;
   readonly works: true;

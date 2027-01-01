@@ -190,7 +190,7 @@ export const SETTINGS_ROW = "request-settings";
 // measured but an enabled MCP server, which moved the tools (GAPS `request-settings`); their loader shapes (an MCP
 // server's transport rule, `mcp_types.rs`; a plugin's and a hook handler's fields) are not encoded here, so no value
 // the loader may refuse is forwarded as a derived request.
-export const EXTERNAL_RUN_TABLES: Readonly<Record<string, Pick<ExternalRun, "kind" | "effect">>> = {
+const EXTERNAL_RUN_TABLES: Readonly<Record<string, Pick<ExternalRun, "kind" | "effect">>> = {
   mcp_servers: {
     kind: "server",
     effect:
@@ -675,7 +675,7 @@ const SUMMARY_DELIVERY = { reasoning_summary_delivery: "sequential_cutoff" };
 const OUTPUT_REPLAY_INCLUDE = "output.encrypted_content";
 
 /** The `[features]` switches that shape the request, each as the home's config.toml leaves it. */
-export interface FeatureSwitches {
+interface FeatureSwitches {
   /** `reasoning_effort_override`: the effort update closing the input and the stored ones kept, under the built-in provider for a model taking updates. */
   readonly effortUpdate: boolean;
 

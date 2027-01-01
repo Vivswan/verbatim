@@ -15,11 +15,11 @@ import { STEP_TYPE } from "../../../../src/harnesses/antigravity/harness/records
 import { timestampToIso } from "../../../../src/harnesses/antigravity/session/util.ts";
 
 /** The step types the transcript mirror prints. */
-export type TranscriptStepType =
+type TranscriptStepType =
   "USER_INPUT" | "PLANNER_RESPONSE" | "GENERIC" | "SYSTEM_MESSAGE" | "ERROR_MESSAGE" | "CHECKPOINT";
 
 /** A tool call as the mirror prints it, arguments already parsed. */
-export interface TranscriptToolCall {
+interface TranscriptToolCall {
   readonly name: string;
   readonly args: unknown;
 }

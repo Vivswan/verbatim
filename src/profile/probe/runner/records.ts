@@ -11,7 +11,7 @@ import type { Metrics } from "../../../request/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 
 /** What the harness must send back after running the scripted tool call; a mismatch fails the probe. */
-export interface ToolCallExpectation {
+interface ToolCallExpectation {
   readonly result_contains: string;
 }
 
@@ -43,7 +43,7 @@ export interface ProbeFile extends PlacementPath {
 }
 
 /** One commit of a suite's repository: its subject, and the files it writes, each path under the workspace with its text as committed. */
-export interface ProbeCommit {
+interface ProbeCommit {
   readonly subject: string;
   readonly files: Readonly<Record<string, string>>;
 }

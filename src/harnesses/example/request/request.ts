@@ -115,7 +115,7 @@ export function hookOf(home: string): Hook | undefined {
  *
  * @throws as `hookOf`
  */
-export function externalRuns(placement: Placement): ExternalRun[] {
+function externalRuns(placement: Placement): ExternalRun[] {
   const hook = hookOf(placement.home);
   if (hook === undefined) return [];
 

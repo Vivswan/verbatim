@@ -398,7 +398,7 @@ export function agentsDelta(
 // Codex's skill roots and skills as the fence lays them (`host_roots.rs`, `loader/discovery.rs`, `skills/src/parser.rs`):
 // each root read at its target and named as the harness sees it inside the fence, the SKILL.md files walked and
 // parsed as Codex parses them, and the system root's entries taken from the exemplar for a home Codex has not run in.
-export const SKILL_FILE = "SKILL.md";
+const SKILL_FILE = "SKILL.md";
 const SKILL_INTERFACE = join("agents", "openai.yaml");
 const SYSTEM_SKILLS = join("skills", ".system");
 export const USER_SKILLS = "skills";
@@ -413,7 +413,7 @@ const SYSTEM_WALK: Walk = { depth: 1, followLinks: false, directChildren: true }
 
 // The listing's rank by scope: system, project, user roots (`render.rs`); the admin root between them is not modelled.
 const SYSTEM_RANK = 0;
-export const REPO_RANK = 2;
+const REPO_RANK = 2;
 const USER_RANK = 3;
 
 const SKILL_ENTRY = /^- (?<name>.+?): \(file: (?<root>r\d+)\/(?<directory>.+)\/SKILL\.md\)$/;
@@ -449,7 +449,7 @@ interface RootPlace {
 }
 
 /** One skill root: its place, the path the harness names it by, its rank in the listing, and the skills listed under it. */
-export interface SkillRoot extends RootPlace {
+interface SkillRoot extends RootPlace {
   readonly named: string;
   readonly rank: number;
   readonly skills: readonly Skill[];
@@ -871,7 +871,7 @@ function rootPath(path: string): string {
 // its target and named by its configured path, where the fence lays it (a copy, where the configured path is a link
 // out of its listed directory); a root with no skill to list has no alias. The system root of a home Codex has not
 // run in lists what it installs on its first run.
-export function skillRoots(
+function skillRoots(
   placement: Placement,
   exemplar: readonly string[],
   markers: readonly string[],

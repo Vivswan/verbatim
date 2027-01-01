@@ -112,19 +112,19 @@ export interface RequestProfiles {
  * provider route the recorder does not serve (`remote`), so the probe passes the compact step over there and the
  * profile holds no compaction body.
  */
-export interface HarnessProvider {
+interface HarnessProvider {
   readonly id: string;
   readonly compaction: "local" | "remote";
 }
 
 /** A compaction that fires on overflow: the reported total it fires past, a harness's auto-compact token limit. */
-export interface ThresholdWindow {
+interface ThresholdWindow {
   readonly kind: "threshold";
   readonly tokens: number;
 }
 
 /** A compaction under the model's window: its input capacity and the output one reply may carry, a harness's model limits. */
-export interface CapacityWindow {
+interface CapacityWindow {
   readonly kind: "capacity";
   readonly context: number;
   readonly output: number;
@@ -194,7 +194,7 @@ export interface ContinuousProcess {
 }
 
 /** Starts one harness process on a session that holds nothing yet, as a person opens it. */
-export type ContinuousRun = (input: ContinuousInput) => Promise<ContinuousProcess>;
+type ContinuousRun = (input: ContinuousInput) => Promise<ContinuousProcess>;
 
 /**
  * Whether `deriveRequest` composes the continuous history apart from the resumed one. Derived, the plug-in gives
@@ -204,7 +204,7 @@ export type ContinuousRun = (input: ContinuousInput) => Promise<ContinuousProces
  * session it wrote, whose rows record how it met every step, so the core gates by that one. Not derived, `why`
  * names what the plug-in has not measured, and the core refuses that history by it before the derive is asked.
  */
-export type ContinuousHistory =
+type ContinuousHistory =
   | {
       readonly derived: true;
       readonly run: ContinuousRun;

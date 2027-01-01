@@ -454,7 +454,7 @@ function resumeMcpTools(
  * session also loaded through ToolSearch goes as the row has it, a kept MCP tool included (`refuseDroppedLoaded`
  * judged a dropped one).
  */
-export function resumeTools(
+function resumeTools(
   tools: JsonValue | undefined,
   snapshot: Snapshot | undefined,
   loaded: LoadedTools,

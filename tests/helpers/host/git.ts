@@ -15,7 +15,7 @@ import { outputFileSync } from "fs-extra/esm";
 import { type Collected, runCollectedSync } from "../../../src/sandbox/process/util.ts";
 
 /** The rewrite as a user-level configuration file holds it: `example:` becomes `https://example.com/`. */
-export const REWRITE_CONFIGURATION = '[url "https://example.com/"]\n\tinsteadOf = example:\n';
+const REWRITE_CONFIGURATION = '[url "https://example.com/"]\n\tinsteadOf = example:\n';
 
 /** The origin the repository names, as spelled. */
 export const SPELLED_ORIGIN = "example:octocat/Example.git";

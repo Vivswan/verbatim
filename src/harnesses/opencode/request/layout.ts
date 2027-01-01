@@ -64,7 +64,7 @@ export interface Route {
 }
 
 /** The model's fields the Messages protocol reads (anthropic-messages.ts requireThinkingSignature). */
-export interface RouteModel {
+interface RouteModel {
   /** The model id as the request names it. */
   readonly id: string;
 
@@ -244,7 +244,7 @@ function itemIdOf(native: NativeOf): string | undefined {
  * running result's final result in its place (foldedResults), then the tool history made whole
  * (withSuppliedResults). The counts stay the history's own; the prediction reads shapes alone.
  */
-export function normalizedHistory(history: readonly Built[]): Built[] {
+function normalizedHistory(history: readonly Built[]): Built[] {
   return withSuppliedResults(foldedResults(history));
 }
 

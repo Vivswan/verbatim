@@ -153,7 +153,7 @@ export interface ClaimedRepository {
 }
 
 /** What a conditional include is judged against: the repository's own directory in its real and its spelled form, its work tree's top, and HEAD's branch, none outside one. */
-export interface IncludeContext {
+interface IncludeContext {
   readonly gitDirectory?: readonly string[];
   readonly workTree?: readonly string[];
   readonly branch?: string;
@@ -388,7 +388,7 @@ function isInsteadOf(entry: ConfigEntry): boolean {
  * or one literal branch (`PLAIN_BRANCH`) under the same name on both sides; every other spelling of refspec.c's
  * grammar, valid or not, is outside the forms the layer composes.
  */
-export function plainFetchRefspec(remote: string, value: string): boolean {
+function plainFetchRefspec(remote: string, value: string): boolean {
   const plain = new RegExp(
     `^\\+?refs/heads/(\\*|${PLAIN_BRANCH}):refs/remotes/${RegExp.escape(remote)}/\\1$`,
   );
@@ -1005,7 +1005,7 @@ function entriesOf(text: string, file: string): ConfigEntry[] {
  *
  * @throws {ConfigError} the file cannot be read for another reason than absence, or git's grammar refuses it
  */
-export function fileEntries(path: string, unreadableAsAbsent = false): ConfigEntry[] | undefined {
+function fileEntries(path: string, unreadableAsAbsent = false): ConfigEntry[] | undefined {
   let text: string;
   try {
     // A path that is no regular file (a pipe, which a read would block on) is refused before any read.

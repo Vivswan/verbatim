@@ -66,7 +66,7 @@ export interface IndexEntry {
 }
 
 /** The stat fields the index records of an entry (cache_entry's stat_data), each as git stores it, in whole seconds. */
-export interface IndexStat {
+interface IndexStat {
   readonly ctimeSeconds: number;
   readonly mtimeSeconds: number;
   readonly ino: number;

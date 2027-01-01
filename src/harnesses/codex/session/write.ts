@@ -654,7 +654,7 @@ interface LaidRun {
  * @throws {Error} the exemplar the header or its base instructions shape comes from has no payload object, or
  * the laid base instructions are none the rollout schema admits (assertBaseInstructions)
  */
-export function laidHeader(
+function laidHeader(
   kept: SessionMetaLine | undefined,
   profile: Profile,
   baseText: string | undefined,
@@ -689,13 +689,13 @@ export function laidHeader(
 }
 
 /** The header the writer lays: its payload, and its base instructions as the record, parsed once at the schema boundary (none where the trajectory has no base text). */
-export interface LaidHeader {
+interface LaidHeader {
   readonly payload: Record<string, JsonValue>;
   readonly baseInstructions: BaseInstructions | undefined;
 }
 
 /** One segment of a thread's lineage as the writer lays it: the kept header line, none for a fresh thread, and its header as laid (laidHeader). */
-export interface LaidSegment {
+interface LaidSegment {
   readonly kept: SessionMetaLine | undefined;
   readonly laid: LaidHeader;
 }

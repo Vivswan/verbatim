@@ -160,7 +160,7 @@ function codeOf(info: unknown): string | undefined {
 }
 
 /** The ATIF error an `ErrorEvent` object carries: its message, and its `codex_error_info` as the code; none without either. */
-export function errorInfoOf(event: unknown): ErrorInfo | undefined {
+function errorInfoOf(event: unknown): ErrorInfo | undefined {
   if (!isJsonObject(event)) return undefined;
 
   const info: ErrorInfo = compact({

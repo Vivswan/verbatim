@@ -91,7 +91,7 @@ export interface CatalogReading {
 }
 
 /** The fields of a codex catalog entry the rule reads (`models.json` in the codex source, embedded in the binary). */
-export interface CodexEntry {
+interface CodexEntry {
   readonly slug: string;
   readonly visibility: string;
   readonly use_responses_lite: boolean;
@@ -104,7 +104,7 @@ export interface CodexCatalog {
 }
 
 /** What Claude Code said at start under an id: nothing, or its one line about the id. */
-export type ClaudeLine = "accepted" | "retiring" | "retired" | "remapped" | "unrecognized";
+type ClaudeLine = "accepted" | "retiring" | "retired" | "remapped" | "unrecognized";
 
 /** One offline run of the binary under a string: its exit code (`-1` where its bound cut it) and everything it printed. */
 export interface ClaudeRun {
@@ -141,14 +141,14 @@ export function newestFirst(strings: readonly CatalogString[]): CatalogString[] 
 }
 
 /** A family of the pins whose members the catalog orders otherwise: the family's order and the catalog's. */
-export interface OrderDrift {
+interface OrderDrift {
   readonly family: string;
   readonly pinned: readonly string[];
   readonly catalog: readonly string[];
 }
 
 /** A family of the pins whose members the catalog marks with more than one route. */
-export interface RouteDrift {
+interface RouteDrift {
   readonly family: string;
   readonly routes: readonly string[];
 }
@@ -323,7 +323,7 @@ export function claudeCandidates(text: string): string[] {
 }
 
 /** The line a run's output carries about the id; `accepted` where it carries none and the run reached the endpoint; nothing where the run shows neither, or was cut at its bound before saying anything, which is no reading. */
-export function claudeLineOf(run: ClaudeRun): ClaudeLine | undefined {
+function claudeLineOf(run: ClaudeRun): ClaudeLine | undefined {
   const said = CLAUDE_SAYINGS.find((saying) => run.output.includes(saying.says))?.line;
   if (said !== undefined) return said;
   if (run.code === TIMED_OUT) return undefined;

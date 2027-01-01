@@ -282,7 +282,7 @@ const V1_SCHEMA: JsonObject = {
 };
 
 /** A v1 media part's source file. */
-export interface V1Source {
+interface V1Source {
   readonly media_type: string;
   readonly path: string;
   readonly duration_sec?: number;
@@ -340,7 +340,7 @@ export interface V1FinalMetrics {
 }
 
 /** A v1 step's timestamp: as written, in RFC 3339 UTC, and whether it carried no offset and was read as UTC. */
-export interface V1Timestamp {
+interface V1Timestamp {
   readonly raw: string;
   readonly value: string;
   readonly naive: boolean;

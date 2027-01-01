@@ -33,14 +33,14 @@ export const SPAN_MARK = "\uE000";
  * including its first colon (the whole text when it has none) with code spans in backticks; and the names its
  * code spans spell in the field grammar.
  */
-export interface Bullet {
+interface Bullet {
   readonly text: string;
   readonly opening: string;
   readonly names: readonly string[];
 }
 
 /** The versions a row opens with after its kind where it is one rule of a behavior (`since 0.172.0 until 0.179.0:`, each word optional): the rule's range. */
-export interface RowRange {
+interface RowRange {
   readonly since?: string;
   readonly until?: string;
 }
@@ -53,7 +53,7 @@ export interface Row extends RowRange {
 }
 
 /** One of the five list names. */
-export type ListName = (typeof LISTS)[number];
+type ListName = (typeof LISTS)[number];
 
 /** A row's coordinates as the walk meets it: its `##` section and `###` list, each absent where it sits in none, its kind, and its range where it has one. */
 export interface Located extends RowRange {

@@ -937,7 +937,7 @@ async function* trajectoriesOf(
  * @throws {StoreError} the file has no chain row; a row out of its kind's shape, or a result answering no call,
  *   refuses as the stream is drawn
  */
-export async function streamSession(path: string): Promise<SessionStream> {
+async function streamSession(path: string): Promise<SessionStream> {
   const scan = await scanRows(path);
   const { first } = scan;
   if (first === undefined) {

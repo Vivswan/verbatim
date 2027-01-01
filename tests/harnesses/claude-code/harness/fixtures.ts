@@ -254,7 +254,7 @@ export const SEVERAL_BLOCK_SIDECHAIN = join(
 export const OWN_ROWS_SESSION_ID = "55555555-5555-4555-8555-555555555555";
 
 /** The own-rows home's last chain row, the harness's own interrupt row. */
-export const OWN_ROWS_INTERRUPT_UUID = "00000000-0000-4000-8000-000000000511";
+const OWN_ROWS_INTERRUPT_UUID = "00000000-0000-4000-8000-000000000511";
 
 /**
  * The hand-authored home whose chain carries the harness's own assistant rows and attachment rows with the nested
@@ -280,7 +280,7 @@ export const COMPACTED_SESSION = sessionPath(COMPACTED_HOME, WORKSPACE, COMPACTE
 const AFTER_COMPACTION_SESSION_ID = "33333333-3333-4333-8333-333333333333";
 
 /** The hand-authored home holding a session the harness opened and compacted, preserving nothing, then one turn written by hand after the summary, every row a headless run's. */
-export const AFTER_COMPACTION_HOME = join(ROOT, "after-compaction", "home");
+const AFTER_COMPACTION_HOME = join(ROOT, "after-compaction", "home");
 
 /** The session file inside the after-compaction home. */
 export const AFTER_COMPACTION_SESSION = sessionPath(
@@ -293,14 +293,14 @@ export const AFTER_COMPACTION_SESSION = sessionPath(
 export const FOREIGN_ATIF = join(ROOT, "foreign.atif.jsonl");
 
 /** The example session id the forked home uses. */
-export const FORKED_SESSION_ID = "77777777-7777-4777-8777-777777777777";
+const FORKED_SESSION_ID = "77777777-7777-4777-8777-777777777777";
 
 /**
  * The hand-authored home whose session's chain forks as the harness's own files do (GAPS `forked-chain`): a
  * parallel call whose result rows each hang from their own call's row, then a denied call run again, the denial
  * with the reply, the prompt, its date attachment, a side row and the notice under it left in the file off the chain.
  */
-export const FORKED_HOME = join(ROOT, "forked", "home");
+const FORKED_HOME = join(ROOT, "forked", "home");
 
 /** The session file inside the forked home. */
 export const FORKED_SESSION = sessionPath(FORKED_HOME, WORKSPACE, FORKED_SESSION_ID);
@@ -338,7 +338,7 @@ export const UNLINKED_SIDECHAINS = [TEAMMATE_AGENT_ID, FORKED_SKILL_AGENT_ID].ma
 );
 
 /** The example session id the trailing-text home uses. */
-export const TRAILING_TEXT_SESSION_ID = "66666666-6666-4666-8666-666666666666";
+const TRAILING_TEXT_SESSION_ID = "66666666-6666-4666-8666-666666666666";
 
 /** The hand-authored home whose response is two calls then a text, one row each (GAPS `response-block-order`). */
 export const TRAILING_TEXT_HOME = join(ROOT, "trailing-text", "home");
@@ -379,7 +379,7 @@ export const MIXED_STRINGS_SESSION_ID = "99999999-9999-4999-8999-999999999999";
  * the control and the first's without; every hash in its request index is the hash of the hand-authored message it
  * names.
  */
-export const MIXED_STRINGS_HOME = join(ROOT, "mixed-strings", "home");
+const MIXED_STRINGS_HOME = join(ROOT, "mixed-strings", "home");
 
 /** The session file inside the mixed-strings home. */
 export const MIXED_STRINGS_SESSION = sessionPath(
@@ -766,7 +766,7 @@ function splitResults(rows: readonly Row[]): Row[] {
  * blocks one row apiece at their index, each result row's results one row apiece and its other blocks a user row
  * after them, the uuid suffixed past the first, and the chain linked as the store links it (chained).
  */
-export function oneBlockRows(rows: readonly Row[]): Row[] {
+function oneBlockRows(rows: readonly Row[]): Row[] {
   return chained(splitResults(splitResponses(rows)));
 }
 
@@ -1296,7 +1296,7 @@ export const COMPACTION_PROMPT_AFTER_SUMMARY = COMPACTION_PROMPT_AFTER_SUMMARY_B
 export const FIXTURE_FINAL = "The folder is missing; the count is delegated.";
 
 /** The bytes of the image fixture the person's prompts name. */
-export const PNG = Buffer.from("png");
+const PNG = Buffer.from("png");
 
 /** The blob store holding the one image the person's prompts name. */
 export const PNG_BLOBS: Blobs = new Map([[sha256Urn(PNG), PNG]]);
@@ -1432,7 +1432,7 @@ export function toolSearchAction(id: string, names: readonly string[], line: num
 }
 
 /** The entry a `deferred_tools_record` row defines `name` by: the description `<name>, as the record says.`, an empty object schema, `defer_loading`. */
-export function recordEntry(name: string): JsonObject {
+function recordEntry(name: string): JsonObject {
   return {
     name,
     description: `${name}, as the record says.`,

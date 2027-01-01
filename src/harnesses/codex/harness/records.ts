@@ -62,7 +62,7 @@ export function writtenProvider(trajectory: Pick<Trajectory, "agent">): string {
 }
 
 /** The two history modes Codex's `ThreadHistoryMode` spells; a header naming none is legacy, its default. */
-export type HistoryMode = "legacy" | typeof PAGINATED;
+type HistoryMode = "legacy" | typeof PAGINATED;
 
 /** Where a thread's base instructions came from, as Codex's `BaseInstructionsProvenance` serializes it. */
 export type BaseInstructionsProvenance =
@@ -75,7 +75,7 @@ export interface BaseInstructions {
 }
 
 /** A sub-agent's source as the pinned `SubAgentSource` serializes it: a plain variant, a spawn with its parent thread and depth, or another named source. */
-export type SubAgentSource =
+type SubAgentSource =
   | string
   | {
       readonly thread_spawn: {
@@ -86,7 +86,7 @@ export type SubAgentSource =
   | { readonly other: string };
 
 /** The thread's source as the pinned `SessionSource` serializes it: a plain string, or the tagged object of a custom, internal, or sub-agent source. */
-export type SessionSource =
+type SessionSource =
   | string
   | { readonly custom: string }
   | { readonly internal: string }
@@ -109,7 +109,7 @@ export interface HistoryPosition {
  * request where the text it sends is non-empty (an incremental-tools window records a fragment item too, GAPS `seed`); a
  * thread started from a seeded line records them nowhere, Codex sending its prompt on each turn without storing it.
  */
-export interface SessionMeta {
+interface SessionMeta {
   readonly id: string;
   readonly session_id: string;
   readonly forked_from_id?: string;
@@ -131,7 +131,7 @@ export interface SessionMeta {
 }
 
 /** The approval flows a turn allows one by one, as the pinned `GranularApprovalConfig` serializes them; the two the struct defaults on read are written all the same. */
-export interface GranularApprovalConfig {
+interface GranularApprovalConfig {
   readonly sandbox_approval: boolean;
   readonly rules: boolean;
   readonly skill_approval?: boolean;
@@ -140,11 +140,11 @@ export interface GranularApprovalConfig {
 }
 
 /** The turn's policy for requesting approvals (a sandbox escalation, a rule, a skill, the permissions tool, an MCP elicitation), as the pinned `AskForApproval` serializes it: a plain variant, or the granular flows under their tag. */
-export type ApprovalPolicy =
+type ApprovalPolicy =
   "untrusted" | "on-request" | "never" | { readonly granular: GranularApprovalConfig };
 
 /** The settings one turn ran under, written before the turn's first item. */
-export interface TurnContext {
+interface TurnContext {
   readonly turn_id: string;
   readonly root_turn_id: string;
   readonly cwd: string;
@@ -167,25 +167,25 @@ export const PASSTHROUGH_KEY = "internal_chat_message_metadata_passthrough";
  * The harness's view of the injected context, full or as a delta; kept whole, and folded by the derivation, a full
  * snapshot replacing and a partial one overlaying, into the world the next turn's blocks are compared against.
  */
-export interface WorldState {
+interface WorldState {
   readonly full: boolean;
   readonly state: JsonObject;
 }
 
 /** A text the user side sent, inside a `message` item. */
-export interface InputTextPart {
+interface InputTextPart {
   readonly type: "input_text";
   readonly text: string;
 }
 
 /** A text the model sent, inside a `message` item. */
-export interface OutputTextPart {
+interface OutputTextPart {
   readonly type: "output_text";
   readonly text: string;
 }
 
 /** An image by data URL or URL, inside a `message` item or a tool's output list. */
-export interface InputImagePart {
+interface InputImagePart {
   readonly type: "input_image";
   readonly image_url: string;
   readonly detail?: string;
@@ -198,7 +198,7 @@ export type MessageContentPart = InputTextPart | OutputTextPart | InputImagePart
 export type MessageRole = "developer" | "user" | "assistant";
 
 /** What the harness attaches to an item it authored; opaque to the model and carried whole. */
-export type Passthrough = JsonObject;
+type Passthrough = JsonObject;
 
 /** The keys every stored item may carry besides its own. */
 interface ItemBase {
@@ -215,7 +215,7 @@ export interface MessageItem extends ItemBase {
 }
 
 /** The model's call of a function tool, arguments as the JSON text the model wrote. */
-export interface FunctionCallItem extends ItemBase {
+interface FunctionCallItem extends ItemBase {
   readonly type: "function_call";
   readonly call_id: string;
   readonly name: string;
@@ -231,7 +231,7 @@ export interface FunctionCallOutputItem extends ItemBase {
 }
 
 /** The model's call of a freeform tool, its input as the raw text the model wrote. */
-export interface CustomToolCallItem extends ItemBase {
+interface CustomToolCallItem extends ItemBase {
   readonly type: "custom_tool_call";
   readonly call_id: string;
   readonly name: string;
@@ -247,13 +247,13 @@ export interface CustomToolCallOutputItem extends ItemBase {
 }
 
 /** One summary paragraph of a reasoning item. */
-export interface ReasoningSummaryPart {
+interface ReasoningSummaryPart {
   readonly type: "summary_text";
   readonly text: string;
 }
 
 /** One raw reasoning text of a reasoning item, present only when the provider returns it; the serializer writes a plain `text` element beside the `reasoning_text` kind. */
-export interface ReasoningTextPart {
+interface ReasoningTextPart {
   readonly type: "reasoning_text" | "text";
   readonly text: string;
 }
@@ -272,7 +272,7 @@ export interface ReasoningItem extends ItemBase {
 }
 
 /** The exec action of a local shell call, as `LocalShellExecAction` serializes it: every option written, `null` when unset. */
-export interface LocalShellAction {
+interface LocalShellAction {
   readonly type: "exec";
   readonly command: readonly string[];
   readonly timeout_ms?: number | null;
@@ -286,7 +286,7 @@ export interface LocalShellAction {
  * its output, when one exists, is a `function_call_output` under that id (`normalize.rs`: a local shell call
  * uses a function output); the 0.180.0 tool router makes no tool call of it, so the item stands as recorded.
  */
-export interface LocalShellCallItem extends ItemBase {
+interface LocalShellCallItem extends ItemBase {
   readonly type: "local_shell_call";
   readonly call_id: string | null;
   readonly status: LocalShellStatus;
@@ -295,7 +295,7 @@ export interface LocalShellCallItem extends ItemBase {
 }
 
 /** The status of a local shell call, the one field of the item Codex requires an enum for (`LocalShellStatus`). */
-export type LocalShellStatus = "completed" | "in_progress" | "incomplete";
+type LocalShellStatus = "completed" | "in_progress" | "incomplete";
 
 /** The three web search actions `WebSearchAction` names at the tag, each option written only when set; the reader reads an action into the arguments on these keys (WEB_SEARCH_KEYS_BY_TYPE), a type past the three on its `type` alone. */
 export type KnownWebSearchAction =
@@ -304,7 +304,7 @@ export type KnownWebSearchAction =
   | { readonly type: "find_in_page"; readonly url?: string; readonly pattern?: string };
 
 /** The model's web search, a Responses item with no output item of its own: the result reaches the model inside the response. Its `action` is the wire object as written, a `KnownWebSearchAction` where the type is one the tag names. */
-export interface WebSearchCallItem extends ItemBase {
+interface WebSearchCallItem extends ItemBase {
   readonly type: "web_search_call";
   readonly status?: string;
   readonly action?: JsonObject;
@@ -312,7 +312,7 @@ export interface WebSearchCallItem extends ItemBase {
 }
 
 /** The model's search for a deferred tool, which Codex answers with a `tool_search_output` under the call id. */
-export interface ToolSearchCallItem extends ItemBase {
+interface ToolSearchCallItem extends ItemBase {
   readonly type: "tool_search_call";
   readonly call_id: string | null;
   readonly status?: string;
@@ -331,7 +331,7 @@ export interface ToolSearchOutputItem extends ItemBase {
 }
 
 /** The model's image generation: the image as base64 in `result`, its format not in the item. */
-export interface ImageGenerationCallItem extends ItemBase {
+interface ImageGenerationCallItem extends ItemBase {
   readonly type: "image_generation_call";
   readonly status: string;
   readonly revised_prompt?: string;
@@ -340,19 +340,19 @@ export interface ImageGenerationCallItem extends ItemBase {
 }
 
 /** The model's encrypted compaction output (the remote compaction route; `compaction_summary` is its serde alias on read). */
-export interface CompactionItem extends ItemBase {
+interface CompactionItem extends ItemBase {
   readonly type: "compaction";
   readonly encrypted_content: string;
 }
 
 /** The model's encrypted context compaction output. */
-export interface ContextCompactionItem extends ItemBase {
+interface ContextCompactionItem extends ItemBase {
   readonly type: "context_compaction";
   readonly encrypted_content?: string;
 }
 
 /** One part of an agent message: a text, or the provider's encrypted form. */
-export type AgentMessagePart =
+type AgentMessagePart =
   | { readonly type: "input_text"; readonly text: string }
   | { readonly type: "encrypted_content"; readonly encrypted_content: string };
 
@@ -518,7 +518,7 @@ export interface ResponseItemMetadata {
 }
 
 /** An event the harness showed its UI, kept in the rollout; `type` names the kind, the rest is the kind's own. */
-export interface EventMsg {
+interface EventMsg {
   readonly type: string;
 }
 
@@ -533,7 +533,7 @@ export interface TokenUsage {
 }
 
 /** The usage one model response reported, with the turn's and the thread's running totals. */
-export interface TokenUsageRecord {
+interface TokenUsageRecord {
   readonly thread_id: string;
   readonly turn_id: string;
   readonly session_id: string;
@@ -597,7 +597,7 @@ export interface ResponseItemLine extends LineBase {
 }
 
 /** One UI event. */
-export interface EventMsgLine extends LineBase {
+interface EventMsgLine extends LineBase {
   readonly type: "event_msg";
   readonly payload: EventMsg;
 }
@@ -704,7 +704,7 @@ export interface CompactionExtension {
 export type ContextLine = TurnContextLine | WorldStateLine | EventMsgLine | TokenUsageLine;
 
 /** A rollout the thread's history continues from: its file name, which its successor's `history_base` names by the rollout id, and its first line. */
-export interface AncestorRollout {
+interface AncestorRollout {
   readonly file: string;
   readonly meta: SessionMetaLine;
 }

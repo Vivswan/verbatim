@@ -134,7 +134,7 @@ export function tableRows(
  * A reasoning row on the fixture's third response (2.7.0 AssistantReasoning), which the fixture's rows lack: the
  * one row kind the reader gives back as a data part.
  */
-export const REASONING_ROW = {
+const REASONING_ROW = {
   message_id: "msg_example0000000000000000a3",
   session_id: "ses_example000000000000000000root",
   ordinal: 1,

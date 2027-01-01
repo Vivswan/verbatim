@@ -155,7 +155,7 @@ export function spelledDirectory(scratch: string, spelling: Spelling): SpelledDi
  *
  * @throws {Error} the probe failed for any reason but the refusal
  */
-export function deniesWrites(directory: string): boolean {
+function deniesWrites(directory: string): boolean {
   const probe = join(directory, `probe-${randomBytes(4).toString("hex")}`);
   try {
     mkdirSync(probe);

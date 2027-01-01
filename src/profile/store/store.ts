@@ -75,7 +75,7 @@ interface ParsedProfile {
 }
 
 /** The command that creates or rebuilds the profile of a harness version under a model string and a provider. */
-export function buildCommand(key: ProfileKey, rebuild = false): string {
+function buildCommand(key: ProfileKey, rebuild = false): string {
   return `verbatim profile build ${printProfileKey(key)}${rebuild ? " --rebuild" : ""}`;
 }
 

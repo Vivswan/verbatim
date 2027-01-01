@@ -6,7 +6,7 @@
 import { atFoldSeam } from "../../../src/request/util.ts";
 
 /** A text block of a result's content. */
-export type TextBlock = {
+type TextBlock = {
   type: "text";
   text: string;
 };

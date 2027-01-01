@@ -40,7 +40,7 @@ import { ran } from "./util.ts";
 const STEP_POSITION: readonly FieldKey[] = ["steps", 0];
 
 /** Whether a value is a store record: a payload and its columns. */
-export function isStoredStep(value: unknown): value is StoredStep {
+function isStoredStep(value: unknown): value is StoredStep {
   return isJsonObject(value) && isJsonObject(value.payload) && isJsonObject(value.columns);
 }
 
@@ -91,7 +91,7 @@ export function heldOf(step: RecordedStep): readonly [Held, ...Held[]] | undefin
 }
 
 /** The records a step retained from the read, in the reader's order (`heldOf`), when the reader reads them. */
-export function retainedOf(step: RecordedStep): readonly [StoredStep, ...StoredStep[]] | undefined {
+function retainedOf(step: RecordedStep): readonly [StoredStep, ...StoredStep[]] | undefined {
   const held = heldOf(step);
   if (held === undefined) return undefined;
 
@@ -158,7 +158,7 @@ export function unchangedHeader(header: Trajectory, record: ConversationHeader):
 }
 
 /** The header the reader retained on the trajectory record, when it holds all three of its parts. */
-export function trajectoryRecord(header: Trajectory): ConversationHeader | undefined {
+function trajectoryRecord(header: Trajectory): ConversationHeader | undefined {
   const record = verbatimExtension("trajectory", header)?.record;
   if (!isJsonObject(record) || !isJsonObject(record.trajectory)) return undefined;
   if (!isJsonObject(record.metadata) || !isJsonObject(record.tables)) return undefined;

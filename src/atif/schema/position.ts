@@ -66,7 +66,7 @@ export interface SchemaNode {
 }
 
 /** One schema file: a node of its own (the record schema's root declares properties and branches) with its definitions. */
-export interface SchemaFile extends SchemaNode {
+interface SchemaFile extends SchemaNode {
   readonly $defs: Readonly<Record<string, SchemaNode>>;
 }
 

@@ -187,13 +187,13 @@ export interface LaidCopy extends PlacementPath {
 }
 
 /** A symlink laid under a root of the placement: its text, relative to its own directory, since its target is laid too. */
-export interface LaidLink extends PlacementPath {
+interface LaidLink extends PlacementPath {
   readonly kind: "link";
   readonly link: string;
 }
 
 /** A directory laid under a root of the placement on its own, since nothing under it would make it. */
-export interface LaidDirectory extends PlacementPath {
+interface LaidDirectory extends PlacementPath {
   readonly kind: "directory";
 }
 
@@ -264,7 +264,7 @@ export interface RunInput {
 }
 
 /** One user turn of a process run: the text typed, and what the recorder answers until the next. */
-export interface ProcessSegment {
+interface ProcessSegment {
   readonly text: string;
   readonly turns: readonly ScriptedTurn[];
 }
@@ -355,7 +355,7 @@ export interface CommandInput extends Omit<CommandRunInput, "args"> {
 }
 
 /** The command ran after a passing control (absent under `none`, which makes no claim); its exit code is its own, whatever it was. */
-export interface CommandRan extends Omit<CommandRun, "fence" | "check"> {
+interface CommandRan extends Omit<CommandRun, "fence" | "check"> {
   readonly outcome: "ran";
   readonly check?: NetworkCheck | undefined;
 }
@@ -390,7 +390,7 @@ export interface InsideRecorder {
 }
 
 /** The plug-in's turn resolved; a process run's turns are each on record. */
-export interface InsideRan {
+interface InsideRan {
   readonly outcome: "ran";
   readonly os: string;
   readonly recorder: InsideRecorder;
@@ -403,7 +403,7 @@ export interface InsideRan {
 }
 
 /** The plug-in threw after the recorder started; its log is readable, the reason is here, the slots are read all the same, and a process run's turns answered before it are on record. */
-export interface InsideStopped {
+interface InsideStopped {
   readonly outcome: "stopped";
   readonly os: string;
   readonly recorder: InsideRecorder;
@@ -413,7 +413,7 @@ export interface InsideStopped {
 }
 
 /** Nothing started: the control failed, or the harness is unknown. */
-export interface InsideRefused {
+interface InsideRefused {
   readonly outcome: "refused";
   readonly os: string;
   readonly failure: string;

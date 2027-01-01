@@ -25,7 +25,7 @@ export interface Line {
 }
 
 /** One rule of a behavior as its file declares it: its name, the semver range of harness versions it holds for, and the rule itself. */
-export interface Rule<T> {
+interface Rule<T> {
   readonly name: string;
   readonly range: string;
   readonly rule: T;
@@ -52,7 +52,7 @@ export interface Behavior<T> {
 }
 
 /** The versions a line reads, as every refusal names them. */
-export function lineClause(line: Line): string {
+function lineClause(line: Line): string {
   if (line.floor === line.current) return `this plug-in reads ${line.current} alone`;
 
   return `this plug-in reads ${line.floor} through ${line.current}`;

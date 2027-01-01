@@ -386,7 +386,7 @@ export interface Setting {
 }
 
 /** A setting the derive refuses by file: one whose measured effect no profile renders, or a pair no capture measured; `effect` is the reason the refusal names. */
-export interface Unrenderable extends Setting {
+interface Unrenderable extends Setting {
   readonly effect: string;
 }
 
@@ -403,7 +403,7 @@ type Single<T extends Setting> =
   | { readonly kind: "several"; readonly refusal: Unrenderable };
 
 /** The deny rules naming tools: the bare built-in rules with their names as a set, and the MCP rules, which remove nothing where no MCP tool stands. */
-export interface DeniedTools {
+interface DeniedTools {
   readonly rules: readonly Setting[];
   readonly names: ReadonlySet<string>;
   readonly mcp: readonly Setting[];

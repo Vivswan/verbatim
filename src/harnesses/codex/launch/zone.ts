@@ -58,7 +58,7 @@ export function linuxZone(root = "/"): string {
 }
 
 /** The zone Codex names where it runs: the root's on Linux, the system's elsewhere. */
-export function rootZone(): string {
+function rootZone(): string {
   return platform() === "linux" ? linuxZone() : processZone();
 }
 

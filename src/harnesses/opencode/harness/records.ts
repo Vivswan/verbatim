@@ -120,10 +120,10 @@ export const MESSAGE_FINISHES = FinishReason.literals;
 export const UNFINISHED_STATES = ["streaming", "running"] as const;
 
 /** The states a compaction row holds (2.7.0): running with the summary so far, completed, or failed with its error. */
-export const COMPACTION_STATES = ["running", "completed", "failed"] as const;
+const COMPACTION_STATES = ["running", "completed", "failed"] as const;
 
 /** The turn rows that carry their kind on the record, where an idle row is the list's own kind: the rows 2.7.0 stores on a resume under another model or another agent. */
-export const SWITCH_ROW_TYPES = ["model-switched", "agent-switched"] as const;
+const SWITCH_ROW_TYPES = ["model-switched", "agent-switched"] as const;
 
 /** Why an errored flag without an error has no row. */
 export const FLAG_WITHOUT_ERROR =
@@ -198,7 +198,7 @@ export const MEDIA_PREFIX = "media:";
 export const MEDIA_REF = new RegExp(`^${MEDIA_PREFIX}[0-9a-f]{64}$`);
 
 /** The part kinds a user message's attachments become, by the mime's type; the store holds any mime. */
-export const ATTACHMENT_TYPES = ["image", "audio", "video", "document"] as const;
+const ATTACHMENT_TYPES = ["image", "audio", "video", "document"] as const;
 
 /** The data directory under a home. */
 export const DATA_DIR = [".local", "share", "opencode"] as const;
@@ -511,7 +511,7 @@ export interface TextPartData {
 }
 
 /** A file item in a call's result (2.7.0 tool.ts): the store admits it beside text; this plug-in has no part for it. */
-export interface ToolFileResult {
+interface ToolFileResult {
   readonly type: "file";
   readonly mime: string;
   readonly uri: string;
@@ -526,7 +526,7 @@ export type ToolResultItem = TextPartData | ToolFileResult;
  * so far (a string, not an object), running with its input, its metadata, and any extra data, completed with its
  * result items, and error with the error and any result beside it.
  */
-export type ToolState =
+type ToolState =
   | { readonly status: "streaming"; readonly input: string }
   | {
       readonly status: "running";
@@ -608,7 +608,7 @@ export function absentAction(id: string): string {
 }
 
 /** The status word the step's record kept from its row, whatever it is; nothing for a step from elsewhere, or one whose payload holds no record. */
-export function recordedStatusOf(step: Step): unknown {
+function recordedStatusOf(step: Step): unknown {
   const record = verbatimExtension("step", step)?.record;
 
   return isJsonObject(record) ? record.status : undefined;
@@ -674,7 +674,7 @@ export function attachmentKindOf(mime: string): MediaPart["type"] {
  * What tells one attachment from another to the writer and the walk: its bytes, its mime, and its name, an absent
  * name apart from an empty one; the record the reader keeps for an attachment is reused for this identity alone.
  */
-export function attachmentIdentity(digest: unknown, mime: unknown, name: unknown): string {
+function attachmentIdentity(digest: unknown, mime: unknown, name: unknown): string {
   return JSON.stringify([digest ?? null, mime ?? null, typeof name === "string" ? name : null]);
 }
 
@@ -860,7 +860,7 @@ export function tokensOf(step: Step): MessageTokens {
  * The counts of a step's metrics the columns hold, an explicit zero of a count the store reads back as absent set
  * aside (the walk names it by its path): what a row's own usage must read as for the writer to put it back as read.
  */
-export function carriedCounts(
+function carriedCounts(
   metrics: StepMetrics | undefined,
 ): Partial<Record<(typeof METRIC_COLUMNS)[number], number>> {
   const zeroAsAbsent: readonly string[] = ZERO_AS_ABSENT;

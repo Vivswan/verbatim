@@ -113,7 +113,7 @@ function writeHomeFile(home: string, under: string, text: string): string {
 }
 
 /** The usage every scripted turn reports; the example's tests do not look at it. */
-export const USAGE: Metrics = {
+const USAGE: Metrics = {
   input_tokens: 10,
   output_tokens: 2,
   cache_read_tokens: 0,

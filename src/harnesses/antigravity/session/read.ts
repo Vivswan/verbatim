@@ -428,7 +428,7 @@ function opaqueStep(step: StoredStep, names: StepNames): Step {
 }
 
 /** A call of a reply, its ordinal among the reply's calls under its id, and the result that answered it, when one did. */
-export interface AnsweredCall {
+interface AnsweredCall {
   readonly call: ActionCall;
   readonly ordinal: number;
   readonly result: StoredStep | undefined;
@@ -450,7 +450,7 @@ export type Placement =
   | { readonly kind: "plain"; readonly step: StoredStep };
 
 /** A record read in its own right: any placement but a result's, which the reply before it reads. */
-export type Placed = Exclude<Placement, { readonly kind: "result" }>;
+type Placed = Exclude<Placement, { readonly kind: "result" }>;
 
 /** A placing with records in it: its first record, read in its own right, and every record's placement in order. */
 export interface Placing {

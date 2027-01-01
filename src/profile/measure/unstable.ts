@@ -40,7 +40,7 @@ const ANY = Symbol(ANY_INDEX);
 const MASK = "\u0000";
 
 /** The label of a session id among a text's placements, beside the slot names. */
-export const SESSION_LABEL = "session";
+const SESSION_LABEL = "session";
 
 /** One component of a leaf pattern: a key, an index, or the index wildcard. */
 type Component = string | number | typeof ANY;
@@ -56,7 +56,7 @@ export interface SpanPair {
  * leaves (spelled as `unstable_leaves` spell a path, an index as `*`) the harness stamps the token into on every
  * run, which a build keeps unstable without waiting for its two runs to disagree there.
  */
-export interface GrammarRule {
+interface GrammarRule {
   readonly pattern: RegExp;
   readonly kind: string;
   readonly leaves?: readonly string[];
@@ -315,7 +315,7 @@ function positionOf(text: string, shape: StableShape, index: number, after: numb
  *
  * @returns one offset per segment, or undefined when the text is not the shape with anything inside its spans
  */
-export function segmentPositions(text: string, shape: StableShape): number[] | undefined {
+function segmentPositions(text: string, shape: StableShape): number[] | undefined {
   const positions: number[] = [];
   let after = 0;
 

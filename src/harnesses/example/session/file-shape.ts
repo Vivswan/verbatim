@@ -7,7 +7,7 @@ import { behavior } from "../../contract/harness/behavior.ts";
 import { line } from "../harness/lines.ts";
 
 /** What a stored blob's key opens with; the rest is the hex digest its bytes must hash to. */
-export const DIGEST_PREFIX = "urn:sha256:";
+const DIGEST_PREFIX = "urn:sha256:";
 
 /** The parts of a session file past its stamp: the home note, the ATIF document's NDJSON text, and its blobs as base64 by digest. */
 export interface FileParts {

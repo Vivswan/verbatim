@@ -53,7 +53,7 @@ import { edited, planted } from "../../census/record-contract.ts";
 import { brokenInvariants } from "../store/invariants.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
-export const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
+const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 /** The hand-authored profile, under the current digests so it reads as current. */
 export const PROFILE: Profile = fixtureProfile(harness);
 export const WORKSPACE = "/home/example/project";
@@ -99,7 +99,7 @@ export const REVERTED = {
   cut: 9,
   offset: 5703,
 } as const;
-export const STORE = "(the store's)";
+const STORE = "(the store's)";
 export const NEXT_TURN = { type: "user", text: "Next." } as const;
 export const PLACEMENT = {
   home: "/home/example/.codex",
@@ -309,7 +309,7 @@ export function firstText(item: Record<string, unknown> | undefined): string | u
 // edit names none (the store's own on read back, GAPS `atif-fields`; a size of its own is the walk's to judge,
 // and stands here), a base64 data URL as the blob its bytes are, by digest with their size (the digest spelling the
 // release tier's law compares a data URL in).
-export function bare(part: ContentPart, blobs: Blobs): Record<string, unknown> {
+function bare(part: ContentPart, blobs: Blobs): Record<string, unknown> {
   const rest = omit(part, ["extensions"]);
   if (part.type !== "image") return rest;
 

@@ -452,7 +452,7 @@ function printLines(lines: readonly string[]): string {
 }
 
 /** An origin as a report or a map prints it. */
-export function printOrigin(origin: Origin | SystemOrigin | undefined): string {
+function printOrigin(origin: Origin | SystemOrigin | undefined): string {
   if (origin === undefined) return "no step";
 
   switch (origin.from) {

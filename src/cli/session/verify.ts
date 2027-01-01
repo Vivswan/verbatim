@@ -118,7 +118,7 @@ export function rowsOf(result: VerifyResult): VerdictRow[] {
 }
 
 /** Whether every step of a result is ok. */
-export function allOk(result: VerifyResult): boolean {
+function allOk(result: VerifyResult): boolean {
   return VERIFY_STEPS.every((step) => result.steps[step].outcome === "ok");
 }
 

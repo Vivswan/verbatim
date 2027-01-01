@@ -101,7 +101,7 @@ export function files(home: string, id: string): readonly string[] {
 }
 
 /** A rollout's session_meta payload as a placement reads it: the thread id, a UUID, and the start; the rest as written. */
-export type SessionMetaHead = JsonObject & { readonly id: string; readonly timestamp: string };
+type SessionMetaHead = JsonObject & { readonly id: string; readonly timestamp: string };
 
 // The first line that says anything, read no further.
 async function openingLine(file: string): Promise<string | undefined> {
@@ -120,7 +120,7 @@ async function openingLine(file: string): Promise<string | undefined> {
  *
  * @throws {Error} the first line is no session_meta, its id is no UUID, or its timestamp names no day
  */
-export async function sessionMetaOf(file: string): Promise<SessionMetaHead> {
+async function sessionMetaOf(file: string): Promise<SessionMetaHead> {
   const opening = (await openingLine(file)) ?? "";
   let line: unknown;
   try {

@@ -80,7 +80,7 @@ export interface ProbeOptions {
 }
 
 /** A call the recorder answered with a scripted turn: what the probe measures a turn by. */
-export type ScriptedCall = Answered & { readonly answer: "scripted" };
+type ScriptedCall = Answered & { readonly answer: "scripted" };
 
 /** One turn of a suite as the probe saw it, made by `capturedTurn` so the first call is the list's own. */
 export interface CapturedTurn {

@@ -16,7 +16,7 @@ import { onPath, pathWith } from "../../helpers/host/env.ts";
 import { failuresOf, publishSummary } from "./report.ts";
 
 /** The pin that names the release a harness's distribution calls its latest, settled through the plug-in and never by an installed binary. */
-export const LATEST = "latest";
+const LATEST = "latest";
 
 // How a failed fetch is read. bun 1.5's fetch puts the network's code on the error it throws. EBADRESP is bun's name
 // for the resolver's EAI_FAIL. bun's own timeout is a DOMException, whose code is a number. A TLS or certificate code

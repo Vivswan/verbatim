@@ -95,7 +95,7 @@ export interface AdmittedImage extends MediaPart {
 export type AdmittedMessagePart = TextPart | AdmittedImage;
 
 /** A kept call item an admitted call renders from: its kind, its index among the step's kept items, and the item with its line. */
-export interface RetainedItem<K extends CallItem["type"]> {
+interface RetainedItem<K extends CallItem["type"]> {
   readonly kind: K;
   readonly index: number;
   readonly kept: KeptItem;
@@ -113,22 +113,22 @@ interface AnsweredCall extends Action {
 }
 
 /** A call rendered from the profile's exemplar: no kept call item behind it. */
-export interface FreshCall extends AnsweredCall {
+interface FreshCall extends AnsweredCall {
   readonly retained?: undefined;
 }
 
 /** A call rendered from a kept function_call or local_shell_call item. */
-export interface RetainedCall extends AnsweredCall {
+interface RetainedCall extends AnsweredCall {
   readonly retained: RetainedItem<"function_call" | "local_shell_call">;
 }
 
 /** A call rendered from a kept custom_tool_call item, its input one string. */
-export interface RetainedCustomCall extends AnsweredCall {
+interface RetainedCustomCall extends AnsweredCall {
   readonly retained: RetainedItem<"custom_tool_call"> & { readonly input: string };
 }
 
 /** A call rendered from a kept web_search_call item, which no output item answers (walk/steps.ts, WEB_SEARCH_OUTPUT). */
-export interface RetainedWebSearch extends Action {
+interface RetainedWebSearch extends Action {
   readonly retained: RetainedItem<"web_search_call">;
   readonly output?: undefined;
 }
@@ -147,7 +147,7 @@ function answers(action: AdmittedAction): action is AnsweringCall {
 }
 
 /** An action marker with the action it names, which the walk resolved (walk/steps.ts, NO_ACTION). */
-export interface Marker<A extends Action = AdmittedAction> extends ActionPart {
+interface Marker<A extends Action = AdmittedAction> extends ActionPart {
   readonly action: A;
 }
 
@@ -228,7 +228,7 @@ export type ItemSlot<
  * ends the response as an output does and is placed among the outputs; a `carried` item of the model's is one
  * more item of the response.
  */
-export type BareReading = "control" | "answer" | "carried";
+type BareReading = "control" | "answer" | "carried";
 
 /**
  * A step's items: the response's own, then its outputs (the calls' outputs and the tool search outputs it
@@ -261,7 +261,7 @@ export interface Plan {
 }
 
 /** The line a part is written on: its own item's, else the step's kept message's. */
-export function lineOf(step: Step, part: ContentPart): LineEnvelope | undefined {
+function lineOf(step: Step, part: ContentPart): LineEnvelope | undefined {
   const items = extensionOf<StepExtension>(step)?.items ?? [];
   const own = keptIndexOf(part);
   const messageLine = items.find((kept) => kept.item.type === "message")?.line;
@@ -589,10 +589,7 @@ function withUnexpressed<A extends Action, M extends MessagePart>(
 }
 
 /** The kept line a slot renders from, when it renders from one: its kept item's, or its output record's. */
-export function slotLine(
-  step: Step,
-  slot: ItemSlot<Action, MessagePart>,
-): LineEnvelope | undefined {
+function slotLine(step: Step, slot: ItemSlot<Action, MessagePart>): LineEnvelope | undefined {
   if (slot.kind === "output") return extensionOf<ActionExtension>(slot.action)?.output?.line;
 
   const kept = extensionOf<StepExtension>(step)?.items ?? [];
@@ -1081,7 +1078,7 @@ export function writesTurnContext(plan: Pick<Plan, "lines">): boolean {
  * the step's place on the document is the admission's to know), a kept line's own timestamp (which the step's
  * record holds), or the write instant.
  */
-export type TimeOrigin =
+type TimeOrigin =
   | { readonly kind: "step"; readonly field: "start_time" | "end_time" }
   | {
       readonly kind: "action";

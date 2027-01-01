@@ -140,11 +140,10 @@ type UsageReading =
     };
 
 /** The exemplar kinds the writer clones for a step that brought no rows of its own. */
-export type ExemplarKind =
-  "user" | "assistant" | "tool_result" | "system" | "compact_summary" | "meta";
+type ExemplarKind = "user" | "assistant" | "tool_result" | "system" | "compact_summary" | "meta";
 
 /** The profile holds no exemplar of a row kind a fresh step needs; `kind` is that row kind. */
-export class MissingExemplarError extends Error {
+class MissingExemplarError extends Error {
   readonly kind: ExemplarKind;
 
   constructor(harness: HarnessRef, kind: ExemplarKind) {

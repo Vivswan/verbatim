@@ -16,7 +16,7 @@ import type { KeptHeader, ProtoTimestamp, StepMetadata, StoredStep } from "../ha
 export type Instants = Pick<StepMetadata, "created_at" | "completed_at">;
 
 /** An action with the record it retained from the read, typed: none where it carries none. */
-export interface RecordedAction {
+interface RecordedAction {
   readonly action: Action;
   readonly record: StoredStep | undefined;
 }

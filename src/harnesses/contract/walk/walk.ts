@@ -178,7 +178,7 @@ export type SessionStoreField = (typeof SESSION_STORE_FIELDS)[number];
 export type Walk = (document: AtifTrajectory) => UnsupportedField[];
 
 /** What a store counts a time in, where it keeps one as an epoch count: an integer column, a protobuf timestamp. */
-export type TimeCount = "milliseconds" | "nanoseconds";
+type TimeCount = "milliseconds" | "nanoseconds";
 
 /**
  * What a store's encoding keeps of a string: JSON read back by a JavaScript parser keeps a lone surrogate as its
@@ -192,7 +192,7 @@ export interface EncodingLimits {
 }
 
 /** How a leaf walk spells a field's keys as a path of the grammar. */
-export type Spell = (keys: readonly FieldKey[]) => string;
+type Spell = (keys: readonly FieldKey[]) => string;
 
 /** Whether a leaf walk leaves a field alone: its path, or an ancestor's, is already named. */
 export type Skip = (keys: readonly FieldKey[]) => boolean;
@@ -202,7 +202,7 @@ export type Skip = (keys: readonly FieldKey[]) => boolean;
  * no store carries; or at a retained record or another payload (`payload`), the store's own replay data, where
  * every value is data and only the encoding is judged.
  */
-export type LeafRoot = "document" | "payload";
+type LeafRoot = "document" | "payload";
 
 /** One leaf walk: what it passes over, how it spells a path, the store's encoding, and where it starts. */
 export interface LeafWalk {
@@ -225,7 +225,7 @@ export interface UnsupportedField {
 }
 
 /** A mark the reader writes under verbatim's namespace with a value of its own: the harness mark (the plug-in's name and the rows' version), or one with a fixed value (a system text's injected kind). */
-export type Mark =
+type Mark =
   | { readonly kind: "harness"; readonly name: string; readonly words: MarkWords }
   | {
       readonly kind: "own";
@@ -253,7 +253,7 @@ export interface KnownRecordRule {
 }
 
 /** An object a holder carries under one of its keys, and the keys the kind spells on it. */
-export interface NestedKeys {
+interface NestedKeys {
   readonly key: string;
   readonly kept: readonly string[];
 }
@@ -305,7 +305,7 @@ export type Unrecorded<Holder extends NamespaceOwner> = {
  * namespace (every ATIF holder, whose extensions map is JSON), else with the record key gone from the payload's
  * type, so the holder promises nothing the strip took.
  */
-export type Stripped<Holder extends NamespaceOwner> = Holder extends {
+type Stripped<Holder extends NamespaceOwner> = Holder extends {
   readonly extensions: infer Extensions extends {
     readonly [VERBATIM_EXTENSION_NAMESPACE]: { readonly [RECORD_KEY]: unknown };
   };
@@ -483,7 +483,7 @@ export function refuseNamespaceKeys(
 }
 
 /** A plug-in's words for a mark the reader writes with a value of its own: the mark off that value (`shape` for one that is no record, `value` otherwise) goes whole, a key past the value's by its path. */
-export interface MarkWords {
+interface MarkWords {
   readonly value: string;
   readonly shape?: string;
   readonly key: string;
@@ -520,7 +520,7 @@ function markValue(
  * injected kind): the reader gives its own back either way, so a value naming the reader's keys with a key beside
  * goes by that key, and any other value whole.
  */
-export function checkMark(
+function checkMark(
   out: UnsupportedField[],
   owner: NamespaceOwner,
   at: readonly FieldKey[],
@@ -543,7 +543,7 @@ export function checkMark(
  * the rows say, any string. Another name, or no version string, is no reader's record and goes whole; a key beside
  * the two goes by its path.
  */
-export function checkHarnessMark(
+function checkHarnessMark(
   out: UnsupportedField[],
   owner: NamespaceOwner,
   at: readonly FieldKey[],
@@ -693,7 +693,7 @@ export function allRefused(record: object, kept: readonly string[]): boolean {
 }
 
 /** Name every extension of `owner` under a namespace but verbatim's own, each under `at`. */
-export function refuseNamespaces(
+function refuseNamespaces(
   out: UnsupportedField[],
   owner: Extensible,
   at: readonly FieldKey[],
@@ -781,7 +781,7 @@ function refuseAbove(
  * on the file, which the derivation counts from, and a status from an end event, which a declared value is held
  * to before the derivation.
  */
-export interface StoreView {
+interface StoreView {
   readonly steps?: readonly Step[];
   readonly header?: Partial<Pick<Trajectory, (typeof DERIVED_HEADER)[number] | "start_time">>;
 }

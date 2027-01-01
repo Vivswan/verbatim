@@ -150,7 +150,7 @@ export interface ModelUsage extends UsageCounts<string> {
 }
 
 /** Which trajectory and conversation a step belongs to, as agy stamps every step. */
-export interface SourceStepInfo {
+interface SourceStepInfo {
   readonly trajectory_id?: string;
   readonly step_index?: number;
   readonly cascade_id?: string;
@@ -181,7 +181,7 @@ export interface UserInput {
 }
 
 /** The model's reply: its text, its thinking with the provider's signature over it, and the tool calls it made. */
-export interface PlannerResponse {
+interface PlannerResponse {
   readonly response?: string;
   readonly thinking?: string;
   readonly thinking_signature?: string;
@@ -197,7 +197,7 @@ export interface TaskDetails {
 }
 
 /** A medium a result carries (`GenericStepResult.media`): an image agy read, by its type, name, size and source, its bytes in the brain's media store (measured on 1.6.7 under a catalog id). */
-export interface MediaEntry {
+interface MediaEntry {
   readonly mime_type?: string;
   readonly display_name?: string;
   readonly source_uri?: string;
@@ -205,13 +205,13 @@ export interface MediaEntry {
 }
 
 /** A tool's run: its arguments as agy stringified them, its result text, and the media the result carries. */
-export interface GenericStep {
+interface GenericStep {
   readonly args?: Readonly<Record<string, string>>;
   readonly result?: { readonly result?: string; readonly media?: readonly MediaEntry[] };
 }
 
 /** A message agy injects on its own behalf; `message` is the text the model sees. */
-export interface SystemMessage {
+interface SystemMessage {
   readonly message?: string;
 }
 
@@ -225,7 +225,7 @@ export interface ErrorDetails {
 }
 
 /** An error agy reports as a step of its own. */
-export interface ErrorMessage {
+interface ErrorMessage {
   readonly error?: ErrorDetails;
 }
 
@@ -236,7 +236,7 @@ export interface CapturedRequest {
 }
 
 /** A compaction: the summary the model wrote and the user requests it stood for. */
-export interface Checkpoint {
+interface Checkpoint {
   readonly session_summary?: string;
   readonly included_step_index_end?: number;
   readonly captured_user_requests?: readonly CapturedRequest[];

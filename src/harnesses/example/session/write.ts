@@ -58,7 +58,7 @@ function spelledId(trajectory: AtifTrajectory): SpelledId {
  *
  * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment
  */
-export function sessionIdOf(trajectory: AtifTrajectory): string {
+function sessionIdOf(trajectory: AtifTrajectory): string {
   const { path, id } = spelledId(trajectory);
   if (!SESSION_ID_GRAMMAR.test(id)) {
     throw new UnwritableDocumentError(

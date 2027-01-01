@@ -236,7 +236,7 @@ const XML_FORM = "xml";
 // the window and the installation, the identity the thread resumes under (its originator, and its parent where it
 // has one), the turn metadata string and the settled effort; and the head, where Codex repeats the thread's id and
 // some metadata values as headers.
-export const INSTALLATION_FILE = "installation_id";
+const INSTALLATION_FILE = "installation_id";
 
 /**
  * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
@@ -332,7 +332,7 @@ interface WindowState {
 }
 
 /** The ids the client metadata carries for this turn: the thread's, the turn's, the window count so far, and the context window's. */
-export interface TurnIds {
+interface TurnIds {
   readonly threadId: string;
   readonly turnId: string;
   readonly windows: number;
@@ -340,7 +340,7 @@ export interface TurnIds {
 }
 
 /** The thread a resumed one was forked from (`forked_from_id`) and, where the header names it, the first ordinal the fork left out. */
-export interface Fork {
+interface Fork {
   readonly id: string;
   readonly ordinal: number | undefined;
 }
@@ -350,7 +350,7 @@ export interface Fork {
  * record names one, so the live value stands), its `thread_source`, its fork, and its parent; each none where the
  * record names none. A sub-agent or internal `source` never reaches here (`refuseNonRootSource`).
  */
-export interface ThreadIdentity {
+interface ThreadIdentity {
   readonly originator: string | undefined;
   readonly threadSource: string | undefined;
   readonly fork: Fork | undefined;
@@ -363,7 +363,7 @@ export interface ThreadIdentity {
  * effort (none where the live one stands), the home's extra entries, and the workspaces object (`workspacesOf`;
  * none outside a repository).
  */
-export interface TurnMetadata {
+interface TurnMetadata {
   readonly ids: TurnIds;
   readonly identity: ThreadIdentity;
   readonly home: string;
@@ -398,7 +398,7 @@ function replacing(
 // parent (`get_resumed_parent_thread_id`). Not modelled: the app-server's service name map and the environment
 // override around the originator, and a fork header without the ordinal reading it from `history_base` (GAPS
 // `identity`).
-export function threadIdentity(header: JsonObject): ThreadIdentity {
+function threadIdentity(header: JsonObject): ThreadIdentity {
   const {
     originator,
     thread_source: threadSource,
@@ -433,7 +433,7 @@ function installationId(home: string): string {
  * The client metadata Codex posts for the turn: the live one with the thread's and the turn's ids, the window and
  * the installation, the identity the thread resumes under, and the turn metadata string rewritten the same way.
  */
-export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
+function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
   const { identity, home, model, compaction, effort, extras } = turn;
   const { threadId, turnId, windows, contextWindow } = turn.ids;
   const installation = installationId(home);
@@ -566,7 +566,7 @@ function metadataHeader(
  * header repeats one of its keys (the turn metadata's as the header projects it), and the parent header where the
  * metadata carries it; any other header the probe's head lacks is never added.
  */
-export function headOf(
+function headOf(
   live: Head,
   carried: JsonValue | undefined,
   metadata: JsonValue | undefined,
