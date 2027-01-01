@@ -410,7 +410,7 @@ export function configurationOf(userHome: string): Configuration | undefined {
     providers: Object.fromEntries(decoded),
     written: providers,
   };
-  // The cache of this file's readings (overlaidRows, the variants below) hangs off this object.
+  // The cache of this file's fold (overlaidRows) hangs off this object.
   // The selection's provider is a row the fold has (a configured entry or a registered catalog row): a legacy id the
   // harness renames (config/normalize.ts, `azure-cognitive-services` to `azure`) is none here, so it is refused by name.
   if (model !== undefined && !overlaidRows(configuration).has(model.providerID)) {
@@ -832,22 +832,15 @@ function overlaidRows(configuration: Configuration | undefined): ReadonlyMap<str
   return rows;
 }
 
-// The variants of a configuration the derive folds beside the file's own, each decoded from the file's own spelling
-// (`written`) as the file was: with the request's model as a row of its entry where the entry lists none (the
-// launch pins that row, so the fenced fold seeds it from the entry's source, and the derive follows), and with every
-// header key left out (the baseline the configured headers are read against). Cached per file and variant.
-const variantsByConfiguration = new WeakMap<Configuration, Map<string, Configuration>>();
-
+// A variant of a configuration the derive folds beside the file's own, decoded from the file's own spelling
+// (`written`): the request's model as a row of its entry (withRow), or every header key left out (withoutHeaders).
+//
+// A variant lives for the one read that makes it and is cached nowhere: its fold (overlaidRows) hangs off it and
+// goes with it. NO_CONFIGURATION lives as long as the module, so anything kept under it is kept for the process.
 function variantOf(
   configuration: Configuration,
-  key: string,
   written: (providers: JsonObject) => JsonObject,
 ): Configuration {
-  const variants = variantsByConfiguration.get(configuration) ?? new Map<string, Configuration>();
-  variantsByConfiguration.set(configuration, variants);
-  const cached = variants.get(key);
-  if (cached !== undefined) return cached;
-
   const providers = written(structuredClone(configuration.written));
   const decoded = Object.fromEntries(
     Object.entries(providers).map(([id, item]): [string, ConfiguredEntry] => [
@@ -855,10 +848,8 @@ function variantOf(
       decodeProvider(item),
     ]),
   );
-  const variant: Configuration = { ...configuration, providers: decoded, written: providers };
-  variants.set(key, variant);
 
-  return variant;
+  return { ...configuration, providers: decoded, written: providers };
 }
 
 // The configuration with `model` as a row of the entry `provider`, as the launch pins it: under the file's entry
@@ -873,15 +864,26 @@ function withRow(configuration: Configuration, provider: string, model: string):
   const models = isJsonObject(item.models) ? item.models : {};
   if (models[model] !== undefined) return configuration;
 
-  return variantOf(configuration, `row\u0000${provider}\u0000${model}`, (providers) => ({
+  return variantOf(configuration, (providers) => ({
     ...providers,
     [provider]: { ...item, models: { ...models, [model]: {} } },
   }));
 }
 
-// The configuration with every `headers` key left out, on entries and rows alike.
+// The configuration with every `headers` key left out, on entries and rows alike; one that lays none is its own
+// baseline, so its fold is read once.
 function withoutHeaders(configuration: Configuration): Configuration {
-  return variantOf(configuration, "headerless", (providers) =>
+  const laysNone = Object.values(configuration.written).every(
+    (item) =>
+      !isJsonObject(item) ||
+      (item.headers === undefined &&
+        Object.values(isJsonObject(item.models) ? item.models : {}).every(
+          (row) => !isJsonObject(row) || row.headers === undefined,
+        )),
+  );
+  if (laysNone) return configuration;
+
+  return variantOf(configuration, (providers) =>
     Object.fromEntries(
       Object.entries(providers).map(([id, item]) => {
         if (!isJsonObject(item)) return [id, item];
