@@ -1,4 +1,4 @@
-// The SQLite side of the conversation store: the tables agy 1.6.6 creates (unchanged since 1.6.4), a conversation read whole from one
+// The SQLite side of the conversation store: the tables agy 1.6.7 creates (unchanged since 1.6.4), a conversation read whole from one
 // database, side tables included, and one written as one. The tables are compared with that DDL before a row is read, so a database
 // whose tables differ refuses and names the version this plug-in is verified at, while the user_version stamp is
 // read past, since a stamp is no shape; a payload whose type or status disagrees with its row's columns refuses

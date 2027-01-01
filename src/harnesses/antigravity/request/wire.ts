@@ -60,11 +60,12 @@ const CONTEXT_SUMMARY_HEAD =
   "<CONTEXT_SUMMARY>\nThe following is a summary of the conversation history that has been truncated to fit within the context window:\n\n";
 const CONTEXT_SUMMARY_REQUESTS =
   "# User Requests\nThe following were the most recent user requests in chronological order:\n";
+// The block's closing paragraph as 1.6.7 words it (the 1.6.6 build's pointed at the compact transcript first, the
+// one leaf the 1.6.7 profile read inexact under the probe name until the derive followed it).
 const CONTEXT_SUMMARY_TAIL =
   "# Conversation Logs\n" +
-  "Start with the compact transcript; if a step has `truncated_fields`, read only that specific line in `transcript_full.jsonl`:\n" +
-  "- `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`\n" +
-  "- `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`\n" +
+  "The compaction summary above is lossy and incomplete; exact details, constraints, and earlier tool outputs may be omitted or paraphrased. " +
+  "To recover lost context or verify specific details, query the conversation transcript at `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` programmatically using CLI tools or an inline script to project only the fields you need rather than reading raw lines directly.\n" +
   "</CONTEXT_SUMMARY>";
 
 /** The display of a model that is not the one the gateway serves now: agy prints the name only for the current one. */
