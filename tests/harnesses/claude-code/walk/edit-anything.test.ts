@@ -27,6 +27,7 @@ import {
 } from "../../census/namespace-census.ts";
 import { covered } from "../../census/record-census.ts";
 import { profile, WORKSPACE, withScratch, writeChecked } from "../harness/fixtures.ts";
+import { placed } from "../harness/lines.ts";
 import {
   carriedHeaderOf,
   carriedHeaderWithOwn,
@@ -55,14 +56,7 @@ async function attempt(document: SessionDocument, home: string): Promise<Outcome
   try {
     return {
       kind: "written",
-      paths: (
-        await writeChecked(document, profile(), {
-          home,
-          userHome: home,
-          workspace: WORKSPACE,
-          tree: WORKSPACE,
-        })
-      ).paths,
+      paths: (await writeChecked(document, profile(), placed(home))).paths,
     };
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return { kind: "unsupported", error };

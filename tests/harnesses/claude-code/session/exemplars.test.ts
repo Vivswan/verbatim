@@ -16,10 +16,10 @@ import {
   profile,
   rowsOf,
   SESSION_ID,
-  WORKSPACE,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { placed } from "../harness/lines.ts";
 
 const files = {
   sessionId: SESSION_ID,
@@ -149,11 +149,7 @@ test("the extracted exemplars are enough to write a document from another harnes
     const sets = [await exemplars(files), await exemplarsOf(home, syntheticFirst)];
     for (const [index, got] of sets.entries()) {
       const under = join(home, `written-${index}`);
-      const written = await writeChecked(
-        document,
-        { ...profile(), exemplars: got },
-        { home: under, userHome: under, workspace: WORKSPACE, tree: WORKSPACE },
-      );
+      const written = await writeChecked(document, { ...profile(), exemplars: got }, placed(under));
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
       expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
         document.trajectory.trajectories[0]?.steps.map((step) => step.source),

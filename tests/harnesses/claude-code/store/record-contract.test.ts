@@ -13,6 +13,7 @@ import type {
   ApiRequestRow,
   StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { composeMessages, sentForms } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -52,6 +53,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { placed } from "../harness/lines.ts";
 import { entriesOf, fixture, NS, walkPaths, withStep } from "../harness/refusal-cases.ts";
 
 const RECORD: Keys = ["extensions", NS, "record"];
@@ -174,12 +176,7 @@ async function roundTrip(
   document: SessionDocument,
   home: string,
 ): Promise<{ readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string }> {
-  const written = await writeChecked(document, profile(), {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const written = await writeChecked(document, profile(), placed(home));
   const path = written.paths[0] ?? "";
 
   return { back: await readSession(path), rows: await rowsOf<StoreRow>(path), path };
@@ -527,12 +524,11 @@ test("pruned-requests: a request naming the system turn as sent once, the batchi
   await withScratch(async (scratch) => {
     const source = sessionPath(join(scratch, "source"), WORKSPACE, PER_TURN_CONTROL_SESSION_ID);
     await writeRows(source, edited);
-    const written = await writeChecked(await readSession(source), profile(), {
-      home: join(scratch, "written"),
-      userHome: join(scratch, "written"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeChecked(
+      await readSession(source),
+      profile(),
+      placed(join(scratch, "written")),
+    );
     const back = await rowsOf<StoreRow>(written.paths[0] ?? "");
 
     expect(ids(back)).toEqual(ids(edited));
@@ -621,7 +617,7 @@ test("compaction-tail: the derived compaction request keeps the last response af
     steps.slice(0, LAST_RESPONSE + 1),
   );
   await withScratch((home) => {
-    const placement = { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
+    const placement = placed(home);
     const request = deriveRequest(
       before,
       ownProfile(profile()),
