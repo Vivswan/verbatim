@@ -2,7 +2,7 @@
 // published package whose dist/ lacks a script has no executable to run; the library entry and its declarations
 // ship beside them, at the paths package.json's exports map names. Its dependencies are the packages the bundles
 // leave to run time, so the build refuses a list that differs from the outputs' import records.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { aroundAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -24,7 +24,11 @@ import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
 import { parseNetworkCheck } from "../../../src/sandbox/fence/control/network.ts";
-import { SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import {
+  type Collected,
+  runCollectedSync,
+  SANDBOX_SCRIPTS,
+} from "../../../src/sandbox/process/util.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
@@ -36,9 +40,13 @@ const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");
 const SHEBANG = "#!/usr/bin/env node\n";
 const VERSION = "0.0.0-built";
 const EXECUTABLE = 0o111;
-// A file in the bundle directory holding a JSON object that is no program's input, by its name relative to that
-// directory: the old programs ran on it (the inner one to an unknown harness, the command one to a type error) where
-// the codecs refuse it by name before anything runs.
+// Every script the sandbox resolves, then the programs the build must emit: derived here from the resolvers, never
+// read from the build's own list in scripts/bundle_entries.ts, so a script that list lacks fails the emitted-files case.
+const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), GIT_WORKER_SCRIPT, EXAMPLE_SCRIPT];
+const PROGRAMS = ["cli.js", ...SCRIPTS.map((name) => `${name}.js`)];
+// A file under the root the programs start in, holding a JSON object that is no program's input, by its name
+// relative to that root: the old programs ran on it (the inner one to an unknown harness, the command one to a type
+// error) where the codecs refuse it by name before anything runs.
 const FOREIGN_INPUT = "foreign.json";
 // What each program answers: its exit and stdout, and the text its stderr must carry; the two sandbox programs
 // each name themselves in their usage line, so a bundle that inlined the other's main would answer wrongly.
@@ -122,38 +130,36 @@ const OUTPUT = [
   "",
 ].join("\n");
 
-function run(
-  dist: string,
-  script: string,
-  args: readonly string[],
-): { code: number; stdout: string; stderr: string } {
-  const child = Bun.spawnSync([process.execPath, join(dist, script), ...args], {
-    cwd: dist,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+// The package's cases share one build, under a scratch root the hook holds for the block and removes on every path;
+// the controls below the block run without it. Each reading of the output and each program start is a case of its
+// own, so a stall names its step, which one case over all of them could not.
+describe("the built package", () => {
+  let root: string;
+  let dist: string;
 
-  return {
-    code: child.exitCode ?? -1,
-    stdout: child.stdout.toString(),
-    stderr: child.stderr.toString(),
-  };
-}
-
-test(
-  "the build emits the cli and every script the sandbox resolves, each running as the package will, and the library with its declarations where the exports map points",
-  async () => {
+  aroundAll(async (runSuite) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
-    const dist = await buildPackage(scratch.path, VERSION);
-    const scripts = [...Object.values(SANDBOX_SCRIPTS), GIT_WORKER_SCRIPT, EXAMPLE_SCRIPT];
-    const programs = ["cli.js", ...scripts.map((name) => `${name}.js`)];
+    root = scratch.path;
+    dist = await buildPackage(root, VERSION);
+    writeFileSync(join(root, FOREIGN_INPUT), "{}\n");
+    await runSuite();
+  }, PACKAGE_BUILD_CAP);
+
+  // A built program started from the scratch root, where the foreign input sits by its name.
+  function start(script: string, args: readonly string[]): Collected {
+    const argv = [process.execPath, join(dist, script), ...args];
+
+    return runCollectedSync(argv, { cwd: root, env: process.env });
+  }
+
+  test("the build emits the cli, every script the sandbox resolves and the library, the programs executable under the shebang, and the declarations where the exports map points", () => {
     const built = pathsUnder(dist, (entry) => entry.isFile());
     const exported = manifest.exports["."];
 
     expect(built.filter((file) => !file.startsWith("types/"))).toEqual(
-      [...programs, "index.js"].sort(),
+      [...PROGRAMS, "index.js"].sort(),
     );
-    for (const file of programs) {
+    for (const file of PROGRAMS) {
       const path = join(dist, file);
       expect(statSync(path).mode & EXECUTABLE).toBe(EXECUTABLE);
       expect(readFileSync(path, "utf8").startsWith(SHEBANG)).toBe(true);
@@ -164,55 +170,64 @@ test(
       built.filter((file) => file.startsWith("types/")).every((file) => file.endsWith(".d.ts")),
     ).toBe(true);
     for (const path of [exported.types, exported.default]) {
-      expect(existsSync(join(scratch.path, path))).toBe(true);
+      expect(existsSync(join(root, path))).toBe(true);
     }
+  });
 
-    // The bundle ships no sources, so the derive digests it reads are the build's stamp: each registered plug-in's
-    // under its own name, as this checkout computes it, in the cli and in the library alike.
+  // The bundle ships no sources, so the derive digests it reads are the build's stamp: each registered plug-in's
+  // under its own name, as this checkout computes it, in the cli and in the library alike.
+  test("the cli and the library carry each registered plug-in's derive digest as this checkout computes it, and name no Bun global", async () => {
+    const digests = await Promise.all(
+      HARNESSES.map(async (plugin) => [plugin.name, await rulesDigest(plugin.name)] as const),
+    );
     for (const file of ["cli.js", "index.js"]) {
       const text = readFileSync(join(dist, file), "utf8");
-      for (const plugin of HARNESSES) {
-        expect(text).toMatch(
-          new RegExp(`"?${RegExp.escape(plugin.name)}"?:\\s*"${await rulesDigest(plugin.name)}"`),
-        );
+      for (const [name, digest] of digests) {
+        expect(text).toMatch(new RegExp(`"?${RegExp.escape(name)}"?:\\s*"${digest}"`));
       }
       // Node 24 runs both outputs with no Bun global, so neither names it.
       expect(text).not.toMatch(/\bBun\b/);
     }
+  });
 
-    // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,
-    // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the declarations.
-    const consumer = join(scratch.path, "consumer");
+  // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,
+  // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the declarations.
+  test("the declarations compile for a consumer on ES2025 with Node's types alone, every declaration checked", () => {
+    const consumer = join(root, "consumer");
     mkdirSync(consumer);
-    symlinkSync(join(REPO_ROOT, "node_modules"), join(scratch.path, "node_modules"));
+    symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
     writeFileSync(join(consumer, "consumer.ts"), CONSUMER);
     writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify(CONSUMER_TSCONFIG));
-    const tsc = Bun.spawnSync([TSC, "-p", join(consumer, "tsconfig.json")], {
+    const tsc = runCollectedSync([TSC, "-p", join(consumer, "tsconfig.json")], {
       cwd: consumer,
-      stdout: "pipe",
-      stderr: "pipe",
+      env: process.env,
     });
-    expect(`${tsc.stdout}${tsc.stderr}`).toBe("");
-    expect(tsc.exitCode).toBe(0);
 
-    // An entry guard inlined into another program fires at that program's import, as the driver's once did; a
-    // program handed a file that is not its input refuses it by name, through the codec the bundle carries, before
-    // anything runs.
-    writeFileSync(join(dist, FOREIGN_INPUT), "{}\n");
-    for (const [script, args, code, stdout, stderr] of ANSWERS) {
-      const answer = run(dist, script, args);
+    expect(`${tsc.stdout}${tsc.stderr}`).toBe("");
+    expect(tsc.code).toBe(0);
+  });
+
+  // An entry guard inlined into another program fires at that program's import, as the driver's once did; a program
+  // handed a file that is not its input refuses it by name, through the codec the bundle carries, before anything
+  // runs. One case per start, named by the program and its arguments.
+  for (const [script, args, code, stdout, stderr] of ANSWERS) {
+    test(`${[script, ...args].join(" ")} answers as the package will`, () => {
+      const answer = start(script, args);
+
       expect({ code: answer.code, stdout: answer.stdout }).toEqual({ code, stdout });
       expect(answer.stderr).toContain(stderr);
-    }
+    });
+  }
 
-    const check = run(dist, `${SANDBOX_SCRIPTS.check}.js`, []);
+  test(`${SANDBOX_SCRIPTS.check}.js started alone prints a network check`, () => {
+    const check = start(`${SANDBOX_SCRIPTS.check}.js`, []);
+
     expect(check.code).toBe(0);
     expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
-  },
-  PACKAGE_BUILD_CAP,
-);
+  });
+});
 
-// The gate's controls; the main build test above is its positive case on the real bundles and the real list.
+// The gate's controls; the build above is its positive case on the real bundles and the real list.
 test("the reading keeps an output's package specifiers, bun's require binding included, drops builtins and a string holding a require, refuses an output it cannot parse, and the drift names each package once", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
   const output = join(scratch.path, "cli.js");
@@ -302,8 +317,8 @@ test("the files a script loads are its transitive imports as bun resolves them, 
 });
 
 // Nothing but dist/ is ever removed, and dist/ only as a real directory: a file in its place is refused, and dist/
-// named on the command line is a named directory like any other, refused unless absent or empty. The main test
-// above is the control: an absent scratch directory builds.
+// named on the command line is a named directory like any other, refused unless absent or empty. The build above is
+// the control: an absent scratch directory builds.
 test("a file named dist is refused and kept", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
   const build = await scratchCheckout(scratch.path);
