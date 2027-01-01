@@ -165,6 +165,10 @@ export function utcMs(
 /**
  * An RFC 3339 date-time taken apart: its UTC instant in seconds (the offset taken off; a leap second counted as
  * the 59th), whether it names a leap second, and its fraction as spelled; nothing for a text that is no date-time.
+ *
+ * date-fns's parseISO refuses `23:59:60` and reads the fraction with parseFloat, so a nine-digit fraction can roll
+ * into the next second (the instant tests' 2025 case does) where this keeps the digits.
+ * Temporal's parse sets a second of 60 to 59.
  */
 export function parseTimestamp(value: string): ParsedTimestamp | undefined {
   const match = RFC3339.exec(value);
