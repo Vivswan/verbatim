@@ -27,6 +27,7 @@ import {
   QUIET_VARIABLES,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/antigravity/session/locate.ts";
+import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf } from "../../../helpers/host/npm.ts";
@@ -142,6 +143,7 @@ test("env names HOME as the one home beside the gateway variables, the recorder'
     window: undefined,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart("/tmp/example-home/", "/tmp/example-temp"),
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   };
@@ -175,6 +177,7 @@ test("env spells a real endpoint off /v1 as its /chat/completions route ending i
     window: undefined,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart("/tmp/example-home", "/tmp/example-temp"),
     model: "probe-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
   });

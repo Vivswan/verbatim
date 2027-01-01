@@ -40,6 +40,7 @@ import {
   type SlotProse,
   writeLessRefused,
 } from "../../harnesses/contract/harness/harness.ts";
+import { callerUser } from "../../harnesses/contract/harness/launch.ts";
 import { rulesDigest } from "../../harnesses/contract/harness/rules.ts";
 import type {
   Binary,
@@ -54,7 +55,7 @@ import { type History, type NamedSpan, type Request, systemText } from "../../re
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
-import { recorderEndpoint } from "../../sandbox/process/environment.ts";
+import { harnessEnvironment, recorderEndpoint } from "../../sandbox/process/environment.ts";
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
@@ -70,6 +71,7 @@ import {
   markLive,
   markMeasured,
   markStrings,
+  processZone,
   profileSlots,
   rendererOf,
   rulesOf,
@@ -837,6 +839,8 @@ export async function listingInput(
     sessionId: sessionId ?? randomUUID(),
     tempDir: sandbox.tempDir,
     runtimeDir: sandbox.runtimeDir,
+    // The command program composes the same base inside the fence, this process's account and zone handed in.
+    environment: harnessEnvironment(process.env, sandbox, {}, processZone(), callerUser()),
   });
 
   return {

@@ -45,6 +45,7 @@ import {
   launch,
   launchVariables,
   runEnvironmentOf,
+  startEnvironment,
 } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { processZone } from "../../../../src/profile/measure/slots.ts";
 import {
@@ -53,6 +54,7 @@ import {
   recorderEndpoint,
 } from "../../../../src/sandbox/process/environment.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
@@ -146,6 +148,7 @@ async function resumed(
     window: launch.probeWindow,
     tempDir: join(dir, "tmp"),
     runtimeDir: "/tmp/vs-example",
+    environment: fenceStart(userHome, join(dir, "tmp")),
     model: "probe-model",
     sessionId: SESSION,
   });
@@ -278,6 +281,7 @@ test("env refuses a runtime directory whose socket path would not fit a Unix soc
       window: launch.probeWindow,
       tempDir: join(scratch.path, "tmp"),
       runtimeDir,
+      environment: fenceStart(userHome, join(scratch.path, "tmp")),
       model: "probe-model",
       sessionId: SESSION,
     }),
@@ -303,6 +307,7 @@ test(
       window: launch.probeWindow,
       tempDir: join(root, "tmp"),
       runtimeDir: "/tmp/vs-example",
+      environment: fenceStart(userHome, join(root, "tmp")),
       model: "probe-model",
       sessionId: SESSION,
     });
@@ -369,6 +374,7 @@ test("env spells a real endpoint: baseURL is the URL with /v1 appended, the auth
     window: undefined,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/vs-example",
+    environment: fenceStart(userHome, "/tmp/example-temp"),
     model: "probe-model",
     sessionId: SESSION,
   });
@@ -380,6 +386,7 @@ test("env spells a real endpoint: baseURL is the URL with /v1 appended, the auth
       settings: { baseURL: "https://gateway.example.com/llm/v1" },
       models: {
         "probe-model": {
+          disabled: false,
           headers: {
             "anthropic-beta": "feature-one, feature-two",
             "x-test": "1",
@@ -486,6 +493,7 @@ test.each([
       window: launch.probeWindow,
       tempDir: join(root, "tmp"),
       runtimeDir: "/tmp/vs-example",
+      environment: fenceStart(join(root, "user-home"), join(root, "tmp")),
       model,
       ...(provider === undefined ? {} : { provider }),
       sessionId: SESSION,
@@ -504,6 +512,7 @@ test.each([
     expect(recorded.providers[entry]?.models[model]).toEqual({
       headers: { authorization: "Bearer {env:VERBATIM_API_KEY}" },
       limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+      disabled: false,
     });
     expect(recorded.providers[entry]?.settings.baseURL).toBe("http://127.0.0.1:4242/v1");
     expect(providerEntryOf(entry, model).id).toBe(entry);
@@ -527,6 +536,7 @@ test("env refuses a laid package other than the catalog's before the run, copies
     window: launch.probeWindow,
     tempDir: join(root, "tmp"),
     runtimeDir: "/tmp/vs-example",
+    environment: fenceStart(userHome, join(root, "tmp")),
     model,
     provider: "openai",
     sessionId: SESSION,
@@ -564,7 +574,12 @@ test("env refuses a laid package other than the catalog's before the run, copies
   // launch's own, recognized whole).
   const again = await launch.env(input("example-responses-model"));
   expect(JSON.parse(readFileSync(again.OPENCODE_CONFIG ?? "", "utf8"))).toEqual(recorded);
-  expect(configurationOf(userHome)?.model).toEqual({
+  const environment = runEnvironmentOf(
+    input("example-responses-model"),
+    join(root, "tmp"),
+    "/tmp/vs-example",
+  );
+  expect(configurationOf(userHome, environment)?.model).toEqual({
     providerID: "openai",
     model: "example-responses-model",
   });
@@ -578,6 +593,7 @@ test("env refuses a laid package other than the catalog's before the run, copies
           capabilities: { input: ["text"] },
           headers: { authorization: "Bearer {env:VERBATIM_API_KEY}" },
           limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+          disabled: false,
         },
       },
     },
@@ -625,10 +641,12 @@ test("env under a configured entry pins it with the serving row's package, its h
     window,
     tempDir: join(root, "tmp"),
     runtimeDir: "/tmp/vs-example",
+    environment: fenceStart(userHome, join(root, "tmp")),
     model: "claude-opus-5",
     provider: "my-gateway",
     sessionId: SESSION,
   });
+  const environment = runEnvironmentOf(input(undefined), join(root, "tmp"), "/tmp/vs-example");
   const pinned = async (window: typeof launch.probeWindow): Promise<JsonObject> => {
     writeFileSync(laid, JSON.stringify(configuration));
     const env = await launch.env(input(window));
@@ -659,6 +677,7 @@ test("env under a configured entry pins it with the serving row's package, its h
           },
           limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
           settings: {},
+          disabled: false,
         },
       },
     },
@@ -679,7 +698,9 @@ test("env under a configured entry pins it with the serving row's package, its h
     authorization: "Bearer {env:VERBATIM_API_KEY}",
   });
   // The pin is the configuration the derive reads after the run: its entry resolves as the laid one did.
-  expect(providerEntryOf("my-gateway", "claude-opus-5", configurationOf(userHome))).toMatchObject({
+  expect(
+    providerEntryOf("my-gateway", "claude-opus-5", configurationOf(userHome, environment)),
+  ).toMatchObject({
     package: "@opencode/ai/providers/anthropic",
     headers: { "X-Example-Gateway": "1", "x-example-model": "1" },
   });
@@ -717,9 +738,14 @@ test("env under a configured entry pins it with the serving row's package, its h
   expect(pin.providers["my-alias"]?.models["claude-opus-5-fast"]).toEqual({
     headers: { authorization: "Bearer {env:VERBATIM_API_KEY}" },
     limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+    disabled: false,
   });
   expect(pin.providers["my-alias"]).not.toHaveProperty("headers.x-example-model");
-  const readBack = providerEntryOf("my-alias", "claude-opus-5-fast", configurationOf(userHome));
+  const readBack = providerEntryOf(
+    "my-alias",
+    "claude-opus-5-fast",
+    configurationOf(userHome, environment),
+  );
   expect(readBack).toMatchObject({
     modelID: "claude-opus-5",
     body: { speed: "fast" },
@@ -755,7 +781,11 @@ test("env under a configured entry pins it with the serving row's package, its h
     modelID: "claude-opus-5",
     body: { speed: "fast" },
   });
-  const explicitBack = providerEntryOf("my-alias", "claude-opus-5-fast", configurationOf(userHome));
+  const explicitBack = providerEntryOf(
+    "my-alias",
+    "claude-opus-5-fast",
+    configurationOf(userHome, environment),
+  );
   expect(explicitBack).toMatchObject({
     modelID: "claude-opus-5",
     body: { speed: "fast" },
@@ -782,6 +812,7 @@ test("runEnvironmentOf equals the environment the fence composes from env() for 
     window: launch.probeWindow,
     tempDir: join(dir.path, "tmp"),
     runtimeDir: "/tmp/vs-example",
+    environment: fenceStart(join(dir.path, "user-home"), join(dir.path, "tmp")),
     model: "example-model",
     sessionId: SESSION,
   };
@@ -795,6 +826,74 @@ test("runEnvironmentOf equals the environment the fence composes from env() for 
   expect(harnessEnvironment(process.env, paths, env, processZone(), callerUser())).toEqual(
     runEnvironmentOf(roots, input.tempDir, input.runtimeDir),
   );
+
+  // Inside the fence the launcher reads the configuration under the start the fence hands it, the account and zone
+  // the run was given among it, never under a reading of this process's own: under a start naming another account,
+  // the dialect finds an entry named by `{env:USER}` under that account, read before env() rewrites the file as the
+  // fence orders the two (inside.ts), and env() pins that entry and a header spelled by the token under the same
+  // account; this process's account differs (the control), so a read of its own would name no such entry.
+  const start = {
+    ...roots,
+    tempDir: input.tempDir,
+    runtimeDir: input.runtimeDir,
+    environment: harnessEnvironment(process.env, paths, {}, "Etc/UTC", "example-user"),
+  };
+  expect(startEnvironment(start, env)).toEqual(
+    harnessEnvironment(process.env, paths, env, "Etc/UTC", "example-user"),
+  );
+  expect(callerUser()).not.toBe("example-user");
+  writeFileSync(
+    join(roots.userHome, CONFIG_PATH),
+    JSON.stringify({
+      providers: {
+        "gateway-{env:USER}": { package: "@ai-sdk/anthropic", headers: { "X-User": "{env:USER}" } },
+      },
+    }),
+  );
+  expect(harness.dialect("example-model", "gateway-example-user", start)).toBe("anthropic");
+  const pinned = JSON.parse(
+    readFileSync(
+      (await launch.env({ ...input, environment: start.environment })).OPENCODE_CONFIG ?? "",
+      "utf8",
+    ),
+  ) as { providers: Record<string, { headers?: Record<string, string> }> };
+  expect(pinned.providers["gateway-example-user"]?.headers).toEqual({ "X-User": "example-user" });
+  expect(pinned.providers).not.toHaveProperty(`gateway-${callerUser()}`);
+});
+
+// A model string with a `#variant` suffix pins the selection with the suffix and its row under the bare id, the key
+// the harness reads for it (model-resolver.ts withVariant applies the variant from that row's `variants`); the
+// derive's pin recognition reads the selection the same way (Ref.parse), so the written file reads back as the
+// launch's own pin on the next read, its keys beyond the read ones taken as the launch's.
+test("a variant-suffixed model pins its row under the bare id, the selection keeping the suffix, and the file reads back as the launch's pin", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
+  const root = scratch.path;
+  const userHome = join(root, "user-home");
+  mkdirSync(join(userHome, ".config", "opencode"), { recursive: true });
+  const input = {
+    home: join(root, "home"),
+    userHome,
+    workspace: join(root, "ws"),
+    endpoint: recorderEndpointOf(harness, "example-model#high", "openai"),
+    window: launch.probeWindow,
+    tempDir: join(root, "tmp"),
+    runtimeDir: "/tmp/vs-example",
+    environment: fenceStart(userHome, join(root, "tmp")),
+    model: "example-model#high",
+    provider: "openai",
+    sessionId: SESSION,
+  };
+  const env = await launch.env(input);
+  const pin = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+    model: string;
+    providers: Record<string, { models: Record<string, unknown> }>;
+  };
+
+  expect(pin.model).toBe("openai/example-model#high");
+  expect(Object.keys(pin.providers.openai?.models ?? {})).toEqual(["example-model"]);
+  expect(
+    configurationOf(userHome, runEnvironmentOf(input, input.tempDir, input.runtimeDir))?.model,
+  ).toEqual({ providerID: "openai", model: "example-model" });
 });
 
 // A real provider's endpoint under each key form: the SDK appends /messages alone to baseURL, so the Anthropic base
@@ -820,6 +919,7 @@ test.each([
       window: undefined,
       tempDir: join(root, "tmp"),
       runtimeDir: "/tmp/example-runtime",
+      environment: fenceStart(userHome, join(root, "tmp")),
       model: "claude-opus-5",
       sessionId: SESSION,
     });

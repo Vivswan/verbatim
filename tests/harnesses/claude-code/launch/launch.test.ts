@@ -34,6 +34,7 @@ import {
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
@@ -91,6 +92,7 @@ test("env sets CLAUDE_CONFIG_DIR only off the default layout: a config directory
     window: undefined,
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(userHome, join(scratch.path, "tmp")),
     home: join(userHome, ".claude"),
     userHome,
     workspace: join(scratch.path, "work"),
@@ -130,6 +132,7 @@ test("a managed settings file, or one under managed-settings.d, setting CLAUDE_C
     window: undefined,
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(placement.userHome, join(scratch.path, "tmp")),
     home: placement.home,
     userHome: placement.userHome,
     workspace: placement.workspace,
@@ -152,6 +155,7 @@ test(
       window: undefined,
       tempDir: temp,
       runtimeDir: "/tmp/example-runtime",
+      environment: fenceStart(userHome, temp),
       home,
       userHome,
       workspace: join(scratch.path, "work"),
@@ -194,6 +198,7 @@ test("env spells a real endpoint as given: the URL with its path, the key as the
     window: undefined,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart("/tmp/example-os-home", "/tmp/example-temp"),
     home: "/tmp/example-home",
     userHome: "/tmp/example-os-home",
     workspace: "/tmp/example-work",
@@ -219,6 +224,7 @@ test("env fills ANTHROPIC_API_KEY under the x-api-key form and ANTHROPIC_AUTH_TO
     workspace: "/tmp/example-work",
     tempDir: join(scratch.path, "tmp"),
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart("/tmp/example-user-home", join(scratch.path, "tmp")),
     model: "probe-model",
     window: undefined,
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
@@ -273,6 +279,7 @@ test("every turn, fresh, resumed, or the continuous process's, pins the endpoint
       window: undefined,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
+      environment: fenceStart("/tmp/example-user-home", "/tmp/example-temp"),
       home,
       userHome: "/tmp/example-user-home",
       workspace,
@@ -502,6 +509,7 @@ test("env hands the binary the written session's entrypoint, the first chain row
       sessionId: id,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
+      environment: fenceStart(home, "/tmp/example-temp"),
     };
     expect(await env(input)).not.toHaveProperty("CLAUDE_CODE_ENTRYPOINT");
 

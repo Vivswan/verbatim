@@ -480,6 +480,7 @@ async function resumeVerdict(
     window: undefined,
     tempDir: temp.path,
     runtimeDir: runtime.path,
+    environment: childEnvironment(tempVariables(temp.path)),
     model: input.model,
     ...(input.provider === undefined ? {} : { provider: input.provider }),
     sessionId: input.sessionId,

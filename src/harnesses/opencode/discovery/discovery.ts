@@ -143,6 +143,17 @@ const MAX_BYTES = 512 * 1024;
 const CHUNK = 64 * 1024;
 const UNAVAILABLE = Symbol("the instruction walk is unavailable");
 const DECODER = new TextDecoder();
+// This host's files, for a file token of the user home's configuration: the user home stands on this host where the
+// fence mounts it, and the one read the substitution makes is the file's bytes (FSUtil readFileString).
+const HOST_FILES: FileSystem.FileSystem = FileSystem.make(
+  FileSystem.makeNoop({
+    readFile: (path) =>
+      Effect.try({
+        try: () => new Uint8Array(readFileSync(path)),
+        catch: (cause) => platformError("readFile", path, cause),
+      }),
+  }),
+);
 // A directory the fence makes fresh: a name above a bind where the base shows nothing, or something else.
 const FRESH = Symbol("a directory the fence makes fresh");
 
@@ -982,13 +993,59 @@ function withPackageHome<A>(home: string, read: () => A): A {
   }
 }
 
+// `text` of the configuration file at `path` with its `{env:}` and `{file:}` tokens substituted as the harness
+// substitutes every configuration document before the parse (config.ts loadDocument, config/variable.ts substitute):
+// a variable from `environment`, a name it lacks the empty string (substitutionVariables); a file read through
+// `files` relative to the file's directory, `~` the user home `home` through the package's home seam
+// (withPackageHome), a missing one the empty string under the harness's warning, kept out of this process's log;
+// the package adds each file's resolved path to `references` where a set is given.
+function substituted(
+  files: FileSystem.FileSystem,
+  home: string,
+  path: string,
+  text: string,
+  environment: Readonly<Record<string, string>>,
+  references?: Set<string>,
+): string {
+  return withPackageHome(home, () =>
+    Effect.runSync(
+      substitute({
+        type: "path",
+        path,
+        text,
+        env: substitutionVariables(environment),
+        ...(references === undefined ? {} : { references }),
+      }).pipe(
+        Effect.provide(Logger.layer([])),
+        Effect.provide(
+          FSUtil.layer.pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, files))),
+        ),
+      ),
+    ),
+  );
+}
+
+/**
+ * `text`, the user home's configuration file at `path`, with its tokens substituted as the harness substitutes it
+ * before the parse, under `environment`, the one the fenced run starts from (launch.ts runEnvironmentOf): a file
+ * token reads this host, where the user home stands, relative to the file's directory, `~` the user home `home`;
+ * each file's resolved path is added to `references` where a set is given.
+ */
+export function substitutedConfiguration(
+  home: string,
+  path: string,
+  text: string,
+  environment: Readonly<Record<string, string>>,
+  references?: Set<string>,
+): string {
+  return substituted(HOST_FILES, home, path, text, environment, references);
+}
+
 // The project configuration files the harness loads over the view, as config/discovery.ts finds them: the files
 // named opencode.json or opencode.jsonc in the claim and in each directory above it (the discovery's `direct`, the
 // home's own roots left out), and in each present `.opencode` directory of those (`project`); each read through the
-// view where a file stands there, a missing one left to the harness, which loads none; each text substituted by the
-// package's own step over the view (config.ts loadDocument runs it before the parse) under the fenced environment
-// and the placement's home, its warning on a missing reference kept out of this process's log, the drop it leads to
-// being the caller's notice.
+// view where a file stands there, a missing one left to the harness, which loads none; each text substituted
+// (substituted) over the view's files, the drop a missing reference leads to being the caller's notice.
 function projectConfigurationsIn(
   view: View,
   found: Found,
@@ -1006,16 +1063,12 @@ function projectConfigurationsIn(
       const entry = statOf(view, path);
       if (entry === FRESH || !entry.stats.isFile()) return [];
 
-      const text = withPackageHome(view.userHome, () =>
-        run(
-          view,
-          substitute({
-            type: "path",
-            path,
-            text: DECODER.decode(hostBytes(entry.host)),
-            env: substitutionVariables(environment),
-          }).pipe(Effect.provide(Logger.layer([]))),
-        ),
+      const text = substituted(
+        fileSystemOf(view),
+        view.userHome,
+        path,
+        DECODER.decode(hostBytes(entry.host)),
+        environment,
       );
 
       return [{ path, text }];

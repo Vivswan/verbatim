@@ -6,7 +6,7 @@
 // one the binary falls back on where no fetched copy is at hand.
 
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { mergeHeaders, mergeOverlay, packageName, rewrite } from "@opencode/core/aisdk-native";
@@ -19,8 +19,9 @@ import { Selection } from "@opencode/schema/config/model";
 import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
 import { ID as ModelID, Info as ModelInfo, Ref } from "@opencode/schema/model";
 import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provider";
+import { FSUtil } from "@opencode/util/fs-util";
 import { Effect, Schema, Stream } from "effect";
-import { isEqual } from "es-toolkit";
+import { attempt, isEqual } from "es-toolkit";
 // The package's ESM build by its path: its `main` is a UMD file whose requires the node bundle cannot resolve.
 import {
   type ParseError,
@@ -30,11 +31,11 @@ import {
 import type { ModelMetadata } from "../../../atif/document/records.ts";
 import { CONNECTION_HEADERS } from "../../../recorder/records.ts";
 import { KEY_HEADERS } from "../../../request/records.ts";
-import { isPresent } from "../../../shared/fs.ts";
+import { isFileSync, isPresent } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";
 import { trajectoryKeys } from "../../contract/walk/paths.ts";
-import type { ProjectConfiguration } from "../discovery/discovery.ts";
+import { type ProjectConfiguration, substitutedConfiguration } from "../discovery/discovery.ts";
 import { CONTEXT_LIMIT, OPENCODE_VERSION, OUTPUT_LIMIT, refusal } from "./records.ts";
 
 /** The provider entry a run names none under: the catalog's `anthropic` row, the entry every row of the page was measured under. */
@@ -205,10 +206,6 @@ const KEY_HEADER_NAMES: ReadonlySet<string> = new Set(KEY_HEADERS);
 // configuration lays: refused by name.
 const CONNECTION_HEADER_NAMES: ReadonlySet<string> = new Set(CONNECTION_HEADERS);
 
-// A configuration value the harness fills from its environment or a file at load (config/variable.ts), which the
-// derive does not read.
-const SUBSTITUTION = /\{(?:env|file):/;
-
 // The rows the vendor's catalog plug-in leaves out before registering the snapshot (plugin/models-dev.ts snapshots):
 // two deprecated aliases of rows the catalog carries under their own ids.
 const UNREGISTERED_ROWS = new Set(["azure-cognitive-services", "google-vertex-anthropic"]);
@@ -253,13 +250,17 @@ const overlaidByConfiguration = new WeakMap<Configuration, ReadonlyMap<string, R
 
 // The configuration a read with none laid folds under: no file and no entries, while the request's model still
 // enters the fold as the row the launch pins under its entry (withRow), so a read without a configuration lands
-// where the fenced run does (the copilot plug-in's disable of a pinned gpt-5-chat-latest among it).
+// where the fenced run does (a pinned gpt-5-chat-latest enabled over the copilot plug-in's disable among it).
 const NO_CONFIGURATION: Configuration = { path: "no configuration", providers: {}, written: {} };
 
 /** A configured provider entry as the vendor's schema decodes it (schema/config/provider.ts Info). */
 type ConfiguredEntry = InstanceType<typeof ConfiguredProvider>;
 
-/** What the wire reads of the harness's configuration: its path, its default model selection, its provider entries as the vendor's schema decodes them, and the same entries as the file spells them (`written`), which the launch copies into its own file. */
+/**
+ * What the wire reads of the harness's configuration: its path, its default model selection, its provider entries
+ * as the vendor's schema decodes them, and the same entries as read before the schema (`written`: the file's text,
+ * its tokens substituted), which the launch copies into its own file.
+ */
 export interface Configuration {
   readonly path: string;
   readonly model?: { readonly providerID: string; readonly model: string };
@@ -363,25 +364,29 @@ function parsedJsonc(where: string, text: string): unknown {
 }
 
 /**
- * The harness's configuration under the user home, read as the launch writes it: JSONC at `CONFIG_PATH`, parsed as
- * the vendor's loader parses it (jsonc-parser, a trailing comma allowed), held to the keys this plug-in reads
- * (READ_KEYS, or the launch's own pin whole), its `model` and `providers` then decoded by the vendor's own schema
- * (schema/config).
+ * The harness's configuration under the user home, read as the launch writes it: JSONC at `CONFIG_PATH`, its
+ * `{env:}` and `{file:}` tokens substituted first, as the harness substitutes every configuration document before
+ * the parse (discovery.ts substitutedConfiguration), under `environment`, the one the fenced run starts from
+ * (launch.ts runEnvironmentOf); parsed as the vendor's loader parses it (jsonc-parser, a trailing comma allowed),
+ * held to the keys this plug-in reads (READ_KEYS, or the launch's own pin whole), its `model` and `providers` then
+ * decoded by the vendor's own schema (schema/config).
  *
  * @returns nothing where the file is absent
  * @throws {Error} the file is not a JSONC object; it sets a key the derive does not read, at any level, or an entry
  *   under a legacy id the harness renames, named; `model` or a provider entry fails the schema, named by path; the
  *   selection names a provider that is no row of the fold
  */
-export function configurationOf(userHome: string): Configuration | undefined {
-  if (userHome === "") return undefined;
-
+export function configurationOf(
+  userHome: string,
+  environment: Readonly<Record<string, string>>,
+): Configuration | undefined {
   const path = join(userHome, CONFIG_PATH);
   if (!isPresent(path)) return undefined;
 
-  const parsed = parsedJsonc(path, readFileSync(path, "utf8"));
+  const text = readFileSync(path, "utf8");
+  const parsed = parsedJsonc(path, substitutedConfiguration(userHome, path, text, environment));
   if (!isJsonObject(parsed)) throw new Error(`${path} is not a JSONC object`);
-  refuseUnread(path, parsed);
+  refuseUnread(path, parsed, pinnedFile(text));
 
   // An absent `providers` is none.
   const providers = parsed.providers ?? {};
@@ -445,26 +450,36 @@ function unreadRefusal(file: string, keys: readonly string[]): Error {
   return new Error(`${file} sets ${keys.join(", ")}, which the derive does not read`);
 }
 
-// Whether the file is the launch's own pin (PIN), by the keys the launch alone writes: the update and the share off,
-// the three agents on the selection, and the selection's entry or its pinned row carrying a header that names the
-// launch's key variable, which no file of the user's names; the entries themselves are the user's as written
+// Whether the file is the launch's own pin (PIN), read off the text as written, before the substitution fills its
+// token: the keys the launch alone writes (the update and the share off, the three agents on the selection) and
+// the selection's entry or its pinned row carrying a header that names the launch's key variable, which no file of
+// the user's names. The launch writes its pin as JSON, so a text that is no JSONC as written (a token standing for
+// a value, which the substitution fills) is no pin, never a refusal; the entries themselves are the user's as read
 // (launch.ts config) and read as any configuration's.
-function pinnedFile(parsed: JsonObject): boolean {
-  const selection = typeof parsed.model === "string" ? parsed.model : undefined;
-  const providers = isJsonObject(parsed.providers) ? parsed.providers : {};
-  const entry = selection === undefined ? undefined : providers[selection.split("/")[0] ?? ""];
-  if (selection === undefined || !isJsonObject(entry)) return false;
+function pinnedFile(text: string): boolean {
+  const errors: ParseError[] = [];
+  const written: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
+  if (errors.length > 0 || !isJsonObject(written)) return false;
+
+  const selection = written.model;
+  if (typeof selection !== "string") return false;
+
+  // The selection as the vendor's parser reads a model reference; a text that is none is no pin.
+  const [, reference] = attempt(() => Ref.parse(selection));
+  const providers = isJsonObject(written.providers) ? written.providers : {};
+  const entry = reference === null ? undefined : providers[reference.providerID];
+  if (reference === null || !isJsonObject(entry)) return false;
 
   const models = isJsonObject(entry.models) ? entry.models : {};
-  const row = models[selection.slice(selection.indexOf("/") + 1)];
+  const row = models[reference.id];
   const headers = [entry.headers, isJsonObject(row) ? row.headers : undefined].flatMap((lines) =>
     isJsonObject(lines) ? Object.values(lines) : [],
   );
-  const agents = isJsonObject(parsed.agents) ? parsed.agents : {};
+  const agents = isJsonObject(written.agents) ? written.agents : {};
 
   return (
-    parsed.update === PIN.update &&
-    parsed.share === PIN.share &&
+    written.update === PIN.update &&
+    written.share === PIN.share &&
     headers.some(
       (value) => typeof value === "string" && value.includes(`{env:${PIN.keyVariable}}`),
     ) &&
@@ -477,8 +492,8 @@ function pinnedFile(parsed: JsonObject): boolean {
 // not know: the file's own (READ_KEYS, or the launch's pin's where the file is the pin whole), each entry's and its
 // settings', each model's and its settings' and capabilities'; an entry under a legacy id the harness renames
 // (UNREGISTERED_ROWS, config/normalize.ts providerID) would land on another row than the fold's, so it is named too.
-function refuseUnread(path: string, parsed: JsonObject): void {
-  const read = pinnedFile(parsed) ? PIN_KEYS : READ_KEYS;
+function refuseUnread(path: string, parsed: JsonObject, pinned: boolean): void {
+  const read = pinned ? PIN_KEYS : READ_KEYS;
   const unread = unreadKeys(parsed, read.file, "");
   const providers = isJsonObject(parsed.providers) ? parsed.providers : {};
   for (const [id, entry] of Object.entries(providers)) {
@@ -852,9 +867,20 @@ function variantOf(
   return { ...configuration, providers: decoded, written: providers };
 }
 
-// The configuration with `model` as a row of the entry `provider`, as the launch pins it: under the file's entry
-// where it names one, under a bare entry where the provider is a catalog row the file leaves alone, and lists no
-// such row either way; the file itself otherwise (a provider with neither is no entry, which the read refuses).
+/**
+ * A model row as the launch pins it (launch.ts config): the row itself, enabled where it says nothing of `disabled`,
+ * since the run is for this model and a plug-in's own transform may disable the row's listing (the copilot plug-in's
+ * gpt-5-chat-latest), which the configuration's `disabled: false` re-enables (config/plugin/provider.ts); a row
+ * disabling itself stays so, refused before any pin is written.
+ */
+export function pinnedRow(row: JsonObject): JsonObject {
+  return { ...row, ...(row.disabled === undefined ? { disabled: false } : {}) };
+}
+
+// The configuration with `model` as a row of the entry `provider`, as the launch pins it (pinnedRow): under the
+// file's entry where it names one, under a bare entry where the provider is a catalog row the file leaves alone; the
+// file itself where the row already says of `disabled` what the pin would (a provider with neither is no entry,
+// which the read refuses).
 function withRow(configuration: Configuration, provider: string, model: string): Configuration {
   const written = configuration.written[provider];
   if (!isJsonObject(written) && !registeredRows().has(provider)) return configuration;
@@ -862,11 +888,15 @@ function withRow(configuration: Configuration, provider: string, model: string):
   const item = isJsonObject(written) ? written : {};
 
   const models = isJsonObject(item.models) ? item.models : {};
-  if (models[model] !== undefined) return configuration;
+  const row = models[model];
+  if (row !== undefined && (!isJsonObject(row) || row.disabled !== undefined)) return configuration;
 
   return variantOf(configuration, (providers) => ({
     ...providers,
-    [provider]: { ...item, models: { ...models, [model]: {} } },
+    [provider]: {
+      ...item,
+      models: { ...models, [model]: pinnedRow(isJsonObject(row) ? row : {}) },
+    },
   }));
 }
 
@@ -927,8 +957,7 @@ function effectiveHeaders(row: Row, model: string): Readonly<Record<string, stri
 // headers less the fold's over the same configuration without its header keys (a `canonical` source's configured
 // headers, copied onto the alias with its record, count; a listing's own, a speed alias's betas, do not), the
 // credential names left out since the launch fills that slot under the fence; a connection field the recorder keeps
-// from no request, and a value the harness would fill by an `{env:` or `{file:` substitution at load, are refused
-// by name, since no measurement covers them.
+// from no request is refused by name, since no measurement covers it.
 function configuredHeaders(
   configuration: Configuration,
   provider: string,
@@ -953,12 +982,6 @@ function configuredHeaders(
   if (framing.length > 0) {
     throw new Error(
       `${where} sets the header ${framing.map(([name]) => name).join(", ")}, a connection field the recorder keeps from no request, so no measurement covers it; drop it`,
-    );
-  }
-  const substituted = kept.filter(([, value]) => SUBSTITUTION.test(value)).map(([name]) => name);
-  if (substituted.length > 0) {
-    throw new Error(
-      `${where} sets the header ${substituted.join(", ")} through an {env:} or {file:} substitution, which the derive does not read; spell the value`,
     );
   }
 
@@ -1030,8 +1053,8 @@ function refuseUnserved(provider: string, model: string, found: Listing): void {
  * lists starts from the vendor's default model (schema/model.ts Info.default).
  *
  * @throws {Error} no entry of that id in the configuration nor the catalog, a model the catalog or the
- *   configuration types outside `chat` (an embedding, an image model) or disables, a package that is no
- *   @opencode/ai entrypoint, or a configured header the harness would fill by substitution
+ *   configuration types outside `chat` (an embedding, an image model) or the configuration's own row disables, or
+ *   a package that is no @opencode/ai entrypoint
  */
 export function providerEntryOf(
   provider: string,
@@ -1065,6 +1088,39 @@ export function providerEntryOf(
     ...(headers === undefined ? {} : { headers }),
     model: found,
   };
+}
+
+/**
+ * The files the user home's configuration reads through `{file:}` tokens, as paths under the user home: what a run's
+ * placement lays beside the configuration (derive.ts placementPaths), so the fenced harness substitutes what the
+ * derive substituted (the package collects each resolved path, config/variable.ts `references`). A path that is no
+ * regular file is left out: a missing one, or the directory an empty name resolves to (a token whose variable is
+ * unset), whose copy would lay files the harness alone reads; the harness reads the empty string for either, as the
+ * derive does. None where the configuration is absent.
+ *
+ * @throws {Error} a token names a file outside the user home (FSUtil.contains, the vendor's own rule), which no
+ *   placement lays
+ */
+export function configurationReferences(
+  userHome: string,
+  environment: Readonly<Record<string, string>>,
+): readonly string[] {
+  const home = resolve(userHome);
+  const path = join(home, CONFIG_PATH);
+  if (!isPresent(path)) return [];
+
+  const references = new Set<string>();
+  substitutedConfiguration(home, path, readFileSync(path, "utf8"), environment, references);
+
+  return [...references].filter(isFileSync).map((reference) => {
+    if (!FSUtil.contains(home, reference)) {
+      throw new Error(
+        `${path} reads ${reference} through a {file:} token, outside the user home, which no fenced run sees; put the file under the user home`,
+      );
+    }
+
+    return relative(home, reference);
+  });
 }
 
 /**
@@ -1207,7 +1263,9 @@ export function servedUnder(
 /**
  * The entry a request or a run goes under: `providerEntryOf` under the configuration, held to what the catalog's row
  * of the identity serving it (servedUnder) gives the model (its package, its wire id, its body), since a profile is
- * built under that identity with no configuration laid, so no profile stands under another package, id or body.
+ * built under that identity with no configuration laid, so no profile stands under another package, id or body;
+ * the row's own resolution is the pinned one (withRow), a model a plug-in disables on the row enabled there as the
+ * build's pin enables it.
  *
  * @throws {Error} as `servedUnder`, or the configuration gives the entry another package, another wire id or
  *   another body than the serving row does

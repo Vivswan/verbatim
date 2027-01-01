@@ -1,11 +1,12 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
 import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
+import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discovery.ts";
-import { launch, runEnvironmentOf } from "../launch/launch.ts";
+import { launch, launchVariables, runEnvironmentOf, startEnvironment } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { unstableSpan } from "../request/unstable.ts";
@@ -43,11 +44,22 @@ export const harness: Harness = {
     underProviders,
   },
   // What a fenced build runs: the catalog's entry, since a build lays no caller configuration; what a run under an
-  // entry the caller configured speaks: that entry's package, read from the configuration under the user home.
-  dialect: (model, provider, userHome) =>
+  // entry the caller configured speaks: that entry's package, read from the configuration under the user home, its
+  // tokens substituted under the environment the harness starts from (the run's start over the launch's variables,
+  // the key the recorder's, which every fenced run launches under).
+  dialect: (model, provider, run) =>
     dialectOf(
       languageModelOf(
-        providerEntryOf(provider ?? OWN_PROVIDER, model, configurationOf(userHome ?? "")),
+        providerEntryOf(
+          provider ?? OWN_PROVIDER,
+          model,
+          run === undefined
+            ? undefined
+            : configurationOf(
+                run.userHome,
+                startEnvironment(run, launchVariables({ ...run, key: RECORDER_KEY })),
+              ),
+        ),
       ),
     ),
   probe,
@@ -69,7 +81,11 @@ export const harness: Harness = {
     if (id === undefined) return named.provider;
 
     try {
-      return servedUnder(named.provider, id, configurationOf(target.userHome));
+      return servedUnder(
+        named.provider,
+        id,
+        configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+      );
     } catch (error) {
       throw refusal(named.path, error instanceof Error ? error.message : String(error));
     }

@@ -46,11 +46,15 @@ import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   CONFIG_PATH,
+  configurationOf,
   OWN_PROVIDER,
   PACKAGES,
+  providerEntryOf,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
+import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import {
   deriveRequest,
+  placementPaths,
   shellPrefix,
   slotSite,
 } from "../../../../src/harnesses/opencode/request/derive.ts";
@@ -67,6 +71,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../../../src/shared/json.ts";
+import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
@@ -335,6 +340,55 @@ test.each([".gitconfig", join(".config", "git", "config")])(
   },
   GIT_CAP,
 );
+
+// A file the user home's configuration reads through a `{file:}` token is laid beside it into a run's user home
+// (placementPaths, the package's own `references`), so the fenced harness substitutes what the derive substituted:
+// the laid home's configuration reads the same value as the caller's; a token naming a file outside the user home
+// is refused by name, since no placement lays it; a token naming no regular file (a missing one, or the directory
+// an empty name resolves to) lays nothing and refuses nothing, both sides reading the empty string for it.
+test("a file the configuration reads through a {file:} token is laid into the sandbox's user home, where the configuration reads the same value; one outside the user home is refused, one that is no file lays nothing", async () => {
+  using place = await scratch();
+  const file = join(place.userHome, CONFIG_PATH);
+  const entry = (token: string) =>
+    JSON.stringify({
+      providers: { "my-gateway": { package: "@ai-sdk/anthropic", headers: { "X-Team": token } } },
+    });
+  writeFileSync(join(place.userHome, ".config", "opencode", "team.txt"), "example-team\n");
+  writeFileSync(file, entry("{file:team.txt}"));
+  const placement = placementOf(place);
+  const headersUnder = (userHome: string) =>
+    providerEntryOf(
+      "my-gateway",
+      "example-model",
+      configurationOf(userHome, runEnvironmentOf({ ...placement, userHome }, osTempDir())),
+    ).headers;
+
+  expect(placementPaths(placement)).toContainEqual({
+    root: "userHome",
+    path: join(".config", "opencode", "team.txt"),
+  });
+  await using laid = await makeHome(layoutOf(harness, placement), harness.launch.homeUnder, {
+    kind: "bound",
+    tree: placement.tree,
+    claim: placement.workspace,
+    files: await placementLayout(harness, placement),
+  });
+  expect(headersUnder(place.userHome)).toEqual({ "X-Team": "example-team" });
+  expect(headersUnder(laid.paths.userHome)).toEqual({ "X-Team": "example-team" });
+
+  using outside = tempRoot("verbatim-opencode-outside-");
+  const elsewhere = join(outside.path, "team.txt");
+  writeFileSync(elsewhere, "example-team\n");
+  writeFileSync(file, entry(`{file:${elsewhere}}`));
+  expect(() => placementPaths(placement)).toThrow(
+    `${file} reads ${elsewhere} through a {file:} token, outside the user home, which no fenced run sees; put the file under the user home`,
+  );
+  const laidPaths = () => placementPaths(placement).map((laid) => laid.path);
+  writeFileSync(file, entry("{file:missing.txt}"));
+  expect(laidPaths()).not.toContain(join(".config", "opencode", "missing.txt"));
+  writeFileSync(file, entry("{file:{env:VERBATIM_EXAMPLE_UNSET}}"));
+  expect(laidPaths()).not.toContain(join(".config", "opencode"));
+});
 
 // The instruction walk is the harness's own over the view: from the claim up to the user home when it holds the
 // claim, else to the claim alone, so a file between a workspace and the home holding it is quoted under the caller's
@@ -3438,9 +3492,21 @@ test("a session under a configured entry speaking the anthropic package derives 
     ),
   ).toEqual(omit(control, ["headers", "query"]));
 
+  // A name holding tokens reads as the harness reads it, which substitutes the whole file before the parse under the
+  // run's environment: the fence's TERM is `dumb`, and a variable of the caller's alone is unset there (the literal
+  // name above is the control).
+  onTestFinished(vi.unstubAllEnvs);
+  vi.stubEnv("VERBATIM_EXAMPLE_CALLER_ONLY", "caller");
+  lay({
+    ...entry,
+    models: { [named.name]: { name: "Gateway {env:TERM}{env:VERBATIM_EXAMPLE_CALLER_ONLY}" } },
+  });
+  const tokened = JSON.stringify(derive(under, turn, place, {}, PROFILE, true).system);
+  expect(tokened.split("- Name: Gateway dumb\\n- Provider ID: my-gateway\\n")).toHaveLength(2);
+
   lay({ ...entry, headers: { "anthropic-version": "2024-01-01" } });
   expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
-    "the my-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run --live",
+    "the my-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run with --live",
   );
 
   lay({ ...entry, package: "@ai-sdk/openai-compatible" });

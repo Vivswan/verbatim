@@ -7,7 +7,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { platform, release } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Harness } from "../../harnesses/contract/harness/harness.ts";
+import type { Harness, RunStart } from "../../harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
 import type { SlotInputs } from "../../harnesses/contract/records/records.ts";
 import { localDate, rulesOf, slotValues } from "../../profile/measure/slots.ts";
@@ -172,19 +172,15 @@ async function drive(
   const onRecord = "segments" in run ? { turns } : {};
 
   try {
+    // The launcher reads a configuration under the environment the run starts from, the account and zone the run
+    // was given among it, never under a reading of this process's own.
+    const start: RunStart = { home, userHome, workspace, tempDir, runtimeDir, environment };
     const env = await harness.launch.env({
+      ...start,
       // The dialect is the run's entry's: a configured one is read from the laid user home before `env` writes the
       // launch's own file over it.
-      endpoint: recorderEndpoint(
-        recorder.url,
-        harness.dialect(input.model, input.provider, userHome),
-      ),
+      endpoint: recorderEndpoint(recorder.url, harness.dialect(input.model, input.provider, start)),
       window: harness.launch.probeWindow,
-      home,
-      userHome,
-      workspace,
-      tempDir,
-      runtimeDir,
       model: input.model,
       ...(input.provider === undefined ? {} : { provider: input.provider }),
       sessionId: run.sessionId,

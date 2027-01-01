@@ -19,6 +19,7 @@ import {
   type ModelMetadata,
   type Step,
 } from "../../../../src/atif/document/records.ts";
+import type { RunStart } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { projectConfigurationsOf } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
@@ -50,6 +51,7 @@ import { underProviders } from "../../../../src/harnesses/opencode/session/write
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
+import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import {
   droppedConfigurationLine,
@@ -62,6 +64,23 @@ setDefaultTimeout(CHILD_CAP);
 
 const LEGACY_RESPONSES = "@opencode/ai/providers/openai-compatible-responses";
 
+// The environment a run whose three roots are `root` starts from, the one a read outside the fence substitutes the
+// configuration's tokens under; and such a run's start as the fence hands it to the launcher, its base alone.
+function environmentUnder(root: string): Readonly<Record<string, string>> {
+  return runEnvironmentOf({ home: root, userHome: root, workspace: root }, osTempDir());
+}
+
+function runStartUnder(root: string): RunStart {
+  return {
+    home: root,
+    userHome: root,
+    workspace: root,
+    tempDir: osTempDir(),
+    runtimeDir: osTempDir(),
+    environment: fenceStart(root, osTempDir()),
+  };
+}
+
 // A user home holding the configuration given, as the placement lays it.
 function configured(root: string, configuration: unknown): Configuration | undefined {
   const path = join(root, CONFIG_PATH);
@@ -71,7 +90,7 @@ function configured(root: string, configuration: unknown): Configuration | undef
     typeof configuration === "string" ? configuration : JSON.stringify(configuration),
   );
 
-  return configurationOf(root);
+  return configurationOf(root, environmentUnder(root));
 }
 
 // A document of one root trajectory, and a child, each agent naming `model` as given, with the steps given.
@@ -669,9 +688,9 @@ test("PROFILE_IDENTITIES is the launcher's own identity and the declared provide
 
 // The headers a configuration lays on an entry and on its model row reach the entry as the harness merges them
 // (core provider.ts index: the entry's under the row's, a later name replacing an earlier one whatever its case),
-// the credential names left out since the launch fills that slot; a value the harness fills by substitution at load,
-// and a connection field the recorder keeps from no request, are refused by name.
-test("a configured entry's headers merge as the harness merges them, the credential names dropped, a substitution or a connection field refused by name", () => {
+// the credential names left out since the launch fills that slot; a value holding a token is read substituted, as
+// the harness reads the whole file; a connection field the recorder keeps from no request is refused by name.
+test("a configured entry's headers merge as the harness merges them, the credential names dropped, a token substituted, a connection field refused by name", () => {
   using root = tempRoot("verbatim-opencode-provider-");
   const file = join(root.path, CONFIG_PATH);
   const configuration = configured(root.path, {
@@ -720,17 +739,25 @@ test("a configured entry's headers merge as the harness merges them, the credent
   expect(own.model.headers).toEqual({ "anthropic-beta": "fast-mode-2026-02-01" });
   expect(providerEntryOf("anthropic", "claude-opus-5-fast")).not.toHaveProperty("headers");
 
+  // A token in a header value is substituted before the read, as every token of the file is (the harness substitutes
+  // the document before its parse, under the run's environment): a variable that environment lacks reads as the
+  // empty string, HOME as the user home the run starts from.
   const substituted = configured(join(root.path, "substituted"), {
     providers: {
       "example-gateway": {
         package: "@ai-sdk/anthropic",
-        headers: { "x-token": "{env:EXAMPLE_TOKEN}", authorization: "Bearer {env:EXAMPLE_KEY}" },
+        headers: {
+          "x-token": "{env:EXAMPLE_TOKEN}",
+          "x-home": "{env:HOME}",
+          authorization: "Bearer {env:EXAMPLE_KEY}",
+        },
       },
     },
   });
-  expect(() => providerEntryOf("example-gateway", "example-model", substituted)).toThrow(
-    `${join(root.path, "substituted", CONFIG_PATH)}: providers.example-gateway sets the header x-token through an {env:} or {file:} substitution, which the derive does not read; spell the value`,
-  );
+  expect(providerEntryOf("example-gateway", "example-model", substituted).headers).toEqual({
+    "x-token": "",
+    "x-home": join(root.path, "substituted"),
+  });
   // A connection field the recorder keeps from no request (the host a gateway might route by) is unmeasured.
   const framed = configured(join(root.path, "framed"), {
     providers: {
@@ -1026,8 +1053,11 @@ test("the bedrock profile-only ids are the installed catalog plug-in's, id for i
 
 // The copilot plug-in's model transform disables its row's gpt-5-chat-latest after the configuration's provider
 // transform created it and before the configuration's model transform, which re-enables it under `disabled: false`
-// alone; a disabled model is no candidate for a name naming no provider.
-test("a configured gpt-5-chat-latest under github-copilot is disabled by the plug-in unless the configuration says disabled: false, and is no candidate", () => {
+// alone. The pinned row says so where the user's row says nothing of it (pinnedRow: the launch's pin and the derive's
+// fold alike), so the model resolves under the row with or without a configuration and is held to the row's
+// Responses route through builtEntry; a row disabling it itself stays refused; a disabled model is no candidate for
+// a name naming no provider, since a candidate is read off the user's rows, not the pinned one.
+test("github-copilot's gpt-5-chat-latest, disabled by the plug-in, resolves enabled under the pinned row with or without a configuration and through builtEntry; a row disabling it is refused, and it is no candidate", () => {
   using root = tempRoot("verbatim-opencode-provider-");
   const configuration = configured(root.path, {
     providers: {
@@ -1035,19 +1065,27 @@ test("a configured gpt-5-chat-latest under github-copilot is disabled by the plu
       anthropic: { models: { "gpt-5-chat-latest": {} } },
     },
   });
-  const enabled = configured(join(root.path, "enabled"), {
-    providers: { [COPILOT_PROVIDER]: { models: { "gpt-5-chat-latest": { disabled: false } } } },
+  const disabled = configured(join(root.path, "disabled"), {
+    providers: { [COPILOT_PROVIDER]: { models: { "gpt-5-chat-latest": { disabled: true } } } },
   });
 
-  expect(() => providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest", configuration)).toThrow(
+  for (const laid of [configuration, undefined]) {
+    expect(builtEntry(COPILOT_PROVIDER, "gpt-5-chat-latest", laid)).toMatchObject({
+      under: COPILOT_PROVIDER,
+      entry: {
+        package: PACKAGES.responses,
+        modelID: "gpt-5-chat-latest",
+        model: { enabled: true },
+      },
+      built: {
+        package: PACKAGES.responses,
+        modelID: "gpt-5-chat-latest",
+        model: { enabled: true },
+      },
+    });
+  }
+  expect(() => providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest", disabled)).toThrow(
     "github-copilot/gpt-5-chat-latest is disabled there",
-  );
-  // With no configuration the read folds the row the launch pins all the same, so it lands where the pinned run does.
-  expect(() => providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest")).toThrow(
-    "github-copilot/gpt-5-chat-latest is disabled there",
-  );
-  expect(providerEntryOf(COPILOT_PROVIDER, "gpt-5-chat-latest", enabled).package).toBe(
-    PACKAGES.responses,
   );
   expect(providerFor("gpt-5-chat-latest", "agent.model", configuration)).toBe("anthropic");
 });
@@ -1214,11 +1252,20 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   using root = tempRoot("verbatim-opencode-provider-");
   const file = join(root.path, CONFIG_PATH);
 
-  expect(configurationOf(root.path)).toBeUndefined();
-  expect(configurationOf("")).toBeUndefined();
+  expect(configurationOf(root.path, environmentUnder(root.path))).toBeUndefined();
   expect(
     configured(root.path, { model: { providerID: "openai", model: "example-model" } })?.model,
   ).toEqual({ providerID: "openai", model: "example-model" });
+  // A token standing for a value, not inside a string, is the harness's own order made visible: the file is no JSONC
+  // as written and is read after the substitution fills it (config.ts loadDocument), so a `disabled` read from a file
+  // holding `false` decodes as the boolean; a parse of the text as written would refuse the file.
+  writeFileSync(join(root.path, ".config", "opencode", "disabled.txt"), "false\n");
+  expect(
+    configured(
+      root.path,
+      '{ "providers": { "openai": { "models": { "example-model": { "disabled": {file:disabled.txt} } } } } }',
+    )?.providers.openai?.models?.["example-model"]?.disabled,
+  ).toBe(false);
   expect(() => configured(root.path, { model: "example-model" })).toThrow(
     `${file}: model: Expected a string matching the RegExp`,
   );
@@ -1521,9 +1568,13 @@ test("the plug-in's dialect is the entry's package's, the launcher's own entry w
   expect(harness.dialect("gemini-4-neon", COPILOT_PROVIDER)).toBe("openai-chat");
   expect(harness.dialect("example-unlisted-model", COPILOT_PROVIDER)).toBe("openai-responses");
   expect(harness.dialect("gpt-6.3-astra", COPILOT_PROVIDER)).toBe("openai-responses");
-  expect(harness.dialect("example-model", "example-gateway", root.path)).toBe("anthropic");
-  expect(harness.dialect("example-model", "example-chat", root.path)).toBe("openai-chat");
-  expect(harness.dialect("gpt-6.3-astra", undefined, root.path)).toBe("anthropic");
+  expect(harness.dialect("example-model", "example-gateway", runStartUnder(root.path))).toBe(
+    "anthropic",
+  );
+  expect(harness.dialect("example-model", "example-chat", runStartUnder(root.path))).toBe(
+    "openai-chat",
+  );
+  expect(harness.dialect("gpt-6.3-astra", undefined, runStartUnder(root.path))).toBe("anthropic");
   expect(() => harness.dialect("example-model", "example-gateway")).toThrow(
     'no provider entry "example-gateway": no configuration names none',
   );

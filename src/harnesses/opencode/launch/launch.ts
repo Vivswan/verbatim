@@ -6,14 +6,15 @@
 // The config's provider entry carries the endpoint's URL and headers, and names the key through a variable in its
 // credential header, x-api-key or Authorization by the endpoint's form, so the key is in no file (GAPS `key-header`).
 //
-// The configuration file `env` writes is the user's provider entries exactly as their file spells them, less the
-// credential lines and keys of every entry and row (the fold copies a canonical source's record onto its alias, so
-// a credential anywhere in the chain would reach the wire), the run's entry taking what the launch must add in place
-// of the user's own (the endpoint as every base URL, the endpoint's header lines and the credential header on the
-// pinned row, where a row's line wins over an entry's on both sides, the probe's window on that row where the run has
-// one) and never a field the launch computed from the catalog on the user's behalf: the fenced harness resolves the
-// entries as the user's own would, and the derive reads the same file after the run. The update and the share off,
-// the selection and the three agents are the launch's own.
+// The configuration file `env` writes is the user's provider entries as the derive reads them (their tokens
+// substituted, the schema not yet applied), less the credential lines and keys of every entry and row (the fold
+// copies a canonical source's record onto its alias, so a credential anywhere in the chain would reach the wire),
+// the run's entry taking what the launch must add in place of the user's own (the endpoint as every base URL, the
+// endpoint's header lines and the credential header on the pinned row, where a row's line wins over an entry's on
+// both sides, the probe's window on that row where the run has one, and the row enabled where it says nothing of
+// it, since the run is for that model) and never a field the launch computed from the catalog on the user's behalf:
+// the fenced harness resolves the entries as the user's own would, and the derive reads the same file after the
+// run. The update and the share off, the selection and the three agents are the launch's own.
 //
 // Nothing is seeded: the harness starts offline on its bundled model catalog, and the probe's fenced request
 // equalled the unfenced one byte for byte. The probe's context limit sits above the input tokens the plug-in has
@@ -37,6 +38,7 @@
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mergeHeaders } from "@opencode/core/aisdk-native";
+import { Ref } from "@opencode/schema/model";
 import { execa, type Result } from "execa";
 import { outputJsonSync } from "fs-extra/esm";
 import { processZone } from "../../../profile/measure/slots.ts";
@@ -51,6 +53,7 @@ import type {
   EnvInput,
   Launch,
   ResumeInput,
+  RunStart,
 } from "../../contract/harness/harness.ts";
 import {
   callerUser,
@@ -69,6 +72,7 @@ import {
   PIN,
   type ProviderEntry,
   pinnedModel,
+  pinnedRow,
   providerEntryOf,
 } from "../harness/provider.ts";
 import {
@@ -166,7 +170,7 @@ function withoutConnection(settings: JsonObject): JsonObject {
   );
 }
 
-// A row or an entry as written, its credential lines and key left out where it carries any.
+// A row or an entry as read, its credential lines and key left out where it carries any.
 function stripped(record: JsonObject): JsonObject {
   return {
     ...record,
@@ -181,7 +185,7 @@ function stripped(record: JsonObject): JsonObject {
   };
 }
 
-// The user's entries as written, each and each of its rows stripped of its credentials (the header's rule).
+// The user's entries as read, each and each of its rows stripped of its credentials (the header's rule).
 function strippedEntries(written: JsonObject): JsonObject {
   return Object.fromEntries(
     Object.entries(written).map(([id, entry]) => {
@@ -209,12 +213,13 @@ function strippedEntries(written: JsonObject): JsonObject {
   );
 }
 
-// The file `env` writes (the header's rule): the user's entries as written less every credential (strippedEntries),
-// the run's entry with the endpoint as its base in its entrypoint's convention (entryBase), and its pinned row with
-// the endpoint's header lines and the credential header naming the variable `env` sets (the harness reads
-// `{env:NAME}` from its environment at load, so the key is in no file) over the row's own lines, as `requestHeaders`
-// orders them, and the probe's window where the run has one, the user's own limit standing otherwise (a field run
-// keeps the harness's own); the selection and the three agents on it, the update and the share off.
+// The file `env` writes (the header's rule): the user's entries as read less every credential (strippedEntries),
+// the run's entry with the endpoint as its base in its entrypoint's convention (entryBase), and its pinned row
+// (pinnedRow: enabled where the user's row says nothing of it) with the endpoint's header lines and the credential
+// header naming the variable `env` sets (the harness reads `{env:NAME}` from its environment at load, so the key is
+// in no file) over the row's own lines, as `requestHeaders` orders them, and the probe's window where the run has
+// one, the user's own limit standing otherwise (a field run keeps the harness's own); the selection and the three
+// agents on it, the update and the share off.
 function config(
   input: EnvInput,
   entry: ProviderEntry,
@@ -222,12 +227,16 @@ function config(
 ): Record<string, unknown> {
   const { endpoint, model, window } = input;
   const pinned = `${entry.id}${MODEL_SEPARATOR}${model}`;
+  // The row the harness reads for the selection is keyed by the model's id: a `#variant` suffix is read off the
+  // selection and applied from that row's `variants` (model-resolver.ts withVariant), so the launch's row goes
+  // under the id, as the derive's pin recognition reads the selection (provider.ts pinnedFile, Ref.parse).
+  const { id } = Ref.parse(pinned);
   const entries = strippedEntries(written);
   const written_ = entries[entry.id];
   const own: JsonObject = isJsonObject(written_) ? written_ : {};
   const settings = isJsonObject(own.settings) ? own.settings : {};
   const models = isJsonObject(own.models) ? own.models : {};
-  const row_ = models[model];
+  const row_ = models[id];
   const row: JsonObject = isJsonObject(row_) ? row_ : {};
   const rowSettings = isJsonObject(row.settings) ? withoutConnection(row.settings) : undefined;
   const rowHeaders = isJsonObject(row.headers) ? withoutCredential(row.headers) : undefined;
@@ -248,8 +257,8 @@ function config(
         settings: { ...withoutConnection(settings), baseURL: entryBase(endpoint.url, entry) },
         models: {
           ...models,
-          [model]: {
-            ...row,
+          [id]: {
+            ...pinnedRow(row),
             ...(rowSettings === undefined ? {} : { settings: rowSettings }),
             // Merged as the harness merges headers (a later name replacing an earlier one whatever its case), so
             // the file carries each name once.
@@ -394,6 +403,18 @@ export function launchVariables(
 }
 
 /**
+ * The environment a fenced run's harness starts from, as the fence's program lays the launcher's variables `own`
+ * over the run's start (sandbox/process/inside.ts): what a configuration read inside the fence is read under, the
+ * account and zone the run was given among it.
+ */
+export function startEnvironment(
+  run: RunStart,
+  own: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return { ...run.environment, ...own };
+}
+
+/**
  * The environment a fenced run of this harness starts from over `roots`, composed as the fence's program composes
  * it (sandbox/process/inside.ts): the fence's base over this machine, then `env`'s variables over it, the two
  * builders the live run goes through, so a derive reading a project file's `{env:}` tokens reads what the harness
@@ -454,8 +475,9 @@ export const launch: Launch = {
       runtimeDir: socketDir(input.runtimeDir),
       key: input.endpoint.key,
     });
-    // The entry is held to the serving row's package before the run, as the derive holds it after (builtEntry).
-    const configuration = configurationOf(input.userHome);
+    // The entry is held to the serving row's package before the run, as the derive holds it after (builtEntry); the
+    // file's tokens are substituted under the environment the harness starts from, as the harness substitutes them.
+    const configuration = configurationOf(input.userHome, startEnvironment(input, env));
     const { entry } = builtEntry(input.provider ?? OWN_PROVIDER, input.model, configuration);
     outputJsonSync(env.OPENCODE_CONFIG, config(input, entry, configuration?.written ?? {}), {
       spaces: 2,

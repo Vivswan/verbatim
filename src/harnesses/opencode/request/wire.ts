@@ -22,7 +22,7 @@ import { Session } from "@opencode/schema/session";
 import { SessionFork } from "@opencode/schema/session-fork";
 import { getInUnsafe } from "@thi.ng/paths";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
-import { HttpClient, HttpTraceContext, UrlParams } from "effect/http";
+import { HttpClient, HttpTraceContext } from "effect/http";
 import { mapValues, omit } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -263,7 +263,7 @@ function withConfigured(
     const name = key.toLowerCase();
     if (headers[name] !== undefined) {
       throw new Error(
-        `the ${provider} entry sets the header ${name}, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run --live`,
+        `the ${provider} entry sets the header ${name}, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run with --live`,
       );
     }
     const value = request.headers[name];
@@ -622,11 +622,11 @@ interface Captured {
 // The transport the compile runs under: it keeps the first request's body, headers and query and ends the run as a
 // defect the compile reads, so no request is ever answered or sent. The body arrives as the bytes the package
 // serialized; the headers as its transport prepared them, the betas the body asks for among them; the query as the
-// URL carries it, the request's parameters (effect's own field) joined to it.
+// URL effect resolved for the request carries it, handed beside the request (HttpClient.make), so none is rebuilt.
 function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClient> {
   return Layer.succeed(
     HttpClient.HttpClient,
-    HttpClient.make((request) => {
+    HttpClient.make((request, url) => {
       const { body } = request;
       if (body._tag !== "Uint8Array") {
         return Effect.die(
@@ -639,9 +639,7 @@ function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClie
       captured.request = {
         body: new TextDecoder().decode(body.body),
         headers: Object.fromEntries(Object.entries(request.headers)),
-        query: [new URL(request.url).search.slice(1), UrlParams.toString(request.urlParams)]
-          .filter((part) => part !== "")
-          .join("&"),
+        query: url.search.slice(1),
       };
 
       return Effect.die(new Error(CAPTURE_END));

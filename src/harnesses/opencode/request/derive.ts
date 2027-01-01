@@ -54,6 +54,7 @@ import {
   CONFIG_PATH,
   type Configuration,
   configurationOf,
+  configurationReferences,
   OWN_PROVIDER,
   type ProviderEntry,
   providerFor,
@@ -1604,12 +1605,12 @@ interface RequestRoot {
 // walk's to name (admitted).
 function requestRoot(
   given: SessionDocument,
-  placement: Placement,
   slots: SlotValues,
   discovered: Discovered,
+  environment: Readonly<Record<string, string>>,
 ): RequestRoot {
   refuseProjectOverrides(discovered.projectConfigurations());
-  const configuration = configurationOf(placement.userHome);
+  const configuration = configurationOf(discovered.placement.userHome, environment);
   const document = withProvider(
     given,
     configuration,
@@ -1647,10 +1648,11 @@ export function deriveRequest(
   slots: SlotValues,
 ): Request {
   // The discovery over the placement once for the request: its view, its refusal and its walks serve the project
-  // configuration's refusal (tokens substituted under the fenced environment), the skills, the instructions, the project.
+  // configuration's refusal, the skills, the instructions, the project; the user home's configuration and the project
+  // files have their tokens substituted under the one fenced environment.
   const environment = runEnvironmentOf(placement, slots.temp ?? osTempDir());
   const discovered = discoveryOf(placement, environment);
-  const { document, configuration, model } = requestRoot(given, placement, slots, discovered);
+  const { document, configuration, model } = requestRoot(given, slots, discovered, environment);
   // The walk admits the document first, as the writer does: the history is built from the root as admitted, the
   // providers resolved under the same configuration.
   const { root } = admitted(document, configuration);
@@ -1841,11 +1843,21 @@ function fitOutput(current: number | undefined, size: Estimate): number | undefi
   );
 }
 
-/** What OpenCode reads under the homes for a request: the user home's global instruction files, its skill roots, and the git configuration the project id runs git under. */
-export function placementPaths(): readonly HomePath[] {
+/**
+ * What OpenCode reads under the homes for a request: the user home's global instruction files, its skill roots, its
+ * configuration with the files that configuration reads through `{file:}` tokens (configurationReferences), and the
+ * git configuration the project id runs git under.
+ */
+export function placementPaths(placement: Placement): readonly HomePath[] {
+  const references = configurationReferences(
+    placement.userHome,
+    runEnvironmentOf(placement, osTempDir()),
+  );
+
   return [
     ...HOME_PATHS.map((path): HomePath => ({ root: "userHome", path })),
     { root: "userHome", path: CONFIG_PATH },
+    ...references.map((path): HomePath => ({ root: "userHome", path })),
     ...GIT_CONFIGURATION_PATHS,
   ];
 }

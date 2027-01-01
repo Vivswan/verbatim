@@ -46,7 +46,7 @@ import { KEY_HEADERS, type KeyHeader } from "../../../../src/request/records.ts"
 import { messageOf } from "../../../../src/shared/error.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
-import { placedAt } from "../../../helpers/contract/placement.ts";
+import { fenceStart, placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { REAL_ENDPOINT } from "../../../helpers/launch/endpoints.ts";
 import { authoredProfilePaths } from "../../../helpers/repo/authored.ts";
@@ -1010,6 +1010,7 @@ async function keyVariables(
     workspace: join(userHome, "ws"),
     tempDir: join(userHome, "tmp"),
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(userHome, join(userHome, "tmp")),
     endpoint: { ...REAL_ENDPOINT, keyHeader },
     window: undefined,
     model: "probe-model",

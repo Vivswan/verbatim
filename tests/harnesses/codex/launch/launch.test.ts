@@ -37,6 +37,7 @@ import {
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
+import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";
@@ -185,6 +186,7 @@ async function configOf(home: string, rollout: string): Promise<ProviderConfig> 
     window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(home, "/tmp/example-temp"),
     model: "example-model",
     sessionId: SESSION,
   });
@@ -340,6 +342,7 @@ test("env writes the config.toml a private CODEX_HOME reads, with the keys this 
     window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(home, "/tmp/example-temp"),
     model: "example-model",
     sessionId: SESSION,
   });
@@ -376,6 +379,7 @@ test("env spells a real endpoint: base_url is the URL as given, the key is in th
     window: undefined,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(home, "/tmp/example-temp"),
     model: "example-model",
     sessionId: SESSION,
   });
@@ -444,6 +448,7 @@ test("env forwards the keys the derivation reads or refuses from a laid config.t
     window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(home, "/tmp/example-temp"),
     model: "example-model",
     sessionId: SESSION,
   });
@@ -501,6 +506,7 @@ test("env refuses a laid config.toml that is not TOML by its path and position, 
       window: launch.probeWindow,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
+      environment: fenceStart(home, "/tmp/example-temp"),
       model: "example-model",
       sessionId: SESSION,
     });
@@ -526,6 +532,7 @@ test("env writes a config a TOML parser reads back whole, a model name carrying 
     window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(home, "/tmp/example-temp"),
     model,
     sessionId: SESSION,
   });
@@ -548,6 +555,7 @@ test("env hands the key to the built-in openai provider through CODEX_API_KEY an
     window: launch.probeWindow,
     tempDir: join(home, "tmp"),
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(home, join(home, "tmp")),
     model: "example-model",
     sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
     ...(provider === undefined ? {} : { provider }),
@@ -691,6 +699,7 @@ test("resume runs the given binary in the workspace: the headless flags, the con
     window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
+    environment: fenceStart(dir, "/tmp/example-temp"),
     model: "m",
     sessionId: SESSION,
   });
@@ -740,6 +749,7 @@ test("env on a home without the thread names the asked provider, and resume seed
       window: launch.probeWindow,
       tempDir: "/tmp/example-temp",
       runtimeDir: "/tmp/example-runtime",
+      environment: fenceStart(dir, "/tmp/example-temp"),
       model: "example-model",
       provider,
       sessionId: SESSION,

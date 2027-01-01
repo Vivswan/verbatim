@@ -1321,7 +1321,7 @@ export function admitted(
  * @throws as `admitted`
  */
 export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
-  admitted(document, configurationOf(target.userHome));
+  admitted(document, configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())));
 }
 
 /**
@@ -1345,12 +1345,12 @@ export function underProviders(
   // The project files the harness would load are its discovery's over the view the caller's roots give: the tree
   // bound at the workspace the session records, and the directories above that workspace on this host; none is
   // read where no tree is named.
+  const environment = runEnvironmentOf(target, osTempDir());
   if (target.tree !== undefined) {
-    const roots = { ...target, tree: target.tree };
-    refuseProjectOverrides(projectConfigurationsOf(roots, runEnvironmentOf(roots, osTempDir())));
+    refuseProjectOverrides(projectConfigurationsOf({ ...target, tree: target.tree }, environment));
   }
   const root = rootIndex(document.trajectory);
-  const configuration = configurationOf(target.userHome);
+  const configuration = configurationOf(target.userHome, environment);
   // Every trajectory the walk would write is resolved, as the walk resolves them, so a derive beside a live run
   // reads the caller's resolution for a child too, not the pin's; a model naming no provider that no entry lists
   // is that model's own refusal, here and in the walk alike, and no provider is read off another response for it.
@@ -1410,7 +1410,10 @@ export async function write(
 ): Promise<SessionFiles> {
   // The rows spell the providers the walk resolves under the user home's configuration, the launch's and the
   // derive's reading alike.
-  const walked = admitted(document, configurationOf(target.userHome));
+  const walked = admitted(
+    document,
+    configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+  );
 
   const { trajectory } = document;
   const { root } = walked;

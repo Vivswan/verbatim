@@ -20,7 +20,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { placedAt } from "../../../helpers/contract/placement.ts";
+import { fenceStart, placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile, underProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
@@ -352,6 +352,7 @@ test.each([
         sessionId: written.sessionId,
         tempDir: "/tmp/example-temp",
         runtimeDir: "/tmp/example-runtime",
+        environment: fenceStart(scratch, "/tmp/example-temp"),
       });
 
       expect(sites(derived)).toEqual([entrypoint, entrypoint, entrypoint]);

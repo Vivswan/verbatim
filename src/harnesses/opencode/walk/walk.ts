@@ -30,6 +30,7 @@ import {
   verbatimExtension,
 } from "../../../atif/document/records.ts";
 import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { osTempDir } from "../../../shared/temp.ts";
 import type { SessionWalk } from "../../contract/harness/harness.ts";
 import {
   documentKeys,
@@ -101,6 +102,7 @@ import {
   unfinishedAs,
   ZERO_AS_ABSENT,
 } from "../harness/records.ts";
+import { runEnvironmentOf } from "../launch/launch.ts";
 import type {
   AdmittedAttachment,
   AdmittedCall,
@@ -1557,4 +1559,8 @@ export function admission(
 
 /** The store's walk: this plug-in's rules over the document and its blobs, the providers resolved under the user home's configuration (the launch and the derive read the same). */
 export const walk: SessionWalk = (document, target) =>
-  unsupportedFields(document.trajectory, document.blobs, configurationOf(target.userHome));
+  unsupportedFields(
+    document.trajectory,
+    document.blobs,
+    configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+  );

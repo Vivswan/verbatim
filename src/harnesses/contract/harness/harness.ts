@@ -141,12 +141,28 @@ interface CapacityWindow {
 export type ProbeWindow = ThresholdWindow | CapacityWindow;
 
 /**
- * What the harness's environment must point at: the endpoint and the model to ask for, the id of the thread the
- * turn resumes, for a launcher whose configuration follows the thread's own record, the provider identity a thread
- * not yet written starts under, the probe's window when the run is a probe, and the sandbox's temp and runtime
- * directories, for a harness whose scratch or socket follows a variable of its own.
+ * A fenced run as its launcher first sees it: the roots, the sandbox's temp and runtime directories, for a harness
+ * whose scratch or socket follows a variable of its own, and the environment the run starts from before the
+ * launcher's own variables, the fence's base over this machine with the account and zone selected for the run
+ * (sandbox/process/environment.ts harnessEnvironment), which a configuration the launcher reads is read under.
  */
-export interface EnvInput extends Roots {
+export interface RunStart extends Roots {
+  /** The sandbox's temp directory, which a harness whose scratch follows a variable of its own names there. */
+  readonly tempDir: string;
+
+  /** The sandbox's short runtime directory, which a harness whose socket follows a variable of its own names there. */
+  readonly runtimeDir: string;
+
+  /** The environment the harness process starts from, the launcher's own variables not yet laid over it. */
+  readonly environment: Readonly<Record<string, string>>;
+}
+
+/**
+ * What the harness's environment must point at: the run's start (RunStart), the endpoint and the model to ask for,
+ * the id of the thread the turn resumes, for a launcher whose configuration follows the thread's own record, the
+ * provider identity a thread not yet written starts under, and the probe's window when the run is a probe.
+ */
+export interface EnvInput extends RunStart {
   /** The provider the harness is pointed at, its base URL in the harness dialect's convention. */
   readonly endpoint: Endpoint;
 
@@ -161,12 +177,6 @@ export interface EnvInput extends Roots {
 
   /** The probe's compaction window; `undefined` leaves the harness its own limits, as a field run against a real provider does. */
   readonly window: ProbeWindow | undefined;
-
-  /** The sandbox's temp directory, which a harness whose scratch follows a variable of its own names there. */
-  readonly tempDir: string;
-
-  /** The sandbox's short runtime directory, which a harness whose socket follows a variable of its own names there. */
-  readonly runtimeDir: string;
 }
 
 /** A session to continue with one more user text, through the binary named. */
@@ -434,10 +444,11 @@ export interface Harness {
 
   /**
    * The wire the harness speaks under `model` and `provider`, the launcher's own where none is named: one name for
-   * most harnesses, the provider entry's where the harness picks its wire by the entry; `userHome` is where such a
-   * harness reads the configuration an entry of the caller's own is defined in, the catalog's entries needing none.
+   * most harnesses, the provider entry's where the harness picks its wire by the entry; `run` is the fenced run
+   * whose user home such a harness reads the configuration an entry of the caller's own is defined in, under the
+   * environment the run starts from, the catalog's entries needing none.
    */
-  dialect(model: string, provider?: string, userHome?: string): DialectName;
+  dialect(model: string, provider?: string, run?: RunStart): DialectName;
 
   /** The suites the binary is driven through under `model`: one list for most harnesses, the family's where a tool the suite calls follows the model. */
   probe(model: string): readonly ProbeSuite[];

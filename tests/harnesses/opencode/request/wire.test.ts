@@ -146,7 +146,7 @@ test("the head gains a configured header the measured head lacks from the compil
   expect(() =>
     compiled({ "Anthropic-Version": "2024-01-01" }, { "anthropic-version": "2024-01-01" }),
   ).toThrow(
-    "the example-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run --live",
+    "the example-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run with --live",
   );
   expect(() =>
     compiled({ "x-example-gateway": "1" }, { "anthropic-version": "2023-06-01" }),
