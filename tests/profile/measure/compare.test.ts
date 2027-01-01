@@ -2248,7 +2248,8 @@ test("a live batch of tool results in another order is derived again in it: equa
       { role: "user", parts: results },
     ],
   });
-  // A derive that honours the order as the composer does: the results of the one batch message permuted by id.
+  // A derive that honours the order as the composer does: the results of the one batch message permuted by id, any
+  // other block of the message after them as the composer places its own text.
   const deriveOf =
     (derived: Request) =>
     (orders: ResultOrders): Request => ({
@@ -2264,9 +2265,12 @@ test("a live batch of tool results in another order is derived again in it: equa
 
         return {
           ...message,
-          parts: order.flatMap((id) =>
-            message.parts.filter((part) => part.type === "tool_result" && part.call_id === id),
-          ),
+          parts: [
+            ...order.flatMap((id) =>
+              message.parts.filter((part) => part.type === "tool_result" && part.call_id === id),
+            ),
+            ...message.parts.filter((part) => part.type !== "tool_result"),
+          ],
         };
       }),
     });
@@ -2281,15 +2285,16 @@ test("a live batch of tool results in another order is derived again in it: equa
     );
   const milk = result("call_a", "Milk");
   const eggs = result("call_b", "Eggs");
-
-  const swapped = await check(oneTurn([milk, eggs]), oneTurn([eggs, milk]));
-  expect(swapped).toEqual({
+  const reorderedBatch = {
     entries: [],
     gaps: [],
     launcherOwned: [],
     reordered: ["body.messages[2].content"],
     report: "reordered within one batch, the result-order reorder: body.messages[2].content\n",
-  });
+  };
+
+  const swapped = await check(oneTurn([milk, eggs]), oneTurn([eggs, milk]));
+  expect(swapped).toEqual(reorderedBatch);
   const unswapped = await check(oneTurn([milk, eggs]), oneTurn([milk, eggs]));
   expect(unswapped).toEqual({
     entries: [],
@@ -2298,6 +2303,28 @@ test("a live batch of tool results in another order is derived again in it: equa
     report: "",
     reordered: [],
   });
+  // A file read beside a tool search with the harness's own text after the two results, its loaded-tool text or a
+  // memory file it attaches as text: the swap is read from the results alone and the text compares as itself, so a
+  // text the live run spelled otherwise is the real gap.
+  const file = result("call_a", "1\tHello.");
+  const search = result("call_b", "One tool found.");
+  const loaded: Part = { type: "text", text: "Tool loaded." };
+  const memory: Part = { type: "text", text: "# Project\n\nPlain ASCII in every file.\n" };
+  const trailing = await Promise.all(
+    [loaded, memory].map((text) =>
+      check(oneTurn([file, search, text]), oneTurn([search, file, text])),
+    ),
+  );
+  expect(trailing).toEqual([reorderedBatch, reorderedBatch]);
+  const removed: Part = {
+    type: "text",
+    text: "[Tool references removed - tools no longer available]",
+  };
+  const mixedText = await check(oneTurn([file, search, loaded]), oneTurn([search, file, removed]));
+  expect(mixedText.reordered).toEqual([]);
+  expect(mixedText.gaps).toEqual([
+    { kind: "messages", note: "derived differs from live at body.messages[2].content[2].text" },
+  ]);
 
   const notice: Message = {
     role: "user",

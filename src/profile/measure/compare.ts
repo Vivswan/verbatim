@@ -1108,13 +1108,13 @@ interface ReorderCandidate {
   readonly liveOrder: readonly string[];
 }
 
-// The call ids of a message of two or more tool results alone, in order; none for any other message.
+// The call ids of a message's tool results, in order, where it holds two or more; none for any other message. The
+// order is read from the results alone: a text block the harness sends after them (its loaded-tool text) compares
+// as itself in the second comparison.
 function resultIdsOf(message: Message): readonly string[] | undefined {
-  if (message.parts.length < 2 || !message.parts.every((part) => part.type === "tool_result")) {
-    return undefined;
-  }
+  const ids = message.parts.flatMap((part) => (part.type === "tool_result" ? [part.call_id] : []));
 
-  return callIds(message);
+  return ids.length < 2 ? undefined : ids;
 }
 
 // The block list a leaf's derived site sits in, where that is a message's: `body.messages[i].content` as keys.
