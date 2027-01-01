@@ -160,6 +160,10 @@ export const UNFINISHED_AGENT_NOTIFICATION = [
   "</system-reminder>",
 ].join("\n");
 
+/** The notification the harness stores when the background agent `id` finishes, as a user row's text, hand-authored to the harness's wording. */
+export const DELIVERED_NOTIFICATION = (id: string): string =>
+  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_004</tool-use-id>\n<status>completed</status>\n<summary>Agent "Count the notes" completed</summary>\n<result>One line, twelve bytes.</result>\n</task-notification>`;
+
 /**
  * The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
  * turn's text follows: every continuing turn and reopening derived from the fixture carries it last before the turn's text.
@@ -837,25 +841,29 @@ export function kept(
   return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
 }
 
-/** A system step over the attachment row the harness wrote: rendered on `role`'s side with the wrapped text as its one part, or, with no role, a row the harness kept unrendered. */
+/**
+ * A system step over the attachment row the harness wrote: rendered on `role`'s side with the text as its one part,
+ * wrapped unless `spelling` is `bare` (the form a fable session stores its budget rows in), or, with no role, a row
+ * the harness kept unrendered.
+ */
 export function attachmentStep(
   uuid: string,
   attachment: JsonObject,
   text?: string,
   role?: string,
+  spelling: "wrapped" | "bare" = "wrapped",
 ): Step {
+  const stored = spelling === "bare" ? (text ?? "") : wrapped(text ?? "");
   const row = {
     type: "attachment",
     uuid,
     attachment,
-    ...(role === undefined
-      ? {}
-      : { renderedRole: role, rendered: [{ content: wrapped(text ?? "") }] }),
+    ...(role === undefined ? {} : { renderedRole: role, rendered: [{ content: stored }] }),
   } as unknown as StoreRow;
 
   return {
     source: "system",
-    ...(text === undefined ? {} : { content: [{ type: "text", text: wrapped(text) }] }),
+    ...(text === undefined ? {} : { content: [{ type: "text", text: stored }] }),
     extensions: kept(row),
   };
 }

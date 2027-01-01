@@ -75,9 +75,15 @@ const NOTE_NAMES = ["alpha", "beta", "gamma", "delta"] as const;
 const NOTE_RESULT = (name: string): string =>
   `     1\t# ${upperFirst(name)}\n     2\t\n     3\tThe ${name} note.`;
 
+// The budget row the harness persists after a batch of results, rendered system-side and spelled bare as a fable
+// session stores it: a resume keeps it bare inside the last result under the reminders layout and re-renders it
+// as the system turn under the others (GAPS `result-reminders`).
+const BUDGET_ROW_TEXT = "<total_tokens>14990000 tokens left</total_tokens>";
+
 // The two rows the harness renders on the user's side after the results, worded as 2.1.358 words them for a
 // made-up file: the file-changed notice, which the resume folds into the last result, and the nested CLAUDE.md,
-// which it sends as a text block of its own after the results (GAPS `result-reminders`).
+// which it sends as a text block of its own after the results under the system-turn layouts and folds under the
+// reminders layout (GAPS `result-reminders`).
 const EDITED_FILE = `${NOTES_DIR}/alpha.md`;
 const EDITED_SNIPPET = "     1\t# Alpha\n     2\t\n     3\tThe first note, edited.";
 const EDITED_NOTICE = reminder(
@@ -96,9 +102,15 @@ const NESTED_MEMORY = reminder(
   `Contents of ${NESTED_FILE} (project instructions, checked into the codebase):\n\n${NESTED_CONTENT}`,
 );
 
-// A row the harness rendered on the user's side, as its step reads: the text as the step's one part, the record
+// A row the harness rendered on `role`'s side, as its step reads: the text as the step's one part, the record
 // keeping the fragment's form alone (a bare string, the empty string).
-function renderedRowStep(uuid: string, line: number, attachment: JsonObject, text: string): Step {
+function renderedRowStep(
+  uuid: string,
+  line: number,
+  attachment: JsonObject,
+  text: string,
+  role: "user" | "system",
+): Step {
   return {
     source: "system",
     content: [{ type: "text", text }],
@@ -116,7 +128,7 @@ function renderedRowStep(uuid: string, line: number, attachment: JsonObject, tex
                 uuid,
                 timestamp: at(line - 1),
                 rendered: [{ content: "" }],
-                renderedRole: "user",
+                renderedRole: role,
                 ...ROW_IDENTITY,
               },
             },
@@ -137,7 +149,12 @@ export const INLINE_TOOLS: SuiteMembers[string] = {
   turn: { type: "user", text: "Say it again." },
 };
 
-/** Four Read results, then a file-changed notice and a nested CLAUDE.md row, so the live resume pins where each goes: the notice inside the last result, the memory a block of its own after it. */
+/**
+ * Four Read results, then a bare budget row, a file-changed notice and a nested CLAUDE.md row, so the live resume
+ * pins where each goes: under the system-turn layouts the budget a system turn, the notice inside the last result
+ * and the memory a block of its own after it; under the reminders layout all three inside the last result, the
+ * budget bare.
+ */
 export const RESULT_REMINDERS: SuiteMembers[string] = {
   trajectory: document("probe-result-reminders", [
     userStep("Read the four notes."),
@@ -155,18 +172,27 @@ export const RESULT_REMINDERS: SuiteMembers[string] = {
     renderedRowStep(
       "00000000-0000-4000-8000-0000000000b1",
       3,
-      { type: "edited_text_file", filename: EDITED_FILE, snippet: EDITED_SNIPPET },
-      EDITED_NOTICE,
+      { type: "total_tokens_reminder", text: BUDGET_ROW_TEXT },
+      BUDGET_ROW_TEXT,
+      "system",
     ),
     renderedRowStep(
       "00000000-0000-4000-8000-0000000000b2",
       4,
+      { type: "edited_text_file", filename: EDITED_FILE, snippet: EDITED_SNIPPET },
+      EDITED_NOTICE,
+      "user",
+    ),
+    renderedRowStep(
+      "00000000-0000-4000-8000-0000000000b3",
+      5,
       {
         type: "nested_memory",
         path: NESTED_FILE,
         content: { path: NESTED_FILE, type: "Project", content: NESTED_CONTENT },
       },
       NESTED_MEMORY,
+      "user",
     ),
     agentStep("All four read."),
   ]),

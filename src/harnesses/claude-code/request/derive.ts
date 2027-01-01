@@ -177,6 +177,7 @@ import {
   hasOwnContent,
   headerEntrypoint,
   isPersonsTurn,
+  isTaskNotification,
   type Layout,
   layoutOf,
   type QueuedRow,
@@ -2118,6 +2119,22 @@ function firstAnswers(rows: readonly StoreRow[]): ReadonlyMap<string, Block> {
   );
 }
 
+// A task notification row holding anything but one text refuses before anything is composed: the harness frames
+// the one text it stores (GAPS `result-reminders`), and what it sends for another shape is unmeasured.
+function refuseUnmeasuredNotification(trajectory: TrajectoryWithSteps): void {
+  for (const step of trajectory.steps) {
+    if (!isTaskNotification(step)) continue;
+    const parts = step.content ?? [];
+    if (parts.length === 1 && parts[0]?.type === "text") continue;
+
+    const uuid = String(recordOf(step)?.entries[0]?.row.uuid);
+    const shape = parts.length === 1 ? `one ${parts[0]?.type} part` : `${parts.length} parts`;
+    throw new Error(
+      `task notification row ${uuid} holds ${shape}, where the harness frames one text in its system-notification reminder and sends another shape in a way no capture measured (GAPS result-reminders); run with --live`,
+    );
+  }
+}
+
 // A session in auto mode refuses before anything is composed (GAPS `auto-mode-request`).
 function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
   if (!recordsAutoMode(trajectory)) return;
@@ -2343,6 +2360,7 @@ function composeRequest(
 ): Request {
   const main = rootTrajectory(document.trajectory);
   refuseAutoMode(main);
+  refuseUnmeasuredNotification(main);
 
   const filled = fillProfile(profile, slots, slotSite, RULES);
   const written = mainFileRows(document, filled, placement);

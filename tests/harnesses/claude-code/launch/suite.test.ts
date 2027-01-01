@@ -1,9 +1,11 @@
 // What the plug-in's own members owe other parts, which their data alone does not show. The inline-tools member:
 // the plug-in's own walk takes its snapshot row whole (the step times every member sheds aside), so a build writes
 // it as written, and the row keeps tool search off by naming a tool without naming ToolSearch (measured: a row with
-// an empty list draws the string's own with tool search on). The result-reminders member: its two rendered rows
-// pass the walk whole and compose as the live resume places them, the notice inside the last result and the nested
-// memory a block after it (GAPS `result-reminders`), so a build's live run pins that placement.
+// an empty list draws the string's own with tool search on). The result-reminders member: its three rendered rows
+// pass the walk whole and compose as the live resume places them, under the system-turn layouts the budget row the
+// system turn, the notice inside the last result and the nested memory a block after it, under the reminders
+// layout all three inside the last result with the budget kept bare (GAPS `result-reminders`), so a build's live
+// run pins those placements.
 import { expect, test } from "bun:test";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
@@ -47,25 +49,30 @@ test("the inline-tools member's snapshot row passes the plug-in's walk whole and
   expect((tools as { name?: unknown }[]).some((tool) => tool.name === "ToolSearch")).toBe(false);
 });
 
-test("the result-reminders member's two rows pass the plug-in's walk whole and compose as the notice inside the last of four results and the nested memory a block after it", () => {
+test("the result-reminders member's rows pass the walk whole and compose as a build pins them: inside the last result under the reminders layout, the budget bare; under system turns the budget a system turn, the memory a block", () => {
   expect(walkRefusals(RESULT_REMINDERS)).toEqual([]);
 
   const main = rootTrajectory(RESULT_REMINDERS.trajectory);
-  const [, , results] = composeMessages(main, new Map(), "system-turns", "all").messages;
+  const budget = "<total_tokens>14990000 tokens left</total_tokens>";
+  const memory = "<system-reminder>\nContents of /home/user/project/notes/CLAUDE.md";
+  const notice = "<system-reminder>\nNote: /home/user/project/notes/alpha.md was modified";
+  const delta = "1\t# Delta\n     2\t\n     3\tThe delta note.";
+
+  const [, , folded, afterFold] = composeMessages(main, new Map(), "reminders", "all").messages;
+  expect(folded?.content.map((block) => block.type)).toEqual(Array(4).fill("tool_result"));
+  const content = String(folded?.content[3]?.content);
+  expect(content).toStartWith(`${delta}\n\n${budget}\n\n${notice}`);
+  expect(content).toContain(`</system-reminder>\n\n${memory}`);
+  expect(content).toEndWith("</system-reminder>");
+  expect(afterFold?.role).toBe("assistant");
+
+  const [, , results, turn] = composeMessages(main, new Map(), "system-turns", "all").messages;
   expect(results?.content.map((block) => block.type)).toEqual([
-    "tool_result",
-    "tool_result",
-    "tool_result",
-    "tool_result",
+    ...Array(4).fill("tool_result"),
     "text",
   ]);
-  const last = String(results?.content[3]?.content);
-  expect(last).toStartWith("1\t# Delta\n");
-  expect(last).toContain(
-    "\n\n<system-reminder>\nNote: /home/user/project/notes/alpha.md was modified",
-  );
-  expect(last).toEndWith("</system-reminder>");
-  expect(results?.content[4]?.text).toStartWith(
-    "<system-reminder>\nContents of /home/user/project/notes/CLAUDE.md",
-  );
+  expect(String(results?.content[3]?.content)).toStartWith(`${delta}\n\n${notice}`);
+  expect(results?.content[4]?.text).toStartWith(memory);
+  expect(turn?.role).toBe("system");
+  expect(turn?.content).toEqual([{ type: "text", text: budget }]);
 });

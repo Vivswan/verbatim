@@ -5,10 +5,11 @@
 // at its anchor. Where a system-side reminder goes depends on the model the harness runs under (the profile's turn
 // body shows which): under the system turns it stands apart and the system turn goes after the user message, its
 // pieces bare or each in a reminder; under the reminders layout a turn's reminders of both sides form one list of
-// wrapped blocks before the row's text, with no newline among them, and one after a tool result rides inside that
-// result's content. A rendered row of a kind that quotes a file or a directory (OWN_BLOCK_KINDS) never rides
-// inside a result: it is a text block of its own after the results, and a row after it merges as a block too,
-// the result no longer being the message's last block. A tool result holding tool references goes with the references the run has and the harness's
+// blocks before the row's text, with no newline among them, a stored row's text as its row spells it and a piece
+// rendered at request time wrapped, and one after a tool result rides inside that result's content, whatever
+// its kind. Under the system turns a rendered row of a kind that quotes a file or a directory (OWN_BLOCK_KINDS)
+// never rides inside a result: it is a text block of its own after the results, and a row after it merges as a
+// block too, the result no longer being the message's last block. A tool result holding tool references goes with the references the run has and the harness's
 // loaded text after the message's results, a reminder after it then a block of its own after the text. A tool result
 // the harness's own run left pending under an uncommitted max-turns stop takes the next turn into its message, the
 // turn's reminder rows inside the result's content. Each message names the step it renders, and a block another
@@ -53,7 +54,13 @@ import {
   tailOf,
   turnRowOf,
 } from "../store/retained.ts";
-import { autoModeRulesText, opensReminder, reminder, unwrapped } from "./blocks.ts";
+import {
+  autoModeRulesText,
+  notificationReminder,
+  opensReminder,
+  reminder,
+  unwrapped,
+} from "./blocks.ts";
 import {
   cappedEffort,
   exceedsCap,
@@ -102,9 +109,14 @@ const BATCHING_REMINDER_KIND = "batching_reminder_sent";
 // The note a compaction leaves per file read before it: the one reminder the harness joins to a note before it with
 // the seam newline (the after-compaction suite; a session with two such rows before a session_context row).
 const FILE_REFERENCE_KIND = "compact_file_reference";
-// The kinds that quote a file or a directory, which the harness sends as a text block of their own after a tool
-// result; every other kind measured folds into the result, whatever its stored form (GAPS `result-reminders`).
+// The kinds that quote a file or a directory, which the system-turn layouts send as a text block of their own after
+// a tool result; every other kind measured folds into the result, whatever its stored form, and under the reminders
+// layout these fold too (GAPS `result-reminders`).
 const OWN_BLOCK_KINDS: ReadonlySet<string> = new Set(["nested_memory", "file", "directory"]);
+// The origin kind of the user row the harness stores for a task notification, whose text every request sends
+// inside the system-notification reminder; another kind, or no origin, sends the text as stored (GAPS
+// `result-reminders`).
+const TASK_NOTIFICATION_ORIGIN = "task-notification";
 
 const RESPONSE_ORIGIN: Origin = { from: "injected", kind: "response" };
 
@@ -153,8 +165,9 @@ const USER_AGENT_HEADER = "user-agent";
 /**
  * Where a system-side reminder goes, as the model the harness runs under decides: `system-turns` sends it bare in a
  * `system` message after the user message; `wrapped-system-turns` sends it there inside a reminder wrapper, as
- * claude-sonnet-5 draws it; `reminders` sends it as a wrapped block of the user message, the way the harness
- * announces context to a model it sends no system turns to.
+ * claude-sonnet-5 draws it; `reminders` sends it as a block of the user message, the way the harness announces
+ * context to a model it sends no system turns to, wrapped where the harness renders it at request time and as its
+ * row spells it where the row stores the rendering.
  */
 const LAYOUTS = ["system-turns", "wrapped-system-turns", "reminders"] as const;
 
@@ -330,9 +343,9 @@ interface ResponseItem extends ItemFields {
 
 /**
  * How an attachment's text joins the user message before it, by its row's kind: a row of OWN_BLOCK_KINDS is a
- * block of its own, never inside a result (`block`); any other folds into a tool result it joins, else merges as a
- * block (`fold`), and a compaction's file-reference note does the same while taking the seam newline from a note
- * before it (`note`).
+ * block of its own under the system-turn layouts, never inside a result (`block`; the reminders layout folds it as
+ * any other); any other folds into a tool result it joins, else merges as a block (`fold`), and a compaction's
+ * file-reference note does the same while taking the seam newline from a note before it (`note`).
  */
 type Joining = "note" | "block" | "fold";
 
@@ -342,6 +355,9 @@ interface AttachmentItem extends ItemFields {
 
   /** How the piece's text joins the message before it, by its row's kind. */
   readonly joining: Joining;
+
+  /** Whether the blocks are the row's stored rendering, which the reminders layout sends as the row spells it; false for a row rendered at request time and for the derive's own pieces, which it wraps. */
+  readonly replayed: boolean;
 
   /** A piece the harness sent in the one request made right after its row and sends on no later request: the batching reminder's text. */
   readonly sentOnce: boolean;
@@ -594,16 +610,17 @@ function joined(pieces: readonly string[]): string {
   }
 }
 
-// A system-side block as the reminders layout sends it: wrapped, whether its row kept it wrapped or the derive put it in bare.
+// A system-side block rendered at request time, as the reminders layout sends it: wrapped, whether the derive put
+// it in bare or wrapped.
 function wrappedBlock(block: Block): Block {
   return typeof block.text === "string"
     ? { ...block, text: reminder(unwrapped(block.text)) }
     : block;
 }
 
-// The piece's leading reminder texts, already wrapped, folded into the tool result it joins, as the harness sends a
-// budget reminder under the reminders layout and a turn's rows joining a pending result under either (GAPS
-// `max-turns-stop`): each after a blank line at the end of the last result's content, the content's whitespace at
+// The piece's leading reminder texts, spelled as the layout sends them, folded into the tool result it joins, as the
+// harness sends a budget reminder under the reminders layout and a turn's rows joining a pending result under either
+// (GAPS `max-turns-stop`): each after a blank line at the end of the last result's content, the content's whitespace at
 // both ends gone (a `cat -n` result's leading spaces went with the fold, the other results' stayed); a result with
 // block content takes a text block. What follows them (the turn's own blocks) merges after the result as blocks,
 // where no text precedes it to take a seam newline.
@@ -664,11 +681,16 @@ function joinedUser(last: Composed, piece: Composed, seam: boolean): Composed {
   return mergedUser(last, piece, seam);
 }
 
-// A piece as the reminders layout sends it: a system-side reminder's blocks wrapped, anything else as it is.
+// A piece as the reminders layout sends it (fenced resumes under opus-4-7 and haiku-4-5, GAPS `result-reminders`):
+// a row of OWN_BLOCK_KINDS folds into a result it follows like any other kind; a stored system-side row's text goes
+// as its row spells it, bare or wrapped; a system-side piece rendered at request time, the derive's own or a row's,
+// wrapped; anything else as it is.
 function asReminderPiece(item: Item): Item {
-  return item.kind === "attachment" && item.side === "system"
-    ? { ...item, blocks: item.blocks.map(wrappedBlock) }
-    : item;
+  if (item.kind !== "attachment") return item;
+  const joining: Joining = item.joining === "block" ? "fold" : item.joining;
+  if (item.side !== "system" || item.replayed) return { ...item, joining };
+
+  return { ...item, joining, blocks: item.blocks.map(wrappedBlock) };
 }
 
 // The walk under the reminders layout: every piece but a response joins the user message before it (a reminder of
@@ -992,6 +1014,42 @@ function joiningOf(kind: unknown): Joining {
   return typeof kind === "string" && OWN_BLOCK_KINDS.has(kind) ? "block" : "fold";
 }
 
+/**
+ * Whether `step` is the user row the harness stores for a task notification: a person's step over a row whose
+ * origin kind names it (TASK_NOTIFICATION_ORIGIN), whose one text every request frames in the system-notification
+ * reminder. A meta row with that origin is the harness's own text, sent as stored.
+ */
+export function isTaskNotification(step: Step): boolean {
+  const row = recordOf(step)?.entries[0]?.row;
+
+  return (
+    step.source === "user" &&
+    isJsonObject(row?.origin) &&
+    row.origin.kind === TASK_NOTIFICATION_ORIGIN
+  );
+}
+
+// The blocks a user row sends: a task notification's one text inside the system-notification reminder, measured
+// under fable-5-1, opus-4-7, haiku-4-5 and sonnet-5 alike; any other row's as given, and so a notification's
+// holding anything but one text, which the derive refuses as unmeasured before composing and the writer composes
+// only to prune its request hash.
+function userBlocksOf(step: Step, blobs: Blobs): Block[] {
+  const blocks = blocksOf(step.content ?? [], blobs);
+  if (!isTaskNotification(step)) return blocks;
+
+  const [only, ...rest] = blocks;
+  if (
+    only === undefined ||
+    rest.length > 0 ||
+    only.type !== TEXT ||
+    typeof only.text !== "string"
+  ) {
+    return blocks;
+  }
+
+  return [{ ...only, text: notificationReminder(only.text) }];
+}
+
 // The harness's stop row with its exit not committed, measured in the fence at 2.1.353 under fable, sonnet-5-5,
 // and sonnet-4-5: the results before it never went out, and the resume joins the next turn to their message; with
 // the exit committed the row changes nothing, and the results draw the harness's own response.
@@ -1190,7 +1248,9 @@ class Composer {
     switch (step.source) {
       case "user": {
         const persons = isPersonsTurn(step);
-        this.#items.push(this.#item("user", null, step, stepId, persons));
+        this.#items.push(
+          this.#item("user", null, step, stepId, persons, userBlocksOf(step, this.#blobs)),
+        );
         if (persons) this.#addHistoryRows({ index, at: "turn" });
         return;
       }
@@ -1408,7 +1468,13 @@ class Composer {
     };
     if (kind === "assistant") return { ...fields, kind, unanswered: [] };
     if (kind !== "attachment") return { ...fields, kind };
-    return { ...fields, kind, joining: joiningOf(attachmentKindOf(step)), sentOnce: false };
+    return {
+      ...fields,
+      kind,
+      joining: joiningOf(attachmentKindOf(step)),
+      replayed: true,
+      sentOnce: false,
+    };
   }
 
   #addAgent(step: Step, stepId: number, index: number): void {
@@ -1495,6 +1561,7 @@ class Composer {
     this.#items.push({
       ...this.#item("attachment", rendered.side, step, stepId, false, rendered.blocks),
       blockOrigins: rendered.blocks.map(() => undefined),
+      replayed: false,
       sentOnce: rendered.sentOnce,
     });
   }
@@ -1611,6 +1678,7 @@ function attachmentItems(attachments: readonly TurnAttachment[]): AttachmentItem
       meta: false,
       called: false,
       joining: "fold",
+      replayed: false,
       tail: false,
       stop: false,
       sentOnce: false,

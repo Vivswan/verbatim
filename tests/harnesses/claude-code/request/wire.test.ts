@@ -11,7 +11,12 @@ import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, partition } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
-import type { Action, Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
+import type {
+  Action,
+  ContentPart,
+  Step,
+  TrajectoryWithSteps,
+} from "../../../../src/atif/document/records.ts";
 import {
   type ApiRequestBlobRow,
   type ApiRequestRow,
@@ -62,6 +67,7 @@ import {
   COMPACTION_PROMPT_AFTER_SUMMARY_BARE,
   COMPACTION_PROMPT_BARE,
   conversation,
+  DELIVERED_NOTIFICATION,
   derive,
   FIXTURE_FINAL,
   FORKED_SESSION,
@@ -73,11 +79,13 @@ import {
   fullHomeWith,
   kept,
   LISTING_ATTACHMENTS,
+  NOTIFICATION_REMINDER_OPENING,
   OWN_ROWS_SESSION,
   oneBlockSession,
   PER_TURN_CONTROL_HOME,
   PER_TURN_CONTROL_SESSION,
   PIECES,
+  PNG,
   PNG_BLOBS,
   PNG_PART,
   pendingDocument,
@@ -92,11 +100,13 @@ import {
   SESSION_MODEL,
   SEVERAL_BLOCK_SESSION,
   search,
+  stepsOf,
   suiteDocument,
   TOOL_LOADED,
   TRAILING_TEXT_HOME,
   TRAILING_TEXT_SESSION,
   textBlock,
+  textStep,
   texts,
   UNCOMMITTED_STOP,
   UNFINISHED_AGENT_NOTIFICATION,
@@ -109,7 +119,7 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
+import { recordOf, withAction, withRecord, withRow, withStep } from "../harness/refusal-cases.ts";
 
 // The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
 // turn's text follows (GAPS `resume-announcements`).
@@ -1010,10 +1020,11 @@ test("a compaction keeps the response after a background launch's result and sen
   }
 });
 
-// A rendered row after a response's results, by its kind (GAPS `result-reminders`, fenced resumes at 2.1.358 under
-// fable and sonnet-4-5): a nested memory, an @-mentioned file, or a directory stands as a text block of its own
-// after the results with no newline on it, and a row after it merges as a block too; any other kind folds into the
-// last result's content, the content trimmed at both ends (a `cat -n` result's leading spaces go with the fold).
+// A rendered row after a response's results, by its kind and the layout (GAPS `result-reminders`, fenced resumes
+// at 2.1.358): under the system-turn layouts a nested memory, an @-mentioned file, or a directory stands as a text
+// block of its own after the results with no newline on it, and a row after it merges as a block too, while any
+// other kind folds into the last result's content, the content trimmed at both ends (a `cat -n` result's leading
+// spaces go with the fold); under the reminders layout every kind folds so (opus-4-7 and haiku-4-5).
 const SPACED_RESULT = "     1\t# Delta\n     2\t\n     3\tThe delta note.\t";
 const TRIMMED_RESULT = "1\t# Delta\n     2\t\n     3\tThe delta note.";
 const FIRST_RESULT = "     1\t# Alpha";
@@ -1039,7 +1050,7 @@ function withRowsAfterResults(
   return rootTrajectory(suiteDocument("rows-doc", steps).trajectory);
 }
 
-test("a rendered row after the results: a nested memory, file, or directory row is a block of its own after them, and a row after it a block too; any other kind folds into the last result, trimmed at both ends, under either layout", () => {
+test("a rendered row after the results: under system turns a nested memory, file, or directory row and any row after it are blocks of their own and any other kind folds into the trimmed last result; under the reminders layout every kind folds", () => {
   const resultsOf = (
     rows: readonly (readonly [kind: string, text: string])[],
     layout: Layout,
@@ -1053,7 +1064,10 @@ test("a rendered row after the results: a nested memory, file, or directory row 
 
     return blockTexts(message as ComposedMessage);
   };
-  for (const layout of ["system-turns", "reminders"] as const) {
+  const edited = ["edited_text_file", "Edited."] as const;
+  const nested = ["nested_memory", "Memory."] as const;
+
+  for (const layout of ["system-turns", "wrapped-system-turns"] as const) {
     for (const kind of OWN_BLOCK_KINDS) {
       expect(resultsOf([[kind, "A note."]], layout), `${kind} under ${layout}`).toEqual([
         JSON.stringify(FIRST_RESULT),
@@ -1070,8 +1084,6 @@ test("a rendered row after the results: a nested memory, file, or directory row 
 
     // The notice before the memory folds and the memory follows as a block; after the memory the notice is a
     // block too, the result no longer the message's last block (both orders measured under fable).
-    const edited = ["edited_text_file", "Edited."] as const;
-    const nested = ["nested_memory", "Memory."] as const;
     expect(resultsOf([edited, nested], layout), `notice first under ${layout}`).toEqual([
       JSON.stringify(FIRST_RESULT),
       JSON.stringify(`${TRIMMED_RESULT}\n\n${wrapped("Edited.")}`),
@@ -1082,6 +1094,24 @@ test("a rendered row after the results: a nested memory, file, or directory row 
       JSON.stringify(SPACED_RESULT),
       wrapped("Memory."),
       wrapped("Edited."),
+    ]);
+  }
+
+  // Under the reminders layout every kind folds, in row order (nested_memory and directory alone and in both
+  // orders with a notice under claude-opus-4-7, alone under claude-haiku-4-5).
+  for (const kind of [...OWN_BLOCK_KINDS, ...FOLDING_KINDS]) {
+    expect(resultsOf([[kind, "A note."]], "reminders"), `${kind} under reminders`).toEqual([
+      JSON.stringify(FIRST_RESULT),
+      JSON.stringify(`${TRIMMED_RESULT}\n\n${wrapped("A note.")}`),
+    ]);
+  }
+  for (const rows of [
+    [edited, nested],
+    [nested, edited],
+  ] as const) {
+    expect(resultsOf(rows, "reminders"), rows.map(([kind]) => kind).join(" then ")).toEqual([
+      JSON.stringify(FIRST_RESULT),
+      JSON.stringify(`${TRIMMED_RESULT}\n\n${wrapped(rows[0][1])}\n\n${wrapped(rows[1][1])}`),
     ]);
   }
 });
@@ -1187,6 +1217,224 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   expect(blockTexts(wrappedTurns[6] as ComposedMessage)).toEqual([
     `${wrapped(PIECES.budget)}\n\n${wrapped(PIECES.date)}`,
   ]);
+});
+
+// Under the reminders layout a stored system-side row's text goes out as its row spells it, so a bare budget row
+// (the spelling a fable session stores) stays bare inside the result it follows and before a person's text and a
+// wrapped one stays singly wrapped, while the turn's own pieces and a row the harness renders at request time are
+// wrapped (fenced resumes of a fable-recorded session under claude-opus-4-7 and claude-haiku-4-5, GAPS
+// `result-reminders`); the system-turn layouts re-render the row, bare or in a reminder, whatever it spells.
+test("a stored system-side row under the reminders layout goes out as spelled, bare or singly wrapped, inside the result it follows and before a person's text, the turn's own pieces and a request-rendered row wrapped; system turns re-render it", () => {
+  const budget = { type: "total_tokens_reminder", text: PIECES.budget };
+  const queued = { type: "queued_command", prompt: "Also this.", isMeta: true };
+  const steps: Step[] = [
+    userStep("Read it."),
+    agentStep("Reading.", [toolAction("call_1", "Read", { file_path: "/w/a" }, "  line\t")]),
+    attachmentStep("b1", budget, PIECES.budget, "system", "bare"),
+    agentStep("Done."),
+    userStep("Next?"),
+    attachmentStep("b2", budget, PIECES.budget, "system", "bare"),
+    attachmentStep("b3", queued),
+    agentStep("Noted."),
+    userStep("And?"),
+    attachmentStep("b4", budget, PIECES.budget, "system"),
+    agentStep("Yes."),
+  ];
+  const main = rootTrajectory(suiteDocument("stored-budget-doc", steps).trajectory);
+  const turnOf = () => ({
+    kind: "user" as const,
+    text: "Go on.",
+    queued: [],
+    attachments: [
+      {
+        side: "system" as const,
+        blocks: [textBlock(PIECES.date) as Block],
+        origins: [{ from: "injected" as const, kind: "reminder" }],
+      },
+    ],
+  });
+  const queuedText = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nAlso this.";
+
+  const reminders = composeMessages(main, new Map(), "reminders", "all", { turnOf }).messages;
+  expect(reminders.map((message) => message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+  ]);
+  expect(blockTexts(reminders[2] as ComposedMessage)).toEqual([
+    JSON.stringify(`line\n\n${PIECES.budget}`),
+  ]);
+  expect(blockTexts(reminders[4] as ComposedMessage)).toEqual([
+    PIECES.budget,
+    `${wrapped(queuedText)}\n`,
+    "Next?",
+  ]);
+  expect(blockTexts(reminders[6] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.budget)}\n`,
+    "And?",
+  ]);
+  expect(blockTexts(reminders[8] as ComposedMessage)).toEqual([
+    `${wrapped(PIECES.date)}\n`,
+    "Go on.",
+  ]);
+
+  for (const layout of ["system-turns", "wrapped-system-turns"] as const) {
+    const spelled = (text: string): string => (layout === "system-turns" ? text : wrapped(text));
+    const turns = composeMessages(main, new Map(), layout, "all", { turnOf }).messages;
+    expect(
+      turns.map((message) => message.role),
+      layout,
+    ).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "system",
+      "assistant",
+      "user",
+      "system",
+      "assistant",
+      "user",
+      "system",
+      "assistant",
+      "user",
+      "system",
+    ]);
+    expect(blockTexts(turns[2] as ComposedMessage), layout).toEqual([JSON.stringify("  line\t")]);
+    expect(blockTexts(turns[3] as ComposedMessage), layout).toEqual([spelled(PIECES.budget)]);
+    expect(blockTexts(turns[6] as ComposedMessage), layout).toEqual([
+      `${spelled(PIECES.budget)}\n\n${spelled(queuedText)}`,
+    ]);
+    expect(blockTexts(turns[9] as ComposedMessage), layout).toEqual([spelled(PIECES.budget)]);
+    expect(blockTexts(turns[12] as ComposedMessage), layout).toEqual([spelled(PIECES.date)]);
+  }
+});
+
+// The notification the harness stores when a background agent finishes, a user row whose `origin.kind` names it;
+// every request sends the text inside the system-notification reminder, under every layout alike (fenced resumes of
+// hand-authored rows under claude-fable-5-1, claude-opus-4-7, claude-haiku-4-5 and claude-sonnet-5; the kind alone
+// draws the frame, another kind or no origin leaves the text as stored), GAPS `result-reminders`.
+test("a user row whose origin kind is task-notification goes out inside the system-notification reminder under every layout; another kind or no origin goes out as stored", () => {
+  const notification = DELIVERED_NOTIFICATION(AGENT_ID);
+  const notificationStep = (origin: JsonObject | undefined): Step => {
+    const row = { type: "user", uuid: "n1", ...(origin === undefined ? {} : { origin }) };
+
+    return textStep("user", notification, kept(row as unknown as StoreRow));
+  };
+  const thirdOf = (origin: JsonObject | undefined, layout: Layout): string[] => {
+    const steps: Step[] = [
+      userStep("Count the notes in the background."),
+      agentStep("Launched the count."),
+      notificationStep(origin),
+      agentStep("The count finished."),
+    ];
+    const main = rootTrajectory(suiteDocument("notification-doc", steps).trajectory);
+    const [, , third] = composeMessages(main, new Map(), layout, "all").messages;
+
+    return blockTexts(third as ComposedMessage);
+  };
+  const framed = `${NOTIFICATION_REMINDER_OPENING}${notification}\n</system-reminder>`;
+  const stored = { kind: "task-notification", producer: "session-task", runId: "run-1" };
+
+  for (const layout of ["system-turns", "wrapped-system-turns", "reminders"] as const) {
+    expect(thirdOf(stored, layout), layout).toEqual([framed]);
+    expect(thirdOf({ kind: "task-notification" }, layout), `${layout}, the kind alone`).toEqual([
+      framed,
+    ]);
+    expect(thirdOf({ ...stored, kind: "example-kind" }, layout), `${layout}, another kind`).toEqual(
+      [notification],
+    );
+    expect(thirdOf(undefined, layout), `${layout}, no origin`).toEqual([notification]);
+  }
+});
+
+// A notification row holding anything but one text is a shape no capture measured: the derive refuses it by name
+// before composing, while the writer, which composes the whole history to prune the index's request hashes, writes
+// the session with the row's parts as given (the frame is the one-text case's alone), so the refusal's `--live`
+// path can run.
+test("a task-notification row holding two parts, or an image part, refuses in the derive by name, a meta row with the origin goes as stored, and the writer writes both shapes", async () => {
+  const given = await readSession(PER_TURN_CONTROL_SESSION);
+  const at = stepsOf(given).findIndex((step) => {
+    const first = step.content?.[0];
+
+    return step.source === "user" && first?.type === "text" && first.text === "What ran?";
+  });
+  expect(at).toBeGreaterThan(0);
+  const shaped = (content: Step["content"]): SessionDocument =>
+    withStep(given, at, (step) =>
+      withRecord(
+        { ...step, content },
+        withRow(recordOf(step), (row) => ({ ...row, origin: { kind: "task-notification" } })),
+      ),
+    );
+  const twoTexts: ContentPart[] = [
+    { type: "text", text: DELIVERED_NOTIFICATION(AGENT_ID) },
+    { type: "text", text: "And more." },
+  ];
+  const twoParts = shaped(twoTexts);
+  const imagePart: SessionDocument = { ...shaped([PNG_PART]), blobs: PNG_BLOBS };
+  const oneText = shaped([{ type: "text", text: DELIVERED_NOTIFICATION(AGENT_ID) }]);
+  // The harness's own meta row with that origin is no notification of a person's turn: sent as stored, two
+  // parts and all.
+  const metaRow = withStep(given, at, (step) =>
+    withRecord(
+      { ...step, source: "system", content: twoTexts },
+      withRow(recordOf(step), (row) => ({
+        ...row,
+        isMeta: true,
+        origin: { kind: "task-notification" },
+      })),
+    ),
+  );
+
+  await withScratch(async (home) => {
+    const placementAt = (name: string): Placement => ({
+      home: join(home, name),
+      userHome: join(home, name),
+      workspace: WORKSPACE,
+      tree: WORKSPACE,
+    });
+    const placement = placementAt("derived");
+    const turn: Turn = { type: "user", text: "Thanks." };
+    const derive = (document: SessionDocument) =>
+      deriveRequest(document, ownProfile(profile()), turn, placement, fixtureValues(placement, {}));
+    expect(() => derive(twoParts)).toThrow(
+      /task notification row [0-9a-f-]+ holds 2 parts, where the harness frames one text/,
+    );
+    expect(() => derive(imagePart)).toThrow(
+      /holds one image part, where the harness frames one text/,
+    );
+    const framed = `${NOTIFICATION_REMINDER_OPENING}${DELIVERED_NOTIFICATION(AGENT_ID)}\n</system-reminder>`;
+    const framing = (derive(oneText).messages ?? []).filter((message) =>
+      texts(message).includes(framed),
+    );
+    expect(framing.map((message) => message.role)).toEqual(["user"]);
+    const stored = (derive(metaRow).messages ?? []).filter((message) =>
+      texts(message).includes("And more."),
+    );
+    expect(stored.map((message) => texts(message))).toEqual([
+      [DELIVERED_NOTIFICATION(AGENT_ID), "And more."],
+    ]);
+
+    // The reader sizes a stored image's blob on its part; the digest and the media type are the input's.
+    const imageBack = { ...PNG_PART, source: { ...PNG_PART.source, size_bytes: PNG.length } };
+    const shapes: readonly (readonly [string, SessionDocument, ContentPart[]])[] = [
+      ["two-parts", twoParts, twoTexts],
+      ["image-part", imagePart, [imageBack]],
+    ];
+    for (const [name, document, content] of shapes) {
+      const written = await writeChecked(document, profile(), placementAt(name));
+      const back = await readSession(written.paths[0] ?? "");
+      // The reader records each stored fragment's form under the part's extras; the values are what the write kept.
+      const values = stepsOf(back)[at]?.content?.map((part) => omit(part, ["extensions"]));
+      expect(values, name).toEqual(content);
+    }
+  });
 });
 
 // A ToolSearch result as the harness sends it on resume, measured in the fence on hand-authored sessions at

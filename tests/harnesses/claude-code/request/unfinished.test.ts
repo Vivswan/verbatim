@@ -31,6 +31,7 @@ import {
   attachmentStep,
   CONTEXT_PIECES,
   chained,
+  DELIVERED_NOTIFICATION,
   FULL_SESSION,
   FULL_SLOTS,
   fixtureValues,
@@ -288,10 +289,6 @@ const BYTES_THEN_NOTES = [
   "</system-reminder>",
   "",
 ].join("\n");
-// The notification the harness stores when a background agent finishes, as a user row's text.
-const DELIVERED = (id: string): string =>
-  `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>toolu_004</tool-use-id>\n<status>completed</status>\n<summary>Agent "Count the notes" completed</summary>\n<result>One line, twelve bytes.</result>\n</task-notification>`;
-
 // A stored notification as the reader keeps the harness's meta user row: a system step over the row's text.
 function notificationStep(text: string): Step {
   const row = { type: "user", uuid: "notification-row", isMeta: true } as unknown as StoreRow;
@@ -430,22 +427,26 @@ test("a resume names the background agents never heard back from, last before th
         await launchesWritten(scratch, "reversed"),
         BYTES_THEN_NOTES,
       ],
-      ["delivered bare", withStep(notificationStep(DELIVERED(AGENT_ID))), undefined],
+      ["delivered bare", withStep(notificationStep(DELIVERED_NOTIFICATION(AGENT_ID))), undefined],
       [
         "delivered wrapped",
         withStep(
           notificationStep(
-            `${NOTIFICATION_REMINDER_OPENING}${DELIVERED(AGENT_ID)}\n</system-reminder>`,
+            `${NOTIFICATION_REMINDER_OPENING}${DELIVERED_NOTIFICATION(AGENT_ID)}\n</system-reminder>`,
           ),
         ),
         undefined,
       ],
-      ["another id", withStep(notificationStep(DELIVERED("aaaa000000000009"))), UNFINISHED],
+      [
+        "another id",
+        withStep(notificationStep(DELIVERED_NOTIFICATION("aaaa000000000009"))),
+        UNFINISHED,
+      ],
       [
         "another id's notification beside the bare id",
         withStep(
           notificationStep(
-            `${DELIVERED("aaaa000000000009")}\nStill waiting for <task-id>${AGENT_ID}</task-id>`,
+            `${DELIVERED_NOTIFICATION("aaaa000000000009")}\nStill waiting for <task-id>${AGENT_ID}</task-id>`,
           ),
         ),
         undefined,

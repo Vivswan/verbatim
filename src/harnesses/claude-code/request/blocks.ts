@@ -255,6 +255,11 @@ export function reminder(text: string): string {
   return `${REMINDER_OPEN}${text}${REMINDER_CLOSE}`;
 }
 
+/** The harness's system-notification reminder around `body`: the preamble, a blank line, the body (a resume's unfinished-agents notice; a stored task notification's text on every request, GAPS `result-reminders`). */
+export function notificationReminder(body: string): string {
+  return reminder(`${NOTIFICATION_PREAMBLE}\n\n${body}`);
+}
+
 /** The lines a string's attribution reminder asks for, each the line after its heading, which the attribution row records as `commit` and `pr`. */
 export interface AttributionLines {
   readonly commit: string;
@@ -1140,7 +1145,7 @@ export function unfinishedAgentsText(rows: readonly StoreRow[]): string | undefi
     TASK_NOTIFICATION_CLOSE,
   ];
 
-  return reminder(`${NOTIFICATION_PREAMBLE}\n\n${lines.join("\n")}`);
+  return notificationReminder(lines.join("\n"));
 }
 
 /** What a resume announces of the environment: the update block for a changed working directory, worktree, git state, or set of additional working directories, or the environment piece again where the platform, shell, or OS version changed. */
