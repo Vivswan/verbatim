@@ -611,8 +611,8 @@ function countedBuiltIn(rows: readonly JsonObject[], types: readonly string[]): 
 // every name present draws none (the control), and a name a row removed counts as never listed. One case spells the
 // tools' text inline, so the template above is held to the capture too. The row's `builtInTypes` is never read: a
 // made-up type under it withdrew like one under `addedTypes` alone (fenced resumes at 2.1.358, the harness's own
-// row edited by hand); the fixture's rows record the `cli` entrypoint, under which the current types are the
-// profile's opening.
+// row edited by hand), so one case plants a name under it that `addedTypes` lacks and expects no withdrawal of it;
+// the fixture's rows record the `cli` entrypoint, under which the current types are the profile's opening.
 test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system: string[] }>([
   {
     name: "a deferred-tools row naming one tool the placement lacks: its withdrawal",
@@ -639,12 +639,13 @@ test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system
     system: [withdrawnAgents(["Beta", "alpha"])],
   },
   {
-    name: "a type the row lists under builtInTypes too, the placement lacking it: withdrawn all the same",
+    name: "a type the row lists under builtInTypes too, the placement lacking it: withdrawn all the same; one under builtInTypes alone draws none",
     rows: [
       DELTA_ROW,
       ...countedBuiltIn(listingRows(SESSION_COMMIT_LINE, ["guide-example"]), [
         "Explore",
         "guide-example",
+        "counted-example",
       ]),
       NOTE_ROW,
     ],

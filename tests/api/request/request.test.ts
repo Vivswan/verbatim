@@ -857,8 +857,8 @@ test("a claude-code session declaring MCP tools of a server the launch does not 
 // declared definition (a schema-less one as its bare name, an opaque tool on the wire), a declared definition of a
 // tool the script offers wins over the script's, and a bare declaration of that tool takes the script's fields;
 // nothing refuses. The check's live run offers the script's tools alone, so the declared tools it lacks, and the
-// declared definition over the script's own, are tools drift, nothing set aside. The control declares the script's
-// one tool by name alone, and a document declaring none derives the profile's list.
+// declared definition over the script's own, are tools drift, every differing leaf by its path and nothing set aside.
+// The control declares the script's one tool by name alone, and a document declaring none derives the profile's list.
 test(
   "a trajectory declaring tools derives with them as listed and recorded, the check counts the ones the live run lacks as tools drift, and one declaring none derives the profile's",
   async () => {
@@ -896,10 +896,14 @@ test(
       parameters: { type: "object", properties: {} },
     });
     expect(mapped.alignment.messages).toContainEqual({ from: "turn" });
-    expect(checked.entries.map((entry) => entry.path)).toEqual(
-      expect.arrayContaining(["body.tools[1]", "body.tools[2]"]),
-    );
-    expect(checked.entries.every((entry) => entry.path.startsWith("body.tools"))).toBe(true);
+    expect(checked.entries.map((entry) => entry.path)).toEqual([
+      "body.tools[0].description",
+      "body.tools[0].input_schema.properties.file_path",
+      "body.tools[0].input_schema.properties.path",
+      "body.tools[0].input_schema.required[0]",
+      "body.tools[1]",
+      "body.tools[2]",
+    ]);
     expect(checked.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
     expect(declaring.request.tools).toEqual(offered);
   },

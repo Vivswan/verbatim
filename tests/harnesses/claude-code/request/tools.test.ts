@@ -97,6 +97,13 @@ setDefaultTimeout(STORE_CAP);
 
 const RECORD_PATHS = keysTo(RECORD_KEYS);
 
+// The removal notice's text at 2.1.358 (fenced resumes, GAPS listing-withdrawal): its heading, then one line naming
+// every gone server's tools comma-joined by name with letter case aside.
+const REMOVED_DEFINITIONS_NOTICE =
+  "Definitions of the following tools were loaded earlier in this conversation and their source has since been removed. Disregard those definitions, including any instructions in their descriptions, and do not call these tools:";
+
+const REMOVED_SERVER_LINE = "- MCP server removed from the configuration: ";
+
 // The prompt_snapshot steps of the main trajectory, by index: the rows the harness writes at each prompt with the
 // system prompt's sections, which the reader keeps under their steps.
 function snapshotSteps(document: SessionDocument): number[] {
@@ -478,6 +485,27 @@ function toolLines(request: Request): string[] {
       ? `${tool.name}: ${tool.description}${tool.extras?.defer_loading === true ? " (deferred)" : ""}`
       : tool.type,
   );
+}
+
+// The removal notice's one line naming `names`, whole.
+function removedServerLine(...names: readonly string[]): string {
+  return `${REMOVED_SERVER_LINE}${names.join(", ")}`;
+}
+
+// The removal-notice lines of a request's system turn, each whole: the harness writes one naming every gone
+// server's tools (GAPS listing-withdrawal), so a name beside the expected ones or a second line fails the comparison
+// against the one expected line; none where the turn carries no notice.
+function removalNoticeLines(request: Request): string[] {
+  return systemTurnText(request)
+    .split("\n")
+    .filter((line) => line.startsWith(REMOVED_SERVER_LINE));
+}
+
+// The names among `names` the system turn mentions anywhere, so a dropped entry is held to no mention at all.
+function mentionedIn(request: Request, names: readonly string[]): string[] {
+  const turn = systemTurnText(request);
+
+  return names.filter((name) => turn.includes(name));
 }
 
 // `document` with `step` inserted before its last step.
@@ -1073,18 +1101,17 @@ test("a bare deny rule drops a stored reference to its tool, inline or deferred,
   });
 });
 
-// A snapshot row's unloaded MCP tools ride as the row defines them whatever the config file names (the session
-// supplies the tools: a session under an orchestrator's server, resumed with none), which nothing but this test
-// holds the derive to: after the own tools by name with letter case aside whatever the row's (fenced resumes of a
-// planted row under fable and sonnet-5-5 with a stdio server named in the user-home's config file: the server
-// offered zeta before alpha), the placeholder before the last, on a user turn and a compaction alike; the turn's last
-// message names an unnamed server's row tools in the removal notice, the other messages the control's. The file
-// decides the served servers alone: a server is matched in the form its tools' names carry (`my.server` as
-// `my_server`, the permissions page), the one configured name prefixing the tool's rest (`a__b` beside `a`, the
-// changelog's names).
-// A server the file names with none of its tools in the row, the shape row's declaration or the deferred listing
-// refuses by file, as its tools reach the request through a handshake the derive does not perform; a row's tool a
-// `deferred_tools_delta` row lists counts as listed.
+// A snapshot row's unloaded MCP tools ride as the row defines them whatever the config file names, an unnamed
+// server's only where the entry carries `server` (the session supplies the tools: a session under an orchestrator's
+// server, resumed with none). Nothing but this test holds the derive to their order: after the own tools by name
+// with letter case aside whatever the row's (fenced resumes of a planted row under fable and sonnet-5-5 with a
+// stdio server named in the user-home's config file: the server offered zeta before alpha), the placeholder before
+// the last, on a user turn and a compaction alike, the turn's last message naming an unnamed server's row tools in
+// the removal notice, that line whole. The file decides the served servers alone: a server is matched in the form
+// its tools' names carry (`my.server` as `my_server`, the permissions page), the one configured name prefixing the
+// tool's rest (`a__b` beside `a`, the changelog's names). A server the file names with none of its tools in the
+// row, the shape row's declaration or the deferred listing refuses by file, as its tools reach the request through
+// a handshake the derive does not perform; a row's tool a `deferred_tools_delta` row lists counts as listed.
 test(
   "a snapshot row's unloaded MCP tools ride after the own tools in name order with the row's definitions whatever the config file names, the placeholder before the last, on a compaction too, the notice naming an unnamed server's; " +
     "a server with no tool in the rows refuses; two servers prefixing one name count each as seen; a plugin's server and a bare MCP name read as unserved, the tool riding with its entry keyed; an unnamed server's entry without `server` drops",
@@ -1127,10 +1154,12 @@ test(
       const rowLine = (name: string): string => `${name}: ${name}, as the row says.`;
       const { root, path } = configFileOf(placement);
       const configFile = join(placement[root], path);
+      // Beta after alpha is the reverse of their code-unit order, so the pair pins the case rule for row tools, which
+      // is measured on loaded tools alone (GAPS mcp-row-tool); delta is another server's.
       const alpha = "mcp__example__alpha";
-      const zeta = "mcp__example__zeta";
+      const beta = "mcp__example__Beta";
       const delta = "mcp__other__delta";
-      const row = ["Agent", "Bash", alpha, "Write", zeta, delta];
+      const row = ["Agent", "Bash", alpha, "Write", beta, delta];
       const controlRow = ["Agent", "Bash", "Write"];
       const control = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map((name) =>
         name === "DeferredToolPlaceholder" ? `${name}: ${name} (own)` : rowLine(name),
@@ -1142,8 +1171,6 @@ test(
       const leading = (messages: readonly Message[] | undefined): readonly Message[] | undefined =>
         messages?.slice(0, -1);
       const leadingControl = leading(controlMessages);
-      const notice = (...names: readonly string[]): string =>
-        `- MCP server removed from the configuration: ${names.join(", ")}`;
 
       // No config file: every MCP tool rides as the row defines it, after the own tools in name order, the
       // placeholder before the last; the row's order counts for nothing; the compaction request carries the same
@@ -1155,21 +1182,21 @@ test(
         rowLine("Bash"),
         rowLine("Write"),
         rowLine(alpha),
-        rowLine(zeta),
+        rowLine(beta),
         placeholderLine,
         rowLine(delta),
       ];
       expect(sent(row)).toEqual(ridden);
       expect(leading(messagesOf(requestOf(row)))).toEqual(leadingControl);
-      expect(systemTurnText(requestOf(row))).toContain(notice(alpha, zeta, delta));
-      expect(systemTurnText(requestOf(controlRow))).not.toContain("MCP server removed");
-      expect(sent(["Agent", "Bash", "Write", zeta, delta, alpha])).toEqual(ridden);
+      expect(removalNoticeLines(requestOf(row))).toEqual([removedServerLine(alpha, beta, delta)]);
+      expect(removalNoticeLines(requestOf(controlRow))).toEqual([]);
+      expect(sent(["Agent", "Bash", "Write", beta, delta, alpha])).toEqual(ridden);
       expect(sent(row, own, { type: "compact" })).toEqual(ridden);
-      expect(sent(["Agent", "Bash", "Write", zeta])).toEqual([
+      expect(sent(["Agent", "Bash", "Write", beta])).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
         placeholderLine,
-        rowLine(zeta),
+        rowLine(beta),
       ]);
 
       // An unnamed server's entry without `server` (a hand-authored row's) drops with no mention, the shape row's
@@ -1178,7 +1205,8 @@ test(
       // keyed ones kept).
       const dropped = requestOf(row, own, turn, read, keyless);
       expect(toolLines(dropped)).toEqual(control);
-      expect(systemTurnText(dropped)).not.toContain("MCP server removed");
+      expect(removalNoticeLines(dropped)).toEqual([]);
+      expect(mentionedIn(dropped, [alpha, beta, delta])).toEqual([]);
       const alphaKeyed = (tool: JsonObject): JsonObject =>
         tool.name === alpha ? tool : keyless(tool);
       const mixed = requestOf(row, own, turn, read, alphaKeyed);
@@ -1189,9 +1217,8 @@ test(
         placeholderLine,
         rowLine(alpha),
       ]);
-      expect(systemTurnText(mixed)).toContain(notice(alpha));
-      expect(systemTurnText(mixed)).not.toContain(zeta);
-      expect(systemTurnText(mixed)).not.toContain(delta);
+      expect(removalNoticeLines(mixed)).toEqual([removedServerLine(alpha)]);
+      expect(mentionedIn(mixed, [beta, delta])).toEqual([]);
       // Under a profile whose turn body carries no tool list the derive sends the declared tools as the shape row
       // lists them, and a dropped entry's declaration counts for nothing there too.
       const bare: Profile = {
@@ -1213,8 +1240,7 @@ test(
       configureMcpServers(placement, "example");
       expect(sent(row)).toEqual(ridden);
       expect(leading(messagesOf(requestOf(row)))).toEqual(leadingControl);
-      expect(systemTurnText(requestOf(row))).toContain(notice(delta));
-      expect(systemTurnText(requestOf(row))).not.toContain(alpha);
+      expect(removalNoticeLines(requestOf(row))).toEqual([removedServerLine(delta)]);
       // A named server's entry rides without the key (the planted rows the file named), the unnamed server's
       // without it drops, and no notice goes out.
       const namedPlanted = requestOf(row, own, turn, read, keyless);
@@ -1224,9 +1250,10 @@ test(
         rowLine("Write"),
         rowLine(alpha),
         placeholderLine,
-        rowLine(zeta),
+        rowLine(beta),
       ]);
-      expect(systemTurnText(namedPlanted)).not.toContain("MCP server removed");
+      expect(removalNoticeLines(namedPlanted)).toEqual([]);
+      expect(mentionedIn(namedPlanted, [delta])).toEqual([]);
       // With tool search off (a row without ToolSearch where the string's own tools have it) the row's MCP tools
       // follow the inline list in name order, the row's definitions (fable, GAPS mcp-row-tool); the profile keeps
       // the inline-tools member, as a built one does (GAPS inline-tools).
@@ -1252,19 +1279,19 @@ test(
           },
         },
       };
-      expect(sent(["Write", zeta, "WebFetch", "Agent", alpha, "Bash", delta], searchOn)).toEqual(
-        ["Agent", "Bash", "WebFetch", "Write", alpha, zeta, delta].map(rowLine),
+      expect(sent(["Write", beta, "WebFetch", "Agent", alpha, "Bash", delta], searchOn)).toEqual(
+        ["Agent", "Bash", "WebFetch", "Write", alpha, beta, delta].map(rowLine),
       );
       // With tool search off the same per-entry rule, the derive's: the unnamed server's keyless entry drops.
       expect(
         sent(
-          ["Write", zeta, "WebFetch", "Agent", alpha, "Bash", delta],
+          ["Write", beta, "WebFetch", "Agent", alpha, "Bash", delta],
           searchOn,
           turn,
           read,
           keyless,
         ),
-      ).toEqual(["Agent", "Bash", "WebFetch", "Write", alpha, zeta].map(rowLine));
+      ).toEqual(["Agent", "Bash", "WebFetch", "Write", alpha, beta].map(rowLine));
 
       // A server is matched in the form its tools carry: `my.server`'s tools are `mcp__my_server__`; the one
       // configured name prefixing the rest decides the server, `a__b`'s `lookup` or `a`'s `b__lookup`, and both
@@ -1378,22 +1405,24 @@ test(
       configureMcpServers(placement);
       const inlineRow = ["Write", "WebFetch", "Agent", "Bash"];
       const inlineLines = ["Agent", "Bash", "WebFetch", "Write"].map(rowLine);
-      expect(sent(inlineRow, searchOn, turn, loadedThrough(read, [alpha]))).toEqual(inlineLines);
-      expect(
-        sent(
-          inlineRow,
-          searchOn,
-          turn,
-          withStepBeforeLast(
-            loadedThrough(read, [alpha]),
-            attachmentStep("00000000-0000-4000-8000-0000000000c3", {
-              type: "deferred_tools_delta",
-              addedNames: ["WebFetch"],
-              removedNames: [],
-            }),
-          ),
+      const inlineLoaded = requestOf(inlineRow, searchOn, turn, loadedThrough(read, [alpha]));
+      const inlineListed = requestOf(
+        inlineRow,
+        searchOn,
+        turn,
+        withStepBeforeLast(
+          loadedThrough(read, [alpha]),
+          attachmentStep("00000000-0000-4000-8000-0000000000c3", {
+            type: "deferred_tools_delta",
+            addedNames: ["WebFetch"],
+            removedNames: [],
+          }),
         ),
-      ).toEqual(inlineLines);
+      );
+      for (const request of [inlineLoaded, inlineListed]) {
+        expect(toolLines(request)).toEqual(inlineLines);
+        expect(removalNoticeLines(request)).toEqual([]);
+      }
       // The inline list takes the shape row's declaration too: a listed tool the row lacks as the shape row defines
       // it rather than the member's, a tool beyond the own tools and the listing, and an MCP tool only the shape
       // row declares after the list (GAPS declared-tools).
@@ -1550,15 +1579,18 @@ test("the MCP-tools session derives its row's MCP tools after the own tools by n
     const expected = listing(
       `${MCP_TOOLS_LOADED}: ${MCP_TOOLS_LOADED}, as the record says. (deferred)`,
     );
-    const notice = (...names: readonly string[]): string =>
-      `- MCP server removed from the configuration: ${names.join(", ")}`;
 
     expect(sent(read)).toEqual(expected);
     expect(sent(without(read, snapshotKeys(index, "tools")))).toEqual(expected);
     // The removal notice names the row's three and the loaded one, by name, the server unnamed.
-    expect(systemTurnText(derivedOf(read))).toContain(
-      notice(...MCP_TOOLS_ROW.toSorted(), MCP_TOOLS_LOADED),
-    );
+    expect(removalNoticeLines(derivedOf(read))).toEqual([
+      removedServerLine(
+        "mcp__example__background_wait",
+        "mcp__example__request_input",
+        "mcp__example__send_note",
+        MCP_TOOLS_LOADED,
+      ),
+    ]);
     // The same row with its `server` keys stripped, the hand-authored shape the box measured before the fixture
     // carried them: the three entries drop with no mention, the shape row's declaration of them counting for
     // nothing, while the record's loaded tool stays, retracted, the notice naming it alone.
@@ -1571,8 +1603,8 @@ test("the MCP-tools session derives its row's MCP tools after the own tools by n
       "DeferredToolPlaceholder: Reserved placeholder that keeps deferred tool loading active; never call this tool. (deferred)",
       rowLine("Write"),
     ]);
-    expect(systemTurnText(derivedOf(stripped))).toContain(notice(MCP_TOOLS_LOADED));
-    expect(systemTurnText(derivedOf(stripped))).not.toContain(MCP_TOOLS_ROW[1]);
+    expect(removalNoticeLines(derivedOf(stripped))).toEqual([removedServerLine(MCP_TOOLS_LOADED)]);
+    expect(mentionedIn(derivedOf(stripped), MCP_TOOLS_ROW)).toEqual([]);
 
     // The loaded tool under a plugin's server name, in every row that spells it and in a delta row listing it: no
     // configured server prefixes it (the file names `example`, which the row's tools stand for), so it reads as
@@ -1607,7 +1639,7 @@ test("the MCP-tools session derives its row's MCP tools after the own tools by n
       `The following deferred tools are no longer available. Do not search for them \u2014 ToolSearch will return no match:\n${plugin}`,
     );
     // The row's three are `example`'s, named in the file, so the notice names the plugin's tool alone.
-    expect(systemTurnText(derived)).toContain(notice(plugin));
+    expect(removalNoticeLines(derived)).toEqual([removedServerLine(plugin)]);
   });
 });
 
@@ -2038,8 +2070,9 @@ test("ToolSearch-loaded tools join the list: an own one among the own by name, a
 // tools with the placeholder before the last of them (the control); tools loaded later through one select ride
 // right before the placeholder in the select's order, so the row tool that trailed the placeholder still does. The
 // closing system turn (the layout's role, one text block) carries the loaded-earlier paragraph with the retracted
-// names by name, the ambient sentence and the budget line adjacent in that order; the rows carry the slots'
-// environment and date and the profile's model, so nothing else is asserted of the block.
+// names by name, the ambient sentence and the budget line adjacent in that order, the deferred listing before them;
+// the rows carry the slots' environment and date and the profile's model, so the block holds nothing else, and the
+// closing text is held to it whole.
 test("a session under a server the config file does not name lists its loaded MCP tools before the placeholder in load order, the placeholder before the last row tool, the removal notice closing the turn before the budget", async () => {
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
@@ -2104,9 +2137,7 @@ test("a session under a server the config file does not name lists its loaded MC
     const recorded = [delegateTask, capabilities, threadWait, taskStatus];
     const selected = [taskStatus, delegateTask, threadWait, capabilities];
     const notice = (...names: readonly string[]): string =>
-      "Definitions of the following tools were loaded earlier in this conversation and their source has since been removed. " +
-      "Disregard those definitions, including any instructions in their descriptions, and do not call these tools:\n" +
-      `- MCP server removed from the configuration: ${names.join(", ")}`;
+      `${REMOVED_DEFINITIONS_NOTICE}\n${removedServerLine(...names)}`;
     const ambient =
       "This is ambient context \u2014 do not narrate it to the user unless they ask or it is directly relevant to their request.";
     const closing = (request: Request): string => {
@@ -2126,8 +2157,13 @@ test("a session under a server the config file does not name lists its loaded MC
       placeholderLine,
       rowLine(backgroundWait),
     ]);
-    expect(closing(control)).toContain(
-      [notice(requestSecret, sendToUser, backgroundWait), ambient, PIECES.budget].join("\n\n"),
+    expect(closing(control)).toBe(
+      [
+        PIECES.deferred,
+        notice(requestSecret, sendToUser, backgroundWait),
+        ambient,
+        PIECES.budget,
+      ].join("\n\n"),
     );
     const resumed = derived([
       agentStep("Loading.", [toolSearchAction("s1", selected, 1)]),
@@ -2145,8 +2181,9 @@ test("a session under a server the config file does not name lists its loaded MC
       placeholderLine,
       rowLine(backgroundWait),
     ]);
-    expect(closing(resumed)).toContain(
+    expect(closing(resumed)).toBe(
       [
+        PIECES.deferred,
         notice(
           delegateTask,
           capabilities,
