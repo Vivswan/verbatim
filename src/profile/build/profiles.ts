@@ -1,19 +1,22 @@
 // `buildProfiles`: the profiles of one harness version made to exist, one per model string asked for. The binary is
-// the installed one or the cache's fetched one, fetched on the first build that needs it and only when a profile is
-// to be built; the models' profiles are built at once and written, and the fetched binary stays in the cache for
-// the next build or live run, the one copy of it; `--keep` keeps the probe's evidence of each build that ran under
-// the cache's kept folder, under the model's key, and asks for no build itself.
+// the one on PATH where the reference names it, else the cache's fetched one, fetched on the first build that needs
+// it and only when a profile is to be built; the models' profiles are built at once and written, and the fetched
+// binary stays in the cache for the next build or live run, the one copy of it; `--keep` keeps the probe's evidence
+// of each build that ran under the cache's kept folder, under the model's key, and asks for no build itself.
 import { cp, mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { once } from "es-toolkit";
 import {
-  installedVersion,
   type Harness as Plugin,
+  type SettledVersion,
+  settleVersion,
   verifiedClauseFor,
+  versionOnPath,
 } from "../../harnesses/contract/harness/harness.ts";
 import {
   type Binary,
   type HarnessRef,
+  LATEST,
   printHarnessRef,
 } from "../../harnesses/contract/records/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
@@ -32,10 +35,9 @@ import {
   profileKeyOf,
   profilePath,
 } from "../store/records.ts";
-import { writeProfile } from "../store/store.ts";
+import { storedModel, writeProfile } from "../store/store.ts";
 import { buildProfile, type Concurrency, settledInOrder, storedState } from "./build.ts";
 
-const LATEST = "latest";
 const KEPT_EVIDENCE = "evidence";
 
 /**
@@ -73,7 +75,7 @@ export interface StoredOutcome extends OutcomeFields {
   readonly built: false;
 }
 
-/** A profile built for the call: the cache folder its binary was fetched into, absent for the installed one, and the kept folder where `--keep` asked for one. */
+/** A profile built for the call: the cache folder its binary was fetched into, absent for one taken from PATH, and the kept folder where `--keep` asked for one. */
 export interface BuiltOutcome extends OutcomeFields {
   readonly built: true;
   readonly fetched: string | undefined;
@@ -86,13 +88,13 @@ export type ProfileBuildOutcome = StoredOutcome | BuiltOutcome;
 /** The outcomes of one reference, one per model string asked for, in that order: at least one, as the models are. */
 export type ProfileBuildOutcomes = readonly [ProfileBuildOutcome, ...ProfileBuildOutcome[]];
 
-/** Where a build's binary comes from: the installed one, or the cache's fetched one, with the folder it was fetched into. */
+/** Where a build's binary comes from: the one on PATH the settle took, or the cache's fetched one, with the folder it was fetched into. */
 interface Source {
   readonly binary: Binary;
   readonly fetched: string | undefined;
 }
 
-/** Where a build's binary comes from, acquired on the first build that needs it: the installed one, or the cache's fetched one. */
+/** Where a build's binary comes from, acquired on the first build that needs it: the one on PATH the settle took, or the cache's fetched one. */
 type SourceOf = () => Promise<Source>;
 
 /** What a build left: the profile written, and the kept folder where `--keep` asked for one. */
@@ -102,48 +104,27 @@ interface Built {
 }
 
 // The kept folder is replaced whole, so nothing of an earlier build stays mixed in; the binary is copied nowhere,
-// since the cache's binaries folder holds the fetched one and the installed one is where it is.
+// since the cache's binaries folder holds the fetched one and the one on PATH is where it is.
 async function keepUnder(kept: string, evidence: string): Promise<void> {
   await rm(kept, { recursive: true, force: true });
   await mkdir(kept, { recursive: true });
   await cp(evidence, join(kept, KEPT_EVIDENCE), { recursive: true });
 }
 
-// The installed binary, when the reference needs it: with a version named, a probe that fails (an executable on
-// PATH that reports no version) is no installed binary, since the named version is fetched or stored either way;
-// with none named, the failure is the reference's, as the version is the installed one's.
-async function installedBinary(plugin: Plugin, ref: HarnessRef): Promise<Binary | undefined> {
-  try {
-    return await plugin.launch.binary();
-  } catch (error) {
-    if (ref.version !== undefined) return undefined;
-    throw error;
-  }
-}
-
-// The version a reference means: `latest` settled through the plug-in, so the profile is named by a version and
-// `fetch` is asked for one; a named one as given; none, the installed binary's. The settle of `latest` happens out
-// of the caller's sight, so it is one notice line naming the version, the verified one beside it when it is another.
-async function wantedVersion(
+// `latest` settled through the plug-in, so the profile is named by a version and `fetch` is asked for one. The
+// settle happens out of the caller's sight, so it is one notice line naming the version, the verified one beside it
+// when it is another.
+async function latestVersion(
   plugin: Plugin,
   ref: HarnessRef,
-  installed: Binary | undefined,
   notice: BuildProfilesOptions["notice"],
 ): Promise<string> {
-  if (ref.version === LATEST) {
-    const latest = await plugin.launch.latest();
-    const verified = verifiedClauseFor(
-      { name: plugin.name, version: plugin.lines.current },
-      latest,
-    );
-    const against = verified === undefined ? ", the verified version" : `; ${verified}`;
-    notice(`${printHarnessRef(ref)} is ${latest}${against}`);
+  const latest = await plugin.launch.latest();
+  const verified = verifiedClauseFor({ name: plugin.name, version: plugin.lines.current }, latest);
+  const against = verified === undefined ? ", the verified version" : `; ${verified}`;
+  notice(`${printHarnessRef(ref)} is ${latest}${against}`);
 
-    return latest;
-  }
-  if (ref.version !== undefined) return ref.version;
-
-  return installedVersion(plugin, installed);
+  return latest;
 }
 
 // The build under one model, written to the cache under the profile's own key (the id where the string asked was a
@@ -175,24 +156,38 @@ async function buildAndKeep(
   return { profile, kept };
 }
 
-// The stored profile of a model when it stands: no build asked for, a file the current build reads as the profile,
-// and built under the plug-in's probe suites, slot rules, declared leaves and derive rules as they are now; nothing
-// when a build is due.
+// The stored profile of a model when it stands: a file the current build reads as the profile, built under the
+// plug-in's probe suites, slot rules, declared leaves and derive rules as they are now; nothing when a build is due.
 async function standingProfile(
   plugin: Plugin,
   key: ProfileKey,
   options: BuildProfilesOptions,
 ): Promise<Profile | undefined> {
-  if (options.rebuild) return undefined;
-
   const stored = await storedState(options.root, key, plugin);
 
   return stored.state === "standing" ? stored.profile : undefined;
 }
 
-// One model's profile: the stored one when it stands under the string asked, else built from the source and
-// reported under the key the build stored it by; a build that fails names the string it was asked for, the failure
-// itself its cause.
+// The key the string asked stands under in the cache: the id the version's stored table shows it as a label of
+// (`storedModel`, under the build's rule, the notice saying so), so a later build finds the profile an earlier one
+// stored under the id; a string in no row, or one of a version with nothing stored, stands as asked.
+async function storedKey(asked: ProfileKey, options: BuildProfilesOptions): Promise<ProfileKey> {
+  const model = await storedModel(
+    options.root,
+    asked.harness,
+    asked.model,
+    options.notice,
+    options.rule,
+    asked.provider,
+  );
+
+  return { ...asked, model };
+}
+
+// One model's profile: the stored one when it stands under the key the string asked resolves to through the
+// version's stored table, else built under that key (under the string asked with `rebuild`, which reads no table:
+// the build's own listing resolves it) and reported under the key the build stored it by; a fetch or a build that
+// fails names the string it was asked for, the failure itself its cause.
 async function outcomeOf(
   plugin: Plugin,
   asked: ProfileKey,
@@ -200,21 +195,23 @@ async function outcomeOf(
   sourceOf: SourceOf,
 ): Promise<ProfileBuildOutcome> {
   const verified = plugin.lines.current;
-  const standing = await standingProfile(plugin, asked, options);
+  const stored = options.rebuild ? asked : await storedKey(asked, options);
+  const standing = options.rebuild ? undefined : await standingProfile(plugin, stored, options);
   if (standing !== undefined) {
     return {
-      key: asked,
-      path: profilePath(options.root, asked),
+      key: stored,
+      path: profilePath(options.root, stored),
       built: false,
       profile: standing,
       verified,
     };
   }
 
-  const source = await sourceOf();
+  let source: Source;
   let built: Built;
   try {
-    built = await buildAndKeep(plugin, source, asked, options);
+    source = await sourceOf();
+    built = await buildAndKeep(plugin, source, stored, options);
   } catch (error) {
     // A label the listing shows several ids under is refused as asked, typed, never as a build that failed.
     if (error instanceof AmbiguousLabelError) throw error;
@@ -247,49 +244,44 @@ async function reportedAfter(
   return settled;
 }
 
-/** The binary a reference resolves to: the version it means, and the installed binary when it reports that version. */
-export interface ResolvedBinary {
-  readonly version: string;
-  readonly installed: Binary | undefined;
-}
-
 /**
- * The version a reference means and the installed binary at it, as a build reads them: `latest` settled through the
- * plug-in (one notice line), a named version as given, none the installed binary's; an installed binary reporting
- * another version is none, since the version is fetched then.
+ * The version a reference means and the binary on PATH where the reference takes it from there, as a build reads
+ * them: `latest` settled through the plug-in (one notice line) and then held to the binary on PATH as a named
+ * version is (`versionOnPath`); every other reference as `settleVersion` reads it, the verified version for a bare
+ * name.
  *
- * @throws {Error} the reference names no version and no installed binary reports one
+ * @throws {Error} `latest` could not be settled, or `@installed` finds no binary on PATH
  */
 export async function resolvedBinary(
   plugin: Plugin,
   ref: HarnessRef,
   notice: BuildProfilesOptions["notice"],
-): Promise<ResolvedBinary> {
-  const installed = await installedBinary(plugin, ref);
-  const version = await wantedVersion(plugin, ref, installed, notice);
+): Promise<SettledVersion> {
+  if (ref.version !== LATEST) return settleVersion(plugin, ref);
 
-  return { version, installed: installed?.version === version ? installed : undefined };
+  return versionOnPath(plugin, await latestVersion(plugin, ref, notice));
 }
 
 /**
  * Make the profiles of a reference exist, one per model string. `keep` means keep: the probe's evidence of each
  * build that runs goes under the cache's kept folder, and a profile that stands is kept as it is, nothing built for
  * it (`rebuild` builds again); the binary is copied nowhere. The models build at once, their sandboxes under the fence's shared pool, and are reported and handed
- * back in order; a version that is not installed comes from the cache's binaries folder, fetched there at the first
- * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built. A string the
+ * back in order; a version the reference takes from no binary on PATH comes from the cache's binaries folder,
+ * fetched there at the first build that needs it unless an earlier run did, and not at all when no wanted profile
+ * is to be built. A string the
  * plug-in's listing shows as a label of an id builds and stores under the id, the outcome's key naming it and the
  * notice saying so, where a read of the store under either string finds it (`modelUnder`).
  *
  * @throws {AmbiguousLabelError} under `run`, a string is a label the plug-in's listing shows several ids under
- * @throws {Error} the reference names no version and no binary is installed (the refusal names the verified version),
- *   `latest` could not be settled, the fetch failed, or a build failed, which names its model string with its cause
+ * @throws {Error} `latest` could not be settled, the fetch failed, or a build failed, which names its model string
+ *   with its cause
  */
 export async function buildProfiles(
   plugin: Plugin,
   ref: HarnessRef,
   options: BuildProfilesOptions,
 ): Promise<ProfileBuildOutcomes> {
-  const { version: wanted, installed: own } = await resolvedBinary(plugin, ref, options.notice);
+  const { version: wanted, binary: own } = await resolvedBinary(plugin, ref, options.notice);
   const harness = { name: plugin.name, version: wanted };
   // `once` has the first build that needs the fetched binary ask the cache for it, and every build asking after
   // share that one promise, its rejection included.

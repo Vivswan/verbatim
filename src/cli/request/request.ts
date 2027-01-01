@@ -91,7 +91,7 @@ function line() {
     .optionsGroup("Slots:")
     .option(
       "--model <id>",
-      "the model under test: its profile (built on first use and rebuilt when the probe suites, slot rules, declared leaves, or derive rules changed since, with the binary installed; refused without it) and the model slot; " +
+      "the model under test: its profile (built on first use from the version's binary, and rebuilt when the probe suites, slot rules, declared leaves, or derive rules changed since) and the model slot; " +
         "a label the harness shows an id under runs under that id, whose profile serves (GAPS model-labels); " +
         "default: the trajectory's agent.model, else the model of its last step that names one. The recorded model stays the session's history; " +
         "what the harness does with the switch (announce it, refuse it by name, derive under the new string) is its own, as GAPS.md's model-switch rows say",

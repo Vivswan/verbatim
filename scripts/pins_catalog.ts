@@ -329,7 +329,7 @@ const picked = once(async () => {
 const reading: Reading = {
   plugin: pin.plugin,
   pins,
-  installed: async () => (await resolved()).installed,
+  installed: async () => (await resolved()).binary,
   fetched: once(async () =>
     cachedBinary(pin.plugin, (await resolved()).version, cacheRoot(process.env), notice),
   ),

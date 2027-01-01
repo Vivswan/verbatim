@@ -24,16 +24,18 @@ import { isMissing } from "../../shared/fs.ts";
 import profileSchema from "./profile.schema.json" with { type: "json" };
 import {
   type CacheRoot,
-  changedClause,
+  idsUnder,
   keptDir,
   keyOfFileName,
+  type LabelRule,
+  labelNotice,
   type ModelLabel,
+  modelUnder,
   type Profile,
   type ProfileKey,
   printProfileKey,
   profileKeyOf,
   profilePath,
-  type Staleness,
 } from "./records.ts";
 
 // Parsed versions first and ascending (Option.makeOrder puts a None first, so both orders are flipped), labels after.
@@ -97,27 +99,6 @@ export class MissingProfileError extends Error {
     this.name = "MissingProfileError";
     this.key = key;
     this.path = path;
-  }
-}
-
-/**
- * A stored profile that no longer stands: built under other probe suites, slot rules, declared leaves, or derive rules
- * than the current ones, or a file the current build does not read as a profile; the message names what changed and
- * the command that rebuilds it.
- */
-export class StaleProfileError extends Error {
-  readonly key: ProfileKey;
-  readonly path: string;
-  readonly changed: Staleness;
-
-  constructor(key: ProfileKey, path: string, changed: Staleness) {
-    super(
-      `${changedClause(changed)} since the profile for ${describeKey(key)} at ${path} was built; run \`${buildCommand(key, true)}\``,
-    );
-    this.name = "StaleProfileError";
-    this.key = key;
-    this.path = path;
-    this.changed = changed;
   }
 }
 
@@ -405,4 +386,52 @@ export async function keptProfiles(root: CacheRoot, name: string): Promise<Profi
   return keysUnder(dirname(dirname(keptDir(root, ANY_KEY))), name, "", (entry) =>
     entry.isDirectory(),
   );
+}
+
+// The id a writer reads a label under: the first of its ids with a profile stored under `provider`, else the first.
+// A file the current build does not read as a profile is none stored: the read under the id it ends at rebuilds or
+// refuses it as it does for any key.
+async function recordedUnder(
+  root: CacheRoot,
+  harness: HarnessId,
+  ids: readonly [string, ...string[]],
+  provider: string | undefined,
+): Promise<string> {
+  for (const model of ids) {
+    const key = { harness, model, ...(provider === undefined ? {} : { provider }) };
+    try {
+      if ((await storedProfile(root, key)) !== undefined) return model;
+    } catch (error) {
+      if (!(error instanceof UnreadableProfileError)) throw error;
+    }
+  }
+
+  return ids[0];
+}
+
+/**
+ * The model string a read of the store under `asked` goes by: the string itself, or the id the version's stored
+ * table shows it as a label of (`storedLabels`), under `rule` where the table shows several; `notice` hears where it
+ * moved. With no profile of the version stored the string stands as asked, and a build the read then runs resolves
+ * it through the binary's own listing under the same rule, so the profile comes back under the id either way. The
+ * one resolver of a stored label: a read of the store and a build ahead of one go through it alike.
+ *
+ * @throws {AmbiguousLabelError} under `run`, the table shows several ids under the string
+ */
+export async function storedModel(
+  root: CacheRoot,
+  harness: HarnessId,
+  asked: string,
+  notice: (line: string) => void,
+  rule: LabelRule,
+  provider?: string,
+): Promise<string> {
+  const labels = await storedLabels(root, harness);
+  const model =
+    rule === "run"
+      ? modelUnder(harness, labels, asked, rule)
+      : await recordedUnder(root, harness, idsUnder(labels, asked), provider);
+  if (model !== asked) notice(labelNotice(harness, asked, model));
+
+  return model;
 }

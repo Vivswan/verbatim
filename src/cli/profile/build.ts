@@ -1,10 +1,9 @@
-// `profile build`: the profiles of each reference made to exist, or of every installed harness when none is named,
-// under each model string given, or the probe name alone.
+// `profile build`: the profiles of each reference made to exist, or of every shipped harness at its verified version
+// when none is named, under each model string given, or the probe name alone.
 import { Command, type CommandUnknownOpts } from "commander";
 import {
   gapKinds,
-  type HarnessRef,
-  harnesses,
+  HARNESS_NAMES,
   type InexactProfile,
   type ProfileBuildOutcome,
   parseHarnessRef,
@@ -13,26 +12,19 @@ import {
   verifiedClauseFor,
 } from "../../api/entry/index.ts";
 import { EXIT_OK } from "../app/records.ts";
-import {
-  action,
-  concurrencyOption,
-  type FlagsOf,
-  fenceOption,
-  notice,
-  probeFailures,
-} from "../app/util.ts";
+import { action, concurrencyOption, type FlagsOf, fenceOption, notice } from "../app/util.ts";
 
 function line() {
   return new Command("build")
     .summary("build the profiles of a harness version ahead of their first use")
     .description(
-      "Make the profiles of a harness version exist ahead of their first `to` or `request`: the binary is the installed one or is fetched once into the cache's binaries folder, where every later build and live run finds it, " +
+      "Make the profiles of a harness version exist ahead of their first `to` or `request`: the binary is fetched once into the cache's binaries folder, where every later build and live run finds it, unless the reference names the one on PATH, " +
         "and one profile is built from two runs in the fence per model string named (and one process fed every turn where the plug-in drives one). " +
-        "With no reference, every installed harness; with no --model, the probe name alone, which serves a request for that name and no other.",
+        "With no reference, every shipped harness at its verified version; with no --model, the probe name alone, which serves a request for that name and no other.",
     )
     .argument(
       "[harness...]",
-      "each as <name>[@<version>]; the installed version when none is named, @latest the newest release (default: every installed harness)",
+      "each as <name>[@<version>]: the verified version when none is named, @installed the binary on PATH, @latest the newest release (default: every shipped harness at its verified version)",
     )
     .option(
       "--model <id>",
@@ -51,17 +43,6 @@ function line() {
     .option("--rebuild", "build again when a profile is stored")
     .addOption(fenceOption("the profile build"))
     .addOption(concurrencyOption("a profile build"));
-}
-
-// A probe that failed is refused before anything is built, since that harness may well be installed.
-async function installedRefs(): Promise<HarnessRef[]> {
-  const statuses = await harnesses();
-  const failed = probeFailures(statuses);
-  if (failed.length > 0) throw new Error(failed.join("; "));
-
-  return statuses.flatMap((status) =>
-    status.binary.state === "installed" ? [{ name: status.name }] : [],
-  );
 }
 
 // The open rows' kinds, named under their history where every row keeps one history off and the other is derivable
@@ -112,14 +93,10 @@ function describe(outcome: ProfileBuildOutcome, named: boolean, keep: boolean): 
   return `${ref}: ${what}; ${derivedWords(outcome)}${builtWords(outcome, keep)}${scope}\n`;
 }
 
-// Every reference's grammar is checked before the probe a plain profile build runs.
+// Every reference's grammar is checked before the first is built; none named means every shipped harness, bare.
 async function runProfileBuild(texts: string[], flags: FlagsOf<typeof line>): Promise<number> {
   const named = texts.map(parseHarnessRef);
-  const refs = named.length === 0 ? await installedRefs() : named;
-  if (refs.length === 0) {
-    notice("no harness is installed; name one as <name>@<version>");
-    return EXIT_OK;
-  }
+  const refs = named.length === 0 ? HARNESS_NAMES.map((name) => ({ name })) : named;
 
   const explicit = flags.model.some((model) => model !== "");
   for (const harness of refs) {
@@ -139,7 +116,7 @@ async function runProfileBuild(texts: string[], flags: FlagsOf<typeof line>): Pr
   return EXIT_OK;
 }
 
-/** The `profile build` command: build the profiles of each reference under each model string, the binary fetched into the cache when it is not installed. */
+/** The `profile build` command: build the profiles of each reference under each model string, the binary fetched into the cache unless the reference names the one on PATH. */
 export function profileBuildCommand(): CommandUnknownOpts {
   const command = line();
 

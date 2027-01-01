@@ -1,18 +1,17 @@
-// The plug-ins as the operations reach them: listed with the installed version, a reference settled against this
-// machine, the binary of a settled version, installed or the cache's fetched one, and its profile read or built on
-// first use; the cache's inventory is listed apart, so a plug-in is found without reading the cache. The plug-in
-// itself never leaves src/api/, and nothing here remembers the machine between calls: a caller settles once and
-// passes the settled harness to each operation.
+// The plug-ins as the operations reach them: listed with the version on PATH, a reference settled against this
+// machine, the binary of a settled version, the one on PATH where the reference names it or the cache's fetched
+// one, and its profile read or built on first use; the cache's inventory is listed apart, so a plug-in is found
+// without reading the cache. The plug-in itself never leaves src/api/, and nothing here remembers the machine
+// between calls: a caller settles once and passes the settled harness to each operation.
 
 import { noop, uniq } from "es-toolkit";
 import { rootModelProvider, UnwritableDocumentError } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
-  installedVersion,
   type Harness as Plugin,
   type ProfilesUnder,
   type Reduced,
-  verifiedClause,
+  settleVersion,
   withDropped,
 } from "../../harnesses/contract/harness/harness.ts";
 import { HARNESSES, harnessNamed } from "../../harnesses/contract/harness/registry.ts";
@@ -27,13 +26,9 @@ import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk
 import { buildProfile, storedState } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";
 import {
-  type CacheRoot,
   cacheRoot,
   changedClause,
-  idsUnder,
   type LabelRule,
-  labelNotice,
-  modelUnder,
   type Profile,
   type ProfileKey,
   profilePath,
@@ -41,17 +36,13 @@ import {
 import {
   describeKey,
   keptProfiles,
-  MissingProfileError,
-  StaleProfileError,
-  storedLabels,
-  storedProfile,
+  storedModel,
   storedProfiles,
-  UnreadableProfileError,
   writeProfile,
 } from "../../profile/store/store.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { messageOf } from "../../shared/error.ts";
+import { messageOf, UnservedVersionError } from "../../shared/error.ts";
 
 /** A line of progress an operation reports while it runs: a binary fetched into the cache, a profile built on first use. */
 export type Notice = (line: string) => void;
@@ -85,8 +76,9 @@ export interface ResolveHarnessOptions {
 }
 
 /**
- * A reference settled against this machine: the version it means, and the installed binary when it is of that
- * version. The operations that run or read a version take one, so a caller settles once and passes it on.
+ * A reference settled against this machine: the version it means, and the binary on PATH where the reference takes
+ * it from there (`@installed`, or a version that binary reports); none where the version is the cache's, fetched on
+ * the first need. The operations that run or read a version take one, so a caller settles once and passes it on.
  */
 export interface ResolvedHarness extends HarnessId {
   readonly binary: Binary | undefined;
@@ -134,42 +126,47 @@ export function bindHarness(resolved: ResolvedHarness): BoundHarness {
 }
 
 /**
- * Settle a reference against this machine: no version means the installed binary's.
+ * Settle a reference against this machine: a bare name is the verified version, with PATH unread; `@installed` the
+ * binary on PATH at the version it reports; `@<version>` that version, the binary on PATH when it reports it.
  *
- * @throws {Error} the reference names no plug-in, names no version with no binary installed, or names `latest`,
- * which only `profile build` settles; either refusal names the verified version
+ * @throws {Error} the reference names no plug-in, names `@installed` with no binary on PATH, or names `latest`, which
+ *   only `profile build` settles; either refusal names the verified version
  */
 export async function resolveHarness(options: ResolveHarnessOptions): Promise<ResolvedHarness> {
   const ref = options.harness;
   const plugin = harnessNamed(ref.name);
-  const installed = await plugin.launch.binary();
 
-  if (ref.version === undefined) {
-    return { name: ref.name, version: installedVersion(plugin, installed), binary: installed };
-  }
-
-  if (ref.version === "latest") {
-    throw new Error(
-      `@latest is settled by profile build; run \`verbatim profile build ${ref.name}@latest\`, then name the version it prints; ${verifiedClause({ name: plugin.name, version: plugin.lines.current })}`,
-    );
-  }
-
-  const binary = installed?.version === ref.version ? installed : undefined;
-
-  return { name: ref.name, version: ref.version, binary };
+  return { name: ref.name, ...(await settleVersion(plugin, ref)) };
 }
 
 /**
- * The installed binary of the settled version, or the cache's fetched one, fetched there on the first call that
- * needs it.
+ * The settled version's binary: the one on PATH the settle took, else the cache's, fetched there on the first call
+ * that needs it, `notice` hearing the fetch.
  *
- * @throws {Error} the fetch failed
+ * @throws {Error} the fetch failed: the message names the version, the plug-in's own failure, and, unless the registry
+ *   serves no such version, the `profile build --rebuild` that fetches it ahead of a run; nothing of the fetch stays
+ *   in the cache
  */
 export async function binaryFor(harness: BoundHarness, notice: Notice): Promise<Binary> {
   const { resolved, plugin } = harness;
   if (resolved.binary !== undefined) return resolved.binary;
 
-  return cachedBinary(plugin, resolved.version, cacheRoot(process.env), notice);
+  try {
+    return await cachedBinary(plugin, resolved.version, cacheRoot(process.env), notice);
+  } catch (error) {
+    const failed = `the ${printHarnessRef(resolved)} binary could not be fetched: ${messageOf(error)}`;
+    // A version the registry does not serve fails the same way on every try, so no retry is promised; otherwise the
+    // spelling that fetches again under the cache choice: the bare name at the verified version, since an explicit
+    // version would take a binary on PATH; --rebuild, since a standing profile builds nothing and fetches nothing.
+    if (error instanceof UnservedVersionError) throw new Error(failed, { cause: error });
+
+    const spelled =
+      resolved.version === plugin.lines.current ? plugin.name : printHarnessRef(resolved);
+    throw new Error(
+      `${failed}; \`verbatim profile build ${spelled} --rebuild\` fetches it ahead of the next run`,
+      { cause: error },
+    );
+  }
 }
 
 /** A session's provider as a request reads it: the one the plug-in resolves the root under, and the profile key's (none for the launcher's own, or an identity the plug-in builds no profile under). */
@@ -316,104 +313,41 @@ export function declaredProvider(
   );
 }
 
-// The id a writer reads a label under: the first of its ids with a profile stored under `provider`, else the first.
-// A file the current build does not read as a profile is none stored: the read under the id it ends at rebuilds or
-// refuses it as it does for any key.
-async function recordedUnder(
-  root: CacheRoot,
-  harness: HarnessId,
-  ids: readonly [string, ...string[]],
-  provider: string | undefined,
-): Promise<string> {
-  for (const model of ids) {
-    const key = { harness, model, ...(provider === undefined ? {} : { provider }) };
-    try {
-      if ((await storedProfile(root, key)) !== undefined) return model;
-    } catch (error) {
-      if (!(error instanceof UnreadableProfileError)) throw error;
-    }
-  }
-
-  return ids[0];
-}
-
 /**
- * The model string a read of the store under `asked` goes by: the string itself, or the id the version's stored
- * table shows it as a label of (`storedLabels`), under `rule` where the table shows several; the notice says so
- * where it moved. With no profile of the version stored the string stands as asked, and a build the read then runs
- * resolves it through the binary's own listing under the same rule, so the profile comes back under the id either
- * way.
+ * The stored profile under `key`, a key already resolved (`profileFor` resolves a string through the stored table
+ * first; a caller that resolved it itself comes here), built on first use from the version's binary (`binaryFor`),
+ * the build resolving a string the table did not through its own listing under `rule`; one built under other probe
+ * suites, slot rules, declared leaves, or derive rules, or a file the current build does not read as a profile, is
+ * unproven and rebuilt the same way, the notice naming the file replaced.
  *
- * @throws {AmbiguousLabelError} under `run`, the table shows several ids under the string
+ * @throws {AmbiguousLabelError} under `run`, the build's listing shows several ids under the key's string
+ * @throws {Error} the binary could not be fetched, or the build failed
  */
-export async function storedModel(
-  harness: HarnessId,
-  asked: string,
-  notice: Notice,
-  rule: LabelRule,
-  provider?: string,
-): Promise<string> {
-  const root = cacheRoot(process.env);
-  const labels = await storedLabels(root, harness);
-  const model =
-    rule === "run"
-      ? modelUnder(harness, labels, asked, rule)
-      : await recordedUnder(root, harness, idsUnder(labels, asked), provider);
-  if (model !== asked) notice(labelNotice(harness, asked, model));
-
-  return model;
-}
-
-/**
- * The stored profile of the version under `asked` and `provider`, built under them on first use when the binary is
- * installed; one built under other probe suites, slot rules, declared leaves, or derive rules, or a file the current
- * build does not read as a profile, is unproven and rebuilt the same way, the notice naming the file replaced. A
- * label the harness shows an id under reads the id's profile (`storedModel`, under `rule`), a build the read runs
- * resolving it itself, so the profile's own `model` is the string the caller goes by.
- *
- * @throws {AmbiguousLabelError} under `run`, the version's stored table or the build's listing shows several ids
- *   under the string
- * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
- * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, declared leaves, or
- *   derive rules, or is no profile the current build reads, and no binary of that version is installed
- */
-export async function profileFor(
+export async function profileAt(
   harness: BoundHarness,
-  asked: string,
+  key: ProfileKey,
   fence: FenceChoice,
   notice: Notice,
   rule: LabelRule,
-  provider?: string,
 ): Promise<Profile> {
-  const { resolved, plugin } = harness;
+  const { plugin } = harness;
   const root = cacheRoot(process.env);
-  const id = harnessId(resolved);
-  const key: ProfileKey = {
-    harness: id,
-    model: await storedModel(id, asked, notice, rule, provider),
-    ...(provider === undefined ? {} : { provider }),
-  };
   const stored = await storedState(root, key, plugin);
   if (stored.state === "standing") return stored.profile;
 
   const path = profilePath(root, key);
-  if (resolved.binary === undefined) {
-    throw stored.state === "absent"
-      ? new MissingProfileError(key, path)
-      : new StaleProfileError(key, path, stored.changed);
-  }
-
   const ref = describeKey(key);
   notice(
     stored.state === "absent"
       ? `building the profile of ${ref} on first use`
       : `${changedClause(stored.changed)} since the profile of ${ref} was built; rebuilding ${path}`,
   );
+  const binary = await binaryFor(harness, notice);
   const profile = await buildProfile({
     plugin,
-    binary: resolved.binary,
+    binary,
     model: key.model,
-    ...(provider === undefined ? {} : { provider }),
+    ...(key.provider === undefined ? {} : { provider: key.provider }),
     fence,
     notice,
     rule,
@@ -424,11 +358,38 @@ export async function profileFor(
 }
 
 /**
+ * The stored profile of the version under `asked` and `provider`, as `profileAt` reads or builds it under the key
+ * `asked` resolves to: a label the harness shows an id under reads the id's profile (`storedModel`, under `rule`), a
+ * build the read runs resolving it itself, so the profile's own `model` is the string the caller goes by.
+ *
+ * @throws {AmbiguousLabelError} under `run`, the version's stored table or the build's listing shows several ids
+ *   under the string
+ * @throws {Error} the binary could not be fetched, or the build failed
+ */
+export async function profileFor(
+  harness: BoundHarness,
+  asked: string,
+  fence: FenceChoice,
+  notice: Notice,
+  rule: LabelRule,
+  provider?: string,
+): Promise<Profile> {
+  const id = harnessId(harness.resolved);
+  const key: ProfileKey = {
+    harness: id,
+    model: await storedModel(cacheRoot(process.env), id, asked, notice, rule, provider),
+    ...(provider === undefined ? {} : { provider }),
+  };
+
+  return profileAt(harness, key, fence, notice, rule);
+}
+
+/**
  * The read of the profiles under the model strings a plug-in names (a store's writer's from its records, a derive's
  * from `namedModels`), bound to the settled harness: `own`, the document's own profile, stands for its string, and
  * every other is read or built once as `profileFor` does under the same provider.
  *
- * @throws as `profileFor` throws, at the first string with no profile stored and no binary to build one
+ * @throws as `profileFor` throws, at the first string whose profile could not be built
  */
 export function profilesUnder(
   harness: BoundHarness,
@@ -462,6 +423,9 @@ async function probed(plugin: Plugin): Promise<BinaryState> {
     return { state: "failed", message: messageOf(error) };
   }
 }
+
+/** The name of every plug-in verbatim ships, in registry order: what a plain `profile build` builds, each at its verified version. */
+export const HARNESS_NAMES: readonly string[] = HARNESSES.map((plugin) => plugin.name);
 
 /** Every plug-in in registry order with its verified version and the state of its binary here; the cache is not read. */
 export async function harnesses(): Promise<readonly HarnessStatus[]> {

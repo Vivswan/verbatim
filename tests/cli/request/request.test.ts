@@ -6,11 +6,12 @@
 // from in silence would hand a caller a request built from more than the harness ever sees, so every mode refuses
 // as `to` does and the one flag drops and lists.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { cpSync, existsSync, mkdtempDisposableSync } from "node:fs";
+import { cpSync, existsSync, mkdtempDisposableSync, readdirSync } from "node:fs";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { escapeRegExp, omit, uniq } from "es-toolkit";
+import which from "which";
 import { from, printHarnessRef, sessionDocumentOf } from "../../../src/api/entry/index.ts";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -20,6 +21,7 @@ import type { Conversation } from "../../../src/harnesses/antigravity/harness/re
 import { readTrajectory } from "../../../src/harnesses/antigravity/session/read.ts";
 import { writeConversation } from "../../../src/harnesses/antigravity/store/store.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { INSTALLED } from "../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../../src/harnesses/contract/walk/walk.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
@@ -41,10 +43,16 @@ import {
   toolAction,
   userStep,
 } from "../../../src/profile/probe/suite/util.ts";
-import { cacheRoot, type Profile, profileOf } from "../../../src/profile/store/records.ts";
+import {
+  binaryDir,
+  cacheRoot,
+  type Profile,
+  profileOf,
+} from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
 import { fieldPath } from "../../../src/shared/json.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { readFixture } from "../../fixtures/sessions/antigravity/build.ts";
 import {
   CONVERSATION,
@@ -57,6 +65,7 @@ import {
   FULL_TREE,
   SESSION_ID,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
+import { CLAUDE_BINARY, claudeStub } from "../../harnesses/claude-code/launch/fixtures.ts";
 import {
   FAILING_COMMAND,
   FAILING_TAIL,
@@ -71,6 +80,7 @@ import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { CLI_CAP, SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { entriesUnder, spelledDirectory } from "../../helpers/host/fs.ts";
+import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
@@ -83,6 +93,7 @@ import {
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { CLAIM, claimingAtif, measuredClaim } from "../../sandbox/process/fixtures.ts";
 import { fixture, nestedRootFile } from "../app/fixture.ts";
+import { nonsenseClaude } from "../app/nonsense-claude.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
 
 // The claude-code fixture profile's version, which derives with no binary once the profile is planted in the
@@ -723,31 +734,94 @@ test("an inexact profile of another version than the verified one refuses naming
   );
 });
 
-// With no binary and no version named, the settle refuses before anything is read: the line names the reference
-// form and the verified version, so the next command needs no page. The PATH holds the launcher alone, so no
-// shipped harness's binary is found, and the trajectory path is never opened.
-test("request with no version and no binary refuses naming the reference form and the verified version, before reading anything", async () => {
+// A bare name is the verified version from the cache, whatever PATH holds: with the profile stored, a request
+// derives with no probe and no fetch (a broken `claude` on PATH is never run); with none stored, the build on first
+// use fetches the binary as `profile build` would, and a fetch the registry refuses is the refusal, naming the
+// version and the command that fetches it ahead, with nothing left under the binaries folder. `@installed` is the
+// binary on PATH, here a stand-in reporting the verified version that marks its run, so the planted profile serves it
+// and the marker tells its route from the bare one. The PATH holds the launcher and git (the derive's git slot reads
+// it) beside the stand-in, so no shipped harness's binary is found.
+test("request on a bare name derives from the verified version's stored profile without reading PATH; with none stored a refused fetch names the version and profile build and leaves nothing; @installed takes the binary on PATH", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-request-no-binary-"));
-  const bin = join(scratch.path, "bin");
-  await mkdir(bin);
-  await symlink(process.execPath, join(bin, "bun"));
+  using cache = cacheScope();
   const plugin = claudeCodeHarness;
+  const verified = { name: plugin.name, version: plugin.lines.current };
+  const ref = printHarnessRef(verified);
+  const folder = binaryDir(cache.root, verified);
+  const broken = nonsenseClaude(scratch.path);
+  const bin = join(scratch.path, "bin");
+  await symlink(process.execPath, join(bin, "bun"));
+  await symlink(await which("git"), join(bin, "git"));
+  const env = {
+    PATH: bin,
+    SHELL: "/bin/bash",
+    [NPM_REGISTRY_VARIABLE]: await unreachableRegistry(),
+  };
+  const line = (name: string) => ["request", name, "--atif", FOREIGN_ATIF, "--turn", "Next."];
 
-  const outcome = await verbatimWith(
-    { PATH: bin },
-    "request",
-    plugin.name,
-    "--atif",
-    join(scratch.path, "absent.atif.jsonl"),
-    "--turn",
-    "Next.",
-  );
+  const refused = await verbatimWith(env, ...line(plugin.name));
 
-  expect(outcome.code).toBe(2);
-  expect(outcome.stderr).toBe(
-    `verbatim request: no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.lines.current}\n`,
+  expect(refused.code).toBe(2);
+  const named = escapeRegExp(ref);
+  expect(refused.stderr).toMatch(
+    new RegExp(
+      [
+        `^verbatim: building the profile of ${named} under the model example-model on first use`,
+        `verbatim: fetching ${named} into ${escapeRegExp(folder)}`,
+        `verbatim request: the ${named} binary could not be fetched: .*ECONNREFUSED.*; \`verbatim profile build ${plugin.name} --rebuild\` fetches it ahead of the next run\n$`,
+      ].join("\n"),
+    ),
   );
+  expect(readdirSync(dirname(folder))).toEqual([]);
+  expect(existsSync(broken.marker)).toBe(false);
+
+  await writeProfile(cache.root, { ...fixtureProfile(plugin), model: "example-model" });
+  const derived = await verbatimWith(env, ...line(plugin.name));
+
+  expect([derived.code, derived.stderr]).toEqual([0, ""]);
+  expect(JSON.parse(derived.stdout).harness).toEqual(verified);
+  expect(existsSync(broken.marker)).toBe(false);
+  expect(readdirSync(dirname(folder))).toEqual([]);
+
+  await writeFile(
+    join(bin, CLAUDE_BINARY),
+    `#!/bin/sh\necho ran >> "${broken.marker}"\n${claudeStub(verified.version).script}\n`,
+    { mode: 0o755 },
+  );
+  const installed = await verbatimWith(env, ...line(`${plugin.name}@${INSTALLED}`));
+
+  expect([installed.code, installed.stderr]).toEqual([0, ""]);
+  expect(JSON.parse(installed.stdout).harness).toEqual(verified);
+  expect(existsSync(broken.marker)).toBe(true);
+  expect(readdirSync(dirname(folder))).toEqual([]);
 });
+
+// The example ships its binary in the package, and a bare name still takes the verified version from the cache: on
+// an empty cache the first request fetches it (the example's fetch bundles the shipped script), builds the profile
+// on first use, and serves the derived request; the next request finds both and says nothing.
+test(
+  "request on a bare example with an empty cache fetches the verified version, builds its profile on first use, and serves; the next request fetches and builds nothing",
+  async () => {
+    using cache = cacheScope();
+    const verified = { name: "example", version: exampleHarness.lines.current };
+    const folder = binaryDir(cache.root, verified);
+    const line = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next."];
+
+    const first = await verbatim(...line);
+    const second = await verbatim(...line);
+
+    expect(first.code).toBe(0);
+    expect(first.stderr.split("\n").slice(0, 2)).toEqual([
+      `verbatim: building the profile of example@1.0.0 under the model probe-model on first use`,
+      `verbatim: fetching example@1.0.0 into ${folder}`,
+    ]);
+    expect(JSON.parse(first.stdout).harness).toEqual(verified);
+    expect((await builtProfile()).binary.startsWith(folder)).toBe(true);
+    expect([second.code, second.stderr]).toEqual([0, ""]);
+    expect(JSON.parse(second.stdout).harness).toEqual(verified);
+  },
+  BUILD_CAP,
+);
 
 // The derived request carries the tools the trajectory declares, as listed, a tool the profile's probe never
 // measured among them (the session supplies the tools, the profile the framing), on the dated line too; the live

@@ -120,7 +120,7 @@ export function notice(line: string): void {
   process.stderr.write(`verbatim: ${line}\n`);
 }
 
-/** Every probe that failed, as `<harness>: <message>`, the spelling the listing and `profile build` refuse with. */
+/** Every probe that failed, as `<harness>: <message>`, the spelling the listing refuses with. */
 export function probeFailures(statuses: readonly HarnessStatus[]): string[] {
   return statuses.flatMap((status) =>
     status.binary.state === "failed" ? [`${status.name}: ${status.binary.message}`] : [],
@@ -129,7 +129,10 @@ export function probeFailures(statuses: readonly HarnessStatus[]): string[] {
 
 /** The `<harness>` argument of a command that settles a version: `profile build` alone settles `@latest`. */
 export function harnessArgument(): Argument<"<harness>"> {
-  return new Argument("<harness>", "<name>[@<version>]; the installed version when none is named");
+  return new Argument(
+    "<harness>",
+    "<name>[@<version>]: the verified version when none is named, fetched once into the cache; @installed the binary on PATH; @<version> that version, the binary on PATH when it reports it, else fetched",
+  );
 }
 
 /** The `--model <id>` option of a command that reads or rebuilds one stored profile: the model string it was built under, the probe name when absent. */

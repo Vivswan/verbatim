@@ -19,7 +19,13 @@ import { within } from "../../../shared/fs.ts";
 const REF_GRAMMAR =
   /^(?<name>[a-z][a-z0-9-]*)(?:@(?<version>[A-Za-z0-9]+(?:[.+-][A-Za-z0-9]+)*))?$/;
 
-/** A harness as the CLI names it, `<name>[@<version>]`; no version means the installed binary's version. */
+/** The version word naming the binary on PATH, whatever version it reports: `<name>@installed`. */
+export const INSTALLED = "installed";
+
+/** The version word naming the newest release, which `profile build` alone settles: `<name>@latest`. */
+export const LATEST = "latest";
+
+/** A harness as the CLI names it, `<name>[@<version>]`: no version means the verified version, `installed` the binary on PATH. */
 export interface HarnessRef {
   readonly name: string;
   readonly version?: string;

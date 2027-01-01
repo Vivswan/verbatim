@@ -32,6 +32,8 @@ import {
   type Endpoint,
   type HarnessRef,
   type HomePath,
+  INSTALLED,
+  LATEST,
   type Owned,
   type Placement,
   printHarnessRef,
@@ -593,22 +595,59 @@ export function verifiedClauseFor(
   return version === verified.version ? undefined : verifiedClause(verified);
 }
 
+/** The version a reference means, and the binary on PATH where the reference takes it from there; nothing where the version comes from the cache. */
+export interface SettledVersion {
+  readonly version: string;
+  readonly binary: Binary | undefined;
+}
+
 /**
- * The version a reference naming none means: the installed binary's.
- *
- * @throws {Error} no binary is installed, naming the `<name>@<version>` form to use instead and the verified version
+ * A named version with the binary on PATH where it reports that version, else none, the cache's to fetch; a binary
+ * that fails its probe is none too, since the version is fetched or stored either way. The step `settleVersion` ends
+ * on for `@<version>`, and the one `latest` takes once settled to a version.
  */
-export function installedVersion(
-  plugin: Pick<Harness, "name" | "lines">,
-  installed: Binary | undefined,
-): string {
-  if (installed === undefined) {
+export async function versionOnPath(plugin: Harness, version: string): Promise<SettledVersion> {
+  let binary: Binary | undefined;
+  try {
+    binary = await plugin.launch.binary();
+  } catch {
+    binary = undefined;
+  }
+
+  return { version, binary: binary?.version === version ? binary : undefined };
+}
+
+/**
+ * The version a reference means, with the binary on PATH where the reference takes it from there: a bare name is
+ * the plug-in's verified version and never the binary on PATH, which stays unread; `@installed` is that binary at
+ * the version it reports; `@<version>` is as given, the binary on PATH when it reports that version. A version with
+ * no binary here is the cache's, fetched on the first need.
+ *
+ * @throws {Error} `@installed` with no binary on PATH (the refusal names the verified version), the probe's own
+ *   failure under `@installed` as it raised it, or `@latest`, which only `profile build` settles
+ */
+export async function settleVersion(plugin: Harness, ref: HarnessRef): Promise<SettledVersion> {
+  if (ref.version === undefined) return { version: plugin.lines.current, binary: undefined };
+
+  const verified = printHarnessRef({ name: plugin.name, version: plugin.lines.current });
+  if (ref.version === LATEST) {
     throw new Error(
-      `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; ${verifiedClause({ name: plugin.name, version: plugin.lines.current })}`,
+      `@latest is settled by profile build; run \`verbatim profile build ${plugin.name}@latest\`, then name the version it prints; the verified version is ${verified}`,
     );
   }
 
-  return installed.version;
+  if (ref.version === INSTALLED) {
+    const binary = await plugin.launch.binary();
+    if (binary === undefined) {
+      throw new Error(
+        `no installed ${plugin.name} binary on PATH; ${plugin.name} alone is the verified version ${verified}`,
+      );
+    }
+
+    return { version: binary.version, binary };
+  }
+
+  return versionOnPath(plugin, ref.version);
 }
 
 /**

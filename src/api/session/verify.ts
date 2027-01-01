@@ -29,7 +29,14 @@ import {
 } from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
 import { leafCoverage } from "../../profile/measure/unstable.ts";
-import { AmbiguousLabelError, type LabelRule } from "../../profile/store/records.ts";
+import {
+  AmbiguousLabelError,
+  cacheRoot,
+  type LabelRule,
+  PROBE_MODEL,
+  type Profile,
+} from "../../profile/store/records.ts";
+import { storedModel } from "../../profile/store/store.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { firstLine } from "../../sandbox/process/util.ts";
@@ -37,15 +44,15 @@ import { messageOf } from "../../shared/error.ts";
 import { freshDirectory } from "../../shared/fs.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import {
+  type BoundHarness,
   bindHarness,
   harnessId,
   type Notice,
+  profileAt,
   type ResolvedHarness,
   SILENT,
   sessionProvider,
-  storedModel,
 } from "../profile/harnesses.ts";
-import { profileBuild } from "../profile/profile.ts";
 import { type RequestInputs, request, requestCheck } from "../request/request.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
@@ -283,9 +290,9 @@ async function layInto(
   }
 }
 
-/** What a step's profile resolution reads: the plug-in, the options, the notice, and the laid homes. */
+/** What a step's profile resolution reads: the bound harness, the options, the notice, and the laid homes. */
 interface StepRun {
-  readonly plugin: Harness;
+  readonly bound: BoundHarness;
   readonly options: VerifyOptions;
   readonly notice: Notice;
   readonly layout: VerifyLayout;
@@ -304,10 +311,10 @@ function providerUnder(
   document: SessionDocument,
   model: string | undefined,
 ): string | undefined {
-  const { plugin, options, layout } = run;
+  const { bound, options, layout } = run;
 
   return sessionProvider(
-    plugin,
+    bound.plugin,
     document,
     { ...layout.target, workspace: options.workspace ?? "" },
     model,
@@ -315,7 +322,7 @@ function providerUnder(
 }
 
 /**
- * The profile `to` reads, made to exist first (the binary fetched where the version is not installed), so the step
+ * The profile `to` reads, made to exist first (the binary fetched where the reference took none from PATH), so the step
  * never refuses for want of one: the recorded model's, the probe profile where the session names none, a label
  * read under the first of its ids whose profile is stored (`record`, which `to` itself announces), under the
  * provider the store writes the recorded document under; a provider the launcher cannot launch under is this step's
@@ -326,34 +333,41 @@ async function profileUnder(
   document: SessionDocument,
   recorded: string | undefined,
 ): Promise<void> {
-  const { options, notice } = run;
+  const { bound, options, notice } = run;
   const provider = providerUnder(run, document, undefined);
   const writes =
     recorded === undefined
       ? undefined
-      : await storedModel(harnessId(options.harness), recorded, SILENT, "record", provider);
-  await ensureProfile(options, notice, writes, provider, "record");
+      : await storedModel(
+          cacheRoot(process.env),
+          harnessId(options.harness),
+          recorded,
+          SILENT,
+          "record",
+          provider,
+        );
+  await ensureProfile(bound, options.fence, notice, writes, provider, "record");
 }
 
-// The profile a step reads, made to exist under the key the step reads it by: `model` as the step resolved it
-// through the version's stored table, or as asked where the store holds no table, which the build resolves itself
-// under `rule`; the binary is fetched when the version is not installed, so no step refuses for want of one; a
-// model naming none reads the probe profile. A profile that stands builds nothing.
+// The profile a step reads, made to exist as `request` makes it (`profileAt`): under the settled harness as given, so
+// the binary is the one the settle took from PATH or the cache's fetched one, never a fresh probe; `model` as the
+// step resolved it through the version's stored table, or as asked where the store holds no table, which the build
+// resolves itself under `rule`; a model naming none reads the probe profile. A profile that stands builds nothing.
 function ensureProfile(
-  options: VerifyOptions,
+  bound: BoundHarness,
+  fence: FenceChoice | undefined,
   notice: Notice,
   model: string | undefined,
   provider: string | undefined,
   rule: LabelRule,
-) {
-  return profileBuild({
-    harness: harnessId(options.harness),
-    models: [model ?? ""],
+): Promise<Profile> {
+  const key = {
+    harness: harnessId(bound.resolved),
+    model: model ?? PROBE_MODEL,
     ...(provider === undefined ? {} : { provider }),
-    fence: options.fence,
-    notice,
-    rule,
-  });
+  };
+
+  return profileAt(bound, key, fence ?? "auto", notice, rule);
 }
 
 /** The derived step's verdict, with the string the request ran under: the id the asked string resolved to, the string itself until a lookup or build has said otherwise, none where the labels refused it. */
@@ -364,12 +378,14 @@ interface DerivedVerdict {
 
 // The request's profile is under the provider the document resolves to with the `--model` override (`providerOf`,
 // the request's own reading, so a provider it cannot launch under is this row's refusal), and the request runs
-// under the id the asked string resolves to, through the version's stored table (the notice says so once, and the
-// request and the check then take the id) or, with none stored, the build's own listing: either way the profile
-// made to exist is the id's, and its own model is the string a field run resumes the harness under. The asked
-// string stands until then, a failed build or lookup included, which a field run still resumes under; a label no
-// one id stands for leaves none, its refusal the derived row's.
+// under the id the asked string resolves to, through the version's stored table (one lookup, the notice saying so
+// once, settled before the build so a build that fails leaves the id standing for the check and the result) or,
+// with none stored, the build's own listing: either way the profile made to exist is the id's, and its own model is
+// the string a field run resumes the harness under. The asked string stands until then, a failed build or lookup
+// included, which a field run still resumes under; a label no one id stands for leaves none, its refusal the
+// derived row's.
 async function derivedVerdict(
+  bound: BoundHarness,
   options: VerifyOptions,
   notice: Notice,
   inputs: RequestInputs,
@@ -380,10 +396,17 @@ async function derivedVerdict(
   try {
     const provider = providerOf();
     if (model !== undefined) {
-      launchModel = await storedModel(harnessId(options.harness), model, notice, "run", provider);
+      launchModel = await storedModel(
+        cacheRoot(process.env),
+        harnessId(bound.resolved),
+        model,
+        notice,
+        "run",
+        provider,
+      );
     }
-    const [asked] = await ensureProfile(options, notice, launchModel, provider, "run");
-    if (model !== undefined) launchModel = asked.profile.model;
+    const built = await ensureProfile(bound, options.fence, notice, launchModel, provider, "run");
+    if (model !== undefined) launchModel = built.model;
     const made = await request({ ...inputs, model: launchModel, live: false });
 
     return {
@@ -507,7 +530,8 @@ function countsOf(document: SessionDocument): string {
  */
 export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const notice = options.notice ?? SILENT;
-  const { plugin } = bindHarness(options.harness);
+  const bound = bindHarness(options.harness);
+  const { plugin } = bound;
   const classes = coveredClasses(plugin.owned);
   // An empty `model` is none, as `request` takes it; the trajectory's stands in once `from` has read it.
   const override = options.model || undefined;
@@ -561,7 +585,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   };
   // `to` writes the recorded document alone; the override is the request's, whose provider the derived step
   // resolves for itself.
-  const run: StepRun = { plugin, options, notice, layout };
+  const run: StepRun = { bound, options, notice, layout };
   let wrote: ToVerdict;
   try {
     await profileUnder(run, document, recorded);
@@ -577,7 +601,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     turn: { type: "user", text: options.turn ?? DEFAULT_TURN } as const,
     model: override,
   };
-  const made = await derivedVerdict(options, notice, inputs, model, () =>
+  const made = await derivedVerdict(bound, options, notice, inputs, model, () =>
     providerUnder(run, document, override),
   );
   launchModel = made.launchModel;

@@ -12,7 +12,7 @@ import {
   resolveHarness,
 } from "../../../src/api/entry/index.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
-import { profilePath } from "../../../src/profile/store/records.ts";
+import { binaryDir, profilePath } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
@@ -55,7 +55,7 @@ test(
         key: { harness, model: "probe-model" },
         path: profilePath(cache.root, { harness, model: "probe-model" }),
         built: true,
-        fetched: undefined,
+        fetched: binaryDir(cache.root, harness),
         kept: undefined,
         profile: probeProfile,
         verified: "1.0.0",
@@ -76,7 +76,7 @@ test(
         key: { harness, model: "a-model" },
         path: profilePath(cache.root, { harness, model: "a-model" }),
         built: true,
-        fetched: undefined,
+        fetched: binaryDir(cache.root, harness),
         kept: undefined,
         profile: namedProfile,
         verified: "1.0.0",

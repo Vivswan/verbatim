@@ -136,7 +136,9 @@ A real one carries the whole system prompt, every tool, and every header as the 
 
 `--live` runs the harness binary against the recorder under the fence `--fence` picks (`auto` takes the first whose control passes here, else, with no cwd claimed, none with a notice).
 
-The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites, slot rules, declared leaves, or derive rules, or a file of another build's shape, is rebuilt on first use with the binary installed, and refused without it, naming what changed and the rebuilding `profile build`.
+A harness named alone is its verified version (the `version` cell of the table below), its binary fetched once into the cache's `binaries/` folder on the first run that needs it and never the one on PATH; `<harness>@installed` is the binary on PATH at the version it reports, and `<harness>@<version>` that version, the binary on PATH when it reports it, else fetched.
+
+A stored profile built under other probe suites, slot rules, declared leaves, or derive rules, or a file of another build's shape, is rebuilt on first use, naming what changed.
 
 A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; a directory the caller names is bound as it stands under an upper that takes the run's writes, whatever its size, and is left as it was.
 
@@ -217,12 +219,10 @@ The Anthropic Messages API (version 2026-10-21) takes no sampling parameters: a 
 
 ```text
 verbatim profile build <harness>  builds the profile once per harness version and model string (--model, else the
-                                  probe name): from the installed binary, ahead of time or on the first `to` or
-                                  `request` under that string; from a version named, fetched for the build, here alone
-                                  and again on first use with the binary installed, when the probe suites, slot rules,
-                                  declared leaves, or derive rules changed since the build, or the file is of another
-                                  build's shape; without the binary such a profile is refused, naming what changed,
-                                  until a profile build rebuilds it
+                                  probe name), ahead of time or on the first `to` or `request` under that string:
+                                  the binary is fetched once into the cache unless the reference names the one on
+                                  PATH; built again on first use when the probe suites, slot rules, declared leaves,
+                                  or derive rules changed since the build, or the file is of another build's shape
   the harness runs twice in a sandbox, a recorder playing the model, and once more as one process fed every turn
                                   where the plug-in drives one (the continuous history's own body)
   what both runs agree on is the profile; what differs (ids, timestamps) is listed as unstable
@@ -286,7 +286,7 @@ The reverse, a cell saying off while every profile is exact, is held by a whole 
 
 The `models` cell lists the strings the tiers build beyond the probe name (tests/e2e/release/pins.json). The release gate builds each family's first string; the nightly run, and a push to main whose pins file no green catalog build has seen, build every listed string. Under each, the derived request's query, headers, and body must equal the live request's on the probe suite, inside the fence, at the verified version.
 
-Any other string builds its own profile on first use where its version is installed (`profile build --model` builds it ahead, a named version fetched for the build). Derived `request` under a history is refused until no open row of that profile names it; `--live` and `--check` run either way.
+Any other string builds its own profile on first use (`profile build --model` builds it ahead). Derived `request` under a history is refused until no open row of that profile names it; `--live` and `--check` run either way.
 
 A string the harness shows an id under (antigravity's catalog labels, measured into the profile's `model_labels`) runs under that id: the id's profile is the one `profile build` stores, asked under either string, and the one the gate reads and serves, for the derive, `--live` and `--check` alike; a label under several ids refuses naming them ([model-labels](gaps/antigravity.md)).
 

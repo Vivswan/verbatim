@@ -50,11 +50,12 @@ const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   ],
 ];
 
-// Three runners, each with a wrong fence beside a harness whose probe would run were the harness looked up first.
+// Three runners, each with a wrong fence beside a harness named @installed, whose probe would run were the harness
+// looked up first (a bare name reads no PATH at all).
 const RUNNERS: readonly [name: string, args: string[]][] = [
-  ["to", ["to", "claude-code", "--atif", "f", "--home", "h", "--fence", "bad"]],
-  ["request", ["request", "claude-code", "--atif", "f", "--turn", "x", "--fence", "bad"]],
-  ["profile check", ["profile", "check", "claude-code", "--fence", "bad"]],
+  ["to", ["to", "claude-code@installed", "--atif", "f", "--home", "h", "--fence", "bad"]],
+  ["request", ["request", "claude-code@installed", "--atif", "f", "--turn", "x", "--fence", "bad"]],
+  ["profile check", ["profile", "check", "claude-code@installed", "--fence", "bad"]],
 ];
 
 test("--version prints `verbatim <package.json version>`, the line the npm-build hook compares", async () => {

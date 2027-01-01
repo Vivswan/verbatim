@@ -1,4 +1,4 @@
-// The fetched-binary cache: a version that is not installed is fetched once into the cache's binaries folder, and
+// The fetched-binary cache: a version taken from no binary on PATH is fetched once into the cache's binaries folder, and
 // every later build and live run finds it there; a plug-in whose version pins none of what it fetches names the
 // digest of what it writes (Launch.fetchDigest), kept in the folder's record, and a folder holding an earlier fetch
 // is fetched again. A reader of a complete folder takes no lock; whoever finds none

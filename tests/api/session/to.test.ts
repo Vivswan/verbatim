@@ -10,12 +10,11 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { attemptAsync, omit, pick } from "es-toolkit";
+import { attemptAsync, escapeRegExp, omit, pick } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import {
   type AtifTrajectory,
   from,
-  MissingProfileError,
   type ResolvedHarness,
   resolveHarness,
   type SessionDocument,
@@ -33,14 +32,16 @@ import type { ApiRequestRow } from "../../../src/harnesses/claude-code/harness/r
 import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
 import { readRows } from "../../../src/harnesses/claude-code/store/rows.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { underModel } from "../../../src/profile/probe/suite/util.ts";
-import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
-import { writeProfile } from "../../../src/profile/store/store.ts";
+import { cacheRoot, PROBE_MODEL, profilePath } from "../../../src/profile/store/records.ts";
+import { describeKey, writeProfile } from "../../../src/profile/store/store.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import {
   MIXED_STRINGS_SESSION,
   profileWithControl,
@@ -50,7 +51,9 @@ import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { rejection } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { withVariable } from "../../helpers/host/env.ts";
 import { listed, lockedDirectory } from "../../helpers/host/fs.ts";
+import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
@@ -494,10 +497,10 @@ test("a store that cannot carry a field refuses by type with every path and writ
 });
 
 // `to` reads a profile under each model string the session's request index records, beside the document's own (GAPS
-// per-turn-control): a string with none stored and no binary to build one refuses by name before anything is
-// written; with every string's profile stored, the index is written whole. The plants go in a cache of the test's
-// own, so a rerun meets the missing profile again.
-test("to refuses by name a recorded model string with no profile and no binary, and writes the whole index once every string's profile is stored", async () => {
+// per-turn-control): a string with none stored is built before anything is written, so a build whose fetch the
+// registry refuses leaves the home absent; with every string's profile stored, the index is written whole, nothing
+// built. The plants go in a cache of the test's own.
+test("to builds a recorded model string's missing profile before writing, a refused fetch leaving no home, and writes the whole index once every string's profile is stored", async () => {
   using cache = cacheScope();
   const read = await readSession(MIXED_STRINGS_SESSION);
   const atif = join(fx.work, "mixed-strings.atif.jsonl");
@@ -511,16 +514,24 @@ test("to refuses by name a recorded model string with no profile and no binary, 
     ...profileWithControl({ effort: "medium" }),
     model: "example-model-next",
   });
+  const lines: string[] = [];
 
-  const refusal = await to({ harness: settled, atif, home }).then(
-    () => undefined,
-    (error: unknown) => error,
+  const refusal = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
+    to({ harness: settled, atif, home, notice: (line) => lines.push(line) }).then(
+      () => undefined,
+      (error: unknown) => error,
+    ),
   );
-  expect(refusal).toBeInstanceOf(MissingProfileError);
-  expect((refusal as MissingProfileError).key).toEqual({
-    harness: authored.harness,
-    model: "example-model",
-  });
+
+  expect(refusal).toBeInstanceOf(Error);
+  expect((refusal as Error).message).toMatch(
+    new RegExp(
+      `^the ${escapeRegExp(printHarnessRef(authored.harness))} binary could not be fetched: .*ECONNREFUSED`,
+    ),
+  );
+  expect(lines[0]).toBe(
+    `building the profile of ${printHarnessRef(authored.harness)} under the model example-model on first use`,
+  );
   expect(existsSync(home)).toBe(false);
 
   await writeProfile(cache.root, { ...authored, model: "example-model" });
@@ -586,59 +597,75 @@ test("a document whose agent names an empty model writes under the probe name's 
     ),
   );
   const home = join(fx.work, "home-unnamed");
-  // No binary to build with: the write succeeds only off the probe name's stored profile.
+  // The write runs off the probe name's stored profile alone: no build, so no line is heard.
   const settled: ResolvedHarness = { ...example, binary: undefined };
+  const lines: string[] = [];
 
-  const result = await to({ harness: settled, atif: unnamed, home });
+  const result = await to({
+    harness: settled,
+    atif: unnamed,
+    home,
+    notice: (line) => lines.push(line),
+  });
 
   expect(result.harness).toEqual({ name: "example", version: "1.0.0" });
   expect(result.paths).toHaveLength(1);
+  expect(lines).toEqual([]);
 });
 
 // The after-compaction member's compaction step, the path the codex writer refuses under the openai profile.
 const COMPACTION_STEP = "steps[7].compaction";
 
 // `to` reads the profile under the provider the session runs under, the rule `request` and `verify` read by
-// (sessionProvider): a trajectory naming a provider the example declares reads the key under it (none stored here
-// and no binary to build one, so the refusal names the key), one naming an identity it does not declare reads the
-// launcher's own, the built one, and writes.
-test("to reads the profile under the provider the session runs under: the declared provider's key, the launcher's own for an undeclared name", async () => {
-  const document = (await readAtifFile(fx.atif("fresh"))).document;
-  const naming = (provider: string): SessionDocument => ({
-    trajectory: underModel(document, "probe-model", provider),
-    blobs: new Map(),
-  });
-  const settled: ResolvedHarness = { ...example, binary: undefined };
+// (sessionProvider): a trajectory naming a provider the example declares reads the key under it (none stored here,
+// so the build on first use names that key and stores under it, from the cache's fetched binary), one naming an
+// identity it does not declare reads the launcher's own, the built one, and writes.
+test(
+  "to reads the profile under the provider the session runs under: the declared provider's key, built on first use, the launcher's own for an undeclared name",
+  async () => {
+    const document = (await readAtifFile(fx.atif("fresh"))).document;
+    const naming = (provider: string): SessionDocument => ({
+      trajectory: underModel(document, "probe-model", provider),
+      blobs: new Map(),
+    });
+    const settled: ResolvedHarness = { ...example, binary: undefined };
+    const key = {
+      harness: { name: example.name, version: example.version },
+      model: "probe-model",
+      provider: "example-provider",
+    };
+    const lines: string[] = [];
 
-  const [declared] = await attemptAsync(() =>
-    to({
+    const declared = await to({
       harness: settled,
       atif: naming("example-provider"),
       home: join(fx.work, "home-declared"),
-    }),
-  );
-  expect(declared).toBeInstanceOf(MissingProfileError);
-  expect((declared as MissingProfileError).key).toEqual({
-    harness: { name: example.name, version: example.version },
-    model: "probe-model",
-    provider: "example-provider",
-  });
-  expect(existsSync(join(fx.work, "home-declared"))).toBe(false);
+      notice: (line) => lines.push(line),
+    });
+    expect(lines[0]).toBe(`building the profile of ${describeKey(key)} on first use`);
+    expect(declared.paths).toHaveLength(1);
+    expect(existsSync(profilePath(cacheRoot(process.env), key))).toBe(true);
 
-  const own = await to({
-    harness: settled,
-    atif: naming("other-provider"),
-    home: join(fx.work, "home-undeclared"),
-  });
-  expect(own.paths).toHaveLength(1);
-});
+    lines.length = 0;
+    const own = await to({
+      harness: settled,
+      atif: naming("other-provider"),
+      home: join(fx.work, "home-undeclared"),
+      notice: (line) => lines.push(line),
+    });
+    expect(own.paths).toHaveLength(1);
+    expect(lines).toEqual([]);
+  },
+  BUILD_CAP,
+);
 
 // The plug-in's `underProviders` runs in `to` as in `request`: a root naming a model with no provider resolves to
 // the entry the catalog serves it from (`mai-code-2`, the github-copilot row's alone), so the key is that entry's;
-// one naming the launcher's own entry keys under none; an identity the launcher launches under but the plug-in
-// builds no profile under (the catalog's `google` row) is refused by name before anything is written, the home
-// taken back.
-test("to keys the profile by the entry the plug-in resolves the root under, and refuses by name an identity it builds no profile under, nothing written", async () => {
+// one naming the launcher's own entry keys under none; each key read is the one the build on first use names (its
+// fetch refused here, the registry unreachable, so nothing is written); an identity the launcher launches under but
+// the plug-in builds no profile under (the catalog's `google` row) is refused by name before anything is written,
+// the home taken back.
+test("to keys the profile by the entry the plug-in resolves the root under, the build on first use naming it, and refuses by name an identity it builds no profile under, nothing written", async () => {
   const id = fixtureProfile(opencode).harness;
   const settled: ResolvedHarness = { ...id, binary: undefined };
   // The ended document's root names the launcher's own entry; the unresolved case names none at all.
@@ -651,19 +678,37 @@ test("to keys the profile by the entry the plug-in resolves the root under, and 
         : underModel(endedDocument([]), "mai-code-2", provider),
     blobs: new Map(),
   });
+  const lines: string[] = [];
   const refusal = async (atif: SessionDocument, home: string) =>
-    (await attemptAsync(() => to({ harness: settled, atif, home })))[0];
+    (
+      await attemptAsync(() =>
+        to({ harness: settled, atif, home, notice: (line) => lines.push(line) }),
+      )
+    )[0];
+  const unfetched = new RegExp(
+    `^the ${escapeRegExp(printHarnessRef(id))} binary could not be fetched: .*ECONNREFUSED`,
+  );
+  const unreachable = await unreachableRegistry();
 
-  const resolved = await refusal(rooted(), join(fx.work, "home-opencode-resolved"));
-  expect(resolved).toBeInstanceOf(MissingProfileError);
-  expect((resolved as MissingProfileError).key).toEqual({
-    harness: id,
-    model: "mai-code-2",
-    provider: "github-copilot",
-  });
-  const own = await refusal(rooted(OWN_PROVIDER), join(fx.work, "home-opencode-own"));
-  expect(own).toBeInstanceOf(MissingProfileError);
-  expect((own as MissingProfileError).key).toEqual({ harness: id, model: "mai-code-2" });
+  const resolvedHome = join(fx.work, "home-opencode-resolved");
+  const resolved = await withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
+    refusal(rooted(), resolvedHome),
+  );
+  expect((resolved as Error).message).toMatch(unfetched);
+  expect(lines[0]).toBe(
+    `building the profile of ${describeKey({ harness: id, model: "mai-code-2", provider: "github-copilot" })} on first use`,
+  );
+  expect(existsSync(resolvedHome)).toBe(false);
+  lines.length = 0;
+  const ownHome = join(fx.work, "home-opencode-own");
+  const own = await withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
+    refusal(rooted(OWN_PROVIDER), ownHome),
+  );
+  expect((own as Error).message).toMatch(unfetched);
+  expect(lines[0]).toBe(
+    `building the profile of ${describeKey({ harness: id, model: "mai-code-2" })} on first use`,
+  );
+  expect(existsSync(ownHome)).toBe(false);
   const home = join(fx.work, "home-opencode-unbuilt");
   const unbuilt = await refusal(rooted("google"), home);
   expect(unbuilt).toBeInstanceOf(UnwritableDocumentError);

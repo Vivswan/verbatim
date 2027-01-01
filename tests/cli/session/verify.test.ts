@@ -11,7 +11,7 @@ import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/entry/index.ts
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { rowOf } from "../../../src/cli/session/verify.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
-import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { cacheRoot, PROBE_MODEL, profilePath } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
 import { HOME_TOOL, writeToolsFile } from "../../harnesses/example/harness/fixtures.ts";
@@ -279,8 +279,8 @@ test(
     expect(outcomesOf(result as VerifyResult)).toEqual(VERIFY_STEPS.map((step) => [step, "ok"]));
 
     // An uninstalled version with the recorded model's profile planted, the table in it, and the id's absent: verify
-    // builds the id's profile with the version's fetched binary before the request, which the request api,
-    // building with the installed binary alone, could not.
+    // builds the id's profile before the request from the version's fetched binary, as every first-use build does
+    // for a version no binary on PATH serves.
     const uninstalled = { name: "example", version: "9.9.9" };
     await writeProfile(cache, {
       ...exact,
@@ -311,9 +311,9 @@ test(
 
 // verify prepares each step's profile under the key that step reads: `to` the recorded model's under the provider
 // the written session runs under, derived and check the resolved id's under the same provider, each step resolving
-// it for itself. Pinned where every miss would have to build with a binary the request api does not fetch (an
-// uninstalled version, an empty cache): a step prepared under another key would leave its own read a miss and the
-// row red.
+// it for itself. Pinned on an uninstalled version with an empty cache, where every key a step reads is built on
+// first use from the fetched binary: the cache ends with the one profile every step read, the probe name's under the
+// provider, and none under the bare key.
 test(
   "a session naming a declared provider, on an uninstalled version with an empty cache, runs every step green: to under the recorded model's key, derived and check under the resolved id's, each under the provider",
   async () => {
@@ -347,6 +347,19 @@ test(
     const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
     expect([result?.model, result?.launchModel]).toEqual([PROBE_MODEL, PROBE_MODEL]);
     expect(outcomesOf(result as VerifyResult)).toEqual(VERIFY_STEPS.map((step) => [step, "ok"]));
+    const uninstalled = { name: "example", version: "9.9.9" };
+    expect(existsSync(profilePath(cache.root, { harness: uninstalled, model: PROBE_MODEL }))).toBe(
+      false,
+    );
+    expect(
+      existsSync(
+        profilePath(cache.root, {
+          harness: uninstalled,
+          model: PROBE_MODEL,
+          provider: "example-provider",
+        }),
+      ),
+    ).toBe(true);
   },
   3 * BUILD_CAP,
 );

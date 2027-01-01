@@ -1,11 +1,22 @@
 // `profile build` is what the README tells a user to run first: a profile not reported where it was written, a kept
-// binary not reported, or a reference that fetches when the version is installed would each mislead the next step.
+// binary not reported, a bare name that reads PATH, or an @installed reference that fetches would each mislead the
+// next step.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempDisposableSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+} from "node:fs";
 import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { escapeRegExp } from "es-toolkit";
 import which from "which";
+import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { THREADS_VARIABLE } from "../../../src/profile/build/build.ts";
 import {
   cacheRoot,
@@ -15,7 +26,9 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 import { nonsenseClaude } from "../app/nonsense-claude.ts";
@@ -40,24 +53,45 @@ afterEach(() => {
   cache[Symbol.dispose]();
 });
 
+// No reference means every shipped harness at its verified version, in registry order, with PATH never probed (the
+// broken `claude` planted there is never run): the example is fetched (its fetch bundles the shipped script) and
+// built; claude-code, next, is fetched from the registry, which here refuses, so the command fails on it by name with
+// the example's line already printed. A second run on the example finds its profile present and fetches nothing.
 test(
-  "no arguments warms every installed harness; a second run reports the profile present",
+  "no arguments builds every shipped harness at its verified version in registry order without probing PATH: the example fetched and built, claude-code refused by the registry; a second run reports the profile present",
   async () => {
-    const env = { XDG_CACHE_HOME: cache.path };
+    const claude = nonsenseClaude(cache.path);
+    const env = {
+      XDG_CACHE_HOME: cache.path,
+      ...claude.env,
+      [NPM_REGISTRY_VARIABLE]: await unreachableRegistry(),
+    };
     const path = join(cache.path, "verbatim", "profiles", "example@1.0.0", "probe-model.json");
+    const binaries = join(cache.path, "verbatim", "binaries");
     const note = "; for the probe name alone (name a model string with --model)";
+    const next = printHarnessRef({
+      name: claudeCodeHarness.name,
+      version: claudeCodeHarness.lines.current,
+    });
 
     const first = await verbatimWith(env, "profile", "build");
     const second = await verbatimWith(env, "profile", "build", "example");
 
-    expect(first.code).toBe(0);
+    expect(first.code).toBe(2);
     expect(first.stdout).toBe(
-      `example@1.0.0 --model probe-model: profile built at ${path}; derived served${note}\n`,
+      `example@1.0.0 --model probe-model: profile built at ${path}; derived served; from the fetched binary under ${join(binaries, "example@1.0.0")}${note}\n`,
     );
+    expect(first.stderr).toMatch(
+      new RegExp(
+        `\nverbatim profile build: ${escapeRegExp(next)} --model probe-model: .*ECONNREFUSED`,
+      ),
+    );
+    expect([second.code, second.stderr]).toEqual([0, ""]);
     expect(second.stdout).toBe(
       `example@1.0.0 --model probe-model: profile present at ${path}; derived served${note}\n`,
     );
-    expect(existsSync(path)).toBe(true);
+    expect((await readdir(binaries)).sort()).toEqual(["example@1.0.0"]);
+    expect(existsSync(claude.marker)).toBe(false);
   },
   BUILD_CAP,
 );
@@ -72,7 +106,7 @@ test(
       env,
       "profile",
       "build",
-      "example",
+      "example@installed",
       "--model",
       "a-model",
       "--model",
@@ -133,7 +167,7 @@ test.skipIf(which.sync("taskset", { nothrow: true }) === null || PINNED_CPU === 
       env,
       "profile",
       "build",
-      "example",
+      "example@installed",
       "--model",
       "a-model",
       "--model",
@@ -159,7 +193,7 @@ test(
       env,
       "profile",
       "build",
-      "example",
+      "example@installed",
       "--model",
       "a-model",
       "--provider",
@@ -172,7 +206,14 @@ test(
     );
     expect(existsSync(join(under, "a-model.json"))).toBe(false);
 
-    const refused = await verbatimWith(env, "profile", "build", "example", "--provider", "nobody");
+    const refused = await verbatimWith(
+      env,
+      "profile",
+      "build",
+      "example@installed",
+      "--provider",
+      "nobody",
+    );
     expect(refused.code).not.toBe(0);
     expect(refused.stderr).toContain(
       "example declares no provider nobody to build a profile under; it declares example-provider",
@@ -339,41 +380,20 @@ test.each([
   expect(outcome.stderr).toMatch(stderr);
 });
 
-// A plain profile build, which would otherwise build the example's profile, refuses before building anything when a
-// probe failed, since that harness may well be installed.
-test("a plain profile build refuses when a probe failed, and builds nothing", async () => {
-  const claude = nonsenseClaude(cache.path);
+// A plain profile build with a wrong --fence: the flag is named before anything is fetched or built.
+test("a plain profile build names a wrong --fence before fetching or building anything", async () => {
   const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache.path, ...claude.env },
-    "profile",
-    "build",
-  );
-
-  expect(existsSync(claude.marker)).toBe(true);
-  expect(outcome.code).toBe(2);
-  expect(outcome.stdout).toBe("");
-  expect(outcome.stderr).toMatch(/^verbatim profile build: claude-code: .*not a version/);
-  expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
-});
-
-// The same binary with a wrong --fence: the flag is named before any binary is probed. The test above is the
-// control, the probe's failure reaching the user once the flags pass.
-test("a plain profile build names a wrong --fence before probing any binary", async () => {
-  const claude = nonsenseClaude(cache.path);
-  const outcome = await verbatimWith(
-    { XDG_CACHE_HOME: cache.path, ...claude.env },
+    { XDG_CACHE_HOME: cache.path },
     "profile",
     "build",
     "--fence",
     "bad",
   );
 
-  expect(existsSync(claude.marker)).toBe(false);
   expect(outcome.code).toBe(2);
   expect(outcome.stderr).toMatch(
     /^verbatim profile build: option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /,
   );
-  expect(outcome.stderr).not.toMatch(/not a version/);
   expect(existsSync(join(cache.path, "verbatim"))).toBe(false);
 });
 
@@ -390,4 +410,31 @@ test("an unknown harness or a malformed reference is refused with exit 2", async
   expect(unknown.stderr).toMatch(/^verbatim profile build: unknown harness "nope"/);
   expect(malformed.code).toBe(2);
   expect(malformed.stderr).toMatch(/^verbatim profile build: malformed harness reference/);
+});
+
+// A bare name means the verified version, fetched at the first build that needs it; a fetch the registry refuses
+// fails that build loudly under its key and leaves nothing under the cache's binaries folder. The PATH holds the
+// launcher alone, so no shipped harness's binary is found, which the bare name never looks for anyway.
+test("profile build on a bare name fetches the verified version; a refused fetch fails the build under its key with nothing left in the cache", async () => {
+  const plugin = claudeCodeHarness;
+  const ref = printHarnessRef({ name: plugin.name, version: plugin.lines.current });
+  const folder = join(cache.path, "verbatim", "binaries", ref);
+  const bin = join(cache.path, "bin");
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, "bun"));
+
+  const outcome = await verbatimWith(
+    { XDG_CACHE_HOME: cache.path, PATH: bin, [NPM_REGISTRY_VARIABLE]: await unreachableRegistry() },
+    "profile",
+    "build",
+    plugin.name,
+  );
+
+  expect(outcome.code).toBe(2);
+  expect(outcome.stderr).toMatch(
+    new RegExp(
+      `^verbatim: fetching ${escapeRegExp(ref)} into ${escapeRegExp(folder)}\nverbatim profile build: ${escapeRegExp(ref)} --model probe-model: .*ECONNREFUSED`,
+    ),
+  );
+  expect(readdirSync(dirname(folder))).toEqual([]);
 });

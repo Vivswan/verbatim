@@ -34,7 +34,6 @@ import {
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
-import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
@@ -50,13 +49,11 @@ import {
   WORKSPACE,
   withScratch,
 } from "../harness/fixtures.ts";
+import { CLAUDE_BINARY, claudeStub, LATEST_PATH, tarballPath } from "./fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
-const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";
-const LATEST_PATH = `/@anthropic-ai%2Fclaude-code-${PLATFORM}/latest`;
-const TARBALL_PATH = `/@anthropic-ai/claude-code-${PLATFORM}/-/claude-code-${PLATFORM}-${FETCHED}.tgz`;
 const RECORDER = recorderEndpointOf(harness, "probe-model");
 
 test("the binary's environment drops an inherited CLAUDE_CONFIG_DIR in the default layout and sets the harness home apart from it; a shell spawned with it sees the same", () => {
@@ -472,18 +469,15 @@ test("a claude on PATH that fails or garbles --version is reported with the reas
 
 test("latest is npm's tag for this platform's package, whose tarball at that version fetch unpacks: the binary alone at the folder's top, verified, and found by binary with the folder on PATH", async () => {
   await withScratch(async (dir) => {
-    const tarball = await platformPackage(dir, {
-      at: "claude",
-      script: `echo "${FETCHED} (Claude Code)"`,
-    });
+    const tarball = await platformPackage(dir, claudeStub(FETCHED));
     await expectFetchedAtTop(
       { binary, latest, fetch: fetchBinary, fetchDigest },
       {
         latestPath: LATEST_PATH,
-        tarballPath: TARBALL_PATH,
+        tarballPath: tarballPath(FETCHED),
         tarball,
         version: FETCHED,
-        binary: "claude",
+        binary: CLAUDE_BINARY,
       },
       join(dir, "into"),
     );

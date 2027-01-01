@@ -1,12 +1,16 @@
 // `harnesses` lists the registry in its order with the state of each binary here (installed with its version,
-// absent, or a probe that failed), never ending at one broken probe, and reads no cache, so a plain `profile build` reads
-// none either; `inventory` lists what the cache holds by version; `resolveHarness` settles a reference against this
-// machine, carrying the installed binary when it is of that version, and refuses what only `profile build` settles; a
-// settled record edited to name another version beside its binary is refused by type before anything runs.
+// absent, or a probe that failed), never ending at one broken probe, and reads no cache; `inventory` lists what the
+// cache holds by version; `resolveHarness` settles a reference against this
+// machine: a bare name to the verified version with PATH unread, `@installed` to the binary on PATH, a named version
+// to itself with that binary only when it reports it, and refuses what only `profile build` settles; `binaryFor`
+// fetches a version the settle took from no binary on PATH once, on the first need; a settled record edited to name
+// another version beside its binary is refused by type before anything runs.
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { escapeRegExp } from "es-toolkit";
 import {
   harnesses,
   inventory,
@@ -14,27 +18,34 @@ import {
   profileShow,
   request,
   resolveHarness,
-  StaleProfileError,
 } from "../../../src/api/entry/index.ts";
-import { bindHarness, profileFor } from "../../../src/api/profile/harnesses.ts";
+import { binaryFor, bindHarness, profileFor } from "../../../src/api/profile/harnesses.ts";
+import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
+import { INSTALLED, printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import { probeDigest } from "../../../src/profile/build/build.ts";
 import { cachedBinary } from "../../../src/profile/store/binaries.ts";
 import {
   binaryDir,
   cacheRoot,
-  type DigestKind,
   keptDir,
   PROBE_MODEL,
-  type ProfileFields,
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { nonsenseClaude } from "../../cli/app/nonsense-claude.ts";
+import {
+  CLAUDE_BINARY,
+  claudeStub,
+  publishedClaude,
+  tarballPath,
+} from "../../harnesses/claude-code/launch/fixtures.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
-import { type FolderScope, folderScope, onPath } from "../../helpers/host/env.ts";
+import { type FolderScope, folderScope, onPath, withVariable } from "../../helpers/host/env.ts";
+import { unreachableRegistry, withRegistry } from "../../helpers/host/npm.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
 
@@ -62,17 +73,104 @@ test("harnesses lists the registry in order with each plug-in's verified version
   );
 });
 
-// With no binary and no version, the settle is where a caller learns the reference form; the same line names the
-// verified version, so the next command needs no page. An empty PATH finds no binary of a shipped harness.
-test("resolveHarness with no version and no binary refuses naming the reference form and the verified version", async () => {
-  const plugin = HARNESSES.find((candidate) => candidate !== exampleHarness);
-  if (plugin === undefined) throw new Error("no shipped plug-in beside the example");
+// A bare name is the verified version, whatever PATH holds: the probe never runs, so a broken `claude` there is not
+// met. `@installed` is that binary at the version it reports, and refused with none on PATH; a named version takes
+// the binary on PATH when it reports that version, and a probe that fails under a named version is no binary, since
+// the version is fetched or stored either way.
+test("resolveHarness settles a bare name to the verified version without reading PATH, @installed to the binary on PATH or refuses, and a named version to itself with that binary only when it reports it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-settle-"));
+  const plugin = claudeCodeHarness;
+  const verified = { name: plugin.name, version: plugin.lines.current };
+  const broken = nonsenseClaude(scratch.path);
+  const stubbed = join(scratch.path, "stub");
+  mkdirSync(stubbed);
+  writeFileSync(
+    join(stubbed, CLAUDE_BINARY),
+    `#!/bin/sh\n${claudeStub(verified.version).script}\n`,
+    {
+      mode: 0o755,
+    },
+  );
+  const stub = { path: join(stubbed, CLAUDE_BINARY), version: verified.version };
+  const settle = (path: string, version?: string) =>
+    onPath(path, () =>
+      resolveHarness({
+        harness: { name: plugin.name, ...(version === undefined ? {} : { version }) },
+      }),
+    );
+
+  expect(await settle(broken.env.PATH)).toEqual({ ...verified, binary: undefined });
+  expect(existsSync(broken.marker)).toBe(false);
+
+  expect(await settle(stubbed, INSTALLED)).toEqual({ ...verified, binary: stub });
+  await expect(settle("", INSTALLED)).rejects.toThrow(
+    `no installed ${plugin.name} binary on PATH; ${plugin.name} alone is the verified version ${printHarnessRef(verified)}`,
+  );
+
+  expect(await settle(stubbed, verified.version)).toEqual({ ...verified, binary: stub });
+  expect(await settle(stubbed, "9.9.9")).toEqual({
+    name: plugin.name,
+    version: "9.9.9",
+    binary: undefined,
+  });
+  expect(await settle(broken.env.PATH, verified.version)).toEqual({
+    ...verified,
+    binary: undefined,
+  });
+  expect(existsSync(broken.marker)).toBe(true);
+});
+
+// A version the settle took from no binary on PATH is fetched as `profile build` fetches one: into the cache's
+// binaries folder on the first need, the tarball route alone asked since the version is known, and handed back
+// from there after without a fetch. A fetch the registry refuses is a refusal naming the version and the command
+// that fetches it ahead, with nothing left under the binaries folder; a version the registry does not serve (404)
+// is refused without the retry, since the command would meet the same answer; a binary the settle took from PATH is
+// handed back as it is.
+test("binaryFor fetches the settled version once and hands it back after; a refused fetch names the version and profile build and leaves nothing, an unserved version the failure alone; a binary taken from PATH fetches nothing", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fetch-"));
+  const plugin = claudeCodeHarness;
+  const verified = { name: plugin.name, version: plugin.lines.current };
+  const ref = printHarnessRef(verified);
+  const folder = binaryDir(cacheRoot(process.env), verified);
+  const bound = bindHarness({ ...verified, binary: undefined });
+  const lines: string[] = [];
+  const hear = (line: string): void => {
+    lines.push(line);
+  };
 
   await expect(
-    onPath("", () => resolveHarness({ harness: { name: plugin.name } })),
+    withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () => binaryFor(bound, hear)),
   ).rejects.toThrow(
-    `no installed ${plugin.name} binary; name a version as ${plugin.name}@<version>; the verified version is ${plugin.name}@${plugin.lines.current}`,
+    new RegExp(
+      `^the ${escapeRegExp(ref)} binary could not be fetched: .*ECONNREFUSED.*; \`verbatim profile build ${plugin.name} --rebuild\` fetches it ahead of the next run$`,
+    ),
   );
+  expect(lines).toEqual([`fetching ${ref} into ${folder}`]);
+  expect(readdirSync(dirname(folder))).toEqual([]);
+
+  lines.length = 0;
+  await expect(withRegistry({}, () => binaryFor(bound, hear))).rejects.toThrow(
+    new RegExp(`^the ${escapeRegExp(ref)} binary could not be fetched: .* answered 404$`),
+  );
+  expect(lines).toEqual([`fetching ${ref} into ${folder}`]);
+  expect(readdirSync(dirname(folder))).toEqual([]);
+
+  lines.length = 0;
+  const routes = await publishedClaude(scratch.path, verified.version);
+  const [first, again, requested] = await withRegistry(routes, async (asked) => [
+    await binaryFor(bound, hear),
+    await binaryFor(bound, hear),
+    [...asked],
+  ]);
+
+  expect(first).toEqual({ path: join(folder, CLAUDE_BINARY), version: verified.version });
+  expect(again).toEqual(first);
+  expect(requested).toEqual([tarballPath(verified.version)]);
+  expect(lines).toEqual([`fetching ${ref} into ${folder}`]);
+
+  const taken = { path: join(scratch.path, CLAUDE_BINARY), version: verified.version };
+  expect(await binaryFor(bindHarness({ ...verified, binary: taken }), hear)).toBe(taken);
+  expect(lines).toHaveLength(1);
 });
 
 // A `claude` on PATH whose --version prints no version fails claude-code's probe; the listing still reports the
@@ -135,11 +233,27 @@ test(
   STORE_CAP,
 );
 
-test("resolveHarness settles no version to the installed binary, a named one with the binary only when it is that version, and refuses latest and an unknown name", async () => {
-  const installed = await resolveHarness({ harness: { name: "example" } });
+// The example ships its binary in the package, so it is the one plug-in the unit tier finds on PATH's side: a bare
+// name still means the verified version from the cache, `@installed` and the verified version named take the shipped
+// script, since it reports that version, and another version takes nothing, the cache's to fetch.
+test("resolveHarness settles a bare name to the verified version with no binary, @installed and that version named to the shipped script, another version to none, and refuses latest and an unknown name", async () => {
+  const shipped = await exampleHarness.launch.binary();
 
-  expect(installed).toMatchObject({ name: "example", version: "1.0.0" });
-  expect(installed.binary?.version).toBe("1.0.0");
+  expect(await resolveHarness({ harness: { name: "example" } })).toEqual({
+    name: "example",
+    version: "1.0.0",
+    binary: undefined,
+  });
+  expect(await resolveHarness({ harness: { name: "example", version: INSTALLED } })).toEqual({
+    name: "example",
+    version: "1.0.0",
+    binary: shipped,
+  });
+  expect(await resolveHarness({ harness: { name: "example", version: "1.0.0" } })).toEqual({
+    name: "example",
+    version: "1.0.0",
+    binary: shipped,
+  });
   expect(await resolveHarness({ harness: { name: "example", version: "9.9.9" } })).toEqual({
     name: "example",
     version: "9.9.9",
@@ -154,7 +268,7 @@ test("resolveHarness settles no version to the installed binary, a named one wit
 });
 
 test("a settled record whose binary is of another version is refused by type before a profile is read or built", async () => {
-  const example = await resolveHarness({ harness: { name: "example" } });
+  const example = await resolveHarness({ harness: { name: "example", version: INSTALLED } });
   const mismatched = { ...example, version: "9.9.9" };
 
   const shown = await profileShow({ harness: mismatched }).then(
@@ -180,51 +294,8 @@ test("a settled record whose binary is of another version is refused by type bef
 });
 
 // A profile built under other probe suites, slot rules, declared leaves, or derive rules is unproven under the current
-// ones, so it is no profile: refused naming what changed and the rebuild command where no binary can rebuild it (the
-// probe case is the control that the probe digest invalidates as before), rebuilt on first use where one can.
-const STALE: readonly [
-  name: string,
-  overrides: Partial<ProfileFields>,
-  changed: readonly DigestKind[],
-  clause: string,
-][] = [
-  [
-    "other probe suites, slot rules or declared leaves",
-    { probe_digest: "sha256:0" },
-    ["probe"],
-    "the probe suites, slot rules or declared leaves changed",
-  ],
-  ["other derive rules", { rules_digest: "sha256:0" }, ["rules"], "the derive rules changed"],
-  [
-    "other probe suites and other derive rules",
-    { probe_digest: "sha256:0", rules_digest: "sha256:0" },
-    ["probe", "rules"],
-    "the probe suites, slot rules or declared leaves and the derive rules changed",
-  ],
-];
-
-test.each(STALE)(
-  "profileFor refuses a stored profile built under %s when no binary is installed, naming what changed and the rebuild",
-  async (_name, overrides, changed, clause) => {
-    await writeProfile(cacheRoot(process.env), exampleProfile(overrides));
-    const settled = {
-      ...(await resolveHarness({ harness: { name: "example" } })),
-      binary: undefined,
-    };
-
-    const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {}, "run");
-
-    await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
-    await expect(refusal).rejects.toMatchObject({ changed });
-    await expect(refusal).rejects.toThrow(
-      `${clause} since the profile for example@1.0.0 under the model probe-model at `,
-    );
-    await expect(refusal).rejects.toThrow(
-      "; run `verbatim profile build example@1.0.0 --model probe-model --rebuild`",
-    );
-  },
-);
-
+// ones, so it is no profile: rebuilt on first use with a line naming what changed (the probe case is the control that
+// the probe digest invalidates as before), from the version's binary, the cache's fetched one here.
 test(
   "profileFor rebuilds a stale stored profile on first use with a line saying why, and returns a current one as it is",
   async () => {
@@ -257,25 +328,8 @@ test(
 );
 
 // A profile file an older build wrote, its shape not the current one (here, no rules_digest), is no profile the
-// current build reads: it is stale by its shape, as a moved digest makes one stale, with no third path. With no
-// binary installed profileFor refuses the file, naming it and the rebuild. With one it rebuilds the file, the
-// notice naming it.
-test("profileFor refuses a stored file of an older build's shape as stale when no binary is installed, naming the file and the rebuild", async () => {
-  const path = olderProfileFile(cacheRoot(process.env));
-  const settled = {
-    ...(await resolveHarness({ harness: { name: "example" } })),
-    binary: undefined,
-  };
-
-  const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {}, "run");
-
-  await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
-  await expect(refusal).rejects.toMatchObject({ changed: ["shape"], path });
-  await expect(refusal).rejects.toThrow(
-    `the profile's shape changed since the profile for example@1.0.0 under the model probe-model at ${path} was built; run \`verbatim profile build example@1.0.0 --model probe-model --rebuild\``,
-  );
-});
-
+// current build reads: it is stale by its shape, as a moved digest makes one stale, with no third path. profileFor
+// rebuilds the file on first use, the notice naming it.
 test(
   "profileFor rebuilds a stored file of an older build's shape on first use, the notice naming the file, and the rebuild replaces it",
   async () => {

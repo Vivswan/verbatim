@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
-import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
+import { INSTALLED, printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
@@ -118,9 +118,17 @@ test.concurrent.each(STALE_SEEDS)(
     const key = { harness, model: PROBE_MODEL };
     await seed(root, harness);
 
-    const [replaced] = await buildProfiles(example, { name: "example" }, options(root));
+    const [replaced] = await buildProfiles(
+      example,
+      { name: "example", version: INSTALLED },
+      options(root),
+    );
     const fresh = await readProfile(root, key);
-    const [kept] = await buildProfiles(example, { name: "example" }, options(root));
+    const [kept] = await buildProfiles(
+      example,
+      { name: "example", version: INSTALLED },
+      options(root),
+    );
 
     expect(replaced).toMatchObject({ key, built: true, fetched: undefined });
     expect(fresh.probe_digest).toBe(probeDigest(example, PROBE_MODEL));
@@ -225,16 +233,13 @@ test.concurrent(
 );
 
 test.concurrent(
-  "--keep on the installed version builds and keeps the evidence, with the binary left where it is, on an empty cache; with --rebuild the kept folder is replaced whole, an earlier build's binary folder gone",
+  "--keep on @installed builds and keeps the evidence, with the binary left where it is, on an empty cache; with --rebuild the kept folder is replaced whole, an earlier build's binary folder gone",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const installed = { name: "example", version: INSTALLED };
 
-    const [first] = await buildProfiles(
-      example,
-      { name: "example" },
-      options(root, { keep: true }),
-    );
+    const [first] = await buildProfiles(example, installed, options(root, { keep: true }));
     expect(first).toMatchObject({ built: true, fetched: undefined });
     expect(existsSync(join(keptDir(root, first.key), "binary"))).toBe(false);
 
@@ -245,7 +250,7 @@ test.concurrent(
 
     const [outcome] = await buildProfiles(
       example,
-      { name: "example" },
+      installed,
       options(root, { keep: true, rebuild: true }),
     );
     const kept = keptDir(root, outcome.key);
@@ -257,15 +262,42 @@ test.concurrent(
   2 * BUILD_CAP,
 );
 
-test("a reference with no version and no installed binary is refused naming the version form", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
-  const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
-  const uninstalled = { ...example, launch: { ...example.launch, binary: async () => undefined } };
+// A bare reference means the verified version from the cache, whatever PATH holds: the probe never runs, and the
+// binary is fetched at the first build that needs it, as a named version is, into the cache's binaries folder, which
+// the outcome names.
+test(
+  "a bare reference builds the verified version from the cache's fetched binary, the binary on PATH never probed",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
+    const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const unprobed: Harness = {
+      ...example,
+      launch: {
+        ...example.launch,
+        binary: async () => {
+          throw new Error("no probe was expected");
+        },
+      },
+    };
+    const verified = { name: "example", version: example.lines.current };
+    const folder = binaryDir(root, verified);
+    const lines: string[] = [];
 
-  await expect(buildProfiles(uninstalled, { name: "example" }, options(root))).rejects.toThrow(
-    "no installed example binary; name a version as example@<version>; the verified version is example@1.0.0",
-  );
-});
+    const [outcome] = await buildProfiles(
+      unprobed,
+      { name: "example" },
+      options(root, { notice: (line) => lines.push(line) }),
+    );
+
+    expect(outcome).toMatchObject({
+      key: { harness: verified, model: PROBE_MODEL },
+      built: true,
+      fetched: folder,
+    });
+    expect(lines[0]).toBe(`fetching example@1.0.0 into ${folder}`);
+  },
+  BUILD_CAP,
+);
 
 // `latest` is settled out of the caller's sight, so the settle is one notice line naming the version it came to:
 // at the verified version it says so, at another it names the verified one, so a caller who built at latest never
@@ -450,7 +482,7 @@ test.concurrent(
   2 * BUILD_CAP,
 );
 
-test.concurrent("the stored profile is reported before buildProfiles rejects with the fetch error message: a stored profile of an uninstalled version comes through each, the missing one's fetch fails, and the rejection is the fetch's own", async () => {
+test.concurrent("the stored profile is reported before buildProfiles rejects: a stored profile comes through each, the missing one's fetch fails, and the rejection carries the fetch's message under that model's key", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const harness = { name: "example", version: "9.9.5" };
@@ -472,12 +504,12 @@ test.concurrent("the stored profile is reported before buildProfiles rejects wit
       { name: "example", version: "9.9.5" },
       options(root, { models: ["a-model", "b-model"], each: (outcome) => seen.push(outcome) }),
     ),
-  ).rejects.toThrow("the registry is unreachable");
+  ).rejects.toThrow("example@9.9.5 --model b-model: the registry is unreachable");
 
   expect(seen.map((outcome) => [outcome.key.model, outcome.built])).toEqual([["a-model", false]]);
 });
 
-test.concurrent("a named version with its profile stored is reported without a fetch even when the executable on PATH fails its probe; with no version named the probe's failure is the reference's", async () => {
+test.concurrent("a named version with its profile stored is reported without a fetch even when the executable on PATH fails its probe; @installed meets that failure, and a bare name asks the cache instead of PATH", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
   const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
   const harness = { name: "example", version: "9.9.4" };
@@ -501,8 +533,11 @@ test.concurrent("a named version with its profile stored is reported without a f
     options(root),
   );
   expect(outcome).toMatchObject({ key: { harness, model: PROBE_MODEL }, built: false });
+  await expect(
+    buildProfiles(broken, { name: "example", version: INSTALLED }, options(root)),
+  ).rejects.toThrow("example --version printed no version");
   await expect(buildProfiles(broken, { name: "example" }, options(root))).rejects.toThrow(
-    "example --version printed no version",
+    "no fetch was expected",
   );
 });
 
@@ -510,10 +545,12 @@ test.concurrent("a named version with its profile stored is reported without a f
 // before its runs, resolves the string through the label table under its rule (`modelUnder`, `run`), as a read of
 // the store resolves it under its own, runs and stores under the id, reads the model's catalog entry under the id,
 // and reports the outcome and keeps the evidence under the id's key, the notice saying so once; nothing stands
-// under the label. The control is the build under the id: the same key, no notice. A label the listing shows
+// under the label. The control is the build under the id: the same key, no notice. A later build asked under the
+// label resolves it through the version's stored table first, so it finds the id's profile standing and builds
+// nothing, the kept evidence left as it is, until `rebuild` asks for the replacement. A label the listing shows
 // several ids under refuses naming them, as a read does.
 test.concurrent(
-  "a build asked under a label the listing shows an id under stores the profile, the kept evidence and the outcome under the id, the notice saying so once; the build under the id is the control; a label under several ids refuses naming them",
+  "a build under a label stores the profile, the kept evidence and the outcome under the id with one notice; a later label build finds it standing and replaces it only with rebuild; the id build is the control; a label under several ids refuses",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
@@ -538,33 +575,52 @@ test.concurrent(
     const ambiguous = { harness, model: "Pro Model" };
 
     const [control] = await buildProfiles(labeled, harness, { ...noticed, models: [id.model] });
-    // A stale file in the id's kept folder: the label build replaces that folder whole, so it goes.
-    await writeFile(join(keptDir(root, id), "evidence", "stale"), "");
+    // A stale file in the id's kept folder: a label build that finds the profile standing leaves it; the rebuild
+    // replaces that folder whole, so it goes.
+    const stale = join(keptDir(root, id), "evidence", "stale");
+    await writeFile(stale, "");
     const [under] = await buildProfiles(labeled, harness, { ...noticed, models: [label.model] });
+    const resolution = `${printHarnessRef(harness)} shows labeled-model under the name "Labeled Model (High)", so the model is labeled-model`;
 
     const stored = { key: id, path: profilePath(root, id), built: true, kept: keptDir(root, id) };
     expect(control).toMatchObject(stored);
-    expect(under).toMatchObject(stored);
+    expect(under).toMatchObject({ key: id, path: profilePath(root, id), built: false });
     expect(under.profile).toEqual(await readProfile(root, id));
-    expect(under.profile.model_labels).toEqual(labels);
+    expect(existsSync(stale)).toBe(true);
+    // The table's resolution is the one line naming the label: nothing ran, so no fence pick beside it.
+    expect(lines.filter((line) => line.includes("under the name"))).toEqual([resolution]);
+
+    const [rebuilt] = await buildProfiles(labeled, harness, {
+      ...noticed,
+      models: [label.model],
+      rebuild: true,
+    });
+
+    expect(rebuilt).toMatchObject(stored);
+    expect(rebuilt.profile).toEqual(await readProfile(root, id));
+    expect(rebuilt.profile.model_labels).toEqual(labels);
     // The catalog entry is read under the resolved id, never the label asked.
     const entry = { type: CATALOG_EXEMPLAR, payload: { slug: id.model } };
-    expect(under.profile.exemplars[CATALOG_EXEMPLAR]).toEqual(entry);
+    expect(rebuilt.profile.exemplars[CATALOG_EXEMPLAR]).toEqual(entry);
     expect(control.profile.exemplars[CATALOG_EXEMPLAR]).toEqual(entry);
-    expect(existsSync(join(keptDir(root, id), "evidence", "stale"))).toBe(false);
+    expect(existsSync(stale)).toBe(false);
     expect(existsSync(profilePath(root, label))).toBe(false);
     expect(existsSync(keptDir(root, label))).toBe(false);
-    // The fence pick notices once per build beside it; the resolution's line is the one naming the label.
-    expect(lines.filter((line) => line.includes("under the name"))).toEqual([
-      `${printHarnessRef(harness)} shows labeled-model under the name "Labeled Model (High)", so the model is labeled-model`,
-    ]);
-    // The refusal keeps its type through the build, so a caller reading it (verify's derived row) tells it from a
-    // build that failed.
+    // The rebuild reads no table; its own listing resolves the label, once: one line per operation.
+    expect(lines.filter((line) => line === resolution)).toHaveLength(2);
+    // The refusal keeps its type, so a caller reading it (verify's derived row) tells it from a build that failed:
+    // from the stored table ahead of the build, and, under rebuild, from the listing inside the build.
+    const ambiguity = `${printHarnessRef(harness)} shows 2 ids under "Pro Model" (pro-model, pro-model-low), and a session records the label alone; ask for one of them with --model`;
     const refusal = buildProfiles(labeled, harness, { ...noticed, models: [ambiguous.model] });
     await expect(refusal).rejects.toBeInstanceOf(AmbiguousLabelError);
-    await expect(refusal).rejects.toThrow(
-      `${printHarnessRef(harness)} shows 2 ids under "Pro Model" (pro-model, pro-model-low), and a session records the label alone; ask for one of them with --model`,
-    );
+    await expect(refusal).rejects.toThrow(ambiguity);
+    const inBuild = buildProfiles(labeled, harness, {
+      ...noticed,
+      models: [ambiguous.model],
+      rebuild: true,
+    });
+    await expect(inBuild).rejects.toBeInstanceOf(AmbiguousLabelError);
+    await expect(inBuild).rejects.toThrow(ambiguity);
   },
   3 * BUILD_CAP,
 );

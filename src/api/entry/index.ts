@@ -165,7 +165,7 @@ export {
   printUnstableRow,
   UNDECLARED_SITE_KIND,
 } from "../../profile/store/records.ts";
-export { MissingProfileError, StaleProfileError } from "../../profile/store/store.ts";
+export { MissingProfileError } from "../../profile/store/store.ts";
 export type {
   DialectName,
   Extras,
@@ -208,6 +208,7 @@ export {
 export type { JsonNumberText, JsonObject, JsonValue, NumberLiteral } from "../../shared/json.ts";
 export {
   type BinaryState,
+  HARNESS_NAMES,
   type HarnessStatus,
   harnesses,
   type Inventory,

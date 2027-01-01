@@ -18,7 +18,7 @@ import {
   type Profile,
   type ProfileKey,
 } from "../../profile/store/records.ts";
-import { readProfile } from "../../profile/store/store.ts";
+import { readProfile, storedModel } from "../../profile/store/store.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import {
   binaryFor,
@@ -28,12 +28,11 @@ import {
   type Notice,
   type ResolvedHarness,
   SILENT,
-  storedModel,
 } from "./harnesses.ts";
 
 /**
  * What a build runs with: a reference, since the build settles it itself (`latest` means the newest release, and
- * a version that is not installed is fetched), and the model strings to build under, the probe name when none is
+ * a version the reference takes from no binary on PATH is fetched), and the model strings to build under, the probe name when none is
  * given. `keep` keeps the probe's evidence of each build that runs under the cache's kept folder, a fetched binary
  * staying in the cache's binaries folder either way, and keeps nothing of a profile that stands; `rebuild` builds
  * even when a profile is present.
@@ -107,16 +106,17 @@ function modelsOf(models: readonly string[] | undefined): readonly [string, ...s
 
 /**
  * Make the profiles of a reference exist, one per model string, built at once and reported through `each` in the
- * models' order as they settle. With no version, the installed binary's. Another version comes from the cache's
- * binaries folder, fetched there at the first profile that is to be built unless an earlier run fetched it; with
- * every wanted profile stored and current (built under the plug-in's probe and rules digests as they are now), nothing is fetched
- * unless `rebuild` asks for a build; `keep` keeps a build's evidence and asks for none. `latest` means the newest release, which always asks the registry.
+ * models' order as they settle. With no version, the verified version; `installed` the binary on PATH at the version
+ * it reports. A version the reference does not take from PATH comes from the cache's binaries folder, fetched there
+ * at the first profile that is to be built unless an earlier run fetched it; with every wanted profile stored and
+ * current (built under the plug-in's probe and rules digests as they are now), nothing is fetched unless `rebuild`
+ * asks for a build; `keep` keeps a build's evidence and asks for none. `latest` means the newest release, which
+ * always asks the registry.
  *
  * @throws {ConcurrencyError} `concurrency` is not a whole number of 1 or more
  * @throws {AmbiguousLabelError} under `run`, a string is a label the plug-in's listing shows several ids under
- * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a
- * build failed, the latter naming its model string; a build fails when another in this process sized the fence's
- * pool to a count other than `concurrency`
+ * @throws {Error} the reference names no plug-in, or the fetch or a build failed, the latter naming its model
+ * string; a build fails when another in this process sized the fence's pool to a count other than `concurrency`
  */
 export async function profileBuild(options: ProfileBuildOptions): Promise<ProfileBuildOutcomes> {
   const plugin = harnessNamed(options.harness.name);
@@ -147,7 +147,7 @@ export async function profileBuild(options: ProfileBuildOptions): Promise<Profil
  */
 export async function profileCheck(options: ProfileCheckOptions): Promise<ProfileCheckResult> {
   const notice = options.notice ?? SILENT;
-  // Checked before the binary is held, where a fetch would run first for a version not installed.
+  // Checked before the binary is held, where a fetch would run first for a version the settle took from no binary on PATH.
   const concurrency =
     options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency);
   const harness = bindHarness(options.harness);
@@ -156,6 +156,7 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
   const key: ProfileKey = {
     harness: harnessId(options.harness),
     model: await storedModel(
+      cacheRoot(process.env),
       harnessId(options.harness),
       keyModel(options.model),
       notice,
@@ -194,7 +195,14 @@ export async function profileShow(options: ProfileShowOptions): Promise<Profile>
 
   return readProfile(cacheRoot(process.env), {
     harness,
-    model: await storedModel(harness, keyModel(options.model), SILENT, "run", provider.provider),
+    model: await storedModel(
+      cacheRoot(process.env),
+      harness,
+      keyModel(options.model),
+      SILENT,
+      "run",
+      provider.provider,
+    ),
     ...provider,
   });
 }

@@ -99,3 +99,12 @@ export async function expectFetchedAtTop(
     expect(await withVariable("PATH", into, () => launch.binary())).toEqual(fetched);
   });
 }
+
+/** A registry root on loopback where nothing listens, so a fetch against it is refused at once: a port taken and given back. */
+export async function unreachableRegistry(): Promise<string> {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const { port } = server;
+  await server.stop(true);
+
+  return `http://127.0.0.1:${port}`;
+}
