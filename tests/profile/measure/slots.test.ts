@@ -9,8 +9,10 @@ import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "no
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { shellLine, shellRule } from "../../../src/harnesses/claude-code/launch/shell.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import type { Harness, SlotProse } from "../../../src/harnesses/contract/harness/harness.ts";
 import type { SlotInputs } from "../../../src/harnesses/contract/records/records.ts";
@@ -1461,17 +1463,28 @@ test("the census passes over a name slot's spelling inside that slot's declared 
 });
 
 // The control that the shared shell rule still serves the other harnesses: opencode's row measured `sh` under
-// SHELL=/bin/sh, where Claude Code's own reading names zsh with the login shell after it.
+// SHELL=/bin/sh, where Claude Code's own reading names the shell it picks with the login shell after it. The
+// default zsh is looked for where the test plants one, through the rule's seam, so the reading is the fixture's
+// under a zsh and under none, never the host's.
 test("the shell slot reads SHELL's basename for a plug-in with the shared rule, and the harness's own choice for one with its rule", () => {
   // Claude Code's reading opens the placement's settings files, so the placement is a scratch tree, not a fixed path.
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
   const placed = { ...INPUTS, home: join(scratch.path, "home"), tree: join(scratch.path, "work") };
-  const inputs = { ...placed, env: { SHELL: "/bin/sh" } };
+  const underSh = { ...placed, env: { SHELL: "/bin/sh" } };
+  const unset = { ...placed, env: {} };
+  const zsh = join(scratch.path, "bin", "zsh");
+  const rules = rulesOf({
+    ...claudeCode,
+    slotRules: { shell: { ...shellRule, value: (inputs) => shellLine(inputs, zsh) } },
+  });
 
-  expect(slotValues(inputs, rulesOf(opencode)).shell).toBe("sh");
-  expect(slotValues(inputs, rulesOf(claudeCode)).shell).toBe("zsh (login shell: sh)");
-  expect(slotValues({ ...placed, env: {} }, rulesOf(opencode)).shell).toBeUndefined();
-  expect(slotValues({ ...placed, env: {} }, rulesOf(claudeCode)).shell).toBe("zsh");
+  expect(slotValues(underSh, rulesOf(opencode)).shell).toBe("sh");
+  expect(slotValues(unset, rulesOf(opencode)).shell).toBeUndefined();
+  expect(slotValues(underSh, rules).shell).toBe("bash (login shell: sh)");
+  expect(slotValues(unset, rules).shell).toBe("bash");
+  outputFileSync(zsh, "", { mode: 0o755 });
+  expect(slotValues(underSh, rules).shell).toBe("zsh (login shell: sh)");
+  expect(slotValues(unset, rules).shell).toBe("zsh");
 });
 
 // A review found the git reminder's reading and the slot's apart under an invalid global configuration: both run
