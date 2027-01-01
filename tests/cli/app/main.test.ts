@@ -10,7 +10,7 @@ import { EXIT_DRIFT, EXIT_OK, EXIT_USAGE } from "../../../src/cli/app/records.ts
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { nonsenseClaude } from "./nonsense-claude.ts";
-import { verbatim, verbatimWith } from "./run.ts";
+import { INTERPRETERS, verbatim, verbatimUnder, verbatimWith } from "./run.ts";
 
 setDefaultTimeout(CLI_CAP);
 
@@ -58,13 +58,20 @@ const RUNNERS: readonly [name: string, args: string[]][] = [
   ["profile check", ["profile", "check", "claude-code@installed", "--fence", "bad"]],
 ];
 
-test("--version prints `verbatim <package.json version>`, the line the npm-build hook compares", async () => {
-  expect(await verbatim("--version")).toEqual({
-    code: 0,
-    stdout: `verbatim ${manifest.version}\n`,
-    stderr: "",
-  });
-});
+// Bun develops the code and node runs it: the container fence starts the inner programs under the image's node with
+// the checkout's sources bound in (src/sandbox/fence/backends/container.ts), so the checkout's import graph must load
+// under both. A package imported by its ESM build's path (jsonc-parser's `lib/esm/main.js`, whose relative imports
+// carry no extension) loaded under bun and in the bundle and failed under node.
+test.each(INTERPRETERS)(
+  "--version under %s prints `verbatim <package.json version>`, the line the npm-build hook compares",
+  async (interpreter) => {
+    expect(await verbatimUnder(interpreter, "--version")).toEqual({
+      code: 0,
+      stdout: `verbatim ${manifest.version}\n`,
+      stderr: "",
+    });
+  },
+);
 
 test("--help lists every leaf under its group with its exit codes, and no command prints the same on stderr with exit 2", async () => {
   const [helped, bare] = await Promise.all([verbatim("--help"), verbatim()]);

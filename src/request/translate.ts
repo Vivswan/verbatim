@@ -4,9 +4,11 @@
 // the pair is mapped, and every other key is dropped by its path on the caller's request and listed. So is an opaque
 // record, a part kind the target cannot take, and a neutral field the target has no place for. A field the target
 // shape requires is refused, never invented.
-// jsonc-parser's main is its UMD build, whose factory requires its modules at run time, so the ESM entry.
+// jsonc-parser by its bare name, so a checkout run under node loads the package's UMD main, where the ESM build's
+// extensionless imports fail to resolve. The bundle stands a re-export of the ESM build in for that main
+// (scripts/bundle_entries.ts ADAPTERS).
 import { partition } from "es-toolkit";
-import { visit as scanJson } from "jsonc-parser/lib/esm/main.js";
+import { visit as scanJson } from "jsonc-parser";
 import { compareNumber } from "lossless-json";
 import { visit } from "tree-visit";
 import type { Mutable } from "../atif/document/util.ts";

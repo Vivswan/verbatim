@@ -26,12 +26,8 @@ import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provide
 import { FSUtil } from "@opencode/util/fs-util";
 import { Effect, Schema, Stream } from "effect";
 import { attempt, isEqual } from "es-toolkit";
-// The package's ESM build by its path: its `main` is a UMD file whose requires the node bundle cannot resolve.
-import {
-  type ParseError,
-  parse as parseJsonc,
-  printParseErrorCode,
-} from "jsonc-parser/lib/esm/main.js";
+// jsonc-parser by its bare name, for the checkout run under node (src/request/translate.ts says why).
+import { type ParseError, parse as parseJsonc, printParseErrorCode } from "jsonc-parser";
 import type { ModelMetadata } from "../../../atif/document/records.ts";
 import { CONNECTION_HEADERS } from "../../../recorder/records.ts";
 import { KEY_HEADERS } from "../../../request/records.ts";
