@@ -34,6 +34,7 @@ import {
 } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { without } from "../../census/record-contract.ts";
 import {
@@ -861,24 +862,18 @@ test("a part the store has no form for is refused by its path, and a profile wit
     },
   ]);
   await withHome(async (home) => {
-    await expect(
-      write(document, withoutExemplars, {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow('no exemplar "session_meta"');
+    await expect(write(document, withoutExemplars, placedAt(home, WORKSPACE))).rejects.toThrow(
+      'no exemplar "session_meta"',
+    );
     const refused = await refusalOf(withData, home);
     expect(refused).toBeInstanceOf(UnsupportedFieldsError);
     expect((refused as UnsupportedFieldsError).paths).toEqual(["steps[2].content[1]"]);
     await expect(
-      write({ ...document, trajectory: { ...document.trajectory, trajectories: [] } }, PROFILE, {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
+      write(
+        { ...document, trajectory: { ...document.trajectory, trajectories: [] } },
+        PROFILE,
+        placedAt(home, WORKSPACE),
+      ),
     ).rejects.toThrow("no trajectory");
   });
 });

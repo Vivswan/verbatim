@@ -78,6 +78,7 @@ import {
   sessionFieldPaths,
   sessionMismatches,
 } from "../../../helpers/contract/derived.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import {
   keptRecordIndex,
   outputFailed,
@@ -1618,12 +1619,7 @@ async function readBackDocument(
 
   return withHome(async (home) => {
     try {
-      const files = await write({ trajectory: bare, blobs }, PROFILE, {
-        home,
-        userHome: home,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const files = await write({ trajectory: bare, blobs }, PROFILE, placedAt(home, WORKSPACE));
       const back = await read(files.paths[0] as string);
 
       return hydrate(back.trajectory);

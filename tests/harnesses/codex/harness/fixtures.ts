@@ -47,6 +47,7 @@ import { type FieldKey, withoutFields } from "../../../../src/harnesses/contract
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited, planted } from "../../census/record-contract.ts";
 import { brokenInvariants } from "../store/invariants.ts";
@@ -193,12 +194,7 @@ export async function writeInto(
   workspace = WORKSPACE,
   profile = PROFILE,
 ): Promise<Written> {
-  const files = await write(document, profile, {
-    home,
-    userHome: home,
-    workspace,
-    tree: workspace,
-  });
+  const files = await write(document, profile, placedAt(home, workspace));
   const path = files.paths.at(-1);
   if (path === undefined) throw new Error("nothing written");
 
@@ -737,7 +733,7 @@ export function uncounted(step: Step): Step {
 /** The typed refusal a write gives, or the error it threw instead. */
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
   try {
-    await write(document, PROFILE, { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE });
+    await write(document, PROFILE, placedAt(home, WORKSPACE));
   } catch (error) {
     return error;
   }
