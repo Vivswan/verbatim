@@ -528,6 +528,10 @@ export function nestedRepositoryAt(directory: string, own: string): boolean {
  * (declared bare) without one, a `.git` file names one or ends the walk, a directory that is itself a git
  * directory (a bare repository) ends it with no work tree, and so does the filesystem's boundary; nothing where
  * the tree is missing, no repository holds it, or the configuration leaves the tree outside the work tree.
+ *
+ * isomorphic-git's findRoot stops at the first `.git` entry and reads nothing of it.
+ * A checkout whose config says `core.bare = true` is a work tree to it, and a bare repository is the checkout above
+ * it or none (NotFoundError).
  */
 export function repositoryAt(tree: string): Repository | undefined {
   let start: string;

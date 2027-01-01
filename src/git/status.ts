@@ -1388,6 +1388,10 @@ function attributesFileOf(
 // The attributes of every attributes file git reads for the tracked paths: the repository's info/attributes, the
 // user's, and the tree's own `.gitattributes` at the top and in each directory above a tracked path (read without
 // following a link, the index's where the work tree lacks it), whether the tree's rules exclude the file or not.
+//
+// git check-attr parses this grammar (attr.c) and needs a git process, which this reader never spawns.
+// The scan splits on whitespace, so a C-quoted pattern's words read as attributes: `"my filter=x.txt" text` names
+// a driver `x.txt"` and is refused.
 function attributesOf(
   repository: Repository,
   userHome: string,
