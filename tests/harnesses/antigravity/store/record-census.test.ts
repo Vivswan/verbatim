@@ -11,16 +11,17 @@
 // header's), all reached.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
-import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   documentKeys,
   type FieldKey,
   fieldPath,
+  rootIndex,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
@@ -28,6 +29,7 @@ import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectEntries, RECORD_MUTATIONS } from "../../census/record-census.ts";
+import { at, planted } from "../../census/record-contract.ts";
 import { FIXTURES, fixtureDb, profileFixture, withScratch } from "../harness/shared.ts";
 
 // Every case builds and reads a fixture database, so the file runs under the store cap.
@@ -119,32 +121,20 @@ const PLANTED_TASK_DETAILS: JsonObject = {
     "file:///home/user/.gemini/antigravity-cli/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/.system_generated/tasks/task-2.log",
 };
 
-/** A holder of verbatim's namespace: the header, a step, or an action. */
-interface Holder {
-  extensions?: Record<string, JsonValue>;
-}
-
-/** A retained record of the document: the keys of its holder under the root trajectory, and its value. */
+/** A retained record of the document: the grammar's keys of its holder under the root trajectory (the header's bare), and its value. */
 interface Retained {
   readonly owner: readonly FieldKey[];
   readonly record: JsonValue;
 }
 
-function recordOf(holder: Holder | undefined): JsonValue | undefined {
-  const own = holder?.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-
-  return isJsonObject(own) ? own.record : undefined;
+/** The document keys of the retained record at `owner`. */
+function recordKeys(document: AtifTrajectory, owner: readonly FieldKey[]): FieldKey[] {
+  return documentKeys(document, fieldPath(...owner, ...RECORD));
 }
 
-function holderAt(root: TrajectoryWithSteps, owner: readonly FieldKey[]): Holder | undefined {
-  const [, step, , action] = owner;
-  if (step === undefined) return root.trajectory as Holder;
-  const held = root.steps[step as number];
-
-  return action === undefined ? (held as Holder) : (held?.actions?.[action as number] as Holder);
-}
-
-function retainedOf(root: TrajectoryWithSteps): Retained[] {
+function retainedOf(session: SessionDocument): Retained[] {
+  const document = session.trajectory;
+  const root = document.trajectories[rootIndex(document)] as TrajectoryWithSteps;
   const owners: (readonly FieldKey[])[] = [
     [],
     ...root.steps.flatMap((step, index) => [
@@ -154,23 +144,10 @@ function retainedOf(root: TrajectoryWithSteps): Retained[] {
   ];
 
   return owners.flatMap((owner) => {
-    const record = recordOf(holderAt(root, owner));
+    const record = at(session, recordKeys(document, owner)) as JsonValue | undefined;
 
     return record === undefined ? [] : [{ owner, record }];
   });
-}
-
-/** The document with the retained record at `owner` replaced by `record`, the rest shared. */
-function withRecord(
-  document: AtifTrajectory,
-  owner: readonly FieldKey[],
-  record: JsonValue,
-): AtifTrajectory {
-  if (holderAt(document.trajectories[0] as TrajectoryWithSteps, owner) === undefined) {
-    throw new Error(`no holder at ${fieldPath(...owner)}`);
-  }
-
-  return setInUnsafe(document, documentKeys(document, fieldPath(...owner, ...RECORD)), record);
 }
 
 /**
@@ -201,10 +178,13 @@ function asPlanted(
 
 /** One mutation's fate: named at the object or above it on pass one, or carried back as planted. */
 interface Case {
-  readonly session: Awaited<ReturnType<typeof readTrajectory>>;
+  readonly session: SessionDocument;
   readonly profile: Profile;
+  /** The grammar's keys of the record's holder under the root trajectory. */
   readonly owner: readonly FieldKey[];
+  /** The keys of the mutated object under the record. */
   readonly keys: readonly FieldKey[];
+  /** The mutation's result, planted in the object's place. */
   readonly mutated: JsonValue;
   readonly label: string;
   readonly home: string;
@@ -214,13 +194,11 @@ interface Case {
 
 async function expectNamedOrCarried(given: Case): Promise<void> {
   const { session, profile, owner, keys, mutated, label, home, planted: plantedKey } = given;
-  const document = withRecord(session.trajectory, owner, mutated);
-  const named = unsupportedFields(document).map((field) => field.path);
-  const { reduced } = expectOnePass(unsupportedFields, document, label);
+  const document = planted(session, [...recordKeys(session.trajectory, owner), ...keys], mutated);
+  const { paths: named, reduced } = expectOnePass(unsupportedFields, document.trajectory, label);
   // The planted key is a property the mutation put on the object, so a refusal of it alone counts as named.
-  const object = getInUnsafe(mutated, keys) as JsonValue | undefined;
   const own =
-    plantedKey === undefined || (isJsonObject(object) && Object.hasOwn(object, plantedKey));
+    plantedKey === undefined || (isJsonObject(mutated) && Object.hasOwn(mutated, plantedKey));
   expect([label, own]).toEqual([label, true]);
   if (covered(named, [...owner, ...RECORD, ...keys], plantedKey)) return;
 
@@ -231,13 +209,11 @@ async function expectNamedOrCarried(given: Case): Promise<void> {
     workspace: WORKSPACE,
     tree: WORKSPACE,
   });
-  const back = (await readTrajectory(out.paths[0] as string)).trajectory;
-  const backRecord = recordOf(holderAt(back.trajectories[0] as TrajectoryWithSteps, owner));
-  const planted = getInUnsafe(mutated, keys) as JsonValue | undefined;
-  expect([
-    label,
-    asPlanted(getInUnsafe(backRecord, keys) as JsonValue | undefined, planted),
-  ]).toEqual([label, planted]);
+  const back = await readTrajectory(out.paths[0] as string);
+  const carried = at(back, [...recordKeys(back.trajectory, owner), ...keys]) as
+    | JsonValue
+    | undefined;
+  expect([label, asPlanted(carried, mutated)]).toEqual([label, mutated]);
 }
 
 /** The kind a censused object is, by its keys under the record root, a list's elements as `[]`. */
@@ -252,12 +228,17 @@ function kindOf(keys: readonly FieldKey[]): string {
 }
 
 /** The fixture conversation with the hand-authored instances planted on its header record, its first user step, its first model step and that step's first result. */
-function planted(document: AtifTrajectory): AtifTrajectory {
-  const root = document.trajectories[0] as TrajectoryWithSteps;
-  const header = recordOf(root.trajectory as Holder);
-  const user = recordOf(root.steps[0] as Holder);
-  const step = recordOf(root.steps[1] as Holder);
-  const result = recordOf(root.steps[1]?.actions?.[0] as Holder);
+function withInstances(session: SessionDocument): SessionDocument {
+  const keys = {
+    header: recordKeys(session.trajectory, []),
+    user: recordKeys(session.trajectory, ["steps", 0]),
+    step: recordKeys(session.trajectory, ["steps", 1]),
+    result: recordKeys(session.trajectory, ["steps", 1, "actions", 0]),
+  };
+  const header = at(session, keys.header);
+  const user = at(session, keys.user);
+  const step = at(session, keys.step);
+  const result = at(session, keys.result);
   if (
     !isJsonObject(header) ||
     !isJsonObject(user) ||
@@ -272,20 +253,20 @@ function planted(document: AtifTrajectory): AtifTrajectory {
   const tables = isJsonObject(header.tables) ? header.tables : {};
   const stepMetadata =
     isJsonObject(step.payload) && isJsonObject(step.payload.metadata) ? step.payload.metadata : {};
-  const withHeader = withRecord(document, [], {
+  const withHeader = planted(session, keys.header, {
     ...header,
     metadata: { ...metadata, ...(PLANTED_HEADER.metadata as JsonObject) },
     tables: { ...tables, ...(PLANTED_HEADER.tables as JsonObject) },
   });
 
-  const withUser = withRecord(withHeader, ["steps", 0], {
+  const withUser = planted(withHeader, keys.user, {
     ...user,
     payload: {
       ...userPayload,
       user_input: { ...userInput, last_user_config: PLANTED_LAST_CONFIG },
     },
   });
-  const withStep = withRecord(withUser, ["steps", 1], {
+  const withStep = planted(withUser, keys.step, {
     ...step,
     payload: {
       ...(step.payload as JsonObject),
@@ -293,7 +274,7 @@ function planted(document: AtifTrajectory): AtifTrajectory {
     },
   });
 
-  return withRecord(withStep, ["steps", 1, "actions", 0], {
+  return planted(withStep, keys.result, {
     ...result,
     payload: { ...(result.payload as JsonObject), task_details: PLANTED_TASK_DETAILS },
   });
@@ -301,29 +282,18 @@ function planted(document: AtifTrajectory): AtifTrajectory {
 
 /** One planting: a record's object under one mutation, with the session it sits in. */
 interface Planting {
-  readonly session: Awaited<ReturnType<typeof readTrajectory>>;
+  readonly session: SessionDocument;
   readonly owner: readonly FieldKey[];
   readonly keys: readonly FieldKey[];
   readonly object: Record<string, JsonValue>;
-  readonly record: JsonValue;
   readonly name: string;
   readonly mutate: (object: Record<string, JsonValue>) => JsonValue;
 }
 
-function plantingsOf(session: Awaited<ReturnType<typeof readTrajectory>>): Planting[] {
-  const root = session.trajectory.trajectories[0] as TrajectoryWithSteps;
-
-  return retainedOf(root).flatMap(({ owner, record }) =>
+function plantingsOf(session: SessionDocument): Planting[] {
+  return retainedOf(session).flatMap(({ owner, record }) =>
     objectEntries(record).flatMap(({ keys, object }) =>
-      RECORD_MUTATIONS.map(([name, mutate]) => ({
-        session,
-        owner,
-        keys,
-        object,
-        record,
-        name,
-        mutate,
-      })),
+      RECORD_MUTATIONS.map(([name, mutate]) => ({ session, owner, keys, object, name, mutate })),
     ),
   );
 }
@@ -335,21 +305,18 @@ test("every object kind the reader's contract declares is censused, each object 
     const shapesDb = join(dir, "shapes.db");
     buildFixture(SHAPES, shapesDb);
     const plantings = [
-      ...plantingsOf({ ...conversation, trajectory: planted(conversation.trajectory) }),
+      ...plantingsOf(withInstances(conversation)),
       ...plantingsOf(await readTrajectory(shapesDb)),
     ];
     const reached: Record<"step" | "header", Set<string>> = { step: new Set(), header: new Set() };
-    for (const [
-      index,
-      { session, owner, keys, object, record, name, mutate },
-    ] of plantings.entries()) {
+    for (const [index, { session, owner, keys, object, name, mutate }] of plantings.entries()) {
       reached[owner.length === 0 ? "header" : "step"].add(kindOf(keys));
       await expectNamedOrCarried({
         session,
         profile,
         owner,
         keys,
-        mutated: setInUnsafe(record, [...keys], mutate(object)),
+        mutated: mutate(object),
         label: `${fieldPath(...owner, ...RECORD, ...keys)}: ${name}`,
         home: join(dir, `written-${index}`),
         planted: name === EXTRA_KEY ? PLANTED_KEY : undefined,
@@ -370,22 +337,16 @@ test.each(RECORD_MUTATIONS)(
   (name, mutate) => {
     return withScratch(async (dir) => {
       const session = await readTrajectory(fixtureDb(dir));
-      const header = (session.trajectory.trajectories[0] as TrajectoryWithSteps)
-        .trajectory as Holder;
-      const own = header.extensions?.[VERBATIM_EXTENSION_NAMESPACE];
-      if (!isJsonObject(own) || !isJsonObject(own.harness))
-        throw new Error("the fixture has no harness mark");
       const keys = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "harness"];
+      const site = documentKeys(session.trajectory, fieldPath(...keys));
+      const mark = at(session, site);
+      if (!isJsonObject(mark)) throw new Error("the fixture has no harness mark");
       // The key the mutation planted, none for the two that replace the mark.
-      const planted = name === EXTRA_KEY ? PLANTED_KEY : undefined;
-      const document = setInUnsafe(
-        session.trajectory,
-        documentKeys(session.trajectory, fieldPath(...keys)),
-        mutate(own.harness),
-      );
-      const named = unsupportedFields(document).map((field) => field.path);
-      expect([name, covered(named, keys, planted), named]).toEqual([name, true, named]);
-      expectOnePass(unsupportedFields, document, `harness ${name}`);
+      const plantedKey = name === EXTRA_KEY ? PLANTED_KEY : undefined;
+      const { trajectory } = planted(session, site, mutate(mark));
+      const named = unsupportedFields(trajectory).map((field) => field.path);
+      expect([name, covered(named, keys, plantedKey), named]).toEqual([name, true, named]);
+      expectOnePass(unsupportedFields, trajectory, `harness ${name}`);
     });
   },
 );

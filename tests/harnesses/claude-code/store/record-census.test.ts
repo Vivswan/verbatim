@@ -185,7 +185,8 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
     for (const [attempt, [mutation, mutate]] of RECORD_MUTATIONS.entries()) {
       const label = `${holder.label} ${fieldPath(...keys) || "(record)"}: ${mutation}`;
       const site = [...holder.keys, ...keys];
-      const document = planted(read, site, mutate(object));
+      const mutated = mutate(object);
+      const document = planted(read, site, mutated);
       const walk = (reduced: AtifTrajectory) =>
         unsupportedFields(reduced, WORKSPACE, document.blobs);
       const { paths, reduced } = expectOnePass(walk, document.trajectory, label);
@@ -201,7 +202,6 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
         placed(scratch),
       );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
-      const mutated = getInUnsafe(document.trajectory, site);
 
       if (!backAsPlanted(getInUnsafe(back, site), mutated, getInUnsafe(read.trajectory, site))) {
         silent.push(`${label} (not back as planted)`);
