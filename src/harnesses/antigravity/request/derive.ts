@@ -7,6 +7,7 @@
 // taken from the profile's compaction body.
 
 import { resolve, sep } from "node:path";
+import { format, isValid } from "date-fns";
 import { sortBy, unionBy, uniq } from "es-toolkit";
 import { modelOf } from "../../../atif/document/model.ts";
 import {
@@ -100,7 +101,13 @@ const TRIMMED_OPENING = "Continue";
 const RESUME_NOTICE_KIND = "resume-notice";
 const COMPACTION_OPENING = "compaction-opening";
 const COMPACTION_INSTRUCTION = "compaction-instruction";
-const LOCAL_DATE = /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})$/;
+
+// The date slot's form; outside it the platform's string parser is the engine's own.
+const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+// The same form for date-fns's format: `uuuu` is the extended year, where `yyyy` prints the year 0000 as 0001.
+const LOCAL_DATE_FORMAT = "uuuu-MM-dd";
+
 const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
 
 /** What the placement puts into the prompt: its skill roots' names and skills, and its rules block, none without rules. */
@@ -370,22 +377,16 @@ function trimmed(history: HistoryWalk, opening: Message): Message[] {
   return toolCalls ? [opening, ...rest] : rest;
 }
 
-// The turn's instant: the date slot, else today, at midnight local; a derivation never reads the wall clock's time.
+// The turn's instant: the date slot, else today, at midnight local. A derivation never reads the wall clock's time.
+// The platform reads the date-time form without an offset as local time. The day is printed back, since a zone's
+// gap can move it. date-fns's parse sets the fields on the epoch's local hour before clearing it, so it is not used.
+//   Pacific/Apia 2011-12-30                    -> December 31: the day was skipped whole, so it has no midnight
+//   date-fns parse, Atlantic/Azores 1916-06-17 -> June 18: that day skipped 23:00, the epoch's local hour there
 function turnTime(date: string): Date {
-  const groups = LOCAL_DATE.exec(date)?.groups;
-  if (groups === undefined) throw new Error(`date ${JSON.stringify(date)} is not YYYY-MM-DD`);
+  if (!LOCAL_DATE.test(date)) throw new Error(`date ${JSON.stringify(date)} is not YYYY-MM-DD`);
 
-  const [year, month, day] = [groups.year, groups.month, groups.day].map(Number) as [
-    number,
-    number,
-    number,
-  ];
-  // The year is set after construction: the Date constructor reads 0 to 99 as 1900 to 1999.
-  // The epoch's local hour is cleared first: a day set on that hour rolls over where the day skipped it.
-  const time = new Date(0);
-  time.setHours(0, 0, 0, 0);
-  time.setFullYear(year, month - 1, day);
-  if (time.getFullYear() !== year || time.getMonth() !== month - 1 || time.getDate() !== day) {
+  const time = new Date(`${date}T00:00:00`);
+  if (!isValid(time) || format(time, LOCAL_DATE_FORMAT) !== date) {
     throw new Error(`date ${JSON.stringify(date)} is not a calendar date`);
   }
 

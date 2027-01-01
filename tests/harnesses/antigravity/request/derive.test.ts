@@ -526,8 +526,10 @@ test("the caller's model and date slots win over the trajectory's model and toda
       process.env.TZ = zone;
     }
 
+    // A one-digit field is no date of the slot's form; outside the form the platform's parser is the engine's own.
     for (const [date, refusal] of [
       ["May 6", "not YYYY-MM-DD"],
+      ["2026-1-2", "not YYYY-MM-DD"],
       ["2030-02-30", "not a calendar date"],
     ] as const) {
       const { profile, values } = filledFor(fixture, document, placement, { date });
@@ -2623,13 +2625,13 @@ test("a step time that is not RFC 3339 refuses by name, and the turn's time is m
       return part?.type === "text" ? part.text : "";
     };
 
-    // The Date constructor reads a year 0 to 99 as 1900 to 1999 (ECMAScript MakeFullYear), so the slot's year is set apart.
+    // A year 0 to 99 is a calendar year too (the Date constructor would read it as 1900 to 1999).
     for (const date of ["2030-05-06", "0099-01-02"]) {
       expect(turnLine(date)).toContain(`The current local time is: ${date}T00:00:00`);
     }
 
-    // The epoch's local hour is cleared before the day is set: Atlantic/Azores skipped 23:00 on 1916-06-17, the hour
-    // the epoch falls on there, so that day set on the hour first rolled over to June 18; its neighbours are the controls.
+    // Atlantic/Azores skipped 23:00 on 1916-06-17, the hour the epoch falls on there: a day built on the epoch's local
+    // hour rolls over to June 18 (date-fns's parse does); its neighbours are the controls.
     await withVariable("TZ", "Atlantic/Azores", async () => {
       for (const date of ["1916-06-16", "1916-06-17", "1916-06-18"]) {
         expect(turnLine(date)).toContain(`The current local time is: ${date}T00:00:00`);
