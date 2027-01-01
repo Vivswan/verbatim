@@ -47,6 +47,7 @@ import type {
   SlotSites,
   SlotValues,
 } from "../../../profile/store/records.ts";
+import { CATALOG_EXEMPLAR, openUnder } from "../../../profile/store/records.ts";
 import { openaiResponses } from "../../../request/openai-responses.ts";
 import {
   type Head,
@@ -61,6 +62,8 @@ import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
 import {
   ExternalRunError,
+  InexactProfileError,
+  type RecordedProfiles,
   type RequestProfiles,
   type SlotProse,
 } from "../../contract/harness/harness.ts";
@@ -69,10 +72,12 @@ import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { strictText } from "../harness/files.ts";
 import {
   type BaseInstructionsProvenance,
+  CODEX_VERSION,
   type ContextLine,
   type TrajectoryExtension,
   writtenProvider,
 } from "../harness/records.ts";
+import { storedExemplar } from "../launch/catalog.ts";
 import { launchedProvider } from "../launch/launch.ts";
 import { zoneRule } from "../launch/zone.ts";
 import {
@@ -94,7 +99,8 @@ import {
 import { exemplarCompHash, type Laid, laidPaginated, replayOf } from "../resumed/laid.ts";
 import { type Reconstruction, unreportedItems } from "../resumed/replay.ts";
 import {
-  previousModelCompaction,
+  type PreviousCompaction,
+  previousCompaction,
   switchedBlock,
   withoutUpdatePlanInstructions,
 } from "../resumed/switch.ts";
@@ -225,6 +231,13 @@ export const OWN_SLOT_RULES = { timezone: zoneRule } as const;
 
 // The form the turn metadata spells the model under: the string as Codex's ASCII JSON writes it.
 const JSON_FORM = "json";
+
+// The turn the compaction under the previous model runs as, whatever turn was asked.
+const COMPACT_TURN: Turn = { type: "compact" };
+
+// The reason Codex writes into a previous-model compaction's turn metadata (`CompactionReason`, serialized in
+// snake case), by the reading that decided it; measured on 0.180.0 on both.
+const COMPACTION_REASONS = { hash: "comp_hash_changed", window: "model_downshift" } as const;
 
 // The tags Codex XML-escapes the workspace path inside (`push_xml_escaped_text` in `environment.rs` and
 // `environment_context.rs`): the cwd line, and each root of the filesystem line; everywhere else the path is raw.
@@ -368,7 +381,8 @@ interface TurnMetadata {
   readonly identity: ThreadIdentity;
   readonly home: string;
   readonly model: string;
-  readonly compaction: boolean;
+  /** The compaction this request is, with the reason Codex names where another than the recorded one (the previous model's `comp_hash_changed` or `model_downshift`; none keeps the live string's); undefined for an ordinary turn. */
+  readonly compaction: { readonly reason: string | undefined } | undefined;
   readonly effort: string | undefined;
   readonly extras: readonly (readonly [string, string])[];
   readonly workspaces: JsonObject | undefined;
@@ -429,6 +443,15 @@ function installationId(home: string): string {
   return (text === undefined ? undefined : uuidSpelled(trimWhiteSpace(text))) ?? randomUUID();
 }
 
+// The turn metadata's compaction object with its `reason` set: a compaction under the previous model names its
+// own (`CompactionReason`, serialized in snake case) where the live string recorded the probe's `context_limit`.
+function withReason(object: JsonObject, reason: string): JsonObject {
+  const compaction = object.compaction;
+  if (!isJsonObject(compaction)) return object;
+
+  return { ...object, compaction: { ...compaction, reason } };
+}
+
 /**
  * The client metadata Codex posts for the turn: the live one with the thread's and the turn's ids, the window and
  * the installation, the identity the thread resumes under, and the turn metadata string rewritten the same way.
@@ -484,8 +507,10 @@ function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
   // the effort in effect; a compaction's string takes none (`compaction_responses_metadata_for_window`; measured:
   // the recorded compaction request's string ends at `analytics_enabled` and `compaction`, the user turn's at
   // `model` and `reasoning_effort`), so a configured `model` or `reasoning_effort` entry stands there as given.
-  const replaced = replacing(configured, compaction ? omit(inner, ["model"]) : inner);
-  const written = compaction ? replaced : executed(replaced, turnMetadata, effort);
+  const replaced = replacing(configured, compaction === undefined ? inner : omit(inner, ["model"]));
+  const reasoned =
+    compaction?.reason === undefined ? replaced : withReason(replaced, compaction.reason);
+  const written = compaction === undefined ? executed(reasoned, turnMetadata, effort) : reasoned;
 
   const payload = boundedPayload(withField(written, WORKSPACES_KEY, turn.workspaces));
 
@@ -1082,6 +1107,7 @@ function settledLive(
   asked: Turn,
   configured: ConfiguredSettings,
   record: SettingsRecord | undefined,
+  effort: string | null | undefined = configured.effort,
 ): SettledLive {
   const live = liveRequest(profile, asked);
   const liveInput = Array.isArray(live.body.input) ? live.body.input : [];
@@ -1094,6 +1120,7 @@ function settledLive(
     structuredClone(live.body),
     wireShape(liveInput, turnInput),
     profile.provider !== undefined,
+    effort,
   );
 
   return { live, liveInput, settled };
@@ -1277,32 +1304,6 @@ function modelSectionFor(turn: SwitchTurn, resume: ResumedTurn, model: string): 
   );
 }
 
-// The model section's block of the turn, or none for a pre-turn compaction, which runs before the world state is
-// diffed (`run_pre_sampling_compact`, turn.rs); the compaction Codex runs under the previous model refuses first.
-function switchedFor(
-  turn: SwitchTurn,
-  resume: ResumedTurn,
-  profile: Profile,
-  model: string,
-): Block | undefined {
-  const { counted, asked } = resume.judged;
-  const settings = turn.replay.previousTurnSettings;
-  // Codex compares the two hashes only where both stand (turn.rs L1772-1799), so the asked model's, which the
-  // turn context exemplar alone carries, is read only where the restored previous settings carry one; a profile
-  // without that exemplar's payload then serves a thread whose settings name no hash.
-  const compHash = settings?.compHash === undefined ? undefined : exemplarCompHash(profile);
-  const reading = previousModelCompaction(settings, model, compHash, counted);
-  if (reading !== undefined) {
-    // Under the built-in provider a compaction runs through the provider's remote route whatever model it runs
-    // under (`with_model` keeps the provider, turn_context.rs), which no profile built there holds a body for:
-    // that refusal names the remedy (no fenced run, --live included) for either reason.
-    liveRequest(profile, { type: "compact" });
-    throw new Error(reading);
-  }
-
-  return asked.type === "compact" ? undefined : modelSectionFor(turn, resume, model);
-}
-
 // The ids the turn's metadata carries: the thread's, the turn's minted here, and the replay's window count and
 // window id; no window id from the replay has the session mint one (`apply_rollout_reconstruction`), masked as
 // every minted id.
@@ -1360,43 +1361,62 @@ function configuredPlacement(placement: Placement): ConfiguredPlacement {
 }
 
 // A compaction's string takes no execution metadata (`compaction_responses_metadata_for_window`), so it settles no
-// effort; an ordinary turn settles the thread's.
+// effort and names the reason the decision gave it (none keeps the live string's); an ordinary turn settles the
+// thread's.
 function executionOf(
-  asked: ReturnType<typeof askedTurn>,
+  asked: Turn,
   settled: SettledRequest,
+  reason: string | undefined,
 ): Pick<TurnMetadata, "compaction" | "effort"> {
-  const compaction = asked.type === "compact";
-
-  return { compaction, effort: compaction ? undefined : settled.effort };
+  return asked.type === "compact"
+    ? { compaction: { reason }, effort: undefined }
+    : { compaction: undefined, effort: settled.effort };
 }
 
 /**
- * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
- * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
- * the head names the thread as the body's client metadata does.
- *
- * @param profiles - `own` as built, its slots marked; the derive fills it with `slots` and the model it settles
- * @param slots - `model` defaults to the trajectory's, then the last kept turn context's, then the chosen live
- *   body's as sent (a marked leaf filled with the profile's own)
- * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named: the
- * walk admits the document first, the one way to the item builder
- * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
- * and names no model for it
- * @throws {ExternalRunError} the home's config.toml or hooks.json, or a trusted project's `.codex/config.toml` or
- * hooks.json (a linked worktree's from the main checkout), names an MCP server, a hook, or a plugin, which Codex
- * would start outside the process and the derive never does
- * @throws {Error} the profile holds no live request of the turn's kind, lacks a block or an exemplar a step
- * needs, the home's config.toml holds a value Codex's loader refuses or a key no fenced run measured, a compact
- * turn finds no threshold in config.toml nor a window in the profile, or a placement file cannot be read for a
- * reason other than its absence
+ * The thread as Codex restores it for a turn, what every request composed for it reads: the document with its
+ * admitted trajectory, the own profile filled, the placement with its settings and trust, the laid header and its
+ * base-instructions provenance, the lines Codex loads on resume, the replay, the turn judged on the count, the own
+ * live body settled, and the model asked for.
  */
-export function deriveRequest(
+interface RestoredThread {
+  readonly document: SessionDocument;
+  readonly trajectory: AdmittedTrajectory;
+  readonly profiles: FilledProfile;
+  readonly baseText: string | undefined;
+  readonly placement: Placement;
+  readonly slots: SlotValues;
+  readonly configured: ConfiguredSettings;
+  readonly trust: CheckoutTrust;
+  readonly threadId: string;
+  readonly header: JsonObject;
+  readonly provenance: BaseInstructionsProvenance | undefined;
+  readonly loaded: readonly PlannedLine[];
+  readonly replay: Reconstruction;
+  readonly judged: JudgedTurn;
+  readonly own: SettledLive;
+  readonly model: string;
+}
+
+/** What one request is composed under: the profile it clones, filled, the live body of its turn's kind as settled, the turn it runs, the model it names, and a compaction's reason where Codex names another than the recorded one. */
+interface Composed {
+  readonly profiles: FilledProfile;
+  readonly live: SettledLive;
+  readonly asked: Turn;
+  readonly model: string;
+  readonly reason: string | undefined;
+}
+
+// The head of every derive, which `namedModels` runs too so the strings it names are the ones the derive reads:
+// the admission, the plan and the replay, the turn judged on the count, the own live body settled, and what the
+// resumed home and thread bring that no fenced run measured refused.
+function restoredThread(
   document: SessionDocument,
-  { own: profile }: RequestProfiles,
+  profile: Profile,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
-): Request {
+): RestoredThread {
   const root = rootTrajectory(document.trajectory);
   const kept = keptExtension(document, root.trajectory_id);
   const context = kept?.rollout.lines ?? [];
@@ -1412,15 +1432,71 @@ export function deriveRequest(
   const laid = replayed(plan, trajectory, builder, header, filled, named);
   const { replay, loaded } = laid;
   const owners = ownersOf(threadId, kept);
-  const { resumed, counted, asked } = judgedTurn(turn, replay, configured, {
+  const judged = judgedTurn(turn, replay, configured, {
     trajectory,
     lines: loaded,
     owners,
     profile: filled,
   });
-  const { live, liveInput, settled } = settledLive(filled, asked, configured, resumed.record);
+  const own = settledLive(filled, judged.asked, configured, judged.resumed.record);
   // The model the request asks for: the caller's, the named one, else the chosen live body's as sent.
-  const model = slots.model ?? named ?? String(settled.wire.model ?? "");
+  const model = slots.model ?? named ?? String(own.settled.wire.model ?? "");
+  refuseUnmeasuredResume(trajectory, kept, laid, filled, config, model);
+
+  return {
+    document,
+    trajectory,
+    profiles,
+    baseText,
+    placement,
+    slots,
+    configured,
+    trust,
+    threadId,
+    header,
+    provenance: baseInstructions?.provenance,
+    loaded,
+    replay,
+    judged,
+    own,
+    model,
+  };
+}
+
+// The compaction Codex runs under the previous model before this turn, where it runs or decides one
+// (resumed/switch.ts). Codex compares the two hashes only where both stand (turn.rs L1772-1799), so the asked
+// model's, which the turn context exemplar alone carries, is read only where the restored previous settings carry
+// one; a profile without that exemplar's payload then serves a thread whose settings name no hash. A config.toml
+// `model_context_window` the settings admit (one within the asked model's catalog window, `compactionLimits`) caps
+// the previous model's window too (`with_config_overrides`, model_info.rs), so on the window reason it is never the
+// larger: the asked model's own stands and no profile is named; the hash reason names the previous model still.
+function previousOf(thread: RestoredThread): PreviousCompaction | undefined {
+  const settings = thread.replay.previousTurnSettings;
+  const compHash =
+    settings?.compHash === undefined ? undefined : exemplarCompHash(thread.profiles.filled);
+  const previous = previousCompaction(settings, thread.model, compHash, thread.judged.counted);
+
+  const decided =
+    previous?.reason === "window" && thread.configured.window !== undefined ? undefined : previous;
+  // Under the built-in provider a compaction runs through the provider's remote route whatever model it runs under
+  // (`with_model` keeps the provider, turn_context.rs), which no profile built there holds a body for: the own
+  // profile's refusal names that remedy before any profile is named or read, the named one being read under the
+  // same provider.
+  if (decided !== undefined) liveRequest(thread.profiles.filled, COMPACT_TURN);
+
+  return decided;
+}
+
+// One request from the restored thread: the window's prefix, the history as sent, what the turn injects (nothing
+// for a compaction, which runs before the world state is diffed, `run_pre_sampling_compact`, so the model section
+// is neither rendered nor judged for it), and the turn's own entries, in the live body of the turn's kind under
+// the thread's metadata.
+function composeRequest(thread: RestoredThread, under: Composed): Request {
+  const { document, trajectory, header, placement, slots, configured, trust, threadId, replay } =
+    thread;
+  const { profiles, asked, model } = under;
+  const { filled } = profiles;
+  const { live, liveInput, settled } = under.live;
   // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
   const minted: Minted = { shape: settled.shape, turnId: v7(), createTime: Date.now() / 1000 };
   const opening = openingOf(liveInput);
@@ -1429,23 +1505,18 @@ export function deriveRequest(
   // An incremental window of the lite route carries the persisted pair as history and compares its stored
   // catalog; every other window takes the prefix.
   const carried = opening.declaration !== undefined && window === "incremental";
-  const text = instructionsOf(baseInstructions?.provenance, opening, baseText);
+  // The session's instructions are the asked model's whatever model composes the request
+  // (`get_prompt_base_instructions`, the session's; compact.rs reads them for the previous model's compaction too).
+  const text = instructionsOf(thread.provenance, openingOf(thread.own.liveInput), thread.baseText);
   const stored = replay.world;
-  refuseUnmeasuredResume(trajectory, kept, laid, filled, config, model);
-  const switched = switchedFor(
-    {
-      provenance: baseInstructions?.provenance,
-      replay,
-      window,
-      opening,
-      history,
-      text,
-      configured,
-    },
-    { lines: loaded, judged: { resumed, counted, asked } },
-    filled,
-    model,
-  );
+  const switched =
+    asked.type === "compact"
+      ? undefined
+      : modelSectionFor(
+          { provenance: thread.provenance, replay, window, opening, history, text, configured },
+          { lines: thread.loaded, judged: thread.judged },
+          model,
+        );
   const injected = turnInjected(asked, filled, minted, switched, !replay.reference, () =>
     checkedDelta(
       stored,
@@ -1472,7 +1543,7 @@ export function deriveRequest(
     identity: threadIdentity(header),
     home: placement.home,
     model,
-    ...executionOf(asked, settled),
+    ...executionOf(asked, settled, under.reason),
     extras: configured.metadata,
     workspaces: workspacesOf(placement, slots),
   });
@@ -1480,6 +1551,173 @@ export function deriveRequest(
   const head = headOf(live, settled.wire.client_metadata, body.client_metadata, threadId);
 
   return originated(openaiResponses.parse(body, filled.harness, head), input);
+}
+
+// The previous model's profile: the own one under the same name, else the one the caller read under its string
+// (`namedModels`); refused by name where none was handed (the build hands none).
+function handedProfile(
+  thread: RestoredThread,
+  previous: PreviousCompaction,
+  named: RecordedProfiles,
+): Profile {
+  const profile =
+    previous.model === thread.model ? thread.profiles.marked : named.get(previous.model);
+  if (profile === undefined) {
+    throw new Error(
+      `${previous.reading}, and this derive was handed no profile under ${previous.model}, so use --live`,
+    );
+  }
+
+  return profile;
+}
+
+// Whether Codex compacts under the previous model: on a moved hash whatever the count; past the limit where the
+// previous model's usable window, the catalog's as its profile names it, is the larger than the asked model's
+// (`old_context_window <= new_context_window` returns, turn.rs). The window is read off the profile whatever its
+// exactness, since a window not the larger leaves the asked model's own compaction, which needs none of it.
+function compactsUnder(previous: PreviousCompaction, profile: Profile): boolean {
+  if (previous.reason === "hash") return true;
+
+  const usable = catalogWindow(profile);
+  if (usable === undefined) {
+    throw new Error(
+      `the ${previous.model} profile names no context window (its token_count exemplar), which decides whether Codex compacts under ${previous.model} first, so use --live`,
+    );
+  }
+
+  return BigInt(usable) > previous.against;
+}
+
+// The gate the own profile meets before a served derive (src/api/request/request.ts, refuseInexact; a check derives
+// under an inexact own profile): a profile named beside it, which the compaction is composed from, is held to the
+// same exactness through the same error, named under the previous model, so the caller's recovery (the live flag,
+// less the flags a live run cannot take) is the one.
+function exactProfile(profile: Profile, model: string): Profile {
+  const open = openUnder(profile, "resumed");
+  if (open.length > 0) {
+    throw new InexactProfileError(profile.harness, CODEX_VERSION, "resumed", open, model);
+  }
+
+  return profile;
+}
+
+// The reasoning effort of the compaction under the previous model (`with_model`, turn_context.rs L937-951): the
+// asked turn's configured effort where that model's catalog entry lists it, else the middle of the listed levels
+// (index (count - 1) / 2), else the entry's default, else none, which Codex leaves out of the body (the metadata
+// it makes for a string the catalog does not list has no level, `model_info_from_slug`). The entry is the
+// profile's `catalog` exemplar, the pinned binary's own, read at build; measured on 0.180.0: gpt-5.5's four levels
+// gave medium, gpt-6.2-sol's six high.
+function previousEffort(
+  profile: Profile,
+  model: string,
+  configured: string | undefined,
+): string | null {
+  const entry = storedExemplar(profile.exemplars[CATALOG_EXEMPLAR]?.payload);
+  if (entry === undefined) {
+    throw new Error(
+      `the ${model} profile carries no catalog exemplar, which decides the reasoning effort of the compaction Codex runs under ${model} (with_model, turn_context.rs); rebuild it, or use --live`,
+    );
+  }
+
+  const levels = entry.supported_reasoning_levels.map((level) => level.effort);
+  if (configured !== undefined && levels.includes(configured)) return configured;
+
+  return levels[Math.floor((levels.length - 1) / 2)] ?? entry.default_reasoning_level ?? null;
+}
+
+// The compaction under the previous model, composed from its profile as the own one is composed from: its
+// compaction body and head under that model, its reasoning effort by `with_model`'s rule through the one settled
+// writer, the history and the prompt alone (`run_compact_task_inner_impl`, compact.rs, under the previous model's
+// turn context). Measured on 0.180.0 in the fence against the live request (GAPS `previous-model-compaction`).
+function compactionUnder(
+  thread: RestoredThread,
+  previous: PreviousCompaction,
+  profile: Profile,
+): Request {
+  const { configured, judged, slots } = thread;
+  const filled = fillProfile(profile, { ...slots, model: previous.model }, slotSite, RULES);
+  const effort = previousEffort(profile, previous.model, configured.effort);
+
+  return composeRequest(thread, {
+    profiles: { marked: profile, filled },
+    live: settledLive(filled, COMPACT_TURN, configured, judged.resumed.record, effort),
+    asked: COMPACT_TURN,
+    model: previous.model,
+    reason: COMPACTION_REASONS[previous.reason],
+  });
+}
+
+/**
+ * The previous model, where Codex compacts under it before the turn or decides that on its window
+ * (previousCompaction), under another name than the asked one: the profile the derive composes that compaction
+ * from, which the caller reads before the derive runs.
+ *
+ * @throws as `deriveRequest` throws before any request is composed: the admission, the placement, and the resume
+ */
+export function namedModels(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): readonly string[] {
+  const thread = restoredThread(document, profile, turn, placement, slots);
+  const previous = previousOf(thread);
+
+  return previous === undefined || previous.model === thread.model ? [] : [previous.model];
+}
+
+/**
+ * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
+ * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
+ * the head names the thread as the body's client metadata does. Where Codex compacts under the previous model
+ * before the turn, the request is that compaction, composed from that model's profile.
+ *
+ * @param profiles - `own` as built, its slots marked, which the derive fills with `slots` and the model it settles;
+ *   `named` the previous model's, under its string, where `namedModels` named it
+ * @param slots - `model` defaults to the trajectory's, then the last kept turn context's, then the chosen live
+ *   body's as sent (a marked leaf filled with the profile's own)
+ * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named: the
+ * walk admits the document first, the one way to the item builder
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
+ * and names no model for it
+ * @throws {ExternalRunError} the home's config.toml or hooks.json, or a trusted project's `.codex/config.toml` or
+ * hooks.json (a linked worktree's from the main checkout), names an MCP server, a hook, or a plugin, which Codex
+ * would start outside the process and the derive never does
+ * @throws {Error} the profile holds no live request of the turn's kind, lacks a block or an exemplar a step
+ * needs, the home's config.toml holds a value Codex's loader refuses or a key no fenced run measured, a compact
+ * turn finds no threshold in config.toml nor a window in the profile, a placement file cannot be read for a
+ * reason other than its absence, or the compaction Codex runs under the previous model meets no profile handed
+ * under it, one naming no window where the window decides, a named one that is inexact, or one built before the catalog
+ * exemplar was read
+ */
+export function deriveRequest(
+  document: SessionDocument,
+  { own, named }: RequestProfiles,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): Request {
+  const thread = restoredThread(document, own, turn, placement, slots);
+  const previous = previousOf(thread);
+  if (previous !== undefined) {
+    const handed = handedProfile(thread, previous, named);
+    if (compactsUnder(previous, handed)) {
+      // The own profile, under the same name, passed the caller's gate already; a named one is held here.
+      const profile =
+        previous.model === thread.model ? handed : exactProfile(handed, previous.model);
+
+      return compactionUnder(thread, previous, profile);
+    }
+  }
+
+  return composeRequest(thread, {
+    profiles: thread.profiles,
+    live: thread.own,
+    asked: thread.judged.asked,
+    model: thread.model,
+    reason: undefined,
+  });
 }
 
 // The parsed request with each message's origin and each part's, in input order.

@@ -2,11 +2,13 @@
 // its store, `probe` is the suites the binary is driven through, `dialect` the wire it speaks, and `deriveRequest`
 // the request it would send. The nouns it is spelled in are records.ts's, which names no plug-in back.
 
+import { uniqBy } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
   Exemplars,
+  Gap,
   ModelLabel,
   Profile,
   SlotName,
@@ -16,6 +18,7 @@ import type {
 } from "../../../profile/store/records.ts";
 import type {
   DialectName,
+  HarnessId,
   History,
   KeyHeader,
   Request,
@@ -23,6 +26,7 @@ import type {
 } from "../../../request/records.ts";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../../shared/error.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 import {
   type Binary,
   type Endpoint,
@@ -67,9 +71,9 @@ export interface CommandOutput {
 }
 
 /**
- * What a plug-in's label listing runs with: the binary as found or fetched, the launcher's own variables for a run
- * in the sandbox (its `env` at a loopback endpoint nothing answers, since a listing asks for no reply), and the
- * sandbox's binary run inside the fence.
+ * What a plug-in's listing runs with, the label listing and the catalog read alike: the binary as found or fetched,
+ * the launcher's own variables for a run in the sandbox (its `env` at a loopback endpoint nothing answers, since a
+ * listing asks for no reply), and the sandbox's binary run inside the fence.
  */
 export interface ListingInput {
   readonly binary: Binary;
@@ -273,6 +277,18 @@ export interface Launch {
    * @throws {Error} the listing failed, or the binary spells nothing to ask it about
    */
   modelLabels?(input: ListingInput): Promise<readonly ModelLabel[]>;
+
+  /**
+   * The harness's own reading of `model` from the catalog its binary prints inside the fence through the listing's
+   * `command` (the sandbox's binary under the plug-in's arguments, no recorder), stored by the build as the
+   * profile's `catalog` exemplar: what a derive composing a request under another model reads of that model (its
+   * reasoning levels and their default). A string the catalog does not list gets an exemplar naming it with no
+   * levels, which the derive reads as the binary treats such a string; the member is absent on a harness whose
+   * binary prints no catalog, and its profiles carry no such exemplar.
+   *
+   * @throws {Error} the command failed, or printed no catalog
+   */
+  catalog?(input: ListingInput, model: string): Promise<JsonObject>;
 
   /** Continues the session under `sessionId`, or starts one under that id when the home holds none. */
   resume(input: ResumeInput): Promise<void>;
@@ -684,6 +700,38 @@ export class ExternalRunError extends Error {
     );
     this.name = "ExternalRunError";
     this.run = run;
+  }
+}
+
+/**
+ * The profile's derivation of the history asked for is inexact, so the derived request would be off; no request
+ * is built. `live` or `requestCheck` reads the real binary instead. The message names each open kind with the note
+ * of the first gap that opened it, the cause a reader acts on (a derive's refusal says why it refused), and, at a
+ * version other than the one the plug-in is verified at, the verified version, where the derive is measured.
+ * `under` is the model the profile was read under where it is another than the request's own: the one whose
+ * profile the derive composes a request the harness sends before the turn from.
+ */
+export class InexactProfileError extends Error {
+  /** The history whose rows are open: the one the derive ran under, which a session the harness wrote settles whatever was asked. */
+  readonly history: History;
+
+  constructor(
+    harness: HarnessId,
+    verified: string,
+    history: History,
+    open: readonly Gap[],
+    under?: string,
+  ) {
+    const firsts = uniqBy(open, (gap) => gap.kind);
+    const kinds = firsts.map((gap) => gap.kind);
+    const causes = firsts.map((gap) => `${gap.kind}: ${gap.note}`);
+    const clause = verifiedClauseFor({ name: harness.name, version: verified }, harness.version);
+    const ref = `${printHarnessRef(harness)}${under === undefined ? "" : ` (the profile of ${under})`}`;
+    super(
+      `the derived request under the ${history} history is off for ${ref}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${clause === undefined ? "" : `; ${clause}`}`,
+    );
+    this.name = "InexactProfileError";
+    this.history = history;
   }
 }
 

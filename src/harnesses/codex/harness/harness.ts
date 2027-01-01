@@ -7,6 +7,7 @@ import { PROBE } from "../launch/probe.ts";
 import {
   DECLARED_SLOTS,
   deriveRequest,
+  namedModels,
   OWN_SLOT_RULES,
   placementPaths,
   slotProse,
@@ -61,6 +62,6 @@ export const harness: Harness = {
       "sends at a later one is unmeasured; a rollout written from a trajectory kept no world_state, and the " +
       "resumed turn injects every block (GAPS continuous-history)",
   },
-  namedModels: () => [],
+  namedModels,
   deriveRequest,
 };

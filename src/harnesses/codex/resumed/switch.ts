@@ -1,12 +1,12 @@
 // The model section of a resumed turn, and the compaction Codex runs under the previous model before some
-// switches. An ordinary window announces another model than its turns ran under in a `<model_switch>` developer
-// item (`model.rs`, ModelSwitchInstructions): the asked model's base instructions under a fixed preamble. An
-// incremental window sends a `<model_instructions>` item (ModelInstructions) where its stored pair moved: the asked
-// model's name where the name changed, the replacement text where the instructions' hash did. request/derive.ts
-// places either after the tool catalog's updates and before the blocks, an item of its own behind a context
-// reference and the head of the first context's developer item otherwise; a pre-turn compaction carries none, the
-// turn after it announces. The settings the thread ran under come from the replay (replay.ts,
-// `previous_turn_settings`).
+// switches, decided here and composed in request/derive.ts. An ordinary window announces another model than its
+// turns ran under in a `<model_switch>` developer item (`model.rs`, ModelSwitchInstructions): the asked model's
+// base instructions under a fixed preamble. An incremental window sends a `<model_instructions>` item
+// (ModelInstructions) where its stored pair moved: the asked model's name where the name changed, the replacement
+// text where the instructions' hash did. request/derive.ts places either after the tool catalog's updates and
+// before the blocks, an item of its own behind a context reference and the head of the first context's developer
+// item otherwise; a pre-turn compaction carries none, the turn after it announces. The settings the thread ran
+// under come from the replay (replay.ts, `previous_turn_settings`).
 
 import { Schema } from "effect";
 import type { JsonObject } from "../../../shared/json.ts";
@@ -275,48 +275,65 @@ export function switchedBlock(sources: SwitchSources, model: string): Block | un
 }
 
 /**
- * The reading of the compaction Codex runs under the previous model before this turn
- * (`maybe_run_previous_model_inline_compact`, turn.rs), which the derive refuses with; none where it runs none.
- * Under another model it is a request of that model's profile, which this derive has no copy of; under the same
- * model it is the own profile's compaction, which this derive composes only where the count calls it.
- *
- * Measured on 0.180.0 in the fence: a gpt-5.5 thread resumed under gpt-6.3-astra and a gpt-6.2-sol thread past
- * the limit resumed under gpt-6.3-astra each sent the previous model's compaction.
- *   no settings restored                                      -> nothing before the turn
- *   both compaction compatibility hashes known and different  -> compacts under the previous model, whatever the count
- *   the same model, the hashes equal or one unknown           -> nothing
- *   the count past the asked model's limit or usable window   -> compacts under the previous model where its usable
- *                                                                window is the larger, which Codex resolves from its
- *                                                                catalog (turn_context.rs), a value no profile at hand
- *                                                                names, so refused either way
- *   else                                                      -> nothing; a compaction due is the asked model's own
+ * The compaction Codex runs under the previous model before the turn, or decides on that model's window: the
+ * model, the reading that decided it as a refusal names it, and under `window` the asked model's usable window
+ * the previous model's is held against.
  */
-export function previousModelCompaction(
+export type PreviousCompaction =
+  | { readonly model: string; readonly reason: "hash"; readonly reading: string }
+  | {
+      readonly model: string;
+      readonly reason: "window";
+      readonly reading: string;
+      readonly against: bigint;
+    };
+
+/**
+ * Whether Codex compacts under the previous model before the turn (`maybe_run_previous_model_inline_compact`,
+ * turn.rs), or decides it on that model's usable window, which its profile names (request/derive.ts). Measured on
+ * 0.180.0 in the fence: a gpt-5.5 thread resumed under gpt-6.3-astra and a gpt-6.2-sol thread past the limit
+ * resumed under gpt-6.3-astra each sent the previous model's compaction.
+ *   no settings restored                                      -> none
+ *   both compaction compatibility hashes known and different  -> the previous model's, whatever the count (`hash`)
+ *   the same model                                            -> none
+ *   the count past the asked model's limit or usable window   -> the previous model's where its usable window is the
+ *                                                                larger, which Codex resolves from its catalog
+ *                                                                (turn_context.rs), else the asked model's own (`window`);
+ *                                                                none where the asked model names no window, Codex
+ *                                                                returning before it compares
+ *   else                                                      -> none; a compaction due is the asked model's own
+ */
+export function previousCompaction(
   settings: PreviousTurnSettings | undefined,
   model: string,
   compHash: string | undefined,
   context: CountedContext,
-): string | undefined {
+): PreviousCompaction | undefined {
   if (settings === undefined) return undefined;
 
   const previous = settings.model;
   if (settings.compHash !== undefined && compHash !== undefined && settings.compHash !== compHash) {
-    const composes =
-      previous === model
-        ? `Codex compacts under ${model} before the turn whatever the count, a compaction this derive composes only where the count calls it, so use --live`
-        : `Codex compacts under the previous model ${previous} before the turn, a request of the ${previous} profile, which this derive has no copy of, so use --live`;
-
-    return `the thread's last turn ran under the compaction compatibility hash ${settings.compHash} and the model ${model} carries ${compHash}; ${composes}`;
+    return {
+      model: previous,
+      reason: "hash",
+      reading:
+        `the thread's last turn ran under the compaction compatibility hash ${settings.compHash} and the model ${model} carries ${compHash}; ` +
+        `Codex compacts under the previous model ${previous} before the turn`,
+    };
   }
   if (previous === model) return undefined;
 
   const { count, limit, window } = context;
   const reached =
     (limit !== undefined && count > limit) || (window !== undefined && count >= window);
-  if (!reached) return undefined;
+  if (!reached || window === undefined) return undefined;
 
-  return (
-    `the thread ran under the model ${previous} and this turn names ${model}, with the context Codex counts past the limit; ` +
-    `whether Codex compacts under ${previous} first is decided by its context window, which Codex resolves from its catalog and no profile at hand names, so use --live`
-  );
+  return {
+    model: previous,
+    reason: "window",
+    reading:
+      `the thread ran under the model ${previous} and this turn names ${model}, with the context Codex counts past the limit; ` +
+      `whether Codex compacts under ${previous} first its context window decides`,
+    against: window,
+  };
 }

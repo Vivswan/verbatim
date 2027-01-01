@@ -117,6 +117,7 @@ import type { SuiteTrajectory } from "../probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
 import { underModel } from "../probe/suite/util.ts";
 import {
+  CATALOG_EXEMPLAR,
   type CacheRoot,
   type ChangedDigests,
   DIGEST_KINDS,
@@ -356,12 +357,19 @@ interface CapturedCompaction {
   readonly turn: AnsweredTurn;
 }
 
-/** What the probe stage captured: the two resumed runs, the continuous run's captures, and the labels the launch's listing read. */
+/** What the probe stage captured: the two resumed runs, the continuous run's captures, and what the launch's listing read. */
 interface Captured {
   readonly first: Run;
   readonly second: Run;
   readonly continuous: readonly ProbeCapture[];
   readonly labels: readonly ModelLabel[];
+  readonly catalog: JsonObject | undefined;
+}
+
+/** What the launch's listing read in the build's own sandbox: the names the binary shows model ids under, and the model's catalog entry. */
+interface Listings {
+  readonly labels: readonly ModelLabel[];
+  readonly catalog: JsonObject | undefined;
 }
 
 function answered(turn: CapturedTurn): turn is AnsweredTurn {
@@ -843,25 +851,25 @@ function openBuildSandbox(input: BuildInput, picked: PickedFence): Promise<Sandb
   });
 }
 
-// The names the plug-in's binary shows model ids under, read in a sandbox of its own under the launcher's
-// variables, one leaf under the permits like a suite; none where the plug-in's launch reads no listing.
-async function modelLabelsOf(
-  input: BuildInput,
-  fenced: BuildFence,
-): Promise<readonly ModelLabel[]> {
-  const read = input.plugin.launch.modelLabels;
-  if (read === undefined) return [];
+// What the plug-in's launch reads of its binary's listing, in a sandbox of the build's own under the launcher's
+// variables, one leaf under the permits like a suite: the names it shows model ids under, and the model's catalog
+// entry; none where the launch reads neither, and no sandbox opens.
+async function listingsOf(input: BuildInput, fenced: BuildFence): Promise<Listings> {
+  const { modelLabels, catalog } = input.plugin.launch;
+  if (modelLabels === undefined && catalog === undefined) return { labels: [], catalog: undefined };
 
   return underPermit(fenced.pool, async () => {
     await using sandbox = await openBuildSandbox(input, fenced.picked);
+    const listing = await listingInput(input.plugin, sandbox, input.binary, {
+      model: input.model,
+      ...(input.provider === undefined ? {} : { provider: input.provider }),
+    });
 
     // Awaited here, so the sandbox stands until the listing's last command has run.
-    return await read(
-      await listingInput(input.plugin, sandbox, input.binary, {
-        model: input.model,
-        ...(input.provider === undefined ? {} : { provider: input.provider }),
-      }),
-    );
+    return {
+      labels: modelLabels === undefined ? [] : await modelLabels(listing),
+      catalog: catalog === undefined ? undefined : await catalog(listing, input.model),
+    };
   });
 }
 
@@ -917,21 +925,21 @@ async function captureContinuous(
   );
 }
 
-// The two resumed runs, the continuous one and the label listing at once, each a leaf under the permits; the
+// The two resumed runs, the continuous one and the listing at once, each a leaf under the permits; the
 // sandboxes stay open on the stack until the derive has run against them.
 async function captured(
   input: BuildInput,
   fenced: BuildFence,
   sandboxes: AsyncDisposableStack,
 ): Promise<Captured> {
-  const [first, second, continuous, labels] = await settledInOrder([
+  const [first, second, continuous, listings] = await settledInOrder([
     captureRun(input, 1, fenced, sandboxes),
     captureRun(input, 2, fenced, sandboxes),
     captureContinuous(input, fenced, sandboxes),
-    modelLabelsOf(input, fenced),
+    listingsOf(input, fenced),
   ]);
 
-  return { first, second, continuous, labels };
+  return { first, second, continuous, ...listings };
 }
 
 // The first turn's call, which every capture the build reads has drawn.
@@ -1025,14 +1033,23 @@ function sideCallsOf(captures: readonly ProbeCapture[]): SideCall[] {
   return uniqBy(calls, (call) => `${call.method} ${call.path}`);
 }
 
-// One record of each kind across the run's suites, the first suite's record winning, as the plug-in reads them.
-async function exemplarsOfRun(plugin: Plugin, run: Run): Promise<Exemplars> {
+// One record of each kind across the run's suites, the first suite's record winning, as the plug-in reads them;
+// and the model's catalog entry under `catalog` where the plug-in's launch read one from the binary's listing.
+async function exemplarsOfRun(
+  plugin: Plugin,
+  run: Run,
+  catalog: JsonObject | undefined,
+): Promise<Exemplars> {
   const merged = new Map<string, Exemplars[string]>();
   for (const capture of run.captures) {
     const found = await plugin.session.exemplars(capture.files);
     for (const [kind, record] of Object.entries(found)) {
       if (!merged.has(kind)) merged.set(kind, record);
     }
+  }
+
+  if (catalog !== undefined) {
+    merged.set(CATALOG_EXEMPLAR, { type: CATALOG_EXEMPLAR, payload: catalog });
   }
 
   return Object.fromEntries(merged);
@@ -1623,7 +1640,7 @@ export async function fetchForFence(
 }
 
 // What a draft's fields are made of: the two runs, the compaction captured, the wrapping read, the paired turns'
-// leaf lists, and the plug-in's slot renderer.
+// leaf lists, the plug-in's slot renderer, and what the launch's listing read (the labels, the model's catalog entry).
 interface Measurement {
   readonly input: BuildInput;
   readonly first: Run;
@@ -1635,6 +1652,7 @@ interface Measurement {
   readonly lists: LeafLists;
   readonly render: SlotRenderer;
   readonly labels: readonly ModelLabel[];
+  readonly catalog: JsonObject | undefined;
 }
 
 // A draft's measured fields marked, with the prompt's named spans, what the two runs' first-turn framings varied
@@ -1739,7 +1757,8 @@ function processOf(continuous: readonly ProbeCapture[]): ProcessDraft {
 // own turn, so each is marked with the day of the call it came from, and a base suite whose turns straddle midnight
 // keeps every day a slot.
 async function draftFields(measured: Measurement): Promise<DraftFields> {
-  const { input, first, second, continuous, compaction, reading, lists, render, labels } = measured;
+  const { input, first, second, continuous, compaction, reading, lists, render, labels, catalog } =
+    measured;
   const process = processOf(continuous);
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
@@ -1761,7 +1780,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
       members: {},
       process: null,
     },
-    exemplars: await exemplarsOfRun(input.plugin, first),
+    exemplars: await exemplarsOfRun(input.plugin, first, catalog),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
     model_labels: labels,
     unstable_leaves: lists.unstable,
@@ -1825,12 +1844,11 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
  */
 export async function measureProfile(input: BuildInput): Promise<Measured> {
   await fetchForFence(input.fence, input.notice);
-  // The one pick of the build, after the pull a container's control needs: it names the pool and every sandbox
-  // opens under it.
+  // The one pick of the build, after the pull a container's control needs: it names the pool every sandbox opens under.
   const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  const { first, second, continuous, labels } = await captured(input, fenced, sandboxes);
+  const { first, second, continuous, labels, catalog } = await captured(input, fenced, sandboxes);
 
   const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({
@@ -1851,6 +1869,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     lists,
     render,
     labels,
+    catalog,
   });
   const rules = rulesOf(input.plugin);
   const slotRows = (marked: ProfileFields): Gap[] =>

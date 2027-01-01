@@ -30,6 +30,9 @@ declare const CACHE_ROOT: unique symbol;
 /** The model id the probe asks for when nothing names one, which the harness does not recognize: the default key of a harness version's profiles. */
 export const PROBE_MODEL = "probe-model";
 
+/** The exemplar kind the build stores the model's catalog entry under, where the plug-in's launch reads one (`Launch.catalog`). */
+export const CATALOG_EXEMPLAR = "catalog";
+
 /** The profile keys of the first turn's framing: where the build's rows and gaps say a text of it sits, and what the check holds to the grammar. */
 export const FIRST_TURN_KEYS: JsonKeys = ["wrapping", "first_turn"];
 

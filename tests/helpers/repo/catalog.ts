@@ -6,41 +6,20 @@
 // model-catalog row says the rule in words. Where a catalog orders nothing, the strings go newest version first by
 // the id's version number, ties by name.
 
-import Ajv2020 from "ajv/dist/2020.js";
 import { Effect, Option, Result } from "effect";
 import { intersection, isEqual, orderBy, partition, unionBy, uniq } from "es-toolkit";
 import type { Listings } from "../../../src/harnesses/antigravity/launch/catalog.ts";
+import type { CodexCatalog } from "../../../src/harnesses/codex/launch/catalog.ts";
 import type { ModelLabel } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
+
 import { type Family, modelsOf } from "./pins.ts";
 
-// Codex's catalog: the visibility of an entry the picker offers, and the two routes a string's family is.
+// Codex's catalog (src/harnesses/codex/launch/catalog.ts reads it): the visibility of an entry the picker offers, and
+// the two routes a string's family is.
 const CODEX_LISTED = "list";
 const CODEX_LITE = "lite";
 const CODEX_PLAIN = "plain";
-
-// The catalog's shape at the boundary, what `codex debug models --bundled` prints: the fields the rule reads.
-const CODEX_SCHEMA = {
-  type: "object",
-  required: ["models"],
-  properties: {
-    models: {
-      type: "array",
-      minItems: 1,
-      items: {
-        type: "object",
-        required: ["slug", "visibility", "use_responses_lite", "priority"],
-        properties: {
-          slug: { type: "string" },
-          visibility: { type: "string" },
-          use_responses_lite: { type: "boolean" },
-          priority: { type: "number" },
-        },
-      },
-    },
-  },
-} as const;
-const validateCodex = new Ajv2020({ allErrors: false }).compile<CodexCatalog>(CODEX_SCHEMA);
 
 // Claude Code's binary: how its text spells an id its catalog knows (dated forms included; the binary then says
 // which it accepts), what 2.1.358 says at start about an id it has a word about (the unrecognized-model warning is
@@ -88,19 +67,6 @@ export interface CatalogString {
 export interface CatalogReading {
   readonly listed: readonly CatalogString[];
   readonly leftOut: readonly CatalogString[];
-}
-
-/** The fields of a codex catalog entry the rule reads (`models.json` in the codex source, embedded in the binary). */
-interface CodexEntry {
-  readonly slug: string;
-  readonly visibility: string;
-  readonly use_responses_lite: boolean;
-  readonly priority: number;
-}
-
-/** The codex catalog as the binary embeds it: the entries under `models`. */
-export interface CodexCatalog {
-  readonly models: readonly CodexEntry[];
 }
 
 /** What Claude Code said at start under an id: nothing, or its one line about the id. */
@@ -197,27 +163,6 @@ export function catalogDifference(
     misordered,
     straddling,
   };
-}
-
-/**
- * The catalog `codex debug models --bundled` prints, parsed and held to the fields the rule reads.
- *
- * @throws {Error} the text is not JSON, or not a catalog of at least one entry with those fields
- */
-export function codexCatalogOf(text: string): CodexCatalog {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    throw new Error(`the catalog is not JSON: ${messageOf(error)}`);
-  }
-  if (!validateCodex(value)) {
-    throw new Error(
-      `the text is not a codex catalog: ${validateCodex.errors?.[0]?.message ?? "schema"}`,
-    );
-  }
-
-  return value;
 }
 
 /** The strings codex's catalog lists, by its priority, each marked by its route; the hidden slugs left out under their visibility. */

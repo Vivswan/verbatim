@@ -18,6 +18,11 @@ import { differenceWith, once } from "es-toolkit";
 import { fenceOption, refuseFlagValues } from "../src/cli/app/util.ts";
 import { labelCandidates, listingsOf } from "../src/harnesses/antigravity/launch/catalog.ts";
 import { turnArgs } from "../src/harnesses/claude-code/launch/launch.ts";
+import {
+  CATALOG_ARGS,
+  CATALOG_RUN_MS,
+  codexCatalogOf,
+} from "../src/harnesses/codex/launch/catalog.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
 import { type Binary, parseHarnessRef } from "../src/harnesses/contract/records/records.ts";
 import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
@@ -35,7 +40,6 @@ import {
   catalogDifference,
   claudeCandidates,
   claudeStrings,
-  codexCatalogOf,
   codexStrings,
   firstSpelling,
   OPENCODE_SOURCES,
@@ -52,9 +56,6 @@ const CLAUDE_TEXT = "hi";
 const MODEL_FLAG = "--model";
 const OUTPUT_FORMAT_FLAG = "--output-format";
 const PROMPT_SEPARATOR = "--";
-// codex prints its bundled catalog on this command, no refresh, no account.
-const CODEX_CATALOG_ARGS = ["debug", "models", "--bundled"];
-const CODEX_RUN_MS = 20000;
 // The model a sandbox is opened under where the command asks for none; it enters no variable the command reads.
 const MADE_UP_MODEL = "verbatim-made-up-model";
 
@@ -124,10 +125,10 @@ async function spelledBy(
 async function readCodex(reading: Reading): Promise<CatalogReading> {
   const binary = (await reading.installed()) ?? (await reading.fetched());
   await using sandbox = await reading.sandbox(binary, MADE_UP_MODEL);
-  const run = await sandbox.command({ args: CODEX_CATALOG_ARGS, own: {}, timeout: CODEX_RUN_MS });
+  const run = await sandbox.command({ args: CATALOG_ARGS, own: {}, timeout: CATALOG_RUN_MS });
   if (run.code !== 0) {
     throw new Error(
-      `${binary.path} ${CODEX_CATALOG_ARGS.join(" ")} exited ${run.code}: ${run.stderr.trim()}`,
+      `${binary.path} ${CATALOG_ARGS.join(" ")} exited ${run.code}: ${run.stderr.trim()}`,
     );
   }
 

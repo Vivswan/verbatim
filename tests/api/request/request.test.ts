@@ -113,6 +113,11 @@ import {
   SESSION_ID,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
 import {
+  PROFILE as CODEX_PROFILE,
+  readFixtureDocument as readCodexFixture,
+} from "../../harnesses/codex/harness/fixtures.ts";
+import { keptRollout } from "../../harnesses/codex/request/helpers.ts";
+import {
   FAILING_COMMAND,
   FAILING_TAIL,
   HOOK_COMMAND,
@@ -1626,4 +1631,60 @@ test("callerPlaced respells an external-run refusal's file and a plain error's w
   expect(callerPlaced(typed, sandbox, given)).toBe(typed);
   const own = refusal("/tmp/sandbox-1/user/.claude/settings.json");
   expect(callerPlaced(own, sandbox, sandbox)).toBe(own);
+});
+
+// The API reads the profile under the string the plug-in names before the derive (`namedModels`, then
+// `profilesUnder`, src/api/request/request.ts), a consistency across the API, the plug-in, and the cache the
+// source cannot express: codex names the previous model where it compacts under it before the turn, and the
+// request derived is that model's compaction, composed from the profile stored under its string; with no name the
+// own profile alone is read.
+test("a codex thread whose compaction compatibility hash moved derives the previous model's compaction from the profile stored under its string, read by the API before the derive; the unmoved hash derives under the asked model", async () => {
+  using cache = cacheScope();
+  using scratch = tmpdirScope("verbatim-request-named-");
+  const codex: ResolvedHarness = { ...CODEX_PROFILE.harness, binary: undefined };
+  const hashed = (profile: typeof CODEX_PROFILE, hash: string) =>
+    setInUnsafe(
+      profile,
+      ["exemplars", "turn_context", "payload", "comp_hash"],
+      hash,
+    ) as typeof CODEX_PROFILE;
+  const levels = ["low", "medium", "high", "xhigh"].map((effort) => ({ effort }));
+  const previous = setInUnsafe(
+    setInUnsafe(
+      hashed({ ...CODEX_PROFILE, model: "example-model" }, "2911"),
+      ["request", "compact", "headers", "x-probe"],
+      "previous",
+    ),
+    ["exemplars", "catalog"],
+    { type: "catalog", payload: { slug: "example-model", supported_reasoning_levels: levels } },
+  ) as typeof CODEX_PROFILE;
+  await writeProfile(cache.root, previous);
+  // The thread: the text-turn fixture, its kept turn context under example-model with the hash 2911.
+  const document = await readCodexFixture("text-turn.jsonl");
+  const { path: rollout, lines } = keptRollout(document);
+  const contextAt = lines.findIndex((line) => line.type === "turn_context");
+  const trajectory = setInUnsafe(
+    document.trajectory,
+    [...rollout, "lines", contextAt, "payload", "comp_hash"],
+    "2911",
+  );
+  const atif = join(scratch.path, "hashed.atif.jsonl");
+  await writeFile(atif, atifText(trajectory));
+
+  // The asked model's profile carries another hash: the previous model's compaction, from its own profile.
+  await writeProfile(cache.root, hashed({ ...CODEX_PROFILE, model: "slot-model" }, "3000"));
+  const moved = await request({ harness: codex, atif, turn: TURN, model: "slot-model" });
+  expect(moved.request.model).toBe("example-model");
+  expect(moved.request.headers["x-probe"]).toBe("previous");
+  expect(moved.request.params.reasoning?.effort).toBe("medium");
+  expect(moved.request.messages?.at(-1)?.parts[0]).toMatchObject({
+    type: "text",
+    text: expect.stringMatching(/^You are performing a CONTEXT CHECKPOINT COMPACTION/),
+  });
+
+  // The same hash on both: nothing before the turn, the asked model's own request under its profile.
+  await writeProfile(cache.root, hashed({ ...CODEX_PROFILE, model: "slot-model" }, "2911"));
+  const same = await request({ harness: codex, atif, turn: TURN, model: "slot-model" });
+  expect(same.request.model).toBe("slot-model");
+  expect(same.request.headers["x-probe"]).toBeUndefined();
 });

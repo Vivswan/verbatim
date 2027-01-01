@@ -32,10 +32,12 @@ import { stringify as stringifyToml } from "smol-toml";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { isFileSync } from "../../../shared/fs.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 import type {
   CompactInput,
   EnvInput,
   Launch,
+  ListingInput,
   ProbeWindow,
   ResumeInput,
 } from "../../contract/harness/harness.ts";
@@ -66,6 +68,7 @@ import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 import { readRollout } from "../store/rollout.ts";
 import { providerOf } from "../store/util.ts";
+import { CATALOG_ARGS, CATALOG_RUN_MS, catalogExemplar, codexCatalogOf } from "./catalog.ts";
 
 const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (\S+)/;
@@ -384,6 +387,17 @@ export const launch: Launch = {
     const bind = configuredRebind(placement, file);
 
     return bind === undefined ? [] : [bind];
+  },
+
+  // The bundled catalog's entry for the model, read inside the fence through the listing's run: `debug models
+  // --bundled` loads the embedded models.json alone, no refresh, no account.
+  async catalog(input: ListingInput, model: string): Promise<JsonObject> {
+    const run = await input.command(CATALOG_ARGS, CATALOG_RUN_MS);
+    if (run.code !== 0) {
+      throw new Error(`codex ${CATALOG_ARGS.join(" ")} exited ${run.code}: ${run.stderr.trim()}`);
+    }
+
+    return catalogExemplar(codexCatalogOf(run.stdout), model);
   },
 
   resume: turn,

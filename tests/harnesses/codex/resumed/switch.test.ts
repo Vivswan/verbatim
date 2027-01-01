@@ -5,21 +5,29 @@
 // the previous model, the built-in provider's passthrough).
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type { StepExtension } from "../../../../src/harnesses/codex/harness/records.ts";
 import type { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
-import type {
-  Placement,
-  SessionDocument,
-  Turn,
+import { InexactProfileError } from "../../../../src/harnesses/contract/harness/harness.ts";
+import {
+  type Placement,
+  printHarnessRef,
+  type SessionDocument,
+  type Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, without } from "../../census/record-contract.ts";
-import { PROFILE, readFixtureDocument, withModel, withSteps } from "../harness/fixtures.ts";
+import {
+  MIRROR_PATH,
+  PROFILE,
+  readFixtureDocument,
+  withModel,
+  withSteps,
+} from "../harness/fixtures.ts";
 import {
   firstText,
   fresh,
@@ -28,11 +36,14 @@ import {
   instructionsTextOf,
   keptRollout,
   legacyOf,
+  metadataOf,
+  namedFor,
   PLACEMENT,
   PROFILE_LITE,
   PROFILE_OPENAI,
   RECORDED,
   requestFor,
+  requestUnder,
   texts,
   withPlacement,
   worldStatePath,
@@ -501,47 +512,428 @@ test("the prefix carries a model-provenance header's text without the checklist-
 
 // Before a turn Codex compacts under the previous model (`maybe_run_previous_model_inline_compact`, turn.rs) where
 // the previous settings name a compaction compatibility hash other than the asked model's, whatever the count, or
-// where the count is past the asked model's limit and the previous model's usable window is the larger, a window
-// Codex resolves from its catalog: each is a request of the previous model's profile, and the window a value no
-// profile at hand names, so each refuses by name (measured on 0.180.0: a gpt-5.5 thread resumed under gpt-6.3-astra,
-// and a gpt-6.2-sol thread at 300000 tokens resumed under gpt-6.3-astra, each sent the previous model's compaction;
-// a gpt-6.3-astra thread at 300000 tokens resumed under gpt-6.2-sol sent gpt-6.2-sol's own). At the limit exactly
-// the compaction fires (`token_limit_reached`, at or past) while the downshift reads not reached (past alone), so
-// the asked model's own compaction stands, announcing nothing.
-test("past the limit a compaction turn under a switch refuses by name, as does a moved compaction compatibility hash whatever the count; at the limit exactly the asked model's own compaction stands", async () => {
-  const { unstored } = await switchFixture();
-  const slot = { ...RECORDED, model: "slot-model" };
-  const compact = { type: "compact" } as const;
-  const undecided =
-    "whether Codex compacts under example-model first is decided by its context window, which Codex resolves from its catalog and no profile at hand names, so use --live";
+// where the count is past the asked model's limit and the previous model's usable window, which Codex resolves
+// from its catalog, is the larger: a request of the previous model's profile, which the caller reads for the
+// derive (`namedModels`, the contract) and the derive composes from (its compaction body and head under that
+// model, the history and the prompt alone). Measured on 0.180.0 (GAPS `previous-model-compaction`): a gpt-5.5
+// thread resumed under gpt-6.3-astra and a gpt-6.2-sol thread at 300000 tokens resumed under gpt-6.3-astra each
+// sent the previous model's compaction; a gpt-6.3-astra thread at 300000 tokens resumed under gpt-6.2-sol sent
+// gpt-6.2-sol's own. At the limit exactly the compaction fires (`token_limit_reached`, at or past) while the
+// downshift reads not reached (past alone), so the asked model's own compaction stands, announcing nothing.
+const PREVIOUS = "example-model";
+const PREVIOUS_HEADER = "x-probe";
+const COMPACT: Turn = { type: "compact" };
+const SLOT = { ...RECORDED, model: "slot-model" };
 
-  // The limit below the fixtures' counts (128 and 149), so the request compacts: the same model's own, the
-  // switch refused, on the plain and the lite route alike.
+const LEVELS = ["low", "medium", "high", "xhigh"];
+
+// The compaction's turn metadata as a profile records it, carrying the probe's own reason: what the derive rewrites.
+const COMPACTION_METADATA = JSON.stringify({
+  compaction: { trigger: "auto", reason: "context_limit", implementation: "responses" },
+});
+
+/** `profile` with a compaction turn-metadata string recording the probe's `context_limit`, so the reason the derive writes shows at the request boundary. */
+function withMetadata(profile: Profile): Profile {
+  return setInUnsafe(
+    profile,
+    ["request", "compact", "body", "client_metadata", "x-codex-turn-metadata"],
+    COMPACTION_METADATA,
+  ) as Profile;
+}
+
+/** The compaction reason the derived request's turn metadata string carries. */
+function reasonOf(request: Awaited<ReturnType<typeof requestUnder>>): unknown {
+  const metadata = JSON.parse(String(metadataOf(request)["x-codex-turn-metadata"])) as {
+    compaction?: { reason?: unknown };
+  };
+
+  return metadata.compaction?.reason;
+}
+
+/** `profile` with the catalog exemplar of the previous model listing `levels`, the default `medium` where it lists any: what a built profile carries (an empty list, no default, for a string the catalog does not resolve). */
+function withCatalog(profile: Profile, levels: readonly string[]): Profile {
+  return setInUnsafe(profile, ["exemplars", "catalog"], {
+    type: "catalog",
+    payload: {
+      slug: PREVIOUS,
+      supported_reasoning_levels: levels.map((effort) => ({ effort })),
+      ...(levels.length === 0 ? {} : { default_reasoning_level: "medium" }),
+    },
+  }) as Profile;
+}
+
+/**
+ * The previous model's profile: the fixture's under `hash` and `window` (none removes the exemplar), its catalog
+ * exemplar listing `levels` (null removes it), its compaction head marked so a request composed from it shows;
+ * `exact` false gives it an open row.
+ */
+function previousProfile(
+  hash: string | undefined,
+  window: number | undefined,
+  exact = true,
+  base: Profile = PROFILE,
+  levels: readonly string[] | null = LEVELS,
+): Profile {
+  let profile = withMetadata(
+    setInUnsafe(base, ["request", "compact", "headers", PREVIOUS_HEADER], "previous") as Profile,
+  );
+  if (levels !== null) profile = withCatalog(profile, levels);
+  if (hash !== undefined) {
+    profile = setInUnsafe(profile, ["exemplars", "turn_context", "payload", "comp_hash"], hash);
+  }
+  profile =
+    window === undefined
+      ? deleteInUnsafe(profile, ["exemplars", "event_msg.token_count"])
+      : setInUnsafe(
+          profile,
+          ["exemplars", "event_msg.token_count", "payload", "info", "model_context_window"],
+          window,
+        );
+  return exact ? (profile as Profile) : inexactly(profile as Profile);
+}
+
+// The profile with one open row of the resumed history, as a derive that differed from the live request leaves it.
+function inexactly(profile: Profile): Profile {
+  return {
+    ...profile,
+    derived_exact: false,
+    gaps: {
+      ...profile.gaps,
+      open: [
+        { kind: "input", note: "notes user turn 1: derived differs from live", history: "resumed" },
+      ],
+    },
+  };
+}
+
+/** The own profile beside the previous model's, read as the API reads them. */
+function withPrevious(
+  own: Profile,
+  previous: Profile | undefined,
+  model = PREVIOUS,
+): Parameters<typeof requestUnder>[1] {
+  return { own, named: new Map(previous === undefined ? [] : [[model, previous]]) };
+}
+
+/** A compaction request under `model`: the prompt last, no switch item, the previous model's head mark where composed from its profile, and its reasoning effort where one is expected. */
+function expectCompaction(
+  request: Awaited<ReturnType<typeof requestUnder>>,
+  model: string,
+  previous: boolean,
+  effort?: string,
+): void {
+  expect(request.model).toBe(model);
+  expect(firstText(inputOf(request).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(true);
+  expect(announces(request)).toBe(false);
+  expect(request.headers[PREVIOUS_HEADER]).toBe(previous ? "previous" : undefined);
+  if (effort !== undefined) expect(request.params.reasoning?.effort).toBe(effort);
+}
+
+/** A compaction request's reason and its first item's text, what the previous model's compaction rewrites and keeps. */
+function boundaryOf(
+  request: Awaited<ReturnType<typeof requestUnder>>,
+): [unknown, string | undefined] {
+  return [reasonOf(request), firstText(inputOf(request)[0])];
+}
+
+test("a moved compaction compatibility hash composes the previous model's compaction whatever the count, the same name from the own; the same hash or one side naming none compacts nothing; no profile or an inexact one refuses by name", async () => {
+  const { unstored } = await switchFixture();
+  const { path, lines } = keptRollout(unstored);
+  const contextAt = lines.findIndex((line) => line.type === "turn_context");
+  const hashed = planted(unstored, [...path, "lines", contextAt, "payload", "comp_hash"], "2911");
+  // The own profile under the asked hash, the catalog exemplar on it as a built one has: the same-name case composes
+  // from it under `with_model`'s rule too.
+  const ownWindowed = withCatalog(
+    setInUnsafe(PROFILE, ["exemplars", "turn_context", "payload", "comp_hash"], "3000") as Profile,
+    LEVELS,
+  );
+
+  // Under another name: the previous model's profile composes the request, read under its own string.
+  const under = await requestUnder(
+    hashed,
+    withPrevious(ownWindowed, previousProfile("2911", 258400)),
+    USER_X,
+    PLACEMENT,
+    SLOT,
+  );
+  expectCompaction(under, PREVIOUS, true, "medium");
+  expect(reasonOf(under)).toBe("comp_hash_changed");
+  expect(await namedFor(hashed, ownWindowed, USER_X, PLACEMENT, SLOT)).toEqual([PREVIOUS]);
+  // The compaction carries the session's base instructions in Codex's precedence (`get_prompt_base_instructions`,
+  // the session's, compact.rs): the thread's own text where its kept header names one, else the asked model's
+  // template, never the previous model's own text; the three texts differ so each reading tells.
+  const previousText = setInUnsafe(
+    previousProfile("2911", 258400),
+    ["request", "compact", "body", "input", 0, "content", 0, "text"],
+    "You are the previous model.",
+  ) as Profile;
+  const headerPath = [...path, "meta", "payload", "base_instructions"];
+  const ownSentence = "You are the thread's own text.";
+  const retained = planted(
+    planted(hashed, headerPath, { text: ownSentence }),
+    MIRROR_PATH,
+    ownSentence,
+  );
+  const headerless = without(without(hashed, headerPath), MIRROR_PATH);
+  expect(
+    boundaryOf(
+      await requestUnder(
+        retained,
+        withPrevious(ownWindowed, previousText),
+        USER_X,
+        PLACEMENT,
+        SLOT,
+      ),
+    ),
+  ).toEqual(["comp_hash_changed", ownSentence]);
+  expect(
+    boundaryOf(
+      await requestUnder(
+        headerless,
+        withPrevious(ownWindowed, previousText),
+        USER_X,
+        PLACEMENT,
+        SLOT,
+      ),
+    ),
+  ).toEqual(["comp_hash_changed", "You are an example coding agent."]);
+  // Under the same name: the own profile is the previous model's, nothing else is read; an inexact own profile
+  // composes it too, its gate being the caller's (a check derives under one), never the derive's.
+  expectCompaction(
+    await requestUnder(hashed, withPrevious(ownWindowed, undefined), USER_X, PLACEMENT, RECORDED),
+    PREVIOUS,
+    false,
+    "medium",
+  );
+  expectCompaction(
+    await requestUnder(
+      hashed,
+      withPrevious(inexactly(ownWindowed), undefined),
+      USER_X,
+      PLACEMENT,
+      RECORDED,
+    ),
+    PREVIOUS,
+    false,
+    "medium",
+  );
+  expect(await namedFor(hashed, ownWindowed, USER_X, PLACEMENT, RECORDED)).toEqual([]);
+  // The same hash, one side naming none, or the stored hash alone: nothing before the turn, the user turn itself
+  // last (`comp_hash_changed` asks for both hashes, turn.rs).
+  const controls = [
+    await requestUnder(
+      hashed,
+      withPrevious(previousProfile("2911", 258400), undefined),
+      USER_X,
+      PLACEMENT,
+      RECORDED,
+    ),
+    await switchDerive(hashed, RECORDED),
+    await switchDerive(unstored, RECORDED, USER_X, ownWindowed),
+  ];
+  for (const control of controls) {
+    expect(announces(control)).toBe(false);
+    expect(firstText(inputOf(control).at(-1))).toBe("x");
+  }
+  expect(await namedFor(unstored, ownWindowed, USER_X, PLACEMENT, SLOT)).toEqual([]);
+  // Handed no profile under the previous model (the build hands none), or an inexact one: refused by name.
+  await expect(
+    requestUnder(hashed, withPrevious(ownWindowed, undefined), USER_X, PLACEMENT, SLOT),
+  ).rejects.toThrow(
+    "the thread's last turn ran under the compaction compatibility hash 2911 and the model slot-model carries 3000; " +
+      "Codex compacts under the previous model example-model before the turn, and this derive was handed no profile under example-model, so use --live",
+  );
+  await expect(
+    requestUnder(
+      hashed,
+      withPrevious(ownWindowed, previousProfile("2911", 258400, false)),
+      USER_X,
+      PLACEMENT,
+      SLOT,
+    ),
+  ).rejects.toThrow(InexactProfileError);
+  await expect(
+    requestUnder(
+      hashed,
+      withPrevious(ownWindowed, previousProfile("2911", 258400, false)),
+      USER_X,
+      PLACEMENT,
+      SLOT,
+    ),
+  ).rejects.toThrow(
+    `the derived request under the resumed history is off for ${printHarnessRef(PROFILE.harness)} (the profile of ${PREVIOUS}): open gaps input (input: notes user turn 1: derived differs from live)`,
+  );
+});
+
+test("past the limit under a switch the previous model's window decides: the larger composes its compaction, a smaller or equal one leaves the asked model's own; no window or no profile refuses by name; at the limit exactly the own stands", async () => {
+  const { unstored } = await switchFixture();
+  const liteUnstored = unstoredOf(await readFixtureDocument("lite.jsonl"));
+  const noProfile =
+    "the thread ran under the model example-model and this turn names slot-model, with the context Codex counts past the limit; " +
+    "whether Codex compacts under example-model first its context window decides, and this derive was handed no profile under example-model, so use --live";
+
+  // The limit below the fixtures' counts (128 and 149), so a compaction is due: the previous model's where its
+  // window is the larger, the asked model's own where it is not.
   await withPlacement(
     { "home/config.toml": "model_auto_compact_token_limit = 100\n" },
     async (laid) => {
       const placement = { ...PLACEMENT, home: laid.home };
-      const same = await switchDerive(unstored, RECORDED, compact, PROFILE, placement);
-      expect(firstText(inputOf(same).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
-        true,
+      const same = await switchDerive(
+        unstored,
+        RECORDED,
+        COMPACT,
+        withMetadata(PROFILE),
+        placement,
       );
-      await expect(switchDerive(unstored, slot, compact, PROFILE, placement)).rejects.toThrow(
-        `the thread ran under the model example-model and this turn names slot-model, with the context Codex counts past the limit; ${undecided}`,
+      expectCompaction(same, PREVIOUS, false);
+      expect(reasonOf(same)).toBe("context_limit");
+      expect(await namedFor(unstored, PROFILE, COMPACT, placement, RECORDED)).toEqual([]);
+      expect(await namedFor(unstored, PROFILE, COMPACT, placement, SLOT)).toEqual([PREVIOUS]);
+      const downshift = await requestUnder(
+        unstored,
+        withPrevious(PROFILE, previousProfile(undefined, 300000)),
+        COMPACT,
+        placement,
+        SLOT,
       );
-      const liteUnstored = unstoredOf(await readFixtureDocument("lite.jsonl"));
-      expect(
-        announces(await switchDerive(liteUnstored, RECORDED, compact, PROFILE_LITE, placement)),
-      ).toBe(false);
-      await expect(
-        switchDerive(
-          liteUnstored,
-          { ...RECORDED, model: "other-model" },
-          compact,
-          PROFILE_LITE,
+      expectCompaction(downshift, PREVIOUS, true);
+      expect(reasonOf(downshift)).toBe("model_downshift");
+      expectCompaction(
+        await requestUnder(
+          unstored,
+          withPrevious(PROFILE, previousProfile(undefined, 258400)),
+          COMPACT,
           placement,
+          SLOT,
+        ),
+        "slot-model",
+        false,
+      );
+      expectCompaction(
+        await requestUnder(
+          unstored,
+          withPrevious(PROFILE, previousProfile(undefined, 200000)),
+          USER_X,
+          placement,
+          SLOT,
+        ),
+        "slot-model",
+        false,
+      );
+      await expect(
+        requestUnder(
+          unstored,
+          withPrevious(PROFILE, previousProfile(undefined, undefined)),
+          COMPACT,
+          placement,
+          SLOT,
         ),
       ).rejects.toThrow(
-        "whether Codex compacts under example-lite-model first is decided by its context window",
+        "the example-model profile names no context window (its token_count exemplar), which decides whether Codex compacts under example-model first, so use --live",
+      );
+      await expect(
+        requestUnder(unstored, withPrevious(PROFILE, undefined), COMPACT, placement, SLOT),
+      ).rejects.toThrow(noProfile);
+      // The lite route: the previous model's compaction opens on its declaration.
+      const other = { ...RECORDED, model: "other-model" };
+      const lite = await requestUnder(
+        liteUnstored,
+        withPrevious(
+          PROFILE_LITE,
+          previousProfile(undefined, 300000, true, PROFILE_LITE),
+          "example-lite-model",
+        ),
+        COMPACT,
+        placement,
+        other,
+      );
+      expectCompaction(lite, "example-lite-model", true);
+      expect(inputOf(lite)[0]?.type).toBe("additional_tools");
+      expect(
+        announces(await switchDerive(liteUnstored, RECORDED, COMPACT, PROFILE_LITE, placement)),
+      ).toBe(false);
+      // The effort follows `with_model`: no configured effort takes the middle of the previous model's levels; a
+      // profile without the catalog exemplar refuses by name.
+      const larger = previousProfile(undefined, 300000);
+      expectCompaction(
+        await requestUnder(unstored, withPrevious(PROFILE, larger), COMPACT, placement, SLOT),
+        PREVIOUS,
+        true,
+        "medium",
+      );
+      // A string the catalog does not resolve lists no level: Codex sends no effort, so the previous model's own
+      // recorded effort leaves the body; a profile built before the exemplar was read refuses by name.
+      const unresolved = setInUnsafe(
+        previousProfile(undefined, 300000, true, PROFILE, []),
+        ["request", "compact", "body", "reasoning", "effort"],
+        "low",
+      ) as Profile;
+      const none = await requestUnder(
+        unstored,
+        withPrevious(PROFILE, unresolved),
+        COMPACT,
+        placement,
+        SLOT,
+      );
+      expectCompaction(none, PREVIOUS, true);
+      expect(none.params.reasoning).toBeDefined();
+      expect(none.params.reasoning?.effort).toBeUndefined();
+      const older = previousProfile(undefined, 300000, true, PROFILE, null);
+      await expect(
+        requestUnder(unstored, withPrevious(PROFILE, older), COMPACT, placement, SLOT),
+      ).rejects.toThrow(
+        "the example-model profile carries no catalog exemplar, which decides the reasoning effort of the compaction Codex runs under example-model (with_model, turn_context.rs); rebuild it, or use --live",
+      );
+      // An inexact previous profile whose window is not the larger is never opened: the own compaction stands.
+      expectCompaction(
+        await requestUnder(
+          unstored,
+          withPrevious(PROFILE, previousProfile(undefined, 200000, false)),
+          COMPACT,
+          placement,
+          SLOT,
+        ),
+        "slot-model",
+        false,
+      );
+    },
+  );
+  // config.toml's own window caps the previous model's window too (`with_config_overrides`, model_info.rs), so it
+  // is never the larger: the asked model's own compaction stands and no profile is named or read.
+  await withPlacement(
+    {
+      "home/config.toml": "model_auto_compact_token_limit = 100\nmodel_context_window = 100000\n",
+    },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      expect(await namedFor(unstored, PROFILE, COMPACT, placement, SLOT)).toEqual([]);
+      expectCompaction(
+        await requestUnder(unstored, withPrevious(PROFILE, undefined), COMPACT, placement, SLOT),
+        "slot-model",
+        false,
+      );
+    },
+  );
+  // A configured effort the previous model lists is kept; one its list lacks takes the middle of the list.
+  await withPlacement(
+    {
+      "home/config.toml": 'model_auto_compact_token_limit = 100\nmodel_reasoning_effort = "high"\n',
+    },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const listed = previousProfile(undefined, 300000);
+      expectCompaction(
+        await requestUnder(unstored, withPrevious(PROFILE, listed), COMPACT, placement, SLOT),
+        PREVIOUS,
+        true,
+        "high",
+      );
+      const lacking = previousProfile(undefined, 300000, true, PROFILE, ["low", "medium"]);
+      expectCompaction(
+        await requestUnder(unstored, withPrevious(PROFILE, lacking), COMPACT, placement, SLOT),
+        PREVIOUS,
+        true,
+        "low",
       );
     },
   );
@@ -550,53 +942,32 @@ test("past the limit a compaction turn under a switch refuses by name, as does a
     { "home/config.toml": "model_auto_compact_token_limit = 128\n" },
     async (laid) => {
       const placement = { ...PLACEMENT, home: laid.home };
-      const atLimit = await switchDerive(unstored, slot, compact, PROFILE, placement);
+      const atLimit = await switchDerive(unstored, SLOT, COMPACT, PROFILE, placement);
       expect(atLimit.model).toBe("slot-model");
       expect(announces(atLimit)).toBe(false);
       expect(switchShape(atLimit)).toEqual(
-        switchShape(await switchDerive(unstored, RECORDED, compact, PROFILE, placement)),
+        switchShape(await switchDerive(unstored, RECORDED, COMPACT, PROFILE, placement)),
       );
+      expect(await namedFor(unstored, PROFILE, COMPACT, placement, SLOT)).toEqual([]);
       // Behind a compaction the writer lays, Codex loads the checkpoint and the lines after it alone under the
       // fixture's paginated header (`loadedOnResume`): the kept event at the limit is out of its sight, no token
       // info seeds, and the replacement history's estimate is short of the limit, so the ordinary turn goes out
       // announcing the switch; under a legacy header every line loads and the asked model's own compaction stands.
       const behind = withSteps(unstored, (steps) => [...steps, COMPACTION_STEP]);
-      const loaded = await switchDerive(behind, slot, USER_X, PROFILE, placement);
+      const loaded = await switchDerive(behind, SLOT, USER_X, PROFILE, placement);
       expect(loaded.model).toBe("slot-model");
       expect(announces(loaded)).toBe(true);
-      const legacy = await switchDerive(legacyOf(behind), slot, USER_X, PROFILE, placement);
+      const legacy = await switchDerive(legacyOf(behind), SLOT, USER_X, PROFILE, placement);
       expect(announces(legacy)).toBe(false);
       expect(firstText(inputOf(legacy).at(-1))?.startsWith("You are performing a CONTEXT")).toBe(
         true,
       );
     },
   );
-  // The hash: the kept turn context's against the profile's turn context exemplar's, both present and different,
-  // under the same model too; the same hash, or one side naming none, compacts nothing.
-  const { path, lines } = keptRollout(unstored);
-  const contextAt = lines.findIndex((line) => line.type === "turn_context");
-  const hashed = planted(unstored, [...path, "lines", contextAt, "payload", "comp_hash"], "2911");
-  const hashedProfile = (hash: string) =>
-    setInUnsafe(PROFILE, ["exemplars", "turn_context", "payload", "comp_hash"], hash) as Profile;
-  // Under the same model the compaction is the own profile's, whatever the count; the derive composes it only
-  // where the count calls it, so the move refuses by name without naming a profile it lacks. Under another model,
-  // below the limit too, it is the previous model's request, which no profile at hand carries.
-  await expect(switchDerive(hashed, RECORDED, USER_X, hashedProfile("3000"))).rejects.toThrow(
-    "compaction compatibility hash 2911 and the model example-model carries 3000; Codex compacts under example-model before the turn whatever the count, a compaction this derive composes only where the count calls it, so use --live",
-  );
-  await expect(switchDerive(hashed, slot, USER_X, hashedProfile("3000"))).rejects.toThrow(
-    "compaction compatibility hash 2911 and the model slot-model carries 3000; Codex compacts under the previous model example-model before the turn, a request of the example-model profile, which this derive has no copy of, so use --live",
-  );
-  expect(announces(await switchDerive(hashed, RECORDED, USER_X, hashedProfile("2911")))).toBe(
-    false,
-  );
-  expect(announces(await switchDerive(hashed, RECORDED))).toBe(false);
-  expect(announces(await switchDerive(unstored, RECORDED, USER_X, hashedProfile("3000")))).toBe(
-    false,
-  );
   // Under the built-in provider a compaction goes through the provider's remote route whatever model it runs
-  // under, which no profile holds a body for, so a moved hash names that remedy (no fenced run, --live included)
-  // under the same model and another alike, as a due compaction does, instead of pointing at --live.
+  // under (`with_model` keeps the provider), which no profile built there holds a body for, so a moved hash names
+  // that remedy (no fenced run, --live included) under the same model and another alike, before any profile is
+  // named or read, as a due compaction does.
   const openai = await readFixtureDocument("openai.jsonl");
   const openaiKept = keptRollout(openai);
   const openaiContextAt = openaiKept.lines.findIndex((line) => line.type === "turn_context");

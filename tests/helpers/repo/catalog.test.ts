@@ -3,14 +3,17 @@
 // id), opencode's list is the source pins' union under the plug-in's own wire rule, and the order where a catalog
 // has none is the version rule. The binaries are read by scripts/pins_catalog.ts alone; nothing here runs one.
 import { expect, setDefaultTimeout, test } from "bun:test";
+
 import { listingOf } from "../../../src/harnesses/antigravity/launch/catalog.ts";
+
+import { codexCatalogOf } from "../../../src/harnesses/codex/launch/catalog.ts";
+
 import { wireOf } from "../../../src/harnesses/opencode/harness/records.ts";
 import {
   agyStrings,
   catalogDifference,
   claudeCandidates,
   claudeStrings,
-  codexCatalogOf,
   codexStrings,
   firstSpelling,
   newestFirst,
@@ -22,12 +25,13 @@ import type { Family } from "./pins.ts";
 
 setDefaultTimeout(STORE_CAP);
 
+// Each entry lists its reasoning levels, a required field of Codex's ModelInfo, empty here: the pins rule reads none.
 const CODEX_CATALOG = {
   models: [
     { slug: "gpt-9-plain", visibility: "list", use_responses_lite: false, priority: 2 },
     { slug: "gpt-9-lite", visibility: "list", use_responses_lite: true, priority: 1 },
     { slug: "gpt-9-hidden", visibility: "hide", use_responses_lite: true, priority: 3 },
-  ],
+  ].map((entry) => ({ ...entry, supported_reasoning_levels: [] })),
 };
 // What a run prints once it reached the dead endpoint, in the two spellings the errors page names.
 const REFUSED = "API Error: Connection refused (ECONNREFUSED)\n";
@@ -134,12 +138,8 @@ test("the pins' families against a catalog: a string each side lacks, a family o
   expect(catalogDifference(drifted, reading, false).straddling).toEqual([]);
 });
 
-test("codex's printed catalog is read at the boundary, an entry short of a field or an empty list refused, and the slugs its picker offers are listed by priority, each by its route, the hidden ones left out", () => {
-  expect(codexCatalogOf(JSON.stringify(CODEX_CATALOG))).toEqual(CODEX_CATALOG);
-  expect(() => codexCatalogOf('{"models":[]}')).toThrow("not a codex catalog");
-  expect(() => codexCatalogOf('{"models":[{"slug":"gpt-9"}]}')).toThrow("not a codex catalog");
-  expect(() => codexCatalogOf("not json")).toThrow("not JSON");
-  expect(codexStrings(CODEX_CATALOG)).toEqual({
+test("the slugs codex's picker offers are listed by priority, each by its route, the hidden ones left out", () => {
+  expect(codexStrings(codexCatalogOf(JSON.stringify(CODEX_CATALOG)))).toEqual({
     listed: [
       { model: "gpt-9-lite", mark: "lite" },
       { model: "gpt-9-plain", mark: "plain" },

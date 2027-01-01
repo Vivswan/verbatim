@@ -675,14 +675,20 @@ async function executableExample(into: string): Promise<Binary> {
   return fetched;
 }
 
-// The build stores the labels a plug-in's launch reads from its listing, run inside the fence through the
-// sandbox's binary under the launcher's own variables: the stand-in prints the model variable it received, the
-// model built under when the listing lays the launcher's variables, none when it lays none (the control); the
-// example reads none, so its own profile carries none.
+// The build stores what a plug-in's launch reads from its listing, run inside the fence through the sandbox's
+// binary under the launcher's own variables: the labels (the stand-in prints the model variable it received, the
+// model built under when the listing lays the launcher's variables, none when it lays none, the control), and the
+// model's catalog entry under the one key the derive reads (`CATALOG_EXEMPLAR`), asked once per build under the
+// model built, the same listing run; the example reads neither, so its own profile carries none.
 test.concurrent(
-  "model_labels are what the launch's listing read inside the fence under the launcher's variables, through the sandbox's binary; a launch reading none stores none",
+  "model_labels and the catalog exemplar are what the launch's listing read inside the fence under the launcher's variables, through the sandbox's binary; a launch reading neither stores none",
   async () => {
     using into = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-listing-"));
+    const entry = {
+      slug: PROBE_MODEL,
+      supported_reasoning_levels: [{ effort: "low" }, { effort: "high" }],
+      default_reasoning_level: "low",
+    };
     const listing: Harness = {
       ...example,
       launch: {
@@ -699,6 +705,13 @@ test.concurrent(
             { id: without.stdout || "none", label: "the model without the launcher's variables" },
           ];
         },
+        catalog: async ({ command, variables }, model) => {
+          const under = await command([LISTING_FLAG], 20000, variables);
+          if (under.code !== 0)
+            throw new Error(`the stand-in exited ${under.code}: ${under.stderr}`);
+
+          return { ...entry, slug: model, printed: under.stdout };
+        },
       },
     };
 
@@ -712,6 +725,12 @@ test.concurrent(
       { id: "none", label: "the model without the launcher's variables" },
     ]);
     expect(bare.model_labels).toEqual([]);
+    expect(profile.exemplars.catalog).toEqual({
+      type: "catalog",
+      payload: { ...entry, printed: PROBE_MODEL },
+    });
+    expect(omit(profile.exemplars, ["catalog"])).toEqual(bare.exemplars);
+    expect(bare.exemplars.catalog).toBeUndefined();
   },
   BUILD_CAP,
 );

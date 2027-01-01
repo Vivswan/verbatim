@@ -11,7 +11,10 @@ import { modelOf } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
-import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
+import {
+  type RequestProfiles,
+  reduceSession,
+} from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
@@ -143,25 +146,61 @@ export function metadataOf(request: ReturnType<typeof deriveRequest>): JsonObjec
   return extras.client_metadata as JsonObject;
 }
 
+// The document less what the store refuses under the profile (the one drop `request --drop-unsupported` takes,
+// reduceSession), and the slots under the document's model where they name none, as the CLI fills them.
+async function reducedFor(
+  document: SessionDocument,
+  profile: Profile,
+  placement: Placement,
+  slots: SlotValues,
+): Promise<{ readonly reduced: SessionDocument; readonly filled: SlotValues }> {
+  const model = modelOf(document.trajectory);
+  const filled = model === undefined ? slots : { model, ...slots };
+  const target = { home: placement.home, workspace: placement.workspace };
+  const { document: reduced } = await reduceSession(harness, document, profile, target, true);
+
+  return { reduced, filled };
+}
+
 /**
- * The request the CLI derives for `document`: the document less what the store refuses under the profile (the
- * one drop `request --drop-unsupported` takes, reduceSession, after which the admission takes it and the
- * derivation reaches the item builder), under the document's model where the slots name none, as the CLI fills
- * them.
+ * The request the CLI derives for `document` under `profiles` (the own one and the named ones the caller read):
+ * the document less what the store refuses under the own profile, after which the admission takes it and the
+ * derivation reaches the item builder, under the document's model where the slots name none.
  */
-export async function requestFor(
+export async function requestUnder(
+  document: SessionDocument,
+  profiles: RequestProfiles,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): Promise<Request> {
+  const { reduced, filled } = await reducedFor(document, profiles.own, placement, slots);
+
+  return deriveRequest(reduced, profiles, turn, placement, filled);
+}
+
+/** `requestUnder` with the own profile alone, what a derive composing under the asked string reads. */
+export function requestFor(
   document: SessionDocument,
   profile: Profile,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
 ): Promise<Request> {
-  const model = modelOf(document.trajectory);
-  const filled = model === undefined ? slots : { model, ...slots };
-  const target = { home: placement.home, workspace: placement.workspace };
-  const { document: reduced } = await reduceSession(harness, document, profile, target, true);
+  return requestUnder(document, ownProfile(profile), turn, placement, slots);
+}
 
-  return deriveRequest(reduced, ownProfile(profile), turn, placement, filled);
+/** The model strings the plug-in names for `document` beside the asked one, as the API asks before the derive, on the document as reduced. */
+export async function namedFor(
+  document: SessionDocument,
+  profile: Profile,
+  turn: Turn,
+  placement: Placement,
+  slots: SlotValues,
+): Promise<readonly string[]> {
+  const { reduced, filled } = await reducedFor(document, profile, placement, slots);
+
+  return harness.namedModels(reduced, profile, turn, placement, filled);
 }
 
 /** A trajectory no Codex session wrote: no steps, no kept rollout. */

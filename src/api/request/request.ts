@@ -28,8 +28,8 @@ import type {
 } from "../../harnesses/contract/harness/harness.ts";
 import {
   ExternalRunError,
+  InexactProfileError,
   reduceSession,
-  verifiedClauseFor,
   withDropped,
   writeSession,
 } from "../../harnesses/contract/harness/harness.ts";
@@ -61,13 +61,7 @@ import {
   slotValues,
 } from "../../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../../profile/probe/runner/run.ts";
-import {
-  type Gap,
-  gapKinds,
-  modelUnder,
-  openUnder,
-  type Profile,
-} from "../../profile/store/records.ts";
+import { modelUnder, openUnder, type Profile } from "../../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../../request/dialects.ts";
 import {
   type DialectName,
@@ -300,30 +294,6 @@ export class MissingModelError extends Error {
   constructor() {
     super("the trajectory names no model");
     this.name = "MissingModelError";
-  }
-}
-
-/**
- * The profile's derivation of the history asked for is inexact, so the derived request would be off; no request
- * is built. `live` or `requestCheck` reads the real binary instead. The message names each open kind with the note
- * of the first gap that opened it, the cause a reader acts on (a derive's refusal says why it refused), and, at a
- * version other than the one the plug-in is verified at, the verified version, where the derive is measured.
- */
-export class InexactProfileError extends Error {
-  /** The history whose rows are open: the one the derive ran under, which a session the harness wrote settles whatever was asked. */
-  readonly history: History;
-
-  constructor(harness: HarnessId, verified: string, history: History, open: readonly Gap[]) {
-    const kinds = gapKinds(open);
-    const causes = kinds.map(
-      (kind) => `${kind}: ${open.find((gap) => gap.kind === kind)?.note ?? ""}`,
-    );
-    const clause = verifiedClauseFor({ name: harness.name, version: verified }, harness.version);
-    super(
-      `the derived request under the ${history} history is off for ${printHarnessRef(harness)}: open gaps ${kinds.join(", ")} (${causes.join("; ")})${clause === undefined ? "" : `; ${clause}`}`,
-    );
-    this.name = "InexactProfileError";
-    this.history = history;
   }
 }
 

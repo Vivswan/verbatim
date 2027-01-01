@@ -1118,6 +1118,15 @@ function integer(config: HomeConfig, key: string): bigint | undefined {
   return value;
 }
 
+/**
+ * The usable window of a context window Codex is configured with: its 95 percent, bigint division truncating as
+ * Codex's `i64` does (`usable_context_window`, protocol/src/openai_models.rs, on the window model_info.rs has
+ * applied config.toml's overrides to).
+ */
+function usableWindow(window: bigint): bigint {
+  return (window * BigInt(USABLE_WINDOW_PERCENT)) / 100n;
+}
+
 // The thresholds as Codex resolves them (`auto_compact_token_limit`, `usable_context_window` in
 // `openai_models.rs`, `context_window_token_status`): the automatic limit is config.toml's
 // `model_auto_compact_token_limit` capped at nine tenths of the context window, nine tenths of it alone where no
@@ -1150,7 +1159,7 @@ function compactionLimits(
 
   return {
     limit: limit === undefined || limit > capped ? capped : limit,
-    window: window === undefined ? usable : (window * BigInt(USABLE_WINDOW_PERCENT)) / 100n,
+    window: window === undefined ? usable : usableWindow(window),
   };
 }
 
@@ -1799,7 +1808,8 @@ function settledTier(
 
 /** The values the thread settles, each absent where the live body's own stands; a null tier is none. */
 interface SettledValues {
-  readonly effort: string | undefined;
+  /** The effort in effect; null is none, an effort Codex leaves out of the body. */
+  readonly effort: string | null | undefined;
   readonly summary: string | undefined;
   readonly verbosity: string | undefined;
   readonly tier: string | null | undefined;
@@ -1810,7 +1820,8 @@ interface SettledValues {
 // object without one, the object itself staying.
 function renderedReasoning(wire: JsonObject, values: SettledValues): JsonObject {
   const reasoning: Record<string, JsonValue> = { ...reasoningOf(wire) };
-  if (values.effort !== undefined) reasoning.effort = values.effort;
+  if (values.effort === null) delete reasoning.effort;
+  else if (values.effort !== undefined) reasoning.effort = values.effort;
   if (values.summary === "none") delete reasoning.summary;
   else if (values.summary !== undefined) reasoning.summary = values.summary;
 
@@ -1867,7 +1878,7 @@ function renderedBody(wire: JsonObject, values: SettledValues, builtIn: boolean)
 // kinds switched off.
 function settledShape(
   shape: WireShape,
-  effort: string | undefined,
+  effort: string | null | undefined,
   features: FeatureSwitches,
 ): WireShape {
   const metadata: ItemMetadata = features.itemKinds ? shape.metadata : "none";
@@ -1877,7 +1888,9 @@ function settledShape(
   }
 
   const effortUpdate =
-    effort === undefined ? live : { ...live, reasoning: { ...reasoningOf(live), effort } };
+    effort === undefined || effort === null
+      ? live
+      : { ...live, reasoning: { ...reasoningOf(live), effort } };
 
   return { ...shape, effortUpdate, metadata };
 }
@@ -1895,6 +1908,8 @@ function settledShape(
  * @param shape - the items' shape read off the live body
  * @param builtIn - whether the profile was built under the built-in provider, which alone carries the passthrough,
  * `stream_options` and the replay member of `include`
+ * @param effort - the effort in effect where the thread's settings do not decide it (the previous model's compaction,
+ * by `with_model`'s rule): a string sent, null left out of the body; config.toml's by default
  * @throws {Error} a `priority` tier, which the model's catalog entry decides
  */
 export function settleRequest(
@@ -1903,9 +1918,10 @@ export function settleRequest(
   wire: JsonObject,
   shape: WireShape,
   builtIn: boolean,
+  effort: string | null | undefined = configured.effort,
 ): SettledRequest {
   const values: SettledValues = {
-    effort: configured.effort,
+    effort,
     summary: settledSummary(configured.summary, record),
     verbosity: configured.verbosity,
     tier: settledTier(configured, record),
@@ -1915,6 +1931,6 @@ export function settleRequest(
   return {
     wire: renderedBody(wire, values, builtIn),
     shape: settledShape(shape, values.effort, configured.features),
-    effort: values.effort,
+    effort: values.effort ?? undefined,
   };
 }
