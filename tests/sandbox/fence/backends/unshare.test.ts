@@ -409,9 +409,9 @@ test(LAYERED_PRELUDE, () => {
   expect(run.stageLeft).toBe(true);
 });
 
-// Measured on a second host: with the stage under the claim's entry, util-linux 2.41's mountpoint still reads the
-// stage as a mount point off the table's target string while the path resolves to an empty directory in the
-// rebound root, so a detach by path says "not mounted"; the plan's geometry decides instead, and no probe runs.
+// With the stage under the claim's entry, util-linux 2.41's mountpoint still reads the stage as a mount point off
+// the table's target string while the path resolves to an empty directory in the rebound root, so a detach by path
+// says "not mounted"; the plan's geometry decides instead, and no probe runs.
 const STAGE_LEFT =
   "a stage under the claim's entry or under the temp cover is left as it is, no detach attempted; a claim under " +
   "/tmp covers the entry once; a stage elsewhere that will not detach stops the run as the prelude's own failure " +

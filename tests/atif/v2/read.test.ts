@@ -871,8 +871,8 @@ test("a Delta grandchild resolves an enclosing action its retry declares again a
   expect(parseAtifV2(document).document.trajectories).toHaveLength(3);
 });
 
-// Two regressions the review of the shared index named: a Delta chain deeper than a cap read as missing its
-// prefix, and the ancestor walk over a child-first tree of thousands overflowed the stack.
+// A Delta chain hundreds deep reads with its prefix, never as missing it, and the ancestor walk over a child-first
+// tree of thousands stays within the stack.
 test("a 400-deep Delta chain and a 5000-deep child-first tree both read", () => {
   const AGENT = { name: "example-agent" };
   const deltaChain = edited("say-hello.atif.jsonl", (records) => {

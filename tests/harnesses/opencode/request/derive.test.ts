@@ -1437,9 +1437,9 @@ interface RulesCase {
   readonly tools?: readonly string[];
 }
 
-// The field tier's regression: a resumed session listed the browser skill and namespace in `system[2]` while the
-// derive listed neither, the difference being the session row's own rules. Each case is one rule list against the
-// scratch placement's listing, catalog and tools.
+// A resumed session lists the browser skill and namespace in `system[2]` by the session row's own rules, which the
+// derive reads as the harness does. Each case is one rule list against the scratch placement's listing, catalog
+// and tools.
 test.each<RulesCase>([
   {
     case: "a session-wide `*`/`*` allow lists the skill and the namespace",

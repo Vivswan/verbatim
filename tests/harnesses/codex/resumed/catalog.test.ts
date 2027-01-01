@@ -64,9 +64,9 @@ const CLOCK_INSTRUCTIONS =
 const ADDED_LISTING =
   "<tools>\nAdded deferred tool namespaces:\n- message_user: Ask the user questions.\n</tools>";
 
-// The stored catalog the field's rollouts showed, in the fixture's names: a namespace and a member the resumed
-// world lacks, a member of a kept namespace it lacks, a kept member whose declaration changed.
-const FIELD_CATALOG = {
+// A stored catalog, in the fixture's names: a namespace and a member the resumed world lacks, a member of a kept
+// namespace it lacks, a kept member whose declaration changed.
+const CHANGED_CATALOG = {
   extra: HASH("e"),
   "extra.lookup": HASH("d"),
   "functions.gone": HASH("c"),
@@ -167,24 +167,24 @@ test("a declaration's hashes are Codex's: sha1 over the sorted-key compact JSON 
 });
 
 // The changed member is exec, which the granular exec mode (on by default since 0.180.0) declares last, after the
-// removal notice, the hint before it (`append_exec_updates`; measured at 0.180.0 on the field's shape).
-test("the field's catalog shape draws the removal notice, the hint, the changed exec's declaration, then the added deferred namespace listing, each an item of its own before the turn", async () => {
+// removal notice, the hint before it (`append_exec_updates`, measured at 0.180.0).
+test("a stored catalog with a gone namespace, a gone member and a changed exec draws the removal notice, the hint, the changed exec's declaration, then the added deferred namespace listing, each an item of its own before the turn", async () => {
   const document = await readFixtureDocument("lite.jsonl");
   const state = worldStatePath(document, true);
-  const field = planted(withCatalog(document, FIELD_CATALOG), [...state, "tools"], {
+  const changed = planted(withCatalog(document, CHANGED_CATALOG), [...state, "tools"], {
     goals: "Tools in the goals namespace.",
   });
   const [functions] = declarationOf(PROFILE_LITE) as [JsonObject];
   const exec = (functions.tools as JsonObject[])[0];
 
-  expect(await tail(field)).toEqual([
+  expect(await tail(changed)).toEqual([
     ["developer", "msg_v7", REMOVED],
     ["developer", "msg_v7", HINT],
     ["additional_tools", "at_v7", [{ ...functions, tools: [exec] }]],
     ["developer", "msg_v7", ADDED_LISTING],
     ["user", "msg_v7", "x"],
   ]);
-  expect(await origins(field)).toEqual([
+  expect(await origins(changed)).toEqual([
     { from: "injected", kind: "tools_removed" },
     { from: "injected", kind: "tools_update_hint" },
     { from: "injected", kind: "additional_tools" },

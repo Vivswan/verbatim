@@ -393,10 +393,9 @@ const MCP_TOOLS_SESSION_ID = "12121212-1212-4121-8121-121212121212";
 
 /**
  * The hand-authored home of a session recorded under an orchestrator serving MCP tools, resumed with no such
- * server at the launch (the field tier's class): its snapshot row carries the string's own tools and three MCP
- * tools of the server `example`, which no config file names; one more of them the session loaded through
- * ToolSearch, defined by a `deferred_tools_record` row; its last shape row declares them all, so the reader puts
- * every one on `agent.tools`.
+ * server at the launch: its snapshot row carries the string's own tools and three MCP tools of the server
+ * `example`, which no config file names; one more of them the session loaded through ToolSearch, defined by a
+ * `deferred_tools_record` row; its last shape row declares them all, so the reader puts every one on `agent.tools`.
  */
 const MCP_TOOLS_HOME = join(ROOT, "mcp-tools", "home");
 

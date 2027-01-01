@@ -307,7 +307,7 @@ for (const spelling of SPELLINGS) {
   );
 }
 
-// The inputs a review measured a predicting walk wrong on, each the kernel's answer here: "" is ENOENT; a dot, a
+// The inputs a walk predicting the kernel's answer gets wrong, each the kernel's answer here: "" is ENOENT; a dot, a
 // separator or a name after a regular file is ENOTDIR; a name under a dangling link is ENOENT; a link into a name
 // the same spelling makes is valid once it is made; a refusal takes back every made name, the one outside the
 // first included.

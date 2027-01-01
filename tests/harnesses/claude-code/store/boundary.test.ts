@@ -160,8 +160,8 @@ test.each([
 });
 
 // A result row answering a call no row made: in the session file, hung from the prompt; as a sidechain file's
-// first row, hung from a row no file holds and stamped by another version, the shape a field session's in-process
-// teammate transcripts took (GAPS `orphan-result`). The refusal names that file, its line, and the row's version.
+// first row, hung from a row no file holds and stamped by another version (GAPS `orphan-result`). The refusal
+// names that file, its line, and the row's version.
 function orphanResult(over: Record<string, unknown>): string {
   return row({
     uuid: UUIDS[1],

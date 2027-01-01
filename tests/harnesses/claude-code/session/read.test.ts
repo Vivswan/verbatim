@@ -419,8 +419,8 @@ test("a row of several blocks, a response's or a result's, reads as the one-bloc
 });
 
 // The harness writes an assistant row of its own when a request fails (`isApiErrorMessage`, model `<synthetic>`)
-// or a turn is interrupted (the model alone), text no model wrote: the field tier saw the trajectory's model read
-// as `<synthetic>` off such a row standing last. The control is the same session's real responses, read as ever.
+// or a turn is interrupted (the model alone), text no model wrote; such a row standing last would otherwise name
+// `<synthetic>` as the trajectory's model. The control is the same session's real responses, read as ever.
 test("an assistant row the harness wrote itself, flagged or by the synthetic model, is a system step marked synthetic, its row retained whole, and the trajectory's model is the last real response's", async () => {
   const { trajectory } = await readSession(OWN_ROWS_SESSION);
   const [main] = trajectory.trajectories;

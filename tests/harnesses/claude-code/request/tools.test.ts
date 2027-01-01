@@ -1037,8 +1037,8 @@ test("a bare deny rule drops a stored reference to its tool, inline or deferred,
 });
 
 // A snapshot row's MCP tools ride as the row defines them whatever the config file names (the session supplies the
-// tools; the field tier's sessions under an orchestrator's server, resumed with none), which nothing but this test
-// holds the derive to: after the own tools by name with letter case aside whatever the row's (fenced resumes of a
+// tools: a session under an orchestrator's server, resumed with none), which nothing but this test holds the
+// derive to: after the own tools by name with letter case aside whatever the row's (fenced resumes of a
 // planted row under fable and sonnet-5-5 with a stdio server named in the user-home's config file: the server
 // offered zeta before alpha), the placeholder before the last, on a user turn and a compaction alike; the messages
 // stand as the control's, as the fence drew no announcement for a row's MCP tool. The file decides the served
@@ -1658,10 +1658,10 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
 });
 
 // A tool loaded during the session through ToolSearch rides the resume's tool list (three probe suites the harness
-// ran itself in the fence, each read back and resumed under fable, one under sonnet-5-5; the field tier's real
-// sessions): in the order the `tool_reference` blocks first appear, a name the string's deferred listing holds at
-// its name's place among the own tools, any other after the row's tools before the placeholder, each defined by
-// its `deferred_tools_record` entry, `defer_loading` included (GAPS tool-order).
+// ran itself in the fence, each read back and resumed under fable, one under sonnet-5-5): in the order the
+// `tool_reference` blocks first appear, a name the string's deferred listing holds at its name's place among the
+// own tools, any other after the row's tools before the placeholder, each defined by its `deferred_tools_record`
+// entry, `defer_loading` included (GAPS tool-order).
 test("ToolSearch-loaded tools join in the stored results' first-reference order, a listed one at its name's place among the own, another before the placeholder, each its record entry; an unrecorded reference loads nothing", async () => {
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);

@@ -317,9 +317,8 @@ test("the result names the settled version, the session's files, and the workspa
 });
 
 // The home is made as spelled before the profile and resolved once it stands: a spelling the kernel refuses is its
-// own error before any write, and a refused write takes back every made name while a home that stood stays. A
-// review measured a walk refusing `new/../alias/home` as dangling, where the kernel's mkdir makes `new` and the
-// link then stands.
+// own error before any write, and a refused write takes back every made name while a home that stood stays.
+// `new/../alias/home` is no dangling spelling: the kernel's mkdir makes `new` and the link then stands.
 test("a refused write takes back every name the home's making made and leaves a home that stood; a link a made name makes valid lands the home under it", async () => {
   await writeProfile(cacheRoot(process.env), fixtureProfile(codex));
   using scratch = mkdtempDisposableSync(join(fx.work, "to-made-"));
@@ -382,7 +381,7 @@ test.skipIf(!LOCKED.denied)(
 
 // Each made directory is taken back by the physical path read when it was made: a notice that changes the cwd and
 // throws during a build (an empty cache is where `to` speaks one) leaves the new cwd's directory alone, for a
-// relative home and for one spelled through `/proc/self/cwd` alike (a review measured both deleting `home/keep`).
+// relative home and for one spelled through `/proc/self/cwd` alike.
 test.each([
   ["a relative home", "home"],
   ["a home through /proc/self/cwd", "/proc/self/cwd/home"],

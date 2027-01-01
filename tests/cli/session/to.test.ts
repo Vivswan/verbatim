@@ -87,7 +87,7 @@ test(
 
 // A name not yet there, then `..`, is the kernel's mkdir walk too: the session lands where that walk reaches, and
 // the name is made as the walk would make it, so the spelling resolves afterwards and `from` by it reads the
-// session (a review measured the name left unmade, the spelling then ENOENT to the reader).
+// session; a name left unmade would leave that spelling ENOENT to the reader.
 test(
   "--home spelled through a name not yet there and `..` lands where the kernel's mkdir reaches, the name made, and from by the same spelling reads it back",
   async () => {

@@ -317,7 +317,7 @@ const NO_MOUNT_REFUSAL =
 const NO_MOUNT_SKIPPED = NO_MOUNT_REFUSAL === undefined ? "" : ` (skipped: ${NO_MOUNT_REFUSAL})`;
 
 // What the wrapper and the prelude exit with is the kind: a program they cannot find is 127, read as absent, never
-// as the kernel's refusal; the two hosts that showed it were a PATH without sh and one without mount.
+// as the kernel's refusal, on a PATH without sh as on one without mount.
 test.skipIf(NO_SH_REFUSAL !== undefined)(
   `unshare on a PATH without sh: the network control's program is not found, exit 127, and the probe is absent, not refused${NO_SH_SKIPPED}`,
   async () => {

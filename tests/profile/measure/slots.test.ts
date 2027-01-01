@@ -1287,8 +1287,8 @@ test("claude-code declares the unknown-model sentence beside the named one: the 
 // Each shipped plug-in with a model string equal to one of its own boundary literals: the text and body a planted
 // record spells with the literal fixed and `m` at the sites the plug-in declares (`json` at a site spelled as JSON).
 // The marked record keeps the literal, marks the declared sites, and lists the literal's spellings; the control
-// string marks the same sites and lists nothing. Under a bare model site every literal here was marked away, and
-// the derive that cut on it lost its boundary (reproduced with controls in review).
+// string marks the same sites and lists nothing. A bare model site would mark every literal here away, and a
+// derive cutting on it would lose its boundary.
 const LITERALS: readonly {
   readonly plugin: Harness;
   readonly literal: string;
@@ -1487,8 +1487,8 @@ test("the shell slot reads SHELL's basename for a plug-in with the shared rule, 
   expect(slotValues(unset, rules).shell).toBe("zsh");
 });
 
-// A review found the git reminder's reading and the slot's apart under an invalid global configuration: both read
-// the repository's files in-process (src/git), so the home's file cannot fail them.
+// The git slot answers true under a home whose global configuration is invalid: repository discovery reads the
+// repository's files in-process (src/git), so the home's file cannot fail it.
 test("the git slot answers true under an user home, or a harness home, whose global configuration is invalid, as the harness's line does", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
   const userHome = join(scratch.path, "home");

@@ -1,7 +1,7 @@
 // A temp root goes on every path: the normal and thrown ones through dispose, and a SIGINT, SIGTERM, or SIGHUP
 // through the handler the first live root installs, under bun and under node alike, the process still ending by
-// the signal; the roots a killed run left on a machine were the reason. Node runs the .ts child by type stripping,
-// on by default at Node 24, the package's floor and the unit job's node.
+// the signal. Node runs the .ts child by type stripping, on by default at Node 24, the package's floor and the
+// unit job's node.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,

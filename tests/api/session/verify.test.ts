@@ -1,10 +1,9 @@
 // `verify` through the library tells the home's own content from drift on the check row, by the paths the plug-in
 // declares.
 //
-// A home whose tools file adds a tool the profile lacks is the field case (the plugins of a caller's home extend
-// the tool list): one undifferentiated remainder before, now an ok row counting the class; a prompt change planted
-// in the stored profile is the control, drift that still fails, and beside the tools file the failed row carries
-// both.
+// A home whose tools file adds a tool the profile lacks (the plugins of a caller's home extend the tool list) is an
+// ok row counting the class, not a remainder; a prompt change planted in the stored profile is the control, drift
+// that still fails, and beside the tools file the failed row carries both.
 //
 // The cache is the test's own scope, which the plant goes with, and the preload puts the launcher's variables
 // back after every test, so the build, the plant, and every run share the one test.

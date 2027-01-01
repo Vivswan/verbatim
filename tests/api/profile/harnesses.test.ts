@@ -257,8 +257,9 @@ test(
 );
 
 // A profile file an older build wrote, its shape not the current one (here, no rules_digest), is no profile the
-// current build reads: it is stale by its shape, as a moved digest makes one stale, with no third path. The field
-// tier found every stored profile of the four harnesses refused by `to` and `request` after the rules digest landed.
+// current build reads: it is stale by its shape, as a moved digest makes one stale, with no third path. With no
+// binary installed profileFor refuses the file, naming it and the rebuild. With one it rebuilds the file, the
+// notice naming it.
 test("profileFor refuses a stored file of an older build's shape as stale when no binary is installed, naming the file and the rebuild", async () => {
   const path = olderProfileFile(cacheRoot(process.env));
   const settled = {

@@ -2,8 +2,8 @@
 // listed below by their keys under the record root), each reached by an object of the fixture conversations or by
 // a hand-authored instance planted where the fixtures lack one, under the shared three mutations.
 //
-// The two outcomes the ruling allows: named on pass one at the object's path or above it (the schema, the wire, or
-// the emptied-message rule where the step or the header would render anew), or carried back as planted (an emptied
+// The two outcomes: named on pass one at the object's path or above it (the schema, the wire, or the
+// emptied-message rule where the step or the header would render anew), or carried back as planted (an emptied
 // message where nothing surfaces in the ATIF, on a step unchanged since read).
 //
 // The schema itself, built from the proto, declares 877 object nodes (agy's whole closure of 819 messages, the two

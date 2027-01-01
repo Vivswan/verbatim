@@ -1,5 +1,5 @@
-// withoutNamespace reads where the ATIF schema puts an extensions map, since a walk that read every key named
-// extensions as one erased the `extensions` a tool's own arguments carried (a review's probe caught it).
+// withoutNamespace reads where the ATIF schema puts an extensions map, since a tool's own arguments may carry a
+// key named `extensions`, which a walk reading every such key as the map would erase.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";

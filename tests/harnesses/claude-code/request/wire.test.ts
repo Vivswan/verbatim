@@ -1432,9 +1432,9 @@ test("a response's results compose in the live order given, the budget folded in
 });
 
 // A ToolSearch result as the harness sends it on resume, measured in the fence on hand-authored sessions at
-// 2.1.353 (fable, the three 5-5 strings, sonnet-4-5) and by the field tier: each reference
-// naming a tool the run lacks goes, `Tool loaded.` follows the message's results once per result still referencing
-// a tool, and a result emptied that way says so in one text; the session's own run had every tool it referenced.
+// 2.1.353 (fable, the three 5-5 strings, sonnet-4-5): each reference naming a tool the run lacks goes,
+// `Tool loaded.` follows the message's results once per result still referencing a tool, and a result emptied that
+// way says so in one text; the session's own run had every tool it referenced.
 const REFERENCES_REMOVED = "[Tool references removed - tools no longer available]";
 
 const RUN_TOOLS: ReadonlySet<string> = new Set(["WebFetch", "WebSearch", "Read"]);

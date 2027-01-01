@@ -133,7 +133,7 @@ interface Census {
   readonly name: string;
   readonly schemas: RecordSchemas;
 
-  /** Nodes a reader of the schema expects declared; among them the one the ruling found no fixture reached. */
+  /** Nodes a reader of the schema expects declared. */
   readonly declares: readonly string[];
 
   /** Nodes the roots never reach (the reader's own row rule, a union holder with no properties, an `if`). */

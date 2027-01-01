@@ -397,8 +397,8 @@ function granularUpdates(
 
 // What the granular exec mode draws for exec against a known catalog (`append_exec_updates`): a flat stored
 // snapshot draws nothing while its exec hash stands and the exec declaration as an item of its own, after the
-// removal notice, where it moved (measured at 0.180.0: the field's shape, a moved exec beside withdrawn keys and
-// beside a moved member); a `WithExec` snapshot draws the granular updates.
+// removal notice, where it moved (measured at 0.180.0 on a moved exec beside withdrawn keys and beside a moved
+// member); a `WithExec` snapshot draws the granular updates.
 function execUpdates(
   declaration: JsonObject,
   exec: JsonObject,
