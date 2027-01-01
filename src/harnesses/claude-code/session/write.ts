@@ -126,12 +126,32 @@ const CACHE_FIELDS = [
   ["cache_read_tokens", "cache_read_input_tokens"],
   ["cache_write_tokens", "cache_creation_input_tokens"],
 ] as const satisfies readonly (readonly [keyof Counts, string])[];
+
 // References other passes settle: the chain links by the link pass, a result's source by the call pass.
 const OWN_PASSES: ReadonlySet<string> = new Set([
   "parentUuid",
   "logicalParentUuid",
   RESULT_SOURCE_FIELD,
 ]);
+
+/** What a row's usage is written against (usageOf): a row before the response's final, or the final row. */
+type UsageReading =
+  | {
+      /** The response's reading, the counts the reader gave the step; the row is compared against it. */
+      readonly reading: Counts;
+      /** No final-row flag on a row before the final: such a row is edited exactly where the step's counts differ from the reading. */
+      readonly edited?: never;
+    }
+  | {
+      /** No reading on the final row: it is compared against its own counts, which the reading was taken from. */
+      readonly reading?: undefined;
+      /**
+       * The final row, compared against its own counts; true where the step's counts differ from the response's
+       * reading and the row is rendered anew, so a zero or null it spelled for a cache count the step lacks leaves
+       * (a restored row keeps its bytes).
+       */
+      readonly edited: boolean;
+    };
 
 /** The exemplar kinds the writer clones for a step that brought no rows of its own. */
 export type ExemplarKind =
@@ -416,10 +436,11 @@ function withField<T extends object>(
   return value === undefined ? deleteInUnsafe(holder, path) : setInUnsafe(holder, path, value);
 }
 
-// The row's usage with its input fields as written: its own where the step's input and cache counts are `was`,
-// else all three from the step (the uncached input is the step's input less its cache counts, which the walk holds
-// it to cover, BELOW_CACHE); either way a cache count the step lacks leaves with its field, a zero the row spelled
-// included. So every row of an edited response carries the step's input fields, none a negative uncached input.
+// The row's usage with its input fields as written. Where the step's input or a cache count differs from `was`,
+// all three come from the step: the uncached input is the step's input less its cache counts (which the walk holds
+// it to cover, BELOW_CACHE), and a cache count the step lacks leaves with its field. Where they are `was`, the
+// row's own stand. One exception: a zero or null the row spelled for a count the step lacks leaves, since the
+// reading left it out and the step names none; a positive count of an earlier row is the row's own and stands.
 function withInputFields(base: JsonObject, was: Counts, now: Partial<Metrics>): JsonObject {
   const edited = INPUT_NAMES.some((name) => now[name] !== was[name]);
   const cached = (now.cache_read_tokens ?? 0) + (now.cache_write_tokens ?? 0);
@@ -427,7 +448,8 @@ function withInputFields(base: JsonObject, was: Counts, now: Partial<Metrics>): 
     ? { ...base, input_tokens: (now.input_tokens ?? 0) - cached }
     : base;
   for (const [count, field] of CACHE_FIELDS) {
-    if (edited || now[count] === undefined) usage = withField(usage, field, now[count]);
+    const spelledNone = now[count] === undefined && (base[field] === 0 || base[field] === null);
+    if (edited || spelledNone) usage = withField(usage, field, now[count]);
   }
 
   return usage;
@@ -476,12 +498,15 @@ function responseReadingOf(recorded: readonly RecordedBlock[]): ResponseReading 
 // response's rows against the response's reading (its final recorded row's counts, the step's as read), so an
 // unchanged step writes every row back; the final row against its own counts, so it carries the step's output and
 // reasoning whatever row it was rendered from.
-function usageOf(step: Step, recorded: unknown, reading?: Counts): JsonObject {
+function usageOf(step: Step, recorded: unknown, against: UsageReading): JsonObject {
   const base = isJsonObject(recorded) ? recorded : {};
-  const was = reading ?? countsOf(base);
+  const was = against.reading ?? countsOf(base);
   const now: Partial<Metrics> = step.metrics ?? {};
+  const kept =
+    COUNT_NAMES.every((name) => now[name] === was[name]) &&
+    (against.reading !== undefined || !against.edited);
 
-  return COUNT_NAMES.every((name) => now[name] === was[name]) ? base : editedUsage(base, was, now);
+  return kept ? base : editedUsage(base, was, now);
 }
 
 // A restored response row: the step's model, stop reason, usage, and block over the record's message. The model
@@ -504,14 +529,13 @@ function rowStopWordOf(step: Step, message: JsonObject): string | null {
   return rowStopReasonOf(step.stop_reason);
 }
 
-// `reading` is the response's (usageOf); none for the response's final row, compared against its own.
 function restoredResponseRow(
   step: Step,
   row: StoreRow,
   block: Block,
   id: string,
   context: Context,
-  reading: Counts | undefined,
+  against: UsageReading,
 ): StoreRow {
   const message = isJsonObject(row.message) ? row.message : {};
   const model = modelOf(step, context);
@@ -520,7 +544,7 @@ function restoredResponseRow(
     id,
     model,
     stop_reason: rowStopWordOf(step, message),
-    usage: usageOf(step, message.usage, reading),
+    usage: usageOf(step, message.usage, against),
   };
 
   return {
@@ -751,6 +775,8 @@ function renderedAgentRows(
   const { start } = stepTimes(step, chain);
   const id = responseIdOf(step);
   const final = plan.rows.length - 1;
+  const now: Partial<Metrics> = step.metrics ?? {};
+  const edited = COUNT_NAMES.some((name) => now[name] !== reading[name]);
   const rows: StoreRow[] = plan.rows.map(({ block, template, kept }, index) => {
     const own = typeof kept?.row.timestamp === "string" ? kept.row.timestamp : undefined;
 
@@ -762,7 +788,7 @@ function renderedAgentRows(
           block,
           id,
           context,
-          index === final ? undefined : reading,
+          index === final ? { edited } : { reading },
         ),
         context,
         chain,
@@ -816,7 +842,7 @@ function restoredAgentRows(
                 planned.block,
                 id,
                 context,
-                entry === final ? undefined : reading,
+                entry === final ? { edited: false } : { reading },
               ),
             ];
       }),

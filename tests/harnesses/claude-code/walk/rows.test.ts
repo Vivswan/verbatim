@@ -863,46 +863,109 @@ test("a cut-short response with a text appended or its final text removed reads 
   });
 });
 
-// A cache count the step dropped leaves every row without its field, a zero a row spelled included: the final row
-// a new text is rendered from (the first row's template) carries no spelled zero beside rows that lost the count.
-test("a cache count dropped from a cut-short response leaves no row with its field, the templated final row's spelled zero included", async () => {
+// A cache count the step dropped leaves every row without its field, a zero or null a row spelled included: the
+// final row a new text is rendered from (the first row's template) carries no spelled zero or null beside rows
+// that lost the count, under the reading's output or under the template's own counts (where the row's counts are
+// the step's, and only the edit against the reading says it is rendered anew).
+test.each([
+  ["spelled zero under the reading's output", 0, 9],
+  ["spelled zero under the template's own counts", 0, 4],
+  ["spelled null under the reading's output", null, 9],
+  ["spelled null under the template's own counts", null, 4],
+] as const)(
+  "a cache count dropped from a cut-short response leaves no row with its field, the templated final row's %s included",
+  async (_name, spelled, output) => {
+    await withScratch(async (home) => {
+      const session = await callsSession(
+        home,
+        ["toolu_a"],
+        [{ ids: ["toolu_a"] }],
+        cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z", [
+          [4, spelled],
+          [1, 3],
+        ]),
+      );
+      const last = stepsOf(session).length - 1;
+      expect(stepsOf(session)[last]?.metrics).toEqual({
+        input_tokens: 4,
+        output_tokens: 9,
+        cache_read_tokens: 3,
+        reasoning_tokens: 9,
+        response_id: "msg_cut",
+      });
+      // The step's input stays the first row's own (4, no cache); its output and reasoning are the reading's (9)
+      // or the first row's own (4, its thinking count), so the templated final row's counts equal the step's.
+      const metrics = {
+        input_tokens: 4,
+        output_tokens: output,
+        reasoning_tokens: output,
+        response_id: "msg_cut",
+      };
+      const dropped = withStep(session, last, (step) => ({
+        ...step,
+        metrics,
+        content: [...(step.content ?? []), { type: "text", text: "More." }],
+      }));
+      expect(unsupportedFields(dropped.trajectory, WORKSPACE, dropped.blobs)).toEqual([]);
+      const back = stepsOf(await writtenBack(dropped, join(home, "out")))[last];
+      expect(back?.metrics).toEqual(metrics);
+      const usages = entriesOf(recordOf(back as Step)).map(
+        (entry) => ((entry.row as JsonObject).message as JsonObject).usage as JsonObject,
+      );
+      expect(
+        usages.map((usage) => [usage.input_tokens, "cache_read_input_tokens" in usage]),
+      ).toEqual([
+        [4, false],
+        [4, false],
+        [4, false],
+      ]);
+    });
+  },
+);
+
+// The reading leaves out a zero cache count, so a step whose final row reads no cache names none; an edit beside
+// the input (the output) then keeps an earlier row's positive cache count and its input with it, and only a zero a
+// row spelled leaves with the count the step lacks.
+test("an output-only edit keeps an earlier row's positive cache count where the final row reads none", async () => {
   await withScratch(async (home) => {
     const session = await callsSession(
       home,
       ["toolu_a"],
       [{ ids: ["toolu_a"] }],
       cutShortRows([uuidAt(7), uuidAt(8)], "2026-03-04T09:00:03.000Z", [
+        [2, 1],
         [4, 0],
-        [1, 3],
       ]),
     );
     const last = stepsOf(session).length - 1;
-    const metrics = {
+    const reading = {
       input_tokens: 4,
       output_tokens: 9,
       reasoning_tokens: 9,
       response_id: "msg_cut",
     };
-    expect(stepsOf(session)[last]?.metrics).toEqual({ ...metrics, cache_read_tokens: 3 });
+    expect(stepsOf(session)[last]?.metrics).toEqual(reading);
 
-    const dropped = withStep(session, last, (step) => ({
+    const raised = withStep(session, last, (step) => ({
       ...step,
-      metrics,
-      content: [...(step.content ?? []), { type: "text", text: "More." }],
+      metrics: { ...reading, output_tokens: 10 },
     }));
-    expect(unsupportedFields(dropped.trajectory, WORKSPACE, dropped.blobs)).toEqual([]);
-    const back = stepsOf(await writtenBack(dropped, join(home, "out")))[last];
-    expect(back?.metrics).toEqual(metrics);
-    const usages = entriesOf(recordOf(back as Step)).map(
-      (entry) => ((entry.row as JsonObject).message as JsonObject).usage as JsonObject,
-    );
-    expect(usages.map((usage) => [usage.input_tokens, "cache_read_input_tokens" in usage])).toEqual(
-      [
-        [4, false],
-        [4, false],
-        [4, false],
-      ],
-    );
+    expect(unsupportedFields(raised.trajectory, WORKSPACE, raised.blobs)).toEqual([]);
+    const back = stepsOf(await writtenBack(raised, join(home, "out")))[last];
+    expect(back?.metrics).toEqual({ ...reading, output_tokens: 10 });
+    expect(
+      entriesOf(recordOf(back as Step)).map(
+        (entry) => ((entry.row as JsonObject).message as JsonObject).usage,
+      ),
+    ).toEqual([
+      {
+        input_tokens: 2,
+        cache_read_input_tokens: 1,
+        output_tokens: 10,
+        output_tokens_details: { thinking_tokens: 4 },
+      },
+      { input_tokens: 4, output_tokens: 10, output_tokens_details: { thinking_tokens: 9 } },
+    ]);
   });
 });
 

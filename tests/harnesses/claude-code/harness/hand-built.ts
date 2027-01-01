@@ -143,12 +143,12 @@ export function textRow(
 }
 
 // A response the harness cut short, as 2.1.353 writes one, in two rows of one message: a thinking block, then a
-// text, each row's usage its own (its uncached input and cache read, `inputs` per row), output_tokens 0 beside the
-// thinking count the harness had kept by then.
+// text, each row's usage its own (its uncached input and cache read, `inputs` per row, the cache a count or null
+// as the Messages API spells it), output_tokens 0 beside the thinking count the harness had kept by then.
 export function cutShortRows(
   uuids: readonly [string, string],
   time: string,
-  inputs: readonly [readonly [number, number], readonly [number, number]] = [
+  inputs: readonly [readonly [number, number | null], readonly [number, number | null]] = [
     [2, 1],
     [1, 3],
   ],
