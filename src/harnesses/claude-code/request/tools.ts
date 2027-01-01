@@ -1,11 +1,10 @@
-// The tools the next-turn request sends and lists, as the harness builds them on resume: the latest prompt_snapshot
-// row's definitions where the row had them, its MCP tools as the row defines them whatever the config file names
-// (the session supplies the tools; the file decides the served servers alone), the ToolSearch-loaded tools at their
-// name's place among the own, among a named server's MCP tools, or after every other tool in load order, an own tool
-// the row lacks at its place deferred and named for the derive's announcement, a tool the shape row declares beyond
-// all those as it defines it (GAPS `prompt-snapshot`, `tool-order`, `mcp-row-tool`, `declared-tools`,
-// `tool-reference-result`), and the set a stored tool reference is held to. The deny rules whose effect no capture
-// measured refuse here by file. A row without ToolSearch turns tool search off, and the list goes inline
+// The tools the next-turn request sends and lists, as the harness builds them on resume from the session's rows:
+// the latest prompt_snapshot row's definitions, its MCP tools whatever the config file names (the session supplies
+// the tools; the file decides the served servers alone), the ToolSearch-loaded tools, an own tool the row lacks
+// deferred and named for the derive's announcement, and a tool the shape row declares beyond those (GAPS
+// `prompt-snapshot`, `tool-order`, `mcp-row-tool`, `declared-tools`, `tool-reference-result`); `resumeTools` holds
+// the placement rules, and `toolSetOf` the set a stored tool reference is held to. The deny rules whose effect no
+// capture measured refuse here by file. A row without ToolSearch turns tool search off, and the list goes inline
 // (`inlineTools`).
 
 import { difference, partition, uniq } from "es-toolkit";
@@ -98,10 +97,12 @@ type NamedTool = JsonObject & { readonly name: string };
 /** A placed tool whose name opens with the MCP prefix, so a server's or meant as one. */
 type McpTool = NamedTool & { readonly name: McpName };
 
-/** The tools the session loaded through ToolSearch in first-reference order, the MCP ones parted by the config file: a named server's, sorted among the MCP tools, and a gone server's, ridden in that order under the removal notice. */
+/** The tools the session loaded through ToolSearch. */
 export interface LoadedTools {
+  /** Every loaded tool in first-reference order, as its record entry defines it. */
   readonly all: readonly NamedTool[];
-  readonly served: readonly NamedTool[];
+
+  /** The MCP tools among them of a server the config file does not name, which the removal notice lists. */
   readonly stale: readonly NamedTool[];
 }
 
@@ -182,7 +183,7 @@ export function serversOf(name: McpName, servers: McpServers): string[] {
 
 // A snapshot row's MCP tools, by their names (GAPS `mcp-row-tool`): every one rides as the row defines it whatever
 // the config file names (a session under an orchestrator's server, resumed with none), kept in the row's order and
-// sorted on resume (`resumeMcpTools`), a gone server's loaded ones apart. The file decides the served servers alone
+// sorted on resume (`seatLoaded`), a gone server's loaded ones apart. The file decides the served servers alone
 // (`serversOf`), which the withdrawal and the loaded tools' notice read.
 function mcpToolsOf(definitions: readonly NamedTool[], servers: McpServers): PartedTools {
   const kept: NamedTool[] = [];
@@ -370,18 +371,32 @@ export function loadedToolsOf(trajectory: AdmittedTrajectory): NamedTool[] {
 }
 
 /**
- * The loaded tools' MCP ones parted by the config file (GAPS `mcp-row-tool`): a named server's, which sort among the
- * MCP tools, and a gone server's, whose definitions still ride after every other tool in load order (fenced resumes
- * at 2.1.358 with the server removed) under the removal notice; a plugin's or a malformed name reads as a gone
+ * The loaded tools, and among them the MCP tools of a server the config file does not name (GAPS `mcp-row-tool`),
+ * which ride outside the base list under the removal notice; a plugin's or a malformed name reads as such a
  * server's (`serversOf`).
  */
 export function loadedToolsUnder(loaded: readonly NamedTool[], servers: McpServers): LoadedTools {
-  const [served, stale] = partition(
-    loaded.filter(isMcpTool),
-    (tool) => serversOf(tool.name, servers).length > 0,
+  const stale = loaded.filter(
+    (tool) => isMcpTool(tool) && serversOf(tool.name, servers).length === 0,
   );
 
-  return { all: loaded, served, stale };
+  return { all: loaded, stale };
+}
+
+/**
+ * The names the resume's removal notice lists (GAPS `mcp-row-tool`): the snapshot row's MCP tools and the loaded
+ * ones of a server the config file does not name, by name with letter case aside, each once; the row's keep their
+ * definitions in the list, retracted rather than dropped (harness-written sessions fenced at 2.1.358).
+ */
+export function retractedNamesOf(
+  { snapshot, loaded }: SessionTools,
+  servers: McpServers,
+): string[] {
+  const row = (snapshot?.mcp ?? []).filter(
+    (tool) => isMcpTool(tool) && serversOf(tool.name, servers).length === 0,
+  );
+
+  return uniq([...row, ...loaded.stale].map((tool) => tool.name)).sort(compareListedNames);
 }
 
 // A loaded name's place among the own tools by name order: before the first own tool whose name sorts after it.
@@ -506,33 +521,22 @@ function declaredBeyond(
   return { mcp, other };
 }
 
-// The MCP tools the resume sorts after the own tools, by name with letter case aside whatever the row's, the
-// server's, or the references' order (GAPS `mcp-row-tool`; fenced at 2.1.358: `alpha`, `Beta`, `Gamma` from a server
-// offering them as `Gamma`, `alpha`, `Beta`, loaded so): the row's but a gone server's loaded ones (`row`), the
-// shape row's beyond it (`declared`), and a named server's loaded ones the row lacks (`served` among `extraNames`).
-// A gone server's loaded tool is none of these: the harness restores it after every other tool, in load order, as the
-// row defines it where the row lists it, else as the record does (`resumeTools`).
-function resumeMcpTools(
-  row: readonly NamedTool[],
-  declared: readonly NamedTool[],
-  served: readonly NamedTool[],
-  extraNames: ReadonlySet<string>,
-): NamedTool[] {
-  const loaded = served.filter((tool) => extraNames.has(tool.name));
-
-  return [...row, ...declared, ...loaded].sort(byListedName);
-}
-
-/** Where the loaded tools ride: the sorted MCP tools with the row's, the ones riding as loaded in load order, and whether any loaded tool joins the list at all. */
+/** The loaded tools' seats, as `seatLoaded` gives them. */
 interface LoadedSeating {
+  /** The base list's MCP tools in listing order: the row's but a gone server's loaded ones, the shape row's beyond it, a named server's loaded ones the row lacks. */
   readonly mcp: readonly NamedTool[];
+
+  /** The loaded tools the base list lacks, in load order, which `resumeTools` seats: a gone server's as the record defines them, and the built-ins the string lacks. */
   readonly extra: readonly NamedTool[];
+
+  /** Whether any loaded tool joins the list at all. */
   readonly touched: boolean;
 }
 
-// The loaded tools seated elsewhere than as loaded: a row's at the row's place (`named`), an own tool at its own
-// (`own`), a named server's among the sorted MCP tools. The rest (`extra`) ride as loaded, in load order; a gone
-// server's loaded tool the row lists goes as the row defines it (GAPS `mcp-row-tool`).
+// The base list's MCP tools sort by name with letter case aside whatever the row's, the server's or the references'
+// order (GAPS `mcp-row-tool`; fenced at 2.1.358: `alpha`, `Beta`, `Gamma` from a server offering them as `Gamma`,
+// `alpha`, `Beta`, loaded so). A gone server's loaded tool is none of them, the row listing it or not: the harness
+// restores it from the record outside the base list (fenced at 2.1.358 with the server removed from the config file).
 function seatLoaded(
   { snapshot, loaded }: SessionTools,
   named: ReadonlyMap<string, NamedTool>,
@@ -540,22 +544,16 @@ function seatLoaded(
   declaredMcp: readonly NamedTool[],
 ): LoadedSeating {
   const gone = new Set(loaded.stale.map((tool) => tool.name));
-  const rowMcp = new Map((snapshot?.mcp ?? []).map((tool) => [tool.name, tool] as const));
-  const extraNames = new Set(
-    loaded.all.flatMap((tool) =>
-      named.has(tool.name) || own.has(tool.name) || (rowMcp.has(tool.name) && !gone.has(tool.name))
-        ? []
-        : [tool.name],
-    ),
+  // A gone server's loaded tool leaves the row's place for `extra`; the row's unloaded tools stay in the base list.
+  const row = (snapshot?.mcp ?? []).filter((tool) => !gone.has(tool.name));
+  const rowNames = new Set(row.map((tool) => tool.name));
+  const joining = loaded.all.filter(
+    (tool) => !named.has(tool.name) && !own.has(tool.name) && !rowNames.has(tool.name),
   );
-  const rowKept = [...rowMcp.values()].filter((tool) => !gone.has(tool.name));
-  const mcp = resumeMcpTools(rowKept, declaredMcp, loaded.served, extraNames);
-  const mcpNames = new Set(mcp.map((tool) => tool.name));
-  const extra = loaded.all.flatMap((tool) =>
-    extraNames.has(tool.name) && !mcpNames.has(tool.name) ? [rowMcp.get(tool.name) ?? tool] : [],
-  );
+  const [served, extra] = partition(joining, (tool) => isMcpTool(tool) && !gone.has(tool.name));
+  const mcp = [...row, ...declaredMcp, ...served].sort(byListedName);
 
-  return { mcp, extra, touched: extraNames.size > 0 };
+  return { mcp, extra, touched: joining.length > 0 };
 }
 
 /**
@@ -565,11 +563,11 @@ function seatLoaded(
  *   the string's own tools in the string's order, a row's tool right after the own tool it followed in the row
  *   an own tool the row lacks at its place under `defer_loading`, named in `added`; one loaded through ToolSearch
  *   there as the record defines it
- *   a loaded tool the string's deferred listing names at its name's place among the own
- *   the MCP tools `resumeMcpTools` sorts: the row's, the shape row's beyond it, a named server's loaded ones
- *   every other loaded tool after those in load order, the row's definition where the row lists it, else the
- *   record's: a gone server's, and a built-in the listing lacks
- *   the deferred-tool placeholder before the last tool of the list
+ *   a loaded own tool the string's deferred listing names at its name's place among the own
+ *   the MCP tools `seatLoaded` sorts by name: the row's, the shape row's beyond it, a named server's loaded ones
+ *   the deferred-tool placeholder before the last tool of that base list
+ *   right before the placeholder, in load order: a gone server's loaded tools as the record defines them, the row
+ *   listing them or not, and a loaded built-in the listing lacks
  * A tool the shape row declares beyond all those follows the own or loaded tool it followed in the declaration where
  * that tool leads a group, a sorted MCP tool leading none (GAPS `declared-tools`, `declared-after-loaded-mcp`); an
  * own tool without a name, which the list cannot place, refuses.
@@ -630,23 +628,24 @@ function resumeTools(
   const ownGroups = ownNames.map((name) =>
     ownGroupOf(name, followers.group(name), { named, loaded: loadedByName, recorded }),
   );
-  const after: NamedTool[] = [];
+  const riding: NamedTool[] = [];
   for (const tool of extra) {
     const group = [tool, ...followers.beyond(tool.name)];
-    if (listed.has(tool.name)) {
+    if (listed.has(tool.name) && !isMcpTool(tool)) {
       // A placed name counts for the next, so two in one gap stand in name order, the registry's (measured one per
       // gap).
       const at = placeByName(ownNames, tool.name);
       ownGroups.splice(at, 0, group);
       ownNames.splice(at, 0, tool.name);
     } else {
-      after.push(...group);
+      riding.push(...group);
     }
   }
-  const ordered = [...followers.group(undefined), ...ownGroups.flat(), ...mcp, ...after];
+  const base = [...followers.group(undefined), ...ownGroups.flat(), ...mcp];
+  if (placeholder === undefined) return { tools: [...base, ...riding], added };
 
   return {
-    tools: placeholder === undefined ? ordered : ordered.toSpliced(-1, 0, placeholder),
+    tools: [...base.slice(0, -1), ...riding, placeholder, ...base.slice(-1)],
     added,
   };
 }

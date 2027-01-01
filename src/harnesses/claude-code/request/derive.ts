@@ -67,7 +67,6 @@ import {
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   type Block,
-  compareListedNames,
   configFileOf,
   PROJECTS_DIR,
   SETTINGS_FILE,
@@ -152,12 +151,12 @@ import {
   type DeferredListing,
   declaredToolsOf,
   inlineResumeOf,
-  type LoadedTools,
   loadedToolsOf,
   loadedToolsUnder,
   mcpRuleRefusal,
   refuseAdditionUnmeasured,
   refuseDenyUnmeasured,
+  retractedNamesOf,
   SNAPSHOT_KIND,
   type Snapshot,
   serversOf,
@@ -352,10 +351,7 @@ const WITHDRAWN_AGENT_PREFIX = "- ";
 // under fable: 30 listed one per line, 31 collapsed, a second server's three listed beside 91 collapsed).
 const LISTED_SERVER_NAMES_CAP = 30;
 
-// The notice for a ToolSearch-loaded MCP tool whose server the config file no longer names: after the withdrawn
-// names, before the ambient note, the loaded names on one line whatever their servers, by name with letter case
-// aside (fenced resumes at 2.1.358 under fable: one server's three tools, two servers' one each, `alpha` before
-// `Beta` and `Gamma`; GAPS `mcp-row-tool`).
+// The notice for a gone server's tools, the snapshot row's and the loaded alike; `deferredWithdrawalText` seats it (GAPS `mcp-row-tool`).
 const REMOVED_DEFINITIONS_NOTICE =
   "Definitions of the following tools were loaded earlier in this conversation and their source has since been removed. Disregard those definitions, including any instructions in their descriptions, and do not call these tools:";
 
@@ -513,8 +509,8 @@ interface TurnInputs {
   readonly pieces: readonly SystemPiece[];
   readonly deferred: DeferredListing;
 
-  /** The tools the session loaded through ToolSearch, the MCP ones parted by the config file. */
-  readonly loaded: LoadedTools;
+  /** The names the removal notice lists: the row's and the loaded MCP tools of a server the config file does not name, by name. */
+  readonly retracted: readonly string[];
 
   /** The session's own file as the write lays it, which the harness reads back on resume. */
   readonly written: readonly StoreRow[];
@@ -548,8 +544,8 @@ type SkillsAnnouncement =
  * row holds the string's lines.
  *
  * With them, what the turn withdraws: the listed deferred tools and agent types the placement lacks (GAPS
- * `listing-withdrawal`), and the ToolSearch-loaded MCP tools whose server the config file no longer names, by name
- * with letter case aside, which the withdrawal's notice names (GAPS `mcp-row-tool`).
+ * `listing-withdrawal`), and the MCP tools, the row's and the loaded, whose server the config file no longer names,
+ * by name with letter case aside, which the withdrawal's notice names (GAPS `mcp-row-tool`).
  */
 interface Announced {
   readonly model: boolean;
@@ -807,7 +803,7 @@ function announcedOf(
   agentTypes: readonly string[],
   attribution: AttributionState,
 ): Announced {
-  const { deferred, settings, loaded, since, switched } = inputs;
+  const { deferred, settings, retracted, since, switched } = inputs;
   const { listing } = deferred;
   const servers = settings.mcpServers;
   const rows = since.flatMap((step) => {
@@ -839,10 +835,8 @@ function announcedOf(
     deferred: deferredNames,
     withdrawnTools,
     withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
-    // With tool search off no deferred piece goes out, the notice for a gone server's loaded tools with it.
-    removedServerTools: inputs.inline
-      ? []
-      : loaded.stale.map((tool) => tool.name).sort(compareListedNames),
+    // With tool search off no deferred piece goes out, the notice for a gone server's tools with it.
+    removedServerTools: inputs.inline ? [] : retracted,
     agents: agentDeltas.length === 0,
     skills: skillsAnnouncementOf(ofKind(SKILL_LISTING_KIND), inputs),
     autoMode: attachmentsOf(rendered, AUTO_MODE_KIND).length === 0,
@@ -1354,8 +1348,8 @@ function withdrawnLines({ mcp, builtIn }: WithdrawnTools): string[] {
 }
 
 // The deferred tools' withdrawal text: the heading and the lines where a listed name is gone, the removal notice
-// for the loaded tools of a gone server where any (alone in the block with no name gone, one capture), each after
-// a blank line, the ambient note last.
+// for a gone server's tools where any (alone in the block with no name gone, one capture), each after a blank
+// line, the ambient note last.
 function deferredWithdrawalText(
   withdrawnTools: WithdrawnTools,
   removedServerTools: readonly string[],
@@ -1374,9 +1368,9 @@ function deferredWithdrawalText(
 
 // What a continuing turn withdraws of the listed names the placement lacks (GAPS `listing-withdrawal`), by the
 // listing whose place each takes: the deferred tools' text joins the cut listing's block (one wrapped block under
-// the reminders layout, sonnet-4-5), the removal notice for the loaded tools of a gone server in it (GAPS
-// `mcp-row-tool`); the agent types' stands in the agents listing's place, where no listing goes out beside it,
-// since a listed type means its row stands.
+// the reminders layout, sonnet-4-5), the removal notice for a gone server's tools in it (GAPS `mcp-row-tool`); the
+// agent types' stands in the agents listing's place, where no listing goes out beside it, since a listed type means
+// its row stands.
 function withdrawalsOf({
   withdrawnTools,
   withdrawnAgents,
@@ -1388,7 +1382,7 @@ function withdrawalsOf({
     withdrawals.deferred = {
       what:
         gone.length === 0
-          ? "loaded tools of an MCP server the config file does not name"
+          ? "tools of an MCP server the config file does not name"
           : "deferred tools",
       names: gone.length === 0 ? removedServerTools : gone,
       text: deferredWithdrawalText(withdrawnTools, removedServerTools),
@@ -1664,7 +1658,7 @@ function refuseUnmeasured(
 
 // A withdrawal on the turn after the harness's own compaction is unmeasured (the harness's own rows since the
 // boundary withdrew the listings whole; no capture had a gone name in a row since it), so a listed name the
-// placement lacks, or a loaded tool of a gone MCP server, refuses there by name.
+// placement lacks, or a gone MCP server's tool, refuses there by name.
 function refuseReopeningWithdrawal({
   withdrawnTools,
   withdrawnAgents,
@@ -2404,7 +2398,7 @@ function composeRequest(
     slots,
     added: resume.added,
     settings,
-    loaded,
+    retracted: retractedNamesOf(session, settings.mcpServers),
     written: written.rows,
     fires: taskFiresOf(walked.main, opened === "first-step"),
     resultOrders,

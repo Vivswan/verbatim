@@ -438,9 +438,11 @@ export const MCP_TOOLS_ROW = [
 /** The MCP tool the MCP-tools session loaded through ToolSearch, its definition the record row's. */
 export const MCP_TOOLS_LOADED = "mcp__example__thread_wait";
 
-/** The fixture profile under the MCP-tools session's own model with the string's own tools under fable at 2.1.358 and the system-turns layout, so a derive of that session adds no own tool and composes the deferred listing's pieces. */
-export function mcpToolsProfile(): Profile {
-  const base = systemTurnsProfile([PIECES.environment, PIECES.model, PIECES.deferred, PIECES.date]);
+/** The fixture profile under the MCP-tools session's own model with the string's own tools under fable at 2.1.358 and the system-turns layout of `pieces`, so a derive of that session adds no own tool and composes the deferred listing's pieces. */
+export function mcpToolsProfile(
+  pieces: readonly string[] = [PIECES.environment, PIECES.model, PIECES.deferred, PIECES.date],
+): Profile {
+  const base = systemTurnsProfile(pieces);
   // The placeholder carries the harness's own flag, as a built profile's does, which the shape row's declaration lacks.
   const tools = MCP_TOOLS_OWN.map((name) => ({
     name,
@@ -1482,9 +1484,13 @@ export function reference(name: string): OutputContentPart {
   return { type: "data", data: referenceBlock(name) };
 }
 
-/** A ToolSearch call `id` whose result parts are `output`. */
+/** A ToolSearch call `id` selecting the tools its result parts `output` reference, in that order. */
 export function search(id: string, output: readonly OutputContentPart[]): Action {
-  return toolAction(id, "ToolSearch", { query: "select:WebFetch" }, output);
+  const names = output.flatMap((part) =>
+    part.type === "data" && typeof part.data.tool_name === "string" ? [part.data.tool_name] : [],
+  );
+
+  return toolAction(id, "ToolSearch", { query: `select:${names.join(",")}` }, output);
 }
 
 /**
