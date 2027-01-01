@@ -598,13 +598,20 @@ function countsOf(document: SessionDocument): string {
   return `${document.trajectory.trajectories.length} trajectories, ${stepCount(document)} steps`;
 }
 
-/** The from step's verdict, with the document it read back where it ran as it should. */
+/** The from step's verdict, with the document it read back and the model that document records where it ran as it should. */
 type FromStep =
-  | { readonly from: OkVerdict<"from">; readonly document: SessionDocument }
+  | {
+      readonly from: OkVerdict<"from">;
+      readonly document: SessionDocument;
+      readonly recorded: string | undefined;
+    }
   | { readonly from: FailedVerdict<"from"> };
 
-// The from step: the laid session read back through the plug-in and written as the ATIF file the later steps
-// read, what `from` says going to the run's notice; a failure of either is the row.
+// The from step: the laid session read back through the plug-in, its recorded model read, and the document written
+// as the ATIF file the later steps read, what `from` says going to the run's notice; a failure of any is the row.
+// The model is read inside the boundary since a document with no trajectory has none: `modelOf` refuses it as every
+// writer does, and that refusal is this row, never a throw out of `verify`; read before the write, a kept folder
+// holds no ATIF file of a document the row refused.
 async function readLaid(
   options: VerifyOptions,
   layout: VerifyLayout,
@@ -619,9 +626,10 @@ async function readLaid(
         notice,
       }),
     );
+    const recorded = modelOf(document.trajectory);
     await writeAtif({ session: document, path: layout.atif });
 
-    return { from: ok("from", countsOf(document)), document };
+    return { from: ok("from", countsOf(document)), document, recorded };
   } catch (error) {
     return { from: failedVerdict("from", error) };
   }
@@ -684,9 +692,8 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
 
   const fromStep = await readLaid(options, layout, notice);
   if (!("document" in fromStep)) return result(restAfter(lay, fromStep.from, "from"));
-  const { document } = fromStep;
+  const { document, recorded } = fromStep;
   // `to` writes under the trajectory's model; the request is derived for the caller's over it.
-  const recorded = modelOf(document.trajectory);
   model = override ?? recorded;
 
   const shared = {

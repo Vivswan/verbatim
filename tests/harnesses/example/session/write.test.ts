@@ -34,6 +34,7 @@ import {
   exampleProfile,
   HELLO_STEPS,
   SESSION_ID,
+  sessionOnly,
   sessionWith,
   withSessionRecords,
 } from "../harness/fixtures.ts";
@@ -96,14 +97,7 @@ test("a document with no session record is stored under its trajectory id, where
 test("a session-only document is unwritable on every path, nothing created", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
   const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
-  const document = {
-    ...sessionWith(HELLO_STEPS),
-    trajectory: {
-      ...documentWith(HELLO_STEPS),
-      sessions: [{ type: "session", session_id: "sess-only", session: {} }],
-      trajectories: [],
-    } as AtifTrajectory,
-  };
+  const document = { trajectory: sessionOnly(), blobs: new Map() };
 
   const thrown = await write(document, exampleProfile(), target).then(
     () => undefined,

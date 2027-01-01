@@ -8,7 +8,7 @@
 // The cache is the test's own scope, which the plant goes with, and the preload puts the launcher's variables
 // back after every test, so the build, the plant, and every run share the one test.
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { outputFileSync, readJsonSync, writeJsonSync } from "fs-extra/esm";
 import {
@@ -31,6 +31,7 @@ import {
   exampleProfile,
   HELLO_STEPS,
   HOME_TOOL,
+  sessionOnlyFile,
   sessionWith,
   writeToolsFile,
 } from "../../harnesses/example/harness/fixtures.ts";
@@ -254,4 +255,35 @@ test("verify says a project configuration the harness drops as malformed once pe
     fetching(example),
     NONE_NOTICE,
   ]);
+});
+
+// A session-only document (a session record, no trajectory) reads back through `from` and names no model to derive
+// under: `modelOf` refuses it as every writer does, and the refusal is the from row with the later steps waiting
+// on it, a kept folder holding no ATIF file of it. A verify that threw it instead ended the field script's batch
+// with no output.
+test("a session-only document is the from row, the writers' refusal by class, and the later steps wait on it with no ATIF file kept; verify throws nothing", async () => {
+  using root = tempRoot("verbatim-verify-session-only-");
+  const example = { ...exampleProfile().harness, binary: undefined };
+
+  const result = await verify({
+    harness: example,
+    file: sessionOnlyFile(root.path),
+    outDir: join(root.path, "kept"),
+  });
+
+  expect(result.steps).toEqual({
+    lay: { step: "lay", outcome: "ok", note: "laid" },
+    from: {
+      step: "from",
+      outcome: "failed",
+      class: "UnwritableDocumentError",
+      detail: "verbatim cannot write the document: the document holds no trajectory",
+      dropped: [],
+    },
+    to: { step: "to", outcome: "skipped", after: "from" },
+    derived: { step: "derived", outcome: "skipped", after: "from" },
+    check: { step: "check", outcome: "skipped", after: "from" },
+  });
+  expect(result.model).toBeUndefined();
+  expect(existsSync(result.layout.atif)).toBe(false);
 });

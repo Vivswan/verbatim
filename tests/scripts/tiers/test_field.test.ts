@@ -23,6 +23,7 @@ import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
+import { sessionOnlyFile } from "../../harnesses/example/harness/fixtures.ts";
 import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";
 import {
   droppedConfigurationLine,
@@ -524,6 +525,50 @@ test(
     expect(outcome.code).toBe(2);
     expect(outcome.stderr).toContain("argument '<base-url>' is invalid");
     expect(outcome.stderr).not.toContain("secret-path");
+  },
+  BUILD_CAP,
+);
+
+// A file whose run ends on the from row never ends the batch: verify returns the row, and every record is printed.
+// A session-only document (a session record, no trajectory) names no model to derive under, the writers' refusal
+// by class; a file that is no session is from's own refusal, the control.
+test.each([
+  ["a session-only document", "UnwritableDocumentError", sessionOnlyFile],
+  [
+    "a file that is no session",
+    "Error",
+    (dir: string): string => {
+      const path = join(dir, "not-a-session.json");
+      outputFileSync(path, "not a session");
+
+      return path;
+    },
+  ],
+])(
+  "%s beside the raw session in a two-file batch is its own from row, both records printed, exit 1 and no stack",
+  async (name, failedClass, fileUnder) => {
+    const broken = fileUnder(join(fx.work, name.replaceAll(" ", "-")));
+
+    const outcome = await run(["example", broken, raw, "--json"]);
+
+    expect(outcome.code).toBe(1);
+    expect(outcome.stderr).toMatch(FENCE_LINE);
+    const records = JSON.parse(outcome.stdout) as FieldRecord[];
+    expect(records.map((record) => record.file)).toEqual([broken, raw]);
+    expect(records[0]?.steps).toMatchObject({
+      lay: { outcome: "ok" },
+      from: { outcome: "failed", class: failedClass },
+      to: { outcome: "skipped", after: "from" },
+      derived: { outcome: "skipped", after: "from" },
+      check: { outcome: "skipped", after: "from" },
+    });
+    expect(Object.values(records[1]?.steps ?? {}).map((verdict) => verdict.outcome)).toEqual([
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+      "ok",
+    ]);
   },
   BUILD_CAP,
 );

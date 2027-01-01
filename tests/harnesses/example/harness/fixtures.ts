@@ -22,8 +22,10 @@ import {
   EXAMPLE_VERSION,
   HOOK_EVENT,
   HOOKS_FILE,
+  SESSION_SUFFIX,
   TOOLS_FILE,
 } from "../../../../src/harnesses/example/harness/records.ts";
+import { renderSessionFile } from "../../../../src/harnesses/example/session/write.ts";
 import { probeDigest } from "../../../../src/profile/build/build.ts";
 import {
   type LiveRequests,
@@ -239,6 +241,25 @@ export function documentWith(steps: readonly Step[], model: string | null = MODE
 /** A session document over `documentWith`'s trajectory, with no blobs. */
 export function sessionWith(steps: readonly Step[], model: string | null = MODEL): SessionDocument {
   return { trajectory: documentWith(steps, model), blobs: new Map() };
+}
+
+/** A session-only document: `documentWith`'s session record and no trajectory, which every writer refuses. */
+export function sessionOnly(): AtifTrajectory {
+  return { ...documentWith([]), trajectories: [] };
+}
+
+/**
+ * The session-only document as a session file under `dir`, named by its session id as the store lays it, and its
+ * path: hand-authored, since no writer writes one.
+ */
+export function sessionOnlyFile(dir: string): string {
+  const file = { home: dir, document: { trajectory: sessionOnly(), blobs: new Map() } };
+
+  return writeHomeFile(
+    dir,
+    `${SESSION_ID}${SESSION_SUFFIX}`,
+    renderSessionFile(file, EXAMPLE_VERSION),
+  );
 }
 
 /**
