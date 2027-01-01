@@ -8,8 +8,9 @@ import {
   floatLiteral,
   isNonNegativeNumber,
   type Mutable,
+  type ParsedTimestamp,
   parseJson,
-  utcMs,
+  parseTimestamp,
 } from "../document/util.ts";
 
 const SCHEMA_VERSION = /^ATIF-v1\.([0-8])$/;
@@ -210,6 +211,12 @@ export interface V1Trajectory {
 /** A v1 timestamp in RFC 3339 UTC, and whether the source carried no offset and was read as UTC. */
 export interface NormalizedTimestamp {
   readonly value: string;
+  readonly naive: boolean;
+}
+
+/** A v1 timestamp read: its instant as the shared parser takes it apart, and whether it carried no offset. */
+interface V1Timestamp {
+  readonly parsed: ParsedTimestamp;
   readonly naive: boolean;
 }
 
@@ -533,47 +540,47 @@ function parseFinalMetrics(value: unknown, path: string): V1FinalMetrics {
   return metrics;
 }
 
-/** True when the calendar fields name a day that exists: no February 30, no month 13. */
-function realDate(year: number, month: number, day: number): boolean {
-  const probe = new Date(utcMs(year, month, day, 0, 0, 0));
+/**
+ * An archival form respelled as RFC 3339 for the shared parser: a date alone is midnight, omitted seconds `00`,
+ * a comma fraction a point, an offset with its colon, and no offset `Z`; nothing for a text outside the grammar.
+ */
+function respelled(raw: string): { readonly text: string; readonly naive: boolean } | undefined {
+  if (DATE_ONLY.test(raw)) return { text: `${raw}T00:00:00Z`, naive: true };
 
-  return (
-    probe.getUTCFullYear() === year &&
-    probe.getUTCMonth() === month - 1 &&
-    probe.getUTCDate() === day
-  );
+  const match = DATE_TIME.exec(raw);
+  if (match === null) return undefined;
+
+  const [, year, month, day, hour, minute, second = "00", fraction, zulu, sign, hours, minutes] =
+    match;
+  const offset = sign === undefined ? "Z" : `${sign}${hours}:${minutes}`;
+  const text = `${year}-${month}-${day}T${hour}:${minute}:${second}${fraction === undefined ? "" : `.${fraction}`}${offset}`;
+
+  return { text, naive: zulu === undefined && sign === undefined };
 }
 
 /**
- * True when `value` is an archival ISO 8601 timestamp naming a real date, with a possible offset that leaves
- * the UTC year at four digits. A second of 60 is accepted only where RFC 3339 and the v2 schema's date-time
- * format accept it: at 23:59 UTC.
+ * A v1 timestamp through the shared RFC 3339 parser, which holds the calendar and the offset, plus the two archival
+ * rules it does not: a second of 60 at 23:59 UTC alone (where RFC 3339 and the v2 schema take it) and a UTC year of
+ * four digits.
+ *
+ * date-fns' parseISO is no fit: it reads a naive time as local, refuses second 60, and keeps milliseconds.
  */
-function validTimestamp(value: string): boolean {
-  const match = DATE_ONLY.exec(value) ?? DATE_TIME.exec(value);
-  if (match === null) return false;
+function v1Timestamp(raw: string): V1Timestamp | undefined {
+  const text = respelled(raw);
+  const parsed = text === undefined ? undefined : parseTimestamp(text.text);
+  if (text === undefined || parsed === undefined) return undefined;
 
-  const [year, month, day] = [match[1], match[2], match[3]].map(Number) as [number, number, number];
-  const hour = Number(match[4] ?? "0");
-  const minute = Number(match[5] ?? "0");
-  const second = Number(match[6] ?? "0");
-  const offsetHours = Number(match[10] ?? "0");
-  const offsetMinutes = Number(match[11] ?? "0");
-  const realTime =
-    hour < 24 && minute < 60 && second <= 60 && offsetHours <= 23 && offsetMinutes <= 59;
-  if (!realDate(year, month, day) || !realTime) return false;
-
-  const sign = match[9] === "-" ? -1 : 1;
-  const offsetMs = sign * (offsetHours * 60 + offsetMinutes) * 60_000;
-  const utc = new Date(utcMs(year, month, day, hour, minute, Math.min(second, 59)) - offsetMs);
+  const utc = new Date(parsed.seconds * 1000);
   const fourDigitYear = utc.getUTCFullYear() >= 0 && utc.getUTCFullYear() <= 9999;
   const leapAtDayEnd = utc.getUTCHours() === 23 && utc.getUTCMinutes() === 59;
-  return fourDigitYear && (second < 60 || leapAtDayEnd);
+  if (!fourDigitYear || (parsed.leap && !leapAtDayEnd)) return undefined;
+
+  return { parsed, naive: text.naive };
 }
 
 function parseStepDetails(object: JsonObject, path: string, step: Mutable<V1Step>): void {
   const timestamp = stringField(object, "timestamp", path, "v1-invalid-step");
-  if (timestamp !== undefined && !validTimestamp(timestamp)) {
+  if (timestamp !== undefined && v1Timestamp(timestamp) === undefined) {
     refuse("v1-invalid-step", `${path}.timestamp`, `"${timestamp}" is not an ISO 8601 timestamp`);
   }
 
@@ -856,54 +863,21 @@ export function parseV1Document(text: string, label: string, warnings: Finding[]
   return parseTrajectory(parseJson(body, { label }), label);
 }
 
-function pad(value: number, width = 2): string {
-  return String(value).padStart(width, "0");
-}
-
 /**
  * A valid v1 timestamp as RFC 3339 UTC: a date alone or a naive date-time is read as UTC, an offset is folded
  * into UTC, and the fraction keeps its digits as written up to nine, the nanosecond precision the migration
  * reference keeps.
+ *
+ * @throws {Error} `raw` is no v1 timestamp, which the parse refused before any step carried it
  */
 export function normalizeV1Timestamp(raw: string): NormalizedTimestamp {
-  const dateOnly = DATE_ONLY.exec(raw);
-  if (dateOnly !== null) {
-    return { value: `${dateOnly[1]}-${dateOnly[2]}-${dateOnly[3]}T00:00:00Z`, naive: true };
-  }
+  const read = v1Timestamp(raw);
+  if (read === undefined) throw new Error(`"${raw}" is not a v1 timestamp`);
 
-  const match = DATE_TIME.exec(raw) as RegExpExecArray;
-  const [
-    ,
-    year,
-    month,
-    day,
-    hour,
-    minute,
-    second = "0",
-    fraction,
-    zulu,
-    sign,
-    offsetHours,
-    offsetMinutes,
-  ] = match;
-  const leap = Number(second) === 60;
-  const utc = utcMs(
-    Number(year),
-    Number(month),
-    Number(day),
-    Number(hour),
-    Number(minute),
-    leap ? 59 : Number(second),
-  );
-  const offset =
-    sign === undefined
-      ? 0
-      : (sign === "-" ? -1 : 1) * (Number(offsetHours) * 60 + Number(offsetMinutes)) * 60_000;
-  const date = new Date(utc - offset);
-  const seconds = leap ? "60" : pad(date.getUTCSeconds());
-  const fractionSuffix =
-    fraction === undefined || fraction === "" ? "" : `.${fraction.slice(0, 9)}`;
-  const value = `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}T${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${seconds}${fractionSuffix}Z`;
+  const { parsed, naive } = read;
+  const iso = new Date(parsed.seconds * 1000).toISOString();
+  const second = parsed.leap ? "60" : iso.slice(17, 19);
+  const fraction = parsed.fraction === "" ? "" : `.${parsed.fraction.slice(0, 9)}`;
 
-  return { value, naive: zulu === undefined && sign === undefined };
+  return { value: `${iso.slice(0, 17)}${second}${fraction}Z`, naive };
 }

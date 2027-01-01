@@ -69,6 +69,22 @@ test("v1 timestamps and integers: float spelling refused, year 0099 kept, leap s
   );
 });
 
+// The archival forms v1 carries beyond RFC 3339, each normalized as the migration reference reads it: a naive
+// time as UTC with its warning, a comma fraction kept to nine digits, an offset without its colon folded in.
+test.each([
+  ["2026-01-02 10:00", "2026-01-02T10:00:00Z", true],
+  ["2026-01-02T10:00:00,123456789123+0530", "2026-01-02T04:30:00.123456789Z", false],
+  ["2026-01-02", "2026-01-02T00:00:00Z", true],
+])("a v1 timestamp %s reads as %s", (timestamp, normalized, naive) => {
+  const original = readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8");
+  const read = parseAtifV1(original.replace("2026-01-02T10:00:00Z", timestamp));
+
+  expect(read.document.trajectories[0]?.steps[0]?.start_time).toBe(normalized);
+  expect(read.warnings.map((warning) => warning.rule)).toEqual(
+    naive ? ["migration-naive-timestamp"] : [],
+  );
+});
+
 // An offset past 23:59 is not a timezone, and one that folds the instant out of the years 0000 to 9999 names
 // a UTC time RFC 3339 cannot write; normalizing either would move the step in silence.
 test.each(["2026-01-02T10:00:02+99:99", "0000-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])(
