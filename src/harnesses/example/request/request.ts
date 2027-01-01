@@ -17,12 +17,13 @@ import type {
 import { textOf } from "../../../atif/document/util.ts";
 import { fillProfile } from "../../../profile/measure/slots.ts";
 import { spanNamer } from "../../../profile/measure/unstable.ts";
-import type {
-  LiveRequest,
-  LiveRequests,
-  SlotName,
-  SlotSites,
-  SlotValues,
+import {
+  type ClonedRequests,
+  type LiveRequest,
+  requestsUnder,
+  type SlotName,
+  type SlotSites,
+  type SlotValues,
 } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import {
@@ -230,28 +231,17 @@ export function messagesFor(
 }
 
 // The body the derive clones from: the compaction's for a compaction (none under the continuous history, which no
-// process was driven through), the process's under the continuous history (what `--turns` sends apart from a
-// resume, its wire field among it), the turn's otherwise; a profile without the body asked for refuses.
-function bodyOf(request: LiveRequests, turn: Turn, history: History): LiveRequest {
-  if (turn.type === "compact") {
-    if (history === "continuous") {
-      throw new Error(
-        "a compaction under the continuous history: no process was driven through one",
-      );
-    }
-    if (request.compact === null)
-      throw new Error("the profile holds no compaction request to clone");
-
-    return request.compact;
+// process was driven through), else the turn's under the history asked for (`requestsUnder`: the process's under
+// the continuous one, what `--turns` sends apart from a resume, its wire field among it).
+function bodyOf(profile: ClonedRequests, turn: Turn, history: History): LiveRequest {
+  if (turn.type !== "compact") return requestsUnder(profile, history).request.turn;
+  if (history === "continuous") {
+    throw new Error("a compaction under the continuous history: no process was driven through one");
   }
-  if (history !== "continuous") return request.turn;
-  if (request.process === null) {
-    throw new Error(
-      "the profile holds no process body: it was built before the example drove one process",
-    );
-  }
+  const { compact } = profile.request;
+  if (compact === null) throw new Error("the profile holds no compaction request to clone");
 
-  return request.process;
+  return compact;
 }
 
 // The tools the derived request offers: the trajectory's declared tools as listed where it declares any, the
@@ -355,7 +345,7 @@ export function deriveRequest(
 
   const model = slots.model ?? namedModel(document.trajectory);
   const filled = fillProfile(profile, { ...slots, model }, slotSite);
-  const live = bodyOf(filled.request, turn, history);
+  const live = bodyOf(filled, turn, history);
 
   const parsed = anthropic.parse(live.body, filled.harness, live);
   const tools = declaredToolsOf(document.trajectory, parsed.tools);

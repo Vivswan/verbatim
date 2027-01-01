@@ -423,7 +423,143 @@
       }
     },
     "members": {},
-    "process": null
+    "process": {
+      "query": "",
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "example-agy/1.6.5",
+        "x-example-process": "stream-json"
+      },
+      "body": {
+        "model": "{model}",
+        "max_completion_tokens": 4096,
+        "stream": true,
+        "stream_options": {
+          "include_usage": true
+        },
+        "tools": [
+          {
+            "type": "function",
+            "function": {
+              "name": "read_file",
+              "description": "Read a file. Path must be absolute.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "Path": {
+                    "type": "string"
+                  },
+                  "StartLine": {
+                    "type": "integer"
+                  },
+                  "EndLine": {
+                    "type": "integer"
+                  },
+                  "ByteOffset": {
+                    "type": "integer"
+                  }
+                },
+                "required": ["Path"]
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "run_command",
+              "description": "Run a shell command.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "CommandLine": {
+                    "type": "string"
+                  },
+                  "toolSummary": {
+                    "type": "string"
+                  },
+                  "WaitMsBeforeAsync": {
+                    "type": "integer"
+                  },
+                  "IsDaemon": {
+                    "type": "boolean"
+                  },
+                  "NotificationTimeoutSeconds": {
+                    "type": "integer"
+                  }
+                },
+                "required": ["CommandLine", "toolSummary", "WaitMsBeforeAsync"]
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "write_file",
+              "description": "Create a file. Path must be absolute.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "Path": {
+                    "type": "string"
+                  },
+                  "Content": {
+                    "type": "string"
+                  },
+                  "Append": {
+                    "type": "boolean"
+                  },
+                  "Overwrite": {
+                    "type": "boolean"
+                  },
+                  "ArtifactMetadata": {
+                    "type": "object"
+                  }
+                },
+                "required": ["Path", "Content"]
+              }
+            }
+          },
+          {
+            "type": "function",
+            "function": {
+              "name": "edit_file",
+              "description": "Replace text in a file. Path must be absolute.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "Path": {
+                    "type": "string"
+                  },
+                  "Target": {
+                    "type": "string"
+                  },
+                  "Replacement": {
+                    "type": "string"
+                  },
+                  "Edits": {
+                    "type": "array"
+                  },
+                  "ArtifactMetadata": {
+                    "type": "object"
+                  }
+                },
+                "required": ["Path"]
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "system",
+            "content": "<identity>\nYou are an example assistant working with a USER in {cwd}.\n</identity>\n<skills>\nIf a skill seems relevant to your current task, read its `SKILL.md` first.\n\nAvailable skills:\n- antigravity-guide ({home}/.gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md): An example built-in guide.\n- probe-skill ({cwd}/.agents/skills/probe-skill/SKILL.md): A probe skill that says hello.\n- run-workflow ({home}/.gemini/antigravity-cli/builtin/skills/run-workflow/SKILL.md): An example built-in workflow skill.\n\n</skills>\n<user_rules>\nThe following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\nReview them carefully and always take them into account when you generate responses and code:\n<RULE[{cwd}/AGENTS.md]>\n# AGENTS.md\n\nAnswer in one short line.\n\n</RULE[{cwd}/AGENTS.md]>\n</user_rules>\n<cli_overrides>\nThe user reads your replies in a terminal.\n</cli_overrides>\n"
+          },
+          {
+            "role": "user",
+            "content": "<USER_REQUEST>\nRead notes.txt, run echo, write out.txt, edit it, then read both.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-27T10:00:00+00:00.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to {model}. No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          }
+        ]
+      }
+    }
   },
   "exemplars": {
     "trajectory_metadata": {
@@ -487,6 +623,6 @@
     "turn": "session-antigravity-fixture",
     "compact": "session-antigravity-compaction",
     "members": {},
-    "process": null
+    "process": "session-antigravity-process"
   }
 }

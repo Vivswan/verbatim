@@ -325,6 +325,18 @@ export function withParallelTriple(fixture: Conversation, order: readonly string
   };
 }
 
+/** A kept image's media entry as agy stores it, written by hand, `overrides` over its fields. */
+export function imageEntry(overrides: JsonObject = {}): JsonObject {
+  return {
+    mime_type: "image/png",
+    display_name: "pic.png",
+    source_uri: "file:///home/user/project/pic.png",
+    uri: "/home/user/.gemini/antigravity-cli/brain/x/.tempmediaStorage/media_1.png",
+    intrinsic_metadata: { size_bytes: "70", width_px: 1, height_px: 1 },
+    ...overrides,
+  };
+}
+
 /** The fixture with its first call's result step carrying `media` beside the text agy stores for a read image, or beside `text`. */
 export function withMediaResult(
   fixture: Conversation,

@@ -263,6 +263,36 @@ export interface RequestSessions {
   readonly members: Readonly<Record<string, string>>;
 }
 
+/** A profile's live requests and the sessions they continued, as a derive clones them under one history. */
+export interface ClonedRequests {
+  readonly request: LiveRequests;
+  readonly sessions: RequestSessions;
+}
+
+/**
+ * `profile`'s live requests and their sessions as a derive clones them under `history`: as stored under the
+ * resumed one; under the continuous one the process's later turn and the session it continued stand as the
+ * turn's, `process` being the body that history clones.
+ *
+ * @throws {Error} the continuous history is asked of a profile holding no process body, built before the plug-in
+ *   drove one process through the probe
+ */
+export function requestsUnder(profile: ClonedRequests, history: History): ClonedRequests {
+  if (history !== "continuous") return profile;
+  const { process } = profile.request;
+  const session = profile.sessions.process;
+  if (process === null || session === null) {
+    throw new Error(
+      "the profile holds no process body: it was built before the plug-in drove one process through the probe (GAPS continuous-history); rebuild it with profile build --rebuild",
+    );
+  }
+
+  return {
+    request: { ...profile.request, turn: process },
+    sessions: { ...profile.sessions, turn: session },
+  };
+}
+
 /** A call the harness made to the recorder besides the model turn. */
 export interface SideCall {
   readonly method: string;

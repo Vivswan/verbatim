@@ -5,7 +5,7 @@
 import { omit } from "es-toolkit";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import type { LiveRequests, Profile } from "../../../profile/store/records.ts";
+import { type LiveRequests, type Profile, requestsUnder } from "../../../profile/store/records.ts";
 import type { Turn } from "../../contract/records/records.ts";
 import type { Block } from "../harness/records.ts";
 import type { AdmittedResponse } from "../session/admitted.ts";
@@ -91,9 +91,9 @@ export function refuseCompactedHistory(main: TrajectoryWithSteps): void {
 }
 
 // The bodies the derive clones from under the history asked for: the resumed turn's under the resumed one; under
-// the continuous one the later turn of the process the build drove, which differs from a resume in what the
-// stream-json mode sends (`thinking.display`, a tool's description), so a profile without that body (built before
-// the plug-in drove one) refuses, as does a compaction, which no process was driven through.
+// the continuous one the later turn of the process the build drove (`requestsUnder`, which refuses a profile built
+// before the plug-in drove one), which differs from a resume in what the stream-json mode sends (`thinking.display`,
+// a tool's description); a compaction refuses, no process having been driven through one.
 export function exemplarsOf(profile: Profile, opened: Opened, turn: Turn): LiveRequests {
   if (opened !== "first-step") return profile.request;
   if (turn.type === "compact") {
@@ -102,14 +102,7 @@ export function exemplarsOf(profile: Profile, opened: Opened, turn: Turn): LiveR
     );
   }
 
-  const live = profile.request.process;
-  if (live === null) {
-    throw new Error(
-      "the profile holds no process body: it was built before the plug-in drove one process through the probe (GAPS continuous-history); rebuild it with profile build --rebuild",
-    );
-  }
-
-  return { ...profile.request, turn: live };
+  return requestsUnder(profile, "continuous").request;
 }
 
 // The way out every refusal of the derive names, and the one that stands under the continuous history, which a

@@ -8,7 +8,7 @@
 
 import { resolve, sep } from "node:path";
 import { format, isValid } from "date-fns";
-import { sortBy, unionBy, uniq } from "es-toolkit";
+import { sortBy, unionBy } from "es-toolkit";
 import { modelOf } from "../../../atif/document/model.ts";
 import {
   fillProfile,
@@ -17,11 +17,20 @@ import {
   localDate,
   type Splice,
 } from "../../../profile/measure/slots.ts";
-import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
+import {
+  type LiveRequests,
+  type Profile,
+  type RequestSessions,
+  requestsUnder,
+  type SlotName,
+  type SlotSites,
+  type SlotValues,
+} from "../../../profile/store/records.ts";
 import { openaiChat } from "../../../request/openai-chat.ts";
 import type { History as TurnHistory } from "../../../request/records.ts";
 import {
   type Extras,
+  type HarnessId,
   type Message,
   originsOf,
   type Request,
@@ -39,7 +48,6 @@ import {
   EXEMPLAR,
   homeOf,
   PROBE_INPUT_TOKENS,
-  UUID_SOURCE,
 } from "../harness/records.ts";
 import { exemplarRecord } from "../session/retained.ts";
 import { admitted, conversationIdOf } from "../session/write.ts";
@@ -103,13 +111,15 @@ const RESUME_NOTICE_KIND = "resume-notice";
 const COMPACTION_OPENING = "compaction-opening";
 const COMPACTION_INSTRUCTION = "compaction-instruction";
 
+// The two ways out of the continuous history: the resumed one, or a live run, whose flags to leave behind (that
+// history's own among them) the CLI names on every refusal pointing at one (src/cli/request/request.ts).
+const CONTINUOUS_WAY_OUT = "under --history resumed, or run with --live";
+
 // The date slot's form; outside it the platform's string parser is the engine's own.
 const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 // The same form for date-fns's format: `uuuu` is the extended year, where `yyyy` prints the year 0000 as 0001.
 const LOCAL_DATE_FORMAT = "uuuu-MM-dd";
-
-const UUID_IN_TEXT = new RegExp(UUID_SOURCE, "gi");
 
 /** What the placement puts into the prompt: its skill roots' names and skills, and its rules block, none without rules. */
 interface PlacementContent {
@@ -118,13 +128,13 @@ interface PlacementContent {
   readonly rules: string | undefined;
 }
 
-/** The conversation the prompt names: the probe's own ids as the profile's prompt spells them, and the one to write. */
+/** The conversation the prompt names: the probe's own id, the session the cloned body continued, and the one to write. */
 interface ConversationName {
-  readonly probeIds: readonly string[];
+  readonly probeId: string;
   readonly id: string;
 }
 
-/** The profile's live requests, each parsed once: the turn's, and the compaction's where the probe made one. */
+/** The profile's live requests, each parsed once: the turn's (the process's later turn under the continuous history), and the compaction's where the probe made one. */
 interface ParsedRequests {
   readonly turn: Request;
   readonly compact: Request | undefined;
@@ -310,37 +320,25 @@ function withText(block: SystemBlock, text: string): SystemBlock {
   return { ...block, text, extras: { ...block.extras, content: [{ ...content[0], text }] } };
 }
 
-// The prompt names the conversation agy runs, twice on 1.6.5 (its id line and its artifact directory); the probe's
-// own id is every UUID the profile's unstable spans lie in, and the derive writes the id the session is written
-// under in its place, so the span matches by rule and not by where it sits.
-function probeConversationIds(profile: Profile): string[] {
-  const unstable = (start: number, end: number): boolean =>
-    profile.prompt.unstable.some((span) => span.start >= start && span.end <= end);
-
-  return uniq(
-    [...profile.prompt.text.matchAll(UUID_IN_TEXT)].flatMap((match) =>
-      unstable(match.index, match.index + match[0].length) ? [match[0]] : [],
-    ),
-  );
-}
-
+// The prompt names the conversation agy runs, twice on 1.6.5 (its id line and its artifact directory): the probe's
+// own id is the session the cloned body continued (`sessions`: the compaction's for a compaction, else the turn's,
+// the process's under the continuous history), and the derive writes the id the session is written under in its
+// place.
 function conversationNameOf(
-  profile: Profile,
+  sessions: RequestSessions,
+  compacting: boolean,
   id: string | undefined,
 ): ConversationName | undefined {
-  if (id === undefined) return undefined;
-  const probeIds = probeConversationIds(profile);
+  const probeId = compacting ? sessions.compact : sessions.turn;
+  if (id === undefined || probeId === null) return undefined;
 
-  return probeIds.length === 0 ? undefined : { probeIds, id };
+  return { probeId, id };
 }
 
 function withConversation(text: string, conversation: ConversationName | undefined): string {
   if (conversation === undefined) return text;
 
-  return conversation.probeIds.reduce(
-    (out, probeId) => out.replaceAll(probeId, conversation.id),
-    text,
-  );
+  return text.replaceAll(conversation.probeId, conversation.id);
 }
 
 // Every block is the profile's prompt as marked, its skills list and its rule files rewritten in place and the
@@ -431,13 +429,12 @@ function turnSettingsChange(last: History["lastUnderCurrent"], change: SettingsC
   return last ? "" : settingsChange(change, OTHER_MODEL, change.display);
 }
 
-function parsedRequests(profile: Profile): ParsedRequests {
-  const { turn, compact } = profile.request;
+function parsedRequests(live: LiveRequests, harness: HarnessId): ParsedRequests {
+  const { turn, compact } = live;
 
   return {
-    turn: openaiChat.parse(turn.body, profile.harness, turn),
-    compact:
-      compact === null ? undefined : openaiChat.parse(compact.body, profile.harness, compact),
+    turn: openaiChat.parse(turn.body, harness, turn),
+    compact: compact === null ? undefined : openaiChat.parse(compact.body, harness, compact),
   };
 }
 
@@ -506,12 +503,12 @@ function refuseContinuousCompaction(
   if (asked !== "continuous") return;
   if (compacting) {
     throw new Error(
-      "the continuous history is measured on one process fed plain turns, never a compaction, so run under --history resumed or with --live",
+      `the continuous history is measured on one process fed plain turns, never a compaction, so run ${CONTINUOUS_WAY_OUT}`,
     );
   }
   if (steps.some((entry) => entry.step.compaction !== undefined)) {
     throw new Error(
-      "the continuous history is measured on one process before any compaction, so a trajectory holding one runs under --history resumed or with --live",
+      `the continuous history is measured on one process before any compaction, so a trajectory holding one runs ${CONTINUOUS_WAY_OUT}`,
     );
   }
 }
@@ -540,8 +537,8 @@ function plainText(turn: Turn): string {
 }
 
 // The parsed request the turn clones from: the compaction's for a compaction, else the turn's.
-function baseOf(bodies: ParsedRequests, turn: Turn): Request {
-  if (turn.type !== "compact") return bodies.turn;
+function baseOf(bodies: ParsedRequests, compacting: boolean): Request {
+  if (!compacting) return bodies.turn;
   if (bodies.compact === undefined) {
     throw new Error(
       "the profile holds no compaction request; the probe build found none for this version",
@@ -565,7 +562,8 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  *   slot is not a calendar date, a year outside 0000 to 9999 renders in local or UTC time, the profile holds no
  *   compaction request for a compaction turn, the last reply reported more input tokens than measured under a model
  *   whose context bound is unmeasured, a background task was canceled, whose queued message the store does not carry,
- *   or the continuous history is asked for a compaction, which no process was driven through
+ *   the continuous history is asked for a compaction, which no process was driven through, or of a profile
+ *   holding no process body (`requestsUnder`)
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -591,7 +589,8 @@ export function deriveRequest(
   const notice = noticeFor(steps.length, asked, now);
   // The profile is filled once for everything cloned from it; the marked bodies serve the cuts alone.
   const filled = fillProfile(profile, slots, slotSite);
-  const bodies = parsedRequests(filled);
+  const live = requestsUnder(filled, asked);
+  const bodies = parsedRequests(live.request, filled.harness);
   const generations = keptGenerations(trajectory, filled);
   // agy prints a model by the name its profile measured in the first turn's block, a label where it gives the id
   // one (`model-labels`), so the blocks compare and print that name.
@@ -612,9 +611,11 @@ export function deriveRequest(
   const compacting = generations.calls.length > 0 && (kind.kind === "command" || over);
   refuseContinuousCompaction(asked, compacting, steps);
   const turnText = compacting ? kind.text : plainText(turn);
-  const cloned: Turn = compacting ? { type: "compact" } : turn;
-  const base = baseOf(bodies, cloned);
-  const marked = baseOf(parsedRequests(profile), cloned);
+  const base = baseOf(bodies, compacting);
+  const marked = baseOf(
+    parsedRequests(requestsUnder(profile, asked).request, profile.harness),
+    compacting,
+  );
   const frame = compacting ? compactionFrame(base) : undefined;
   const kept =
     frame?.opening !== undefined && over ? trimmed(history, frame.opening) : history.messages;
@@ -626,7 +627,11 @@ export function deriveRequest(
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
-  const conversation = conversationNameOf(filled, conversationIdOf(trajectory.root));
+  const conversation = conversationNameOf(
+    live.sessions,
+    compacting,
+    conversationIdOf(trajectory.root),
+  );
   // The body's model stays the filled profile's (`base`): the asked string where the build's body carried it, else
   // the id agy sent under the string the build asked for (`model-labels`).
   const request = {

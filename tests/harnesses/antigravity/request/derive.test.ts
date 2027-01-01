@@ -46,7 +46,7 @@ import {
   markLive,
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
+import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
@@ -909,7 +909,8 @@ test("a placement skill named like a built-in one replaces the built-in's line",
 
 // Measured on 1.6.7 inside the fence: one process fed every turn through stream-json sends a later turn without
 // the server-restart notice a resume adds, the rest alike; no process was driven through a compaction, so the
-// continuous history refuses one by name.
+// continuous history refuses one by name, pointing at the resumed history and at a live run, whose flags to leave
+// behind the CLI names (tests/cli/request/request.test.ts).
 test("under the continuous history a later turn carries no restart notice, a resumed one does, and a compaction refuses by name", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
@@ -935,7 +936,7 @@ test("under the continuous history a later turn carries no restart notice, a res
         "continuous",
       ),
     ).toThrow(
-      "the continuous history is measured on one process fed plain turns, never a compaction, so run under --history resumed or with --live",
+      "the continuous history is measured on one process fed plain turns, never a compaction, so run under --history resumed, or run with --live",
     );
 
     const fixture = readFixture(CONVERSATION);
@@ -968,6 +969,10 @@ test("under the continuous history a later turn carries no restart notice, a res
       expect.objectContaining({ kind: "resume-notice" }),
     );
     expect(JSON.stringify(plain.messages?.at(-1))).toContain("/compact");
+    // Deriving as a plain turn, it clones the process body under the continuous history, never the compaction's.
+    const processBody = quietFill.profile.request.process;
+    if (processBody === null) throw new Error("the fixture profile holds no process body");
+    expect(plain.headers).toEqual(processBody.headers);
 
     // A compaction reached past the bound, and a trajectory holding one already, refuse the same way, where the
     // resumed history derives both (the control).
@@ -976,7 +981,7 @@ test("under the continuous history a later turn carries no restart notice, a res
       [
         "stored-compact",
         withStoredCompact(fixture),
-        "before any compaction, so a trajectory holding one",
+        "before any compaction, so a trajectory holding one runs under --history resumed, or run with --live",
       ],
     ] as const;
     for (const [name, conversation, refusal] of cases) {
@@ -996,6 +1001,37 @@ test("under the continuous history a later turn carries no restart notice, a res
       expect(() => under("continuous"), name).toThrow(refusal);
       expect((under("resumed").messages ?? []).length, name).toBeGreaterThan(1);
     }
+  });
+});
+
+// The continuous derive clones the later turn of the one process the build drove, the profile's process body,
+// never the resumed turn's (the store's contract, src/profile/store/records.ts): a header that body alone carries
+// reaches the derived request under the continuous history and not under the resumed one, and a profile holding
+// no process body refuses by name under the continuous history while the resumed one derives.
+test("under the continuous history the request clones the process body, and a profile without one refuses by name", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(profileFixture(), document, placement);
+    const { process, turn } = profile.request;
+    if (process === null) throw new Error("the fixture profile holds no process body");
+    const under = (history: "resumed" | "continuous", own: Profile = profile) =>
+      deriveRequest(document, ownProfile(own), SAY_HELLO, placement, values, history);
+
+    // The control: the fixture's process head differs from its turn head, so the clone's source shows.
+    expect(process.headers).not.toEqual(turn.headers);
+    expect(under("continuous").headers).toEqual(process.headers);
+    expect(under("resumed").headers).toEqual(turn.headers);
+
+    const unbuilt = {
+      ...profile,
+      request: { ...profile.request, process: null },
+      sessions: { ...profile.sessions, process: null },
+    };
+    expect(() => under("continuous", unbuilt)).toThrow(
+      "the profile holds no process body: it was built before the plug-in drove one process through the probe (GAPS continuous-history); rebuild it with profile build --rebuild",
+    );
+    expect((under("resumed", unbuilt).messages ?? []).length).toBeGreaterThan(1);
   });
 });
 
@@ -2004,27 +2040,35 @@ test("a rule file with no skills block to follow refuses by name, and the compac
   });
 });
 
-test("the prompt names the conversation the session is written under, in place of the probe's own id under the unstable spans", async () => {
+// The probe's own id is the session the cloned body continued: the resumed turn's and the process's are two
+// conversations, and the continuous derive, cloning the process body, writes the document's id over the process's.
+test("the prompt names the conversation the session is written under, in place of the id of the session the cloned body continued", async () => {
   const fixture = profileFixture();
   const probeId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  const prompt = `<identity>\nConversation ID: ${probeId}\n</identity>\n<skills>\nAvailable skills:\n</skills>\n<logs>\n{home}/brain/${probeId}/transcript.jsonl\n</logs>\n`;
-  const at = prompt.indexOf(probeId);
+  const processId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const promptOf = (id: string) =>
+    `<identity>\nConversation ID: ${id}\n</identity>\n<skills>\nAvailable skills:\n</skills>\n<logs>\n{home}/brain/${id}/transcript.jsonl\n</logs>\n`;
+  const naming = (request: LiveRequest, id: string): LiveRequest => ({
+    ...request,
+    body: {
+      ...request.body,
+      messages: [
+        { role: "system", content: promptOf(id) },
+        { role: "user", content: "hi" },
+      ],
+    },
+  });
+  if (fixture.request.process === null)
+    throw new Error("the fixture profile holds no process body");
   const named = {
     ...fixture,
-    prompt: { text: prompt, slots: ["home" as const], unstable: [{ start: at, end: at + 8 }] },
+    prompt: { text: promptOf(probeId), slots: ["home" as const], unstable: [] },
     request: {
       ...fixture.request,
-      turn: {
-        ...fixture.request.turn,
-        body: {
-          ...fixture.request.turn.body,
-          messages: [
-            { role: "system", content: prompt },
-            { role: "user", content: "hi" },
-          ],
-        },
-      },
+      turn: naming(fixture.request.turn, probeId),
+      process: naming(fixture.request.process, processId),
     },
+    sessions: { ...fixture.sessions, turn: probeId, process: processId },
   };
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
@@ -2044,6 +2088,15 @@ test("the prompt names the conversation the session is written under, in place o
     expect(bySession).toContain("Conversation ID: c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0");
     expect(bySession).toContain(`${placement.home}/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/`);
     expect(bySession).not.toContain(probeId);
+
+    // The continuous derive clones the process body, whose prompt names the process's own conversation.
+    const { profile, values } = filledFor(named, document, placement);
+    const byProcess =
+      deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values, "continuous")
+        .system?.[0]?.text ?? "";
+    expect(byProcess).toContain("Conversation ID: c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0");
+    expect(byProcess).toContain(`${placement.home}/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/`);
+    expect(byProcess).not.toContain(processId);
 
     // A plain trajectory id names the conversation as the writer would file it; with no id in the store's grammar
     // the writer mints one the derive cannot know, and the probe's stays.

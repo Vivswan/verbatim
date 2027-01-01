@@ -27,6 +27,7 @@ import {
   type Turn,
   TurnExitError,
   type UnsupportedField,
+  UnwritableDocumentError,
   withDropped,
 } from "../../api/entry/index.ts";
 import { labelOf } from "../app/help.ts";
@@ -42,6 +43,8 @@ import {
 } from "../app/util.ts";
 
 const SHAPES = ["neutral", "wire", "anthropic", "openai-responses", "openai-chat"] as const;
+
+const LIVE_ADVICE = /\b((?:run with|use) --live)\b/;
 
 type Shape = (typeof SHAPES)[number];
 
@@ -179,12 +182,25 @@ function render(
   return { text: `${JSON.stringify({ path, query, headers, body }, null, 2)}\n`, dropped, mapped };
 }
 
-// A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after
-// a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile is --live, which
-// a dated line cannot take as it stands, and which the continuous history has none of: its way out is the resumed
-// one. An inexact profile names the
-// history whose rows are open, the one that ran (a session the harness wrote runs resumed whatever was asked), so
-// the hint follows that one, never the flag.
+// The refusal with the flags named after its live advice, its class kept: a document fault stays one (its exit
+// code and its coordinates), a plain Error is rebuilt, and another class stands as given.
+function liveAdviceLeaving(error: Error, left: readonly string[]): Error {
+  const leaving = (text: string): string =>
+    text.replace(LIVE_ADVICE, `$1, without ${left.join(" and ")}`);
+  if (error instanceof UnwritableDocumentError) {
+    return new UnwritableDocumentError(leaving(error.why), {
+      harness: error.harness,
+      path: error.path,
+    });
+  }
+
+  return error.constructor === Error ? new Error(leaving(error.message)) : error;
+}
+
+// A live turn that fails is reported under the command's own label, under --check as under --live; a refusal
+// after a drop keeps the dropped fields, which the action lists first. An inexact profile's hint follows the
+// history whose rows are open, the one that ran (a plug-in whose store settles a harness-written session's history
+// runs it resumed whatever was asked, its `continuous-history` row), never the flag.
 function withFlag(error: unknown, flags: Flags): unknown {
   if (error instanceof MissingModelError) return new Error(`${error.message}; pass --model <id>`);
   // The library refuses the pair in its order: a plug-in that derives the resumed history alone says so first,
@@ -211,6 +227,9 @@ function withFlag(error: unknown, flags: Flags): unknown {
   }
   if (error instanceof TurnExitError) {
     return withDropped(new Error(`request --live: ${error.detail}`), droppedBefore(error));
+  }
+  if (left.length > 0 && error instanceof Error && LIVE_ADVICE.test(error.message)) {
+    return withDropped(liveAdviceLeaving(error, left), droppedBefore(error));
   }
 
   return error;

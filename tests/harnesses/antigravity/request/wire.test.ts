@@ -18,6 +18,7 @@ import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   CONVERSATION,
   filledFor,
+  imageEntry,
   profileFixture,
   SAY_HELLO,
   withMediaResult,
@@ -43,14 +44,6 @@ function placementIn(dir: string): Placement {
 // prints it), and its source (GAPS `media`, measured on 1.6.7 under three catalog ids). Past the measured shape the
 // derive refuses by the record's path on the caller's document, as a refusal of a kept record does.
 test("a kept image result replays its stored text and agy's omitted-image line, the byte count in agy's units with a tie rounded to even; two entries, another medium, a size that is no count, or no text refuse by the record's path", async () => {
-  const entry = (overrides: JsonObject = {}): JsonObject => ({
-    mime_type: "image/png",
-    display_name: "pic.png",
-    source_uri: "file:///home/user/project/pic.png",
-    uri: "/home/user/.gemini/antigravity-cli/brain/x/.tempmediaStorage/media_1.png",
-    intrinsic_metadata: { size_bytes: "70", width_px: 1, height_px: 1 },
-    ...overrides,
-  });
   await withScratch(async (dir) => {
     const placement = placementIn(dir);
     const outputOf = async (name: string, media: readonly JsonObject[], stored?: string) => {
@@ -74,8 +67,8 @@ test("a kept image result replays its stored text and agy's omitted-image line, 
     const line = (size: string) =>
       `Showing binary file of type image/png (MediaResolution=high)\n\n[image "pic.png" (image/png, ${size}) at file:///home/user/project/pic.png; omitted: unsupported in tool results by this model]`;
 
-    const sized = (size_bytes: string) => [entry({ intrinsic_metadata: { size_bytes } })];
-    expect(await outputOf("bytes", [entry()])).toBe(line("70 B"));
+    const sized = (size_bytes: string) => [imageEntry({ intrinsic_metadata: { size_bytes } })];
+    expect(await outputOf("bytes", [imageEntry()])).toBe(line("70 B"));
     // A zero count leaves the stored record (proto3 drops a zero int64), so it reads back as metadata with no size.
     expect(await outputOf("zero", sized("0"))).toBe(line("0 B"));
     expect(await outputOf("kilo", sized("2084"))).toBe(line("2.0 KB"));
@@ -93,13 +86,13 @@ test("a kept image result replays its stored text and agy's omitted-image line, 
         harness: "antigravity",
         path: `${at}.media`,
       });
-    await refusal("two", [entry(), entry()]);
-    await expect(outputOf("two-again", [entry(), entry()])).rejects.toThrow(
+    await refusal("two", [imageEntry(), imageEntry()]);
+    await expect(outputOf("two-again", [imageEntry(), imageEntry()])).rejects.toThrow(
       "2 media entries (image/png, image/png)",
     );
-    await refusal("audio", [entry({ mime_type: "audio/wav", display_name: "clip.wav" })]);
+    await refusal("audio", [imageEntry({ mime_type: "audio/wav", display_name: "clip.wav" })]);
     await refusal("negative", sized("-1"));
-    await expect(outputOf("no-text", [entry()], "")).rejects.toMatchObject({
+    await expect(outputOf("no-text", [imageEntry()], "")).rejects.toMatchObject({
       name: "UnwritableDocumentError",
       path: at,
     });
@@ -116,7 +109,7 @@ test("a kept image result replays its stored text and agy's omitted-image line, 
     const loaded = setInUnsafe(
       second,
       [...RECORD_KEYS, "payload", "generic", "result", "media"],
-      [entry(), entry()],
+      [imageEntry(), imageEntry()],
     ) as Action;
     const document = withSteps(read, (list) =>
       setInUnsafe(

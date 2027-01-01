@@ -15,8 +15,13 @@ import { from, printHarnessRef, sessionDocumentOf } from "../../../src/api/entry
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
+import { harness as antigravityHarness } from "../../../src/harnesses/antigravity/harness/harness.ts";
+import type { Conversation } from "../../../src/harnesses/antigravity/harness/records.ts";
+import { readTrajectory } from "../../../src/harnesses/antigravity/session/read.ts";
+import { writeConversation } from "../../../src/harnesses/antigravity/store/store.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
+import { RECORD_KEYS } from "../../../src/harnesses/contract/walk/walk.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   EXAMPLE_HEAD,
@@ -39,6 +44,13 @@ import {
 import { cacheRoot, type Profile, profileOf } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
+import { fieldPath } from "../../../src/shared/json.ts";
+import { readFixture } from "../../fixtures/sessions/antigravity/build.ts";
+import {
+  CONVERSATION,
+  imageEntry,
+  withMediaResult,
+} from "../../harnesses/antigravity/harness/shared.ts";
 import {
   beforeCompaction,
   FOREIGN_ATIF,
@@ -1596,6 +1608,92 @@ test(
     } finally {
       await writeProfile(root, exact);
     }
+  },
+  CLI_CAP,
+);
+
+/** The antigravity fixture profile in the cache, and a line of `request` on an ATIF written from `conversation` under a home and a workspace laid apart, with `rest` after `--history continuous`. */
+async function antigravityLine(
+  name: string,
+  conversation: Conversation,
+  ...rest: string[]
+): Promise<{ readonly code: number | null; readonly stderr: string }> {
+  const profile = fixtureProfile(antigravityHarness);
+  await writeProfile(cacheRoot(process.env), profile);
+  const home = join(fx.work, `${name}-home`);
+  const workspace = join(fx.work, `${name}-workspace`);
+  await mkdir(home, { recursive: true });
+  await mkdir(workspace, { recursive: true });
+  const db = join(fx.work, `${name}.db`);
+  writeConversation(db, conversation);
+  const document = await readTrajectory(db);
+  const atif = join(fx.work, `${name}.atif.jsonl`);
+  await writeAtifFile(atif, document.trajectory, document.blobs);
+
+  return verbatim(
+    "request",
+    printHarnessRef(profile.harness),
+    "--atif",
+    atif,
+    "--home",
+    home,
+    "--user-home",
+    home,
+    "--workspace",
+    workspace,
+    "--history",
+    "continuous",
+    ...rest,
+  );
+}
+
+// A plug-in's own refusal points at a live run, which the line's flags refuse beside it (--history continuous,
+// ContinuousLiveError; --date, commander's conflict), so the CLI names them after the advice as it does for the
+// typed refusals; the derive spells the resumed history beside the live run for a compaction it cannot derive.
+test(
+  "a plug-in's refusal pointing at --live names the flags to leave behind: --history continuous, and --date beside it",
+  async () => {
+    const refusal =
+      "verbatim request: the continuous history is measured on one process fed plain turns, never a compaction, so run under --history resumed, or run with --live";
+    const compacted = await antigravityLine(
+      "continuous-compact",
+      readFixture(CONVERSATION),
+      "--compact",
+    );
+    expect(compacted.code).toBe(2);
+    expect(compacted.stderr).toBe(`${refusal}, without --history continuous\n`);
+
+    const dated = await antigravityLine(
+      "continuous-compact-dated",
+      readFixture(CONVERSATION),
+      "--compact",
+      "--date",
+      "2026-02-03",
+    );
+    expect(dated.code).toBe(2);
+    expect(dated.stderr).toBe(`${refusal}, without --date and --history continuous\n`);
+  },
+  CLI_CAP,
+);
+
+// The flags are named on a document fault's advice too, and the fault keeps its class: its exit code stays the
+// document's (1, where a refusal exits 2) and its path the caller's.
+test(
+  "a document fault pointing at --live keeps its exit code and path with the flags named after its advice",
+  async () => {
+    const twoImages = await antigravityLine(
+      "continuous-two-images",
+      withMediaResult(readFixture(CONVERSATION), [imageEntry(), imageEntry()]),
+      "--turn",
+      "Next.",
+    );
+    // The record's path on the caller's document, the action holding the result, as the derive's own refusal names it.
+    const at = fieldPath("steps", 1, "actions", 0, ...RECORD_KEYS, "payload", "generic", "result");
+
+    expect(twoImages.code).toBe(1);
+    expect(twoImages.stderr).toBe(
+      `verbatim request: antigravity cannot write ${at}.media: the result step carries 2 media entries (image/png, image/png), and agy's replay is measured for one image alone; run with --live, without --history continuous\n`,
+    );
   },
   CLI_CAP,
 );
