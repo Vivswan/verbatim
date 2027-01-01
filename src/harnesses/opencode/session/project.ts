@@ -9,6 +9,7 @@ import { cachedID, remoteID } from "@opencode/core/project";
 import { FSUtil } from "@opencode/util/fs-util";
 import { Hash } from "@opencode/util/hash";
 import { any } from "empathic/find";
+import { compact } from "es-toolkit";
 import { min } from "es-toolkit/compat";
 import {
   GIT_DIRECTORIES_ARGS,
@@ -124,12 +125,7 @@ function cachedIdIn(store: string): string | undefined {
 // (git.ts history.rootCommits, project.ts hgRoot): trimmed, blanks dropped, the smallest as strings compare, none
 // from an empty print.
 function smallestOf(printed: string): string | undefined {
-  return min(
-    printed
-      .split("\n")
-      .map((line) => line.trim())
-      .filter((line) => line !== ""),
-  );
+  return min(compact(printed.split("\n").map((line) => line.trim())));
 }
 
 // The smallest root commit (git.ts history.rootCommits sorts them); none on an unborn HEAD or a failing git.
