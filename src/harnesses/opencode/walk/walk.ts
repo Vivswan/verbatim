@@ -192,14 +192,15 @@ const FLAG_ALONE =
   "the store holds a failed call by its error alone, and gives the flag back only beside one";
 const FLAG_WITH_ERROR_GONE =
   "the action's error goes, and the store gives the flag back only beside one";
-const TEXT_RESULTS = "the store holds text results only";
+const TEXT_RESULTS =
+  "the reader and the writer carry text results alone, the store's file items aside";
 const NO_DIGEST = "the store holds an attachment by its bytes, which only a digest names";
 const KIND_BY_MIME =
   "the store holds an attachment by its mime, and the reader gives it back as the kind the mime names; this part is another kind";
 const NATIVE_BOUND =
   "the row's native replay data describes the text the row had; beside another text it would stand in for that text's";
-const MEDIA_REF_UNMEASURED =
-  "the store's media reference to its blob directory is unmeasured in a default run; without it the attachment is written inline, its bytes in the row";
+const MEDIA_REF_UNLAID =
+  "the store's media reference resolves through a blob table row and a blob file the writer does not lay (measured: an unmapped reference resumes unavailable), so the attachment is written inline, its bytes in the row";
 const NO_BLOB =
   "the store holds an attachment by its bytes, and the document carries no blob under its digest";
 const NO_MODEL_NAME =
@@ -209,7 +210,7 @@ const EMPTY_PROVIDER =
 const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
 const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;
 const NO_RESULT_LEFT =
-  "the store holds a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
+  "the writer writes a completed call's result as one or more texts, and this call's result holds none; the call goes with its marker";
 const UNANSWERED =
   `the store holds a call as ${UNFINISHED_STATES.join(", ")}, completed, or error (${OPENCODE_VERSION}); ` +
   "a call with neither a result nor an error, and no record of an unfinished state (streaming with its input text, or running), is none of these, so it goes with its marker";
@@ -404,8 +405,8 @@ function noNegativeZero(time: unknown): boolean {
   return !isJsonObject(time) || Object.values(time).every((value) => !Object.is(value, -0));
 }
 
-// A user step holds text and attachment parts, an agent step text, markers, and data parts; a reasoning part is
-// unmeasured and any other kind has no row here, so the part is refused whole. True when the part stands.
+// A user step holds text and attachment parts, an agent step text, markers, and data parts; a reasoning part has no
+// row here (GAPS `atif-fields`), nor has any other kind, so the part is refused whole. True when the part stands.
 function knownPart(
   out: Out,
   part: ContentPart,
@@ -549,10 +550,10 @@ function knownAction(out: Out, action: Action, at: FieldKey[]): void {
   knownOutput(out, action, at, action.error !== undefined && !errorGoes);
 }
 
-// An attachment's record may hold the store's media reference the reader read its bytes through, which a default
-// run's handling of is unmeasured: it is refused by its path while an attachment the step still carries once its
-// own drops are made takes that record (attachmentPlacements, the writer's resolution), and the bytes go inline
-// without it; the record of an attachment that goes is never written nor named.
+// An attachment's record may hold the store's media reference the reader read its bytes through, which the writer
+// cannot lay (the blob table row and file behind it; measured): it is refused by its path while an attachment the
+// step still carries once its own drops are made takes that record (attachmentPlacements, the writer's resolution),
+// and the bytes go inline without it; the record of an attachment that goes is never written nor named.
 function knownFileRecords(
   out: Out,
   step: Step,
@@ -561,7 +562,7 @@ function knownFileRecords(
 ): void {
   for (const { kept } of attachmentPlacements({ ...step, content: survivors })) {
     if (kept?.record.uri !== undefined) {
-      refuseField(out, [...at, ...RECORD_KEYS, "files", kept.index, "uri"], MEDIA_REF_UNMEASURED);
+      refuseField(out, [...at, ...RECORD_KEYS, "files", kept.index, "uri"], MEDIA_REF_UNLAID);
     }
   }
 }

@@ -598,8 +598,9 @@ test(
 );
 
 // 2.7.0 may store a user file as a reference to its blob directory (media:<sha256>, the bytes at <data>/blobs/<hash>):
-// the reader takes the bytes from that file, the reference stays under the record and is refused by its path (its
-// store behavior in a default run is unmeasured), and a reference without its blob file is refused by name.
+// the reader takes the bytes from that file, the reference stays under the record and is refused by its path (the
+// writer lays no blob row or file; measured: an unmapped reference resumes unavailable), and a reference without its
+// blob file is refused by name.
 // Builds or writes the fixture store.
 test(
   "a media reference reads its bytes from the store's blob file, is refused under the record by its path, writes back as the document less it, and names its missing blob",

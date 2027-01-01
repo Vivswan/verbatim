@@ -127,7 +127,7 @@ interface Attachment {
 
 // An attachment's bytes: inline as base64, or under a media reference to the store's blob directory (2.7.0 keeps
 // a file's bytes at <data>/blobs/<sha256 hex> and names them `media:<hex>`); a reference whose blob file the store
-// lacks is refused by name, since no row says what the bytes were.
+// lacks is refused by name: the legacy `blob` table the harness falls back to is not read here (GAPS `media-refs`).
 function fileBytes(file: UserFile, store: StoreReader): Uint8Array {
   if ("data" in file) return new Uint8Array(Buffer.from(file.data, "base64"));
 
@@ -194,7 +194,8 @@ function userStep(row: MessageRow, blobs: Map<Sha256Urn, Uint8Array>, store: Sto
   };
 }
 
-// A call's result as the store holds it: text items. Any other item kind is unmeasured and refused by name.
+// A call's result as the reader carries it: the text items; a file item (schema/tool.ts Content; an image read stores
+// one, measured) is refused by name.
 function outputParts(
   callId: string,
   content: readonly ToolResultItem[] | undefined,

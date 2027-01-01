@@ -3,8 +3,9 @@
 // lists the row's metadata recorded, a list that does not decode whole dropped; the text a row stored where it names
 // no kept step; and a provider compaction's window replayed in place of the text, the lists after it, or skipped on
 // another model, an edited summary, or a window that does not decode. A skipped window is no boundary, and a
-// replayed one is not due for a compaction until a response is counted after it. No probe produced any of these, so
-// the package is the oracle for what it renders, and history.ts's rules are pinned by their shape.
+// replayed one is not due for a compaction until a response is counted after it. The escaped closing tag was measured
+// in the fence; no probe produced the others, so the package is the oracle for what it renders, and history.ts's
+// rules are pinned by their shape.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { Message } from "@opencode/ai";

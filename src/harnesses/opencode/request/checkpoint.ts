@@ -2,8 +2,8 @@
 // history.ts): the checkpoint text, its summary and kept text with their closing wrapper tags escaped and the lists
 // of subagents and background jobs the row's metadata recorded (compaction-subagents.ts, compaction-background.ts),
 // or, for a provider compaction, the window of canonical messages the row keeps in place of a summary, the lists
-// after it in a message of their own. No probe produced a list, a closing tag or a window, so each is read from the
-// source and held to the package's own builder in the tests, never measured.
+// after it in a message of their own. The escaped closing tag was measured in the fence; no probe produced a list or
+// a window, so those are read from the source and held to the package's own builder in the tests.
 //
 // The package's own pieces are called where their bundle for node 24 imports and carries no native module: the
 // session id schema (session/schema) and the background job's line (session/subagent-completion). The rest is

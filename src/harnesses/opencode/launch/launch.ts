@@ -13,10 +13,10 @@
 // keeps the harness from naming it through a model call; the
 // writer titles every session it writes for the same reason.
 //
-// Every run turn goes to the config's model pin; the compact route follows the stored model instead (GAPS
-// `compact-model`). 2.7.0 continues a session on its row's model, else its newest assistant message's where a
-// configured provider serves it, and fails on a row's model none serves, which a session converted from another
-// harness may name.
+// Every run turn goes to the config's model pin; the compact route resolves the stored model too, though its summary
+// request goes under the compaction agent's model, the pin (GAPS `compact-model`). 2.7.0 continues a session on its
+// row's model, else its newest assistant message's where a configured provider serves it, and fails on a row's model
+// none serves, which a session converted from another harness may name.
 //
 // So a held session whose stored model is not the pin is moved to it with `--model`, while a new one takes the pin
 // as the default and one already on it keeps its row, variant included. A moved session's store then holds a
@@ -180,7 +180,7 @@ function config(input: EnvInput, entry: ProviderEntry): Record<string, unknown> 
 }
 
 // One package per platform, the musl build on a Linux without glibc as the installer picks it, the binary at its
-// one place in the package; the layout was seen for linux-x64 alone.
+// one place in the package; the layout holds for every platform package at 2.7.0 (the archive row).
 function platformPackage(): PlatformPackage {
   const target = hostPlatform();
   if (!TARGETS.has(target)) throw new Error(`no opencode build is published for ${target}`);
