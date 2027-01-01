@@ -172,7 +172,7 @@ const pullImageOnce = pMemoize(pullImage, { cacheKey: () => IMAGE_PULL_KEY });
 
 // Design constants for how many sandboxes this process drives at once under one fence: one per fence-weighted
 // host thread, since a turn runs the harness and the recorder beside this process, and a container turn its
-// runtime's client and shim too; at most MOST_SANDBOXES, past which a shared host's memory runs out before its cores.
+// runtime's client and shim too; at most MOST_SANDBOXES by default, a build's own concurrency taken as asked.
 const THREADS_PER_SANDBOX: Readonly<Record<Fence, number>> = {
   none: 1,
   bwrap: 1,

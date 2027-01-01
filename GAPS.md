@@ -20,7 +20,7 @@ Across harnesses, a typed field (`max_tokens`, `temperature`, a thinking budget)
 
 Across harnesses, the profile measurement (src/profile/measure/compare.ts) is unverified against such a literal: in a probe, a live schema maximum of 9007199254740993 beside a derived 9007199254740992 compared equal, where 9007199254740994 differed; no build has measured a live body carrying one.
 
-Across harnesses, the sandbox lays every placement file with the clock, five in one millisecond measured, so a probe step listing files through a tool that orders by modification time (Claude Code's Glob, "oldest first" by its description, ties unspecified) would list them in its walk's order, run to run; such a step needs fixed distinct mtimes at layout (src/sandbox/process/home.ts), which no probe has needed, so none are laid.
+Across harnesses, the sandbox lays every placement file with the clock, so files laid within one tick share an mtime: a probe step listing files through a tool ordering by it (Claude Code's Glob, "oldest first" by its description, ties unspecified) lists them in its walk's order, run to run; such a step needs fixed distinct mtimes at layout (src/sandbox/process/home.ts), which no probe has needed, so none are laid.
 
 Across harnesses, a derived `request` writes no session of the caller's document: the store admits it in memory (`reduceSession`), refusing, dropping, and naming an unwritable document as `to` does under the same profile, and tests/harnesses/contract/walk/cross-harness.test.ts holds the two paths to one outcome on every shipped harness; a failure a write meets past its admission (an exemplar the profile lacks) is `to`'s alone, the derive having exemplar rules of its own.
 
