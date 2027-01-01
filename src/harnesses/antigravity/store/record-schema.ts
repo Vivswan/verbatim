@@ -140,6 +140,9 @@ function sideRowSchema(sized: boolean): JsonObject {
 }
 
 // The one schema document: the proto messages the records hold, the step record, and the header record.
+// protobufjs's Type.verify wants an integer or a Long for an int64 and an enum's number, so a decoded record
+// (`seconds: "1700000000"`, an enum by its name) fails it (`integer|Long expected`, `enum value expected`) short of
+// a lossy fromObject.
 function recordSchemas(): JsonObject {
   const defs = new Map<string, JsonObject>();
   const root = protoRoot();

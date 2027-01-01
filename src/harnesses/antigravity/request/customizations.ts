@@ -106,6 +106,9 @@ interface ModularRule {
   readonly body: string;
 }
 
+// gray-matter's fence grammar admits a language after the `---`, and its engine is js-yaml, a second YAML parser
+// beside the `yaml` the plug-in parses with.
+// The fence here is a `---` line alone.
 function frontmatterOf(
   path: string,
   text: string,

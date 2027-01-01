@@ -435,6 +435,8 @@ function stands(path: string): boolean {
 // absolute path as given, a dot segment or a doubled separator resolved as the workspace resolves it; either where
 // the tree stands for the workspace (`laidPath`); a relative one beside the holder's own directory where it has one
 // and anything stands there, else from the repository root.
+//
+// untildify expands `~` against os.homedir(), the running user's, never the placement's user home.
 function resolvedEntry(path: string, holder: AgentsFolder, placement: Placement): string {
   if (path === HOME_PREFIX || path.startsWith(`${HOME_PREFIX}/`)) {
     return laidPath(placement, join(placement.userHome, path.slice(HOME_PREFIX.length)));

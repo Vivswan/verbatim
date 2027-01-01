@@ -18,6 +18,10 @@ const NANOS_PER_SECOND = 1_000_000_000;
 /**
  * The RFC 3339 UTC text of a protobuf timestamp, with nine fraction digits.
  *
+ * The JSON of `@bufbuild/protobuf` spells 0, 3, 6 or 9 fraction digits as the nanos need, where a step's text keeps
+ * nine whatever the nanos.
+ * date-fns's formatters stop at the millisecond.
+ *
  * @throws {Error} the seconds fall outside the years RFC 3339 spells, or the nanos outside one second
  */
 export function timestampToIso(timestamp: ProtoTimestamp): string {
