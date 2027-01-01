@@ -98,7 +98,11 @@ function answer(request: IncomingMessage, response: ServerResponse): void {
       response.end(
         JSON.stringify({
           type: "error",
-          error: { type: "invalid_request_error", message: "SECRET-MESSAGE" },
+          error: {
+            type: "invalid_request_error",
+            code: "unknown_model",
+            message: "SECRET-MESSAGE",
+          },
         }),
       );
       return;
@@ -616,7 +620,7 @@ test(
 );
 
 test(
-  "a provider that refuses the shape is a failed shape row with the status, its error class in the JSON and its message nowhere, and exit 1",
+  "a provider that refuses the shape is a failed shape row with the status, its error's type and code in the JSON and its message nowhere, and exit 1",
   async () => {
     seen.length = 0;
     refusesShape = true;
@@ -632,7 +636,7 @@ test(
     expect(record?.real?.shape).toMatchObject({
       outcome: "failed",
       class: "HTTP 400",
-      detail: "invalid_request_error",
+      detail: "invalid_request_error: unknown_model",
     });
     expect(record?.real?.resume).toMatchObject({ outcome: "ok" });
     expect(seen.map((request) => request.body.max_tokens === SHAPE_BUDGET)).toEqual([false, true]);

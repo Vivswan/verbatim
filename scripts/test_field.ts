@@ -18,7 +18,7 @@
 import { validateHeaderName, validateHeaderValue } from "node:http";
 import { basename, join } from "node:path";
 import { Command, CommanderError, Option } from "commander";
-import { trimEnd, uniq } from "es-toolkit";
+import { isString, trimEnd, uniq } from "es-toolkit";
 import {
   parseHarnessRef,
   type Request,
@@ -410,9 +410,9 @@ async function errorClassOf(response: Response): Promise<string> {
     return "";
   }
   const error = isJsonObject(body) && isJsonObject(body.error) ? body.error : undefined;
-  const kind = error?.type ?? error?.code;
+  const kinds = [error?.type, error?.code].filter(isString);
 
-  return typeof kind === "string" ? kind : "";
+  return kinds.join(": ");
 }
 
 // The harness's own turn on the written session; a reply is a step the store's reader gives back after the turn
