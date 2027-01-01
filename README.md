@@ -62,7 +62,9 @@ A leaf the launcher owns (the harness's `launcher-owned` row in [GAPS.md](GAPS.m
 
 `request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--user-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 
-`--user-home` and `--workspace` default to new temp directories, so a caller's home enters a request only when named, apart from what opencode reads above the session's cwd on this host (its skill roots and instruction files, [gaps/opencode.md](gaps/opencode.md)): `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`. `to` and `verify` take `--user-home` the same way, since a harness that resolves a session's provider from the user's configuration (opencode) reads it there for the write, the derive and the check.
+`--user-home` and `--workspace` default to new temp directories, so a caller's home enters a request only when named, apart from what opencode reads above the session's cwd on this host (its skill roots and instruction files, [gaps/opencode.md](gaps/opencode.md)): `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`.
+
+`to` and `verify` take `--user-home` the same way, since a harness that resolves a session's provider from the user's configuration (opencode) reads it there for the write, the derive and the check.
 
 `to` and `request` refuse by default any field the harness's store cannot carry, naming every such field at once by its path from the root trajectory down (`agent.identifier`, `steps[4].metrics.cost_usd`, `steps[2].extensions["com.example.other"]`, another record whole as `trajectories[1]`): `to` writes no session and `request` builds no request.
 
@@ -270,7 +272,9 @@ One trajectory file serves every harness: `trajectory.agent.model` is the record
 
 The switch from the recorded model is each harness's own: antigravity announces it, codex announces it in a `<model_switch>` developer item on an ordinary window and refuses by name where the announcement is unmeasured (their `model-switch` rows in GAPS.md), claude-code and opencode derive under the new string (claude-code's `prompt-snapshot` row).
 
-OpenCode's request follows the model string too, and the wire follows the provider entry the session runs under (GAPS `wire`): the entry's package, from the user's configuration over the catalog the binary carries, picks Anthropic Messages, OpenAI Responses, or Chat Completions, and the prompt file and tool list follow the model id (GAPS `model-string`). An entry of the user's own (a gateway under a name of their choosing) derives through the profile of the catalog row speaking its package, its configured headers on the head, its base URL and key never in the request.
+OpenCode's request follows the model string too, and the wire follows the provider entry the session runs under (GAPS `wire`): the entry's package, from the user's configuration over the catalog the binary carries, picks Anthropic Messages, OpenAI Responses, or Chat Completions, and the prompt file and tool list follow the model id (GAPS `model-string`).
+
+An entry of the user's own (a gateway under a name of their choosing) derives through the profile of the catalog row speaking its package, its configured headers on the head, its base URL and key never in the request.
 
 A session under another catalog entry than the launcher's own (`anthropic`) is refused by name at the request until the plug-in declares a profile under it; an entry of the user's own is served through the catalog row speaking its package, and refused by name where no profile identity speaks it (GAPS `wire`).
 
