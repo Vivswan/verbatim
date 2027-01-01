@@ -34,7 +34,6 @@ import {
   rootIndex,
   strictlyUnder,
   trajectoryKeys,
-  withoutFields,
 } from "../../contract/walk/paths.ts";
 import {
   allRefused,
@@ -47,6 +46,7 @@ import {
   refuseWhole,
   type UnsupportedField,
   unspelledIds,
+  type WalkResult,
   withoutFolded,
   withoutRecord,
 } from "../../contract/walk/walk.ts";
@@ -664,21 +664,26 @@ function requiredModel(document: AtifTrajectory): string {
   return model;
 }
 
-/**
- * One pass of the walk: every field it refuses, the model of the document those drops leave, which every turn
- * context and usage record names (none when the document writes neither line), and the standing steps as the
- * rules admitted them, which the writer and the derivation build from.
- */
-export interface Admission {
-  readonly fields: UnsupportedField[];
+/** What the writer and the derivation build from, settled by the contract's admit on the pass that names no field (session/write.ts admitted). */
+export interface Admitted {
+  /** The model every turn context and usage record names; none when the document writes neither line. */
   readonly model: string | undefined;
+
+  /** The root's steps in order, each with its parts and calls as the rules typed them. */
+  readonly steps: readonly AdmittedStep[];
+}
+
+/** One pass of the walk: every field it refuses, what the walk settled on this pass whatever it refused, and the rest behind `settle`. */
+export interface Admission extends WalkResult<Admitted> {
   /** The kept name of each segment of the kept lineage, oldest first, as the writer keeps it; none for a segment whose name is absent or refused, and none at all without a kept record. */
   readonly names: readonly (KeptName | undefined)[];
-  /** The root's steps in order, each with its parts and calls as the rules typed them, on the pass that names no field; none on a pass that names one, whose steps no reader takes (the last pass is the readers', session/write.ts admitted). */
-  readonly steps: readonly AdmittedStep[];
+
   /** The base instructions the written session_meta carries: the first standing base part's text, else the mirror; a mirror that disagrees with the part is refused (MIRROR), so the writer and the derivation read one text. */
   readonly baseText: string | undefined;
 }
+
+/** The document as admitted for the writer and the derivation: the model and steps settled, with the kept names and the base text of the pass. */
+export type AdmittedRollout = Admitted & Pick<Admission, "names" | "baseText">;
 
 // A standing step as the writer takes it: its parts and its calls as the rules admitted them, in place of the
 // parts and actions as given.
@@ -1206,14 +1211,14 @@ function projectedSteps(
  * Every field of the document the rollout has no place for, in document order: the root trajectory's header and
  * agent, its steps with their parts and actions (an image by digest held to `blobs`), the mirror of the base
  * step as the drops leave it, every other trajectory record whole, and the kept usage lines the written file
- * would give to a response; with them, the model the document those drops leave names, which every turn context
- * and usage record carries.
+ * would give to a response; `settle` then reads the model every turn context and usage record carries.
  *
  * `now` is the instant a line with no time of its own takes, the writer's when it admits the document it renders,
  * so the admission holds the document to what the file will read back.
  *
- * @throws {UnwritableDocumentError} the document holds no trajectory, the root's id is not well formed (the thread
- * id is its hash), or the document names no model once the fields named are dropped
+ * @throws {UnwritableDocumentError} the document holds no trajectory, or the root's id is not well formed (the
+ * thread id is its hash); `settle` throws it where the document writes a turn context or usage record and names no
+ * model
  */
 export function admission(
   document: AtifTrajectory,
@@ -1281,21 +1286,20 @@ export function admission(
   const end = turnEndOf(plannedContextOf(settledBody));
   checkEndError(out, root, at, end);
   refuseProjected(out, document, settledBody.plan.byStep, end, now, blobs);
-  const left = withoutFields(
-    document,
-    out.map((field) => field.path),
-  );
 
   const names = rollout === undefined ? [] : [...rollout.ancestors, rollout.leaf];
-  const steps = out.length === 0 ? walked.map((entry) => admittedOf(entry)) : [];
   const baseText = writtenBaseText(root, baseParts);
 
   return {
     fields: out,
-    model: modelLine ? requiredModel(left) : undefined,
     names,
-    steps,
     baseText,
+    // Settled on the pass that names no field alone, the document whole: a model carried by a refused step is
+    // none of the document the writer builds from, and the walk's refusal of that step comes first.
+    settle: () => ({
+      model: modelLine ? requiredModel(document) : undefined,
+      steps: walked.map((entry) => admittedOf(entry)),
+    }),
   };
 }
 

@@ -925,17 +925,9 @@ test("a profile whose exemplars came from exemplars() over hand-authored rollout
 test("a trajectory naming no model anywhere is refused before anything is written, kept turn contexts included, and the exemplar's model never stands in", async () => {
   const document = foreign("tool-action.atif.jsonl");
   const read = await readFixtureDocument("second-turn.jsonl");
-  const [root] = read.trajectory.trajectories;
-  if (root === undefined) throw new Error("no trajectory");
-  const agent = omit(root.trajectory.agent, ["model"]);
+  // The provider stays: without it the kept rollout's provider line has no home and the walk's refusal comes first.
   const modelless = withSteps(
-    {
-      ...read,
-      trajectory: {
-        ...read.trajectory,
-        trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }],
-      },
-    },
+    { ...read, trajectory: withoutFields(read.trajectory, ["agent.model.name"]) },
     (steps) => steps.map((step) => omit(step, ["model"])),
   );
   await withHome(async (home) => {
@@ -956,6 +948,35 @@ test("a trajectory naming no model anywhere is refused before anything is writte
       .map((line) => line.payload.model);
     expect(models.length).toBeGreaterThan(1);
     expect(new Set(models)).toEqual(new Set(["given-model"]));
+  });
+});
+
+// The walk's refusal comes before the model is read: a model carried by a refused field is none of the document
+// the writer builds from, so the refusal names that field, never the model its drop leaves missing.
+test("a document whose only model sits on a system text step is refused by that step's model path, not by the model its drop leaves missing", async () => {
+  const read = await readFixtureDocument("second-turn.jsonl");
+  const first = read.trajectory.trajectories[0]?.steps.find((step) => step.source === "user");
+  if (first === undefined) throw new Error("the fixture has no user step");
+
+  const document = withSteps(
+    { ...read, trajectory: withoutFields(read.trajectory, ["agent.model"]) },
+    () => [
+      omit(first, ["model"]),
+      {
+        source: "system",
+        start_time: first.start_time,
+        content: [{ type: "text", text: "A note." }],
+        model: { name: "gpt-5" },
+      },
+    ],
+  );
+  await withHome(async (home) => {
+    const error = await refusalOf(document, home);
+
+    expect(error).toBeInstanceOf(UnsupportedFieldsError);
+    // The step-level paths whole; the kept rollout's own lines read back moved beside them.
+    const paths = (error as UnsupportedFieldsError).paths;
+    expect(paths.filter((path) => path.startsWith("steps"))).toEqual(["steps[1].model"]);
   });
 });
 

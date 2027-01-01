@@ -244,12 +244,10 @@ export async function readFixtureDocument(name: string): Promise<SessionDocument
 }
 
 /** A trajectory from elsewhere, less what the rollout has no place for: what the CLI's --drop-unsupported leaves. */
-// The file's derived header fields go too: a test edits the steps, which would leave the file's rollup stale. The
-// walk requires a model of what it leaves, so the paths are taken under a placeholder; the fixture stays nameless.
+// The file's derived header fields go too: a test edits the steps, which would leave the file's rollup stale.
 export function foreign(name: string): SessionDocument {
   const { document } = parseAtifV2(readFileSync(join(ATIF_FIXTURES, name), "utf8"));
-  const named = withModel({ trajectory: document, blobs: new Map() }, RECORDED.model);
-  const paths = unsupportedFields(named.trajectory, new Map()).map((field) => field.path);
+  const paths = unsupportedFields(document, new Map()).map((field) => field.path);
 
   return { trajectory: withoutFields(document, [...paths, ...DERIVED_HEADER]), blobs: new Map() };
 }

@@ -72,7 +72,7 @@ import {
   usageOf,
   uuidSpelled,
 } from "../store/util.ts";
-import { type Admission, admission, unwritableCompactions } from "../walk/walk.ts";
+import { type AdmittedRollout, admission, unwritableCompactions } from "../walk/walk.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";
@@ -1098,7 +1098,11 @@ export async function writeSeed(
 // launcher's own profile, which holds the record. The last pass, on the document the drops leave, resolves the model
 // the turn contexts and usage records carry, none when the document writes neither, the kept name of each
 // segment, and the steps as admitted, the one way the writer and the derivation reach the item builder.
-export function admitted(document: SessionDocument, profile: Profile, now: string): Admission {
+export function admitted(
+  document: SessionDocument,
+  profile: Profile,
+  now: string,
+): AdmittedRollout {
   const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
   const noRecord =
     profile.exemplars[COMPACTED] === undefined
@@ -1113,7 +1117,7 @@ export function admitted(document: SessionDocument, profile: Profile, now: strin
         noRecord === undefined
           ? pass.fields
           : [...pass.fields, ...unwritableCompactions(reduced, noRecord)],
-      settle: () => pass,
+      settle: () => ({ ...pass.settle(), names: pass.names, baseText: pass.baseText }),
     };
   });
 }
