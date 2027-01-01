@@ -288,7 +288,7 @@ test("the listing names a skill by its folder, the frontmatter name in parenthes
     skill(own, "c1", "name: x!y\ndescription: Refused by its mark");
     skill(own, "c2", "name: x y\ndescription: Refused by its space");
     skill(own, "c3", "name: x.y_z:w-V9\ndescription: Kept whole");
-    skill(own, "c4", "name: caf\u00e9\ndescription: Kept with its letter");
+    skill(own, "c4", "name: cr\u00e8me\ndescription: Kept with its letter");
     skill(own, "second", "name: exact\ndescription: Named like the exact folder");
     skill(own, "claimer", "name: from-config\ndescription: Named like the config folder's name");
     // Folders the harness refuses as skills, and names at the cap: measured at 2.1.358, a bracket, a tab or two
@@ -323,7 +323,7 @@ test("the listing names a skill by its folder, the frontmatter name in parenthes
           "- c1: Refused by its mark",
           "- c2: Refused by its space",
           "- c3 (x.y_z:w-V9): Kept whole",
-          "- c4 (caf\u00e9): Kept with its letter",
+          "- c4 (cr\u00e8me): Kept with its letter",
           "- claimer: Named like the config folder's name",
           `- edge (${"b".repeat(256)}): A name at the cap`,
           "- exact: Folder and name equal",
