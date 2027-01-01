@@ -5,8 +5,8 @@
 import {
   EXAMPLE_DAY_LABEL,
   EXAMPLE_PROMPT,
-} from "../../../src/harnesses/example/harness/records.ts";
-import { localDate } from "../../../src/profile/measure/slots.ts";
+} from "../../../../src/harnesses/example/harness/records.ts";
+import { localDate } from "../../../../src/profile/measure/slots.ts";
 import { runPatched } from "./patched_example.ts";
 
 await runPatched((body) => ({

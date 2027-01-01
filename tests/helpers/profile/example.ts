@@ -52,7 +52,7 @@ export interface SuiteFixture extends AsyncDisposable {
 }
 
 /** The example's script printing `Today: <day>` under its prompt, the dated example of the build's day test. */
-const DAY_SCRIPT = resolve(import.meta.dir, "..", "..", "profile", "build", "day_example.ts");
+const DAY_SCRIPT = resolve(import.meta.dir, "../../harnesses/example/launch/day_example.ts");
 
 /** The fields of a hand-authored profile for `example@1.0.0`: its prompt marks the cwd and the model, which the example's own build never prints there, so a prompt with two slots is filled; a fill-only shape, not the example's measured one. */
 export const EXAMPLE_FIELDS: ProfileFields = {

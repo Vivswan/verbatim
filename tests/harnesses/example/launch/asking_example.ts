@@ -3,15 +3,15 @@
 // the reply, as such a harness gives up. Under the build's writer suite the recorder answers the generic summary
 // first, so only a compaction scripted the probe's own summary second passes here (build.test.ts).
 
-import { EXAMPLE_COMPACTION_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
+import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import {
   type Answer,
   asProgram,
   main,
   type Send,
   sendOverHttp,
-} from "../../../src/harnesses/example/launch/script.ts";
-import { isJsonObject } from "../../../src/shared/json.ts";
+} from "../../../../src/harnesses/example/launch/script.ts";
+import { isJsonObject } from "../../../../src/shared/json.ts";
 
 // The heading a summary opens with to be taken; the generic summary lacks it, the test's probe replies carry it.
 const SUMMARY_HEADING = "## Summary";

@@ -97,6 +97,15 @@ import type { History, NamedSpan } from "../../../src/request/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { EXECUTABLE_MODE } from "../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import {
+  MINTED_KIND,
+  MINTED_LEAF,
+  MINTING_NAMER,
+  MINTING_SCRIPT,
+  mintingExample,
+  STAMPED_LEAF,
+  UNDECLARED_NAMER,
+} from "../../harnesses/example/launch/minting.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { layUnder } from "../../helpers/host/fs.ts";
@@ -112,15 +121,6 @@ import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
 import { settledFieldVerdicts } from "../../helpers/repo/gaps.ts";
 import { gapRows, gapsPage, refusedBullets } from "../../helpers/repo/gaps_rows.ts";
-import {
-  MINTED_KIND,
-  MINTED_LEAF,
-  MINTING_NAMER,
-  MINTING_SCRIPT,
-  mintingExample,
-  STAMPED_LEAF,
-  UNDECLARED_NAMER,
-} from "./minting.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -201,7 +201,7 @@ const PROCESS_TURNS: readonly string[] = example.probe(PROBE_MODEL).flatMap((sui
 const LISTING_FLAG = "--listing";
 
 // The example's script with a compaction that asks again, judging a summary by its heading.
-const ASKING_SCRIPT = resolve(import.meta.dir, "asking_example.ts");
+const ASKING_SCRIPT = resolve(import.meta.dir, "../../harnesses/example/launch/asking_example.ts");
 
 // The probe reply after each compact step under the asking example, which its heading takes.
 const ASKING_REPLY: ModelStep = {

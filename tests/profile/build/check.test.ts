@@ -23,6 +23,14 @@ import {
 } from "../../../src/profile/store/records.ts";
 import type { Tool } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import {
+  MINTED_KIND,
+  MINTED_LEAF,
+  MINTING_NAMER,
+  MINTING_SCRIPT,
+  mintingExample,
+  STAMPED_LEAF,
+} from "../../harnesses/example/launch/minting.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import {
   asBlocks,
@@ -40,14 +48,6 @@ import {
   exampleBinary,
   exampleProfile,
 } from "../../helpers/profile/example.ts";
-import {
-  MINTED_KIND,
-  MINTED_LEAF,
-  MINTING_NAMER,
-  MINTING_SCRIPT,
-  mintingExample,
-  STAMPED_LEAF,
-} from "./minting.ts";
 
 setDefaultTimeout(STORE_CAP);
 

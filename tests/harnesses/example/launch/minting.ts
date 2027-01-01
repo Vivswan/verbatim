@@ -4,15 +4,15 @@
 // only its rule's declaration makes the leaf the profile's.
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
-import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import type { Harness } from "../../../../src/harnesses/contract/harness/harness.ts";
+import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
 import {
   ISO_TIMESTAMP,
   type SpanNamer,
   spanNamer,
   type UnstableRule,
   UUID_PATTERN,
-} from "../../../src/profile/measure/unstable.ts";
+} from "../../../../src/profile/measure/unstable.ts";
 
 /** The example's script minting a `metadata.user_id` and stamping `metadata.stamped_at` at every call, run as the minting example's binary. */
 export const MINTING_SCRIPT = resolve(import.meta.dir, "minting_example.ts");
