@@ -5,23 +5,27 @@
 // such key. A refusal there is an unrelated descendant that covers nothing. A namespace entry, a quoted key under
 // an extensions map, is covered the same way once its path is read as keys.
 //
-// The object walk's keys, pinned where the censuses only consume them. A mutation's label and its coverage read an
+// The object walk's entries, pinned where the censuses only consume them. A mutation's label and its coverage read an
 // index as the number fieldKeys gives, and the controls follow the walk's pre-order. neotraverse's page promises no
 // order, and a findPaths tooltip there shows a string index where its filterPaths example shows a number.
 import { expect, test } from "bun:test";
 import { fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
-import { covered, objectPaths } from "./record-census.ts";
+import { covered, objectEntries } from "./record-census.ts";
 
 const OBJECT = ["steps", 0] as const;
 const ENTRY = 'steps[0].extensions["com.github.vivswan.verbatim"]';
 
-test("objectPaths lists every object in pre-order, the root first, an array index a number and a numeric-looking key a string", () => {
-  expect(objectPaths({ list: [{ c: 2 }, 3, [{ d: 4 }]], a: { b: 1 }, "7": { e: 5 } })).toEqual([
-    [],
-    ["7"],
-    ["list", 0],
-    ["list", 2, 0],
-    ["a"],
+test("objectEntries lists every object in pre-order with its keys, the root first, an array index a number and a numeric-looking key a string", () => {
+  const value = { list: [{ c: 2 }, 3, [{ d: 4 }]], a: { b: 1 }, "7": { e: 5 } };
+  const entries = objectEntries(value);
+
+  expect(entries[0]?.object).toBe(value);
+  expect(entries).toEqual([
+    { keys: [], object: value },
+    { keys: ["7"], object: { e: 5 } },
+    { keys: ["list", 0], object: { c: 2 } },
+    { keys: ["list", 2, 0], object: { d: 4 } },
+    { keys: ["a"], object: { b: 1 } },
   ]);
 });
 

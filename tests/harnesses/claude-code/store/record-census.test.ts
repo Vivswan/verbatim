@@ -7,7 +7,7 @@
 // as read. Anything else is a silent drop. One pass at every mutation.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
-import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
@@ -24,7 +24,8 @@ import {
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
+import { covered, objectEntries, RECORD_MUTATIONS } from "../../census/record-census.ts";
+import { planted } from "../../census/record-contract.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import {
   FORKED_SESSION,
@@ -37,6 +38,7 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
+import { placed } from "../harness/lines.ts";
 
 // Each census writes a session home for every mutation the walk lets stand and reads it back, so the file runs under
 // the store cap.
@@ -193,18 +195,10 @@ function backAsPlanted(kept: unknown, planted: unknown, pristine: unknown): bool
 // The census of one holder: each object of its record under each mutation, the labels of the silent ones.
 async function silentAt(holder: Holder, read: SessionDocument, home: string): Promise<string[]> {
   const silent: string[] = [];
-  for (const keys of objectPaths(holder.value)) {
+  for (const { keys, object } of objectEntries(holder.value)) {
     for (const [attempt, [mutation, mutate]] of RECORD_MUTATIONS.entries()) {
       const label = `${holder.label} ${fieldPath(...keys) || "(record)"}: ${mutation}`;
-      const value = replacedAt(holder.value, keys, mutate);
-      const document = {
-        ...read,
-        trajectory: setInUnsafe(
-          read.trajectory,
-          ["trajectories", ...holder.keys],
-          value,
-        ) as AtifTrajectory,
-      };
+      const document = planted(read, ["trajectories", ...holder.keys, ...keys], mutate(object));
       const walk = (reduced: AtifTrajectory) =>
         unsupportedFields(reduced, WORKSPACE, document.blobs);
       const { paths, reduced } = expectOnePass(walk, document.trajectory, label);
@@ -214,17 +208,16 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
       // Let stand, the object is the store's own, carried as read: written with whatever else the walk named
       // dropped, the mutation comes back where it was planted.
       const scratch = `${home}/${holder.label.replaceAll(/\W/g, "_")}-${fieldPath(...keys).replaceAll(/\W/g, "_")}-${attempt}`;
-      const written = await writeChecked({ ...document, trajectory: reduced }, profile(), {
-        home: scratch,
-        userHome: scratch,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const written = await writeChecked(
+        { ...document, trajectory: reduced },
+        profile(),
+        placed(scratch),
+      );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
       const site = ["trajectories", ...holder.keys, ...keys];
-      const planted = getInUnsafe(document.trajectory, site);
+      const mutated = getInUnsafe(document.trajectory, site);
 
-      if (!backAsPlanted(getInUnsafe(back, site), planted, getInUnsafe(read.trajectory, site))) {
+      if (!backAsPlanted(getInUnsafe(back, site), mutated, getInUnsafe(read.trajectory, site))) {
         silent.push(`${label} (not back as planted)`);
       }
     }

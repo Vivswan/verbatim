@@ -35,7 +35,13 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
-import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
+import {
+  covered,
+  type ObjectEntry,
+  objectEntries,
+  RECORD_MUTATIONS,
+} from "../../census/record-census.ts";
+import { edited, planted } from "../../census/record-contract.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import {
@@ -410,14 +416,12 @@ async function coverageDocument(): Promise<SessionDocument> {
     "record",
     "state",
   ];
-  const trajectory = replacedAt(document.trajectory as unknown as JsonValue, keys, (state) => ({
+  return edited(document, keys, (state: JsonObject) => ({
     ...state,
     content: [
       { type: "file", mime: "image/png", uri: "file:///home/example/dot.png", name: "dot.png" },
     ],
-  })) as unknown as AtifTrajectory;
-
-  return { trajectory, blobs: document.blobs };
+  }));
 }
 
 // The mutations that are values at an object: every one under a free object (its whole subtree is the store's
@@ -492,15 +496,11 @@ function readBackVerdict(
 async function verdict(
   document: SessionDocument,
   retained: Retained,
-  under: readonly FieldKey[],
+  { keys: under, object }: ObjectEntry,
   [name, mutate]: (typeof RECORD_MUTATIONS)[number],
 ): Promise<string | undefined> {
   const label = `${retained.label}${under.length === 0 ? "" : `.${fieldPath(...under)}`}: ${name}`;
-  const trajectory = replacedAt(
-    document.trajectory as unknown as JsonValue,
-    [...retained.keys, ...under],
-    mutate,
-  ) as unknown as AtifTrajectory;
+  const { trajectory } = planted(document, [...retained.keys, ...under], mutate(object));
   const { paths } = expectOnePass(
     (reduced) => unsupportedFields(reduced, document.blobs),
     trajectory,
@@ -527,9 +527,9 @@ async function verdict(
 async function census(document: SessionDocument): Promise<string[]> {
   const wrong: string[] = [];
   for (const retained of retainedOf(document.trajectory)) {
-    for (const under of objectPaths(retained.value)) {
+    for (const entry of objectEntries(retained.value)) {
       for (const mutation of RECORD_MUTATIONS) {
-        const line = await verdict(document, retained, under, mutation);
+        const line = await verdict(document, retained, entry, mutation);
         if (line !== undefined) wrong.push(line);
       }
     }

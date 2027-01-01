@@ -4,7 +4,6 @@
 // One table and one enumeration, so the four censuses close the one class: an object a schema leaves open, where
 // a key the reader never emits would vanish on write. The enumeration is of the fixtures' objects, so each census
 // also holds its fixtures to the objects its schema declares (schema-objects.ts) and plants what they lack.
-import { updateInUnsafe } from "@thi.ng/paths";
 import { filterPaths } from "neotraverse";
 import { atOrUnder, type FieldKey, fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";
@@ -31,24 +30,6 @@ export function objectEntries(value: JsonValue): ObjectEntry[] {
     keys: path as FieldKey[],
     object: node,
   }));
-}
-
-/** The keys of every object inside `value`, as objectEntries lists them. */
-export function objectPaths(value: JsonValue): (readonly FieldKey[])[] {
-  return objectEntries(value).map((entry) => entry.keys);
-}
-
-/** `value` with the object at `keys` replaced by `replacement`, every container on the way copied (the path exists). */
-export function replacedAt(
-  value: JsonValue,
-  keys: readonly FieldKey[],
-  replacement: (object: Record<string, JsonValue>) => JsonValue,
-): JsonValue {
-  if (keys.length === 0) return isJsonObject(value) ? replacement(value) : value;
-
-  return updateInUnsafe(value, [...keys], (object: JsonValue) =>
-    isJsonObject(object) ? replacement(object) : object,
-  ) as JsonValue;
 }
 
 /**
