@@ -6,8 +6,10 @@
 // names the step it renders.
 
 import { format, fromUnixTime } from "date-fns";
+import { Record } from "effect";
 import { uniqBy } from "es-toolkit";
 import stableStringify from "json-stable-stringify";
+import { transform } from "neotraverse/safe";
 import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { Action, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -24,7 +26,7 @@ import {
   withExtras,
 } from "../../../request/records.ts";
 import { joinedText, type StampedText, stampedPart, stampedText } from "../../../request/util.ts";
-import type { JsonObject, JsonValue } from "../../../shared/json.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
 import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
@@ -661,16 +663,17 @@ function refuseCanceled(written: WrittenStep): void {
 // raw, as the stringify writes the literal toWellFormed gives. Marshal's own spelling of an invalid UTF-8 byte,
 // the six characters `\ufffd`, has no input here: a call's arguments travel as escaped JSON text, and a result
 // text the wire's UTF-8 cannot carry is refused before the derive (walk/walk.ts).
-function toWellFormedJson(value: JsonObject): JsonObject;
-function toWellFormedJson(value: JsonValue): JsonValue;
-function toWellFormedJson(value: JsonValue): JsonValue {
-  if (typeof value === "string") return value.toWellFormed();
-  if (Array.isArray(value)) return value.map(toWellFormedJson);
-  if (!isJsonObject(value)) return value;
+function toWellFormedJson(value: JsonObject): JsonObject {
+  return transform(value, (node, edit) => {
+    if (typeof node.value === "string") return edit.replace(node.value.toWellFormed());
+    if (!isJsonObject(node.value)) return undefined;
 
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key.toWellFormed(), toWellFormedJson(item)]),
-  );
+    // A key is its parent's to rewrite, so the object is replaced whole, the later of two keys meeting on one
+    // spelling winning as it does in Go.
+    const renamed = Record.mapKeys(node.value, (key) => key.toWellFormed());
+
+    return edit.replace(renamed, { descend: true });
+  });
 }
 
 // A well-formed JSON object (`toWellFormedJson`) as agy's Go marshals it: keys in UTF-8 byte order at every level,

@@ -10,6 +10,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { diffArrays } from "diff";
 import { intersection } from "es-toolkit";
+import { visit } from "tree-visit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import {
@@ -1087,12 +1088,16 @@ function refuseRecords(out: Out, document: AtifTrajectory, walked: ReadonlySet<n
   }
 }
 
-/** The root's position, the positions the reader walks from it, and the positions whose id the store cannot spell. */
+/** The root's position, the positions the reader walks from it and their ids, and the positions whose id the store cannot spell. */
 interface Reach {
   readonly root: number;
   readonly walked: ReadonlySet<number>;
+  readonly walkedIds: ReadonlySet<string>;
   readonly unspelled: ReadonlySet<number>;
 }
+
+/** A trajectory record at its position in the document. */
+type Placed = readonly [index: number, entry: TrajectoryWithSteps];
 
 // The records the reader walks, by position: the root and every session under it through their parent ids, each
 // id once, since the store keys a session by it, and none under an id the store would not keep (the id column
@@ -1100,23 +1105,24 @@ interface Reach {
 function reachable(document: AtifTrajectory): Reach {
   const root = rootIndex(document);
   const unspelled = unspelledIds(document, HARNESS_NAME, document.trajectories.keys());
-  const walked = new Set<number>([root]);
-  const ids = new Set<string>([rootTrajectory(document).trajectory_id]);
-  let grew = true;
-  while (grew) {
-    grew = false;
-    for (const [index, entry] of document.trajectories.entries()) {
-      const parent = entry.trajectory.parent_trajectory_id;
-      if (walked.has(index) || parent === undefined || !ids.has(parent)) continue;
-      if (ids.has(entry.trajectory_id) || unspelled.has(index)) continue;
+  const spelled = [...document.trajectories.entries()].filter(([index]) => !unspelled.has(index));
+  const byParent = Map.groupBy(spelled, ([, entry]) => entry.trajectory.parent_trajectory_id);
+  const walked = new Set<number>();
+  const walkedIds = new Set<string>();
+  visit<Placed>([root, rootTrajectory(document)], {
+    getChildren: ([, entry]) => byParent.get(entry.trajectory_id) ?? [],
+    reuseIndexPath: true,
+    onEnter: ([index, entry]) => {
+      if (walkedIds.has(entry.trajectory_id)) return "skip";
 
+      walkedIds.add(entry.trajectory_id);
       walked.add(index);
-      ids.add(entry.trajectory_id);
-      grew = true;
-    }
-  }
 
-  return { root, walked, unspelled };
+      return undefined;
+    },
+  });
+
+  return { root, walked, walkedIds, unspelled };
 }
 
 // The store keys a message row by its id and brands it with msg_ (2.7.0); the ids a trajectory's records name
@@ -1280,7 +1286,7 @@ function knownPartPlaces(out: Out, document: AtifTrajectory, walked: ReadonlySet
 function unwalkedWhy(
   entry: TrajectoryWithSteps,
   index: number,
-  { walkedIds, unspelled }: { walkedIds: ReadonlySet<string>; unspelled: ReadonlySet<number> },
+  { walkedIds, unspelled }: Reach,
 ): string {
   if (unspelled.has(index)) return UNSPELLED_ID;
 
@@ -1299,7 +1305,8 @@ function unwalkedWhy(
  */
 export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
   const out: Out = [];
-  const { root, walked, unspelled } = reachable(given);
+  const reach = reachable(given);
+  const { root, walked } = reach;
   refuseRecords(out, given, walked);
   // A record refused whole is no record for the rest of the walk: it is set aside as named, so its owner renders
   // from the ATIF as one from elsewhere and what else sits under the namespace is walked on this pass; a record
@@ -1316,19 +1323,10 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
     shaped,
     places.map((field) => field.path),
   );
-  const walkedIds = new Set(
-    document.trajectories.flatMap((entry, index) =>
-      walked.has(index) ? [entry.trajectory_id] : [],
-    ),
-  );
   for (const [index, entry] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
     if (!walked.has(index)) {
-      refuseField(
-        out,
-        ["trajectories", index],
-        unwalkedWhy(entry, index, { walkedIds, unspelled }),
-      );
+      refuseField(out, ["trajectories", index], unwalkedWhy(entry, index, reach));
       continue;
     }
 

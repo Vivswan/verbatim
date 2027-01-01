@@ -23,6 +23,8 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
 import { Array as Arr, Option, Result } from "effect";
+import { isEmptyObject } from "es-toolkit";
+import { visit } from "neotraverse/safe";
 import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
@@ -473,10 +475,7 @@ function checkedHeader(record: unknown): Result.Result<ConversationHeader, strin
 // Whether a record holds a message emptied of every key, which agy's reader never gives back (a message holds its
 // fields or is absent): on a step the writer renders anew such a record is no longer the reader's.
 function emptiedMessage(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(emptiedMessage);
-  if (!isJsonObject(value)) return false;
-
-  return Object.keys(value).length === 0 || Object.values(value).some(emptiedMessage);
+  return visit(value).some((node) => isEmptyObject(node.value));
 }
 
 // A retained record held to the schema (checkRecord, which types it) and then, typed, to what the writer judges on

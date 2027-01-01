@@ -4,6 +4,7 @@
 
 import { readFile } from "node:fs/promises";
 import { jsonl } from "js-jsonl";
+import { transform } from "neotraverse/safe";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
@@ -26,15 +27,13 @@ function blankedValue(value: unknown): unknown {
   return value;
 }
 
-function blanked(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(blanked);
-  if (!isJsonObject(value)) return value;
-
-  return Object.fromEntries(
-    Object.entries(value).map(([key, inner]) => [
-      key,
-      IDENTITY_FIELDS.has(key) ? blankedValue(inner) : blanked(inner),
-    ]),
+// The record with every identity field blanked at any depth, the rest shared with the input; a blanked value is
+// final, so an object under an identity key is kept whole.
+function blanked(record: JsonObject): JsonObject {
+  return transform(record, (node, edit) =>
+    typeof node.key === "string" && IDENTITY_FIELDS.has(node.key)
+      ? edit.replace(blankedValue(node.value))
+      : undefined,
   );
 }
 
@@ -63,7 +62,7 @@ export async function exemplars(files: SessionFiles): Promise<Exemplars> {
       const kind = kindOf(record);
       if (kind === undefined || found.has(kind)) continue;
 
-      found.set(kind, blanked(record) as JsonObject);
+      found.set(kind, blanked(record));
     }
   }
 
