@@ -1,12 +1,17 @@
 // The nightly's pin bump. The artifacts under the first argument are one folder per job of the release tier at the
 // newest release, each holding one file named for the job's harness with the version the job was green at, empty
-// where it was not; a harness resolves when every job its pin names (its own and one per string and route) reported, and
-// every one was green at one version. Under the repository root, the second argument, each resolved version moves
-// the harness's pin, its plug-in's verified-version.json, its README.md version cell, its GAPS.md verified-version
-// row, and its authored fixture profiles together. Every edit is computed before one file is written, so a place
-// without its line fails the bump whole, and each file is written as biome's formatter has it, since `biome ci`
-// judges the bump's pull request. The moved pins go to stdout as `name@version`, comma separated, for the step's
-// output.
+// where it was not.
+//
+// A harness resolves when every job its pin names (its own and one per string and route) reported, and every one
+// was green at one version.
+//
+// Under the repository root, the second argument, each resolved version moves the harness's pin, its plug-in's
+// verified-version.json, its README.md version cell, the verified-version row of its page (gaps/<name>.md), and its
+// authored fixture profiles together.
+//
+// Every edit is computed before one file is written, so a place without its line fails the bump whole, and each
+// file is written as biome's formatter has it, since `biome ci` judges the bump's pull request. The moved pins go
+// to stdout as `name@version`, comma separated, for the step's output.
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";

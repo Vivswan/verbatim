@@ -2,10 +2,11 @@
 // rows do not name, or a minted id whose clock group moved under its prefix read as the harness's own change.
 
 import { expect, test } from "bun:test";
+import { uniq } from "es-toolkit";
 import { unstableSpan } from "../../../../src/harnesses/codex/request/unstable.ts";
 import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
-import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
+import { gapRows, gapsPagePath } from "../../../helpers/repo/gaps_rows.ts";
 
 // What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole with the prefix Codex
 // spells it under, the v4 sampling request id under its key inside the turn metadata string, and the millisecond
@@ -82,9 +83,9 @@ test.each([
   expect(unstableSpan(vary(first, second))).toBeUndefined();
 });
 
-test("GAPS.md's unstable rows for codex are the kinds the rules name", () => {
+test(`${gapsPagePath("codex")}'s unstable rows are the kinds the rules name`, () => {
   // The grammar names a kind once per rule, the minted id once per prefix; the rows name each kind once.
-  expect([...gapRows("codex", "unstable")].sort()).toEqual([...new Set(unstableSpan.kinds)].sort());
+  expect([...gapRows("codex", "unstable")].sort()).toEqual(uniq(unstableSpan.kinds).sort());
 });
 
 // A v7 id's first group is the top 32 bits of its clock, so two ids minted 65,536 ms apart differ there, under the

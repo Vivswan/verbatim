@@ -1,17 +1,22 @@
 // Cross-harness conversion through ATIF, no binary run: each shipped plug-in's hand-authored session fixture, read by
 // its own reader, is written by every other plug-in's writer under the one drop `to --drop-unsupported` runs
-// (writeLessRefused) and read back by that writer's reader. The reading is held to the law the release tier holds
-// its round trips to: the given less the paths the writer named, plus only the store's own fields, its links in
-// place, no payload of the source's namespace taken as the receiver's own, its blobs byte-equal. What each pair
-// drops, summarized by kind and count, is the `cross-harness` row under the receiving harness in GAPS.md, whose
-// bullets must equal the spelling of the measurement, so the page answers what a conversion loses and cannot drift
-// from the writers. A pair that cannot convert at all is pinned by its exact refusal, and a pinned pair that
-// converts fails.
+// (writeLessRefused) and read back by that writer's reader.
+//
+// The reading is held to the law the release tier holds its round trips to: the given less the paths the writer
+// named, plus only the store's own fields, its links in place, no payload of the source's namespace taken as the
+// receiver's own, its blobs byte-equal.
+//
+// What each pair drops, summarized by kind and count, is the `cross-harness` row on the receiving harness's page
+// (gaps/<name>.md), whose bullets must equal the spelling of the measurement, so the page answers what a conversion
+// loses and cannot drift from the writers. A pair that cannot convert at all is pinned by its exact refusal, and a
+// pinned pair that converts fails.
 //
 // The spec's own conformance suite goes the same way: every valid trajectories document of the pinned commit (the
-// valid inputs, the consolidation, hydration and migration goldens, and the spec's example), written by every
-// plug-in's writer under the same drop and read back under the same law, is the `conformance` row under each harness,
-// so the page says what a caller writing ATIF from the spec alone meets at each store.
+// valid inputs, the consolidation, hydration and migration goldens, and the spec's example) is written by every
+// plug-in's writer under the same drop and read back under the same law.
+//
+// Its outcome is the `conformance` row under each harness, so the page says what a caller writing ATIF from the
+// spec alone meets at each store.
 import { expect, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,6 +57,7 @@ import {
   crossBullet,
   crossHarnessLines,
   crossHarnessLinesOf,
+  gapsPagePath,
   ownFieldsOf,
   SPAN_MARK,
   summarizeDropped,
@@ -96,6 +102,11 @@ const STORES: readonly Store[] = [
     fixture: () => withScratch((dir) => readAntigravity(fixtureDb(dir))),
   },
 ];
+
+// Each store's harness with its page, the two a row test's title prints.
+const STORE_PAGES = STORES.map(
+  (store) => [store.plugin.name, gapsPagePath(store.plugin.name)] as const,
+);
 
 /**
  * The pairs that cannot convert, the receiving store then the source, each with the exact message the write
@@ -248,8 +259,8 @@ function expectRowSpelled(read: () => string[], measured: readonly string[]): vo
   expect(lines.filter((line) => line.split(/\s+/).length > WORD_CAP)).toEqual([]);
 }
 
-test.each(STORES.map((store) => store.plugin.name))(
-  "GAPS.md %s cross-harness row spells what the store drops of each other store's fixture, each line under the word cap",
+test.each(STORE_PAGES)(
+  "%s: the cross-harness row of %s spells what the store drops of each other store's fixture, each line under the word cap",
   (harness) => {
     const measured = PAIRS.filter(([to]) => to.plugin.name === harness).map(([, from]) => {
       const { dropped, refusal } = conversionOf(harness, from.plugin.name);
@@ -384,8 +395,8 @@ test.each(MEMBER_PAIRS.map(([store, member]) => [store.plugin.name, member.id]))
   },
 );
 
-test.each(STORES.map((store) => store.plugin.name))(
-  "GAPS.md %s conformance row spells what the store does with the spec's valid trajectories, each line under the word cap",
+test.each(STORE_PAGES)(
+  "%s: the conformance row of %s spells what the store does with the spec's valid trajectories, each line under the word cap",
   (harness) => {
     expectRowSpelled(
       () => conformanceLines(harness),

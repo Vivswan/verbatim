@@ -1,22 +1,31 @@
 // The release tier: each harness tests/e2e/release/pins.json names, at the version it pins, against its real binary.
 // Under the probe name, `profile build` makes the profile exist inside a fence (built, or kept where the release gate
 // restored one built under the plug-in's digests as they are now), and a second build must agree with it (`profile
-// check`); `to --drop-unsupported` then `from` round-trips each probe suite trajectory less the fields the store
-// named (the suite is one set for every harness, so a store meets fields it has no home for; suite-fields.test.ts
-// pins which, per harness, each named in GAPS.md), and `to` then `from` a session the harness itself wrote;
+// check`).
+//
+// `to --drop-unsupported` then `from` round-trips each probe suite trajectory less the fields the store named (the
+// suite is one set for every harness, so a store meets fields it has no home for; suite-fields.test.ts pins which,
+// per harness, each named on its page, gaps/<name>.md), and `to` then `from` a session the harness itself wrote.
+//
 // `request` runs derived, `--live`, and `--check` over each member as given, every mode dropping on the way in what
 // the store refuses and the check listing the paths `to` listed, the last comparing the first two, a live request
-// carrying the session's own text; each other pinned harness's probe session, written by its real binary in a
-// sandbox, is converted into this one (`from` it, `to --drop-unsupported`, `from` again, the reading held to the
-// same law) and resumed by `request --live`, the cross member; every gap kind the profile reports must have a row
-// under that harness in GAPS.md, and every path it settled must be a field that harness's `atif-fields` row says
-// the store refuses. Each model string the pin lists beyond the probe name gets the listed string's run
-// (tests/e2e/helpers/listed.ts) under the launcher's own route and under each provider identity the plug-in
-// declares, a test of its own here and a job of its own in CI; VERBATIM_E2E_MODEL and VERBATIM_E2E_PROVIDER name
-// one run or every one. What ran, what differed, and the seconds each step took go to the job summary, one headline per
-// profile. A binary the tier cannot have is judged by the helper's one rule (`disposition`), the subject's and a
-// source's alike. The reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing
-// subject's through bun's own failure output.
+// carrying the session's own text.
+//
+// Each other pinned harness's probe session, written by its real binary in a sandbox, is converted into this one
+// (`from` it, `to --drop-unsupported`, `from` again, the reading held to the same law) and resumed by
+// `request --live`, the cross member.
+//
+// Every gap kind the profile reports must have a row on that harness's page, and every path it settled must be a
+// field that harness's `atif-fields` row says the store refuses.
+//
+// Each model string the pin lists beyond the probe name gets the listed string's run (tests/e2e/helpers/listed.ts)
+// under the launcher's own route and under each provider identity the plug-in declares, a test of its own here and
+// a job of its own in CI; VERBATIM_E2E_MODEL and VERBATIM_E2E_PROVIDER name one run or every one.
+//
+// What ran, what differed, and the seconds each step took go to the job summary, one headline per profile. A binary
+// the tier cannot have is judged by the helper's one rule (`disposition`), the subject's and a source's alike. The
+// reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing subject's through bun's
+// own failure output.
 //
 // The variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
 // under the launcher's scratch HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts
