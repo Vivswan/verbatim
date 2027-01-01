@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   booleanOf,
   ConfigError,
@@ -632,14 +632,11 @@ test("the files a user-level configuration names beside itself are listed under 
   expect(configuredUserPaths(scratch.path)).toEqual(["alias", "attributes"]);
   // A file outside the home that stands there is one no placement can lay: refused by name. One nothing stands
   // at is absent to git and lays nothing.
-  const outside = join(tmpdir(), `verbatim-git-elsewhere-${process.pid}`);
+  using elsewhere = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-elsewhere-"));
+  const outside = join(elsewhere.path, "outside.ignore");
   writeFileSync(outside, "*.bak\n");
-  try {
-    writeFileSync(join(scratch.path, ".gitconfig"), `[core]\n\texcludesFile = ${outside}\n`);
-    expect(() => configuredUserPaths(scratch.path)).toThrow(/outside the user home/);
-  } finally {
-    rmSync(outside);
-  }
+  writeFileSync(join(scratch.path, ".gitconfig"), `[core]\n\texcludesFile = ${outside}\n`);
+  expect(() => configuredUserPaths(scratch.path)).toThrow(/no placement lays under the user home/);
   writeFileSync(
     join(scratch.path, ".gitconfig"),
     "[core]\n\texcludesFile = /nonexistent/elsewhere\n",
@@ -647,4 +644,32 @@ test("the files a user-level configuration names beside itself are listed under 
   expect(configuredUserPaths(scratch.path)).toEqual(["attributes"]);
   writeFileSync(join(scratch.path, ".gitconfig"), "[[[\n");
   expect(configuredUserPaths(scratch.path)).toEqual(["attributes"]);
+
+  // A `..` in the spelling resolves before the home check: a user-level include reaching outside the home refuses
+  // by name (the placement's home threw on the unresolved `../` before), a repository-level file there is passed
+  // over, one staying inside is listed as it resolves, and one resolving to the home itself, with or without a
+  // trailing slash, is no file under the home (the slash kept the home's own path through the check before, listed
+  // as the empty name).
+  const above = join("..", basename(elsewhere.path), "above.inc");
+  writeFileSync(join(elsewhere.path, "above.inc"), "[user]\n\tname = Above\n");
+  writeFileSync(join(scratch.path, ".gitconfig"), `[include]\n\tpath = ${above}\n`);
+  expect(() => configuredUserPaths(scratch.path)).toThrow(
+    `names ${above}, which no placement lays under the user home`,
+  );
+  writeFileSync(join(scratch.path, ".gitconfig"), "");
+  writeFileSync(
+    join(repository, ".git", "config"),
+    `${readFileSync(join(repository, ".git", "config"), "utf8")}[core]\n\tattributesFile = ~/${above}\n`,
+  );
+  expect(configuredUserPaths(scratch.path, found)).toEqual([".other-ignore", "attributes"]);
+  mkdirSync(join(scratch.path, "sub"));
+  writeFileSync(join(scratch.path, "b.conf"), "[user]\n\tname = Collapsed\n");
+  writeFileSync(join(scratch.path, ".gitconfig"), "[include]\n\tpath = ~/sub/../b.conf\n");
+  expect(configuredUserPaths(scratch.path)).toEqual(["attributes", "b.conf"]);
+  for (const spelling of ["~/sub/..", "~/sub/../"]) {
+    writeFileSync(join(scratch.path, ".gitconfig"), `[include]\n\tpath = ${spelling}\n`);
+    expect(() => configuredUserPaths(scratch.path), spelling).toThrow(
+      `names ${spelling}, which no placement lays under the user home`,
+    );
+  }
 });

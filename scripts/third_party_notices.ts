@@ -23,6 +23,12 @@ const REGISTRY = "https://www.npmjs.com/package";
 const LICENSE_FILE = /^(licen[cs]e|copying|notice)(?![a-z0-9])/i;
 // npm's form for a license held in a file of the package's own naming, the file at the package root.
 const NAMED_LICENSE = /^SEE LICENSE IN (.+)$/;
+// A notice a package keeps below its root, by package name: pako's manifest names MIT AND Zlib, and the Zlib
+// notice, whose third condition keeps it in every source distribution, stands in lib/zlib/README, the folder the
+// git worker inlines; a root license file names one license alone.
+const NOTICES_BELOW_ROOT: Readonly<Record<string, readonly string[]>> = {
+  pako: ["lib/zlib/README"],
+};
 
 /** Opens the generated region; the fleet's file-size check masks what stands between it and END. */
 export const BEGIN =
@@ -31,7 +37,7 @@ export const BEGIN =
 /** Closes the generated region. */
 export const END = "<!-- END GENERATED -->";
 
-/** A file reproduced in the notices: its name at the package root and its text as the file holds it. */
+/** A file reproduced in the notices: its path under the package root and its text as the file holds it. */
 export interface LicenseFile {
   readonly name: string;
   readonly text: string;
@@ -63,8 +69,8 @@ function packageRoot(input: string): string | undefined {
 }
 
 // The manifest at the boundary: the name, the version, and the license identifier, each a string, or the package is
-// refused by path, since no notice can be written for it. The files are the license files at the root, and the one a
-// `SEE LICENSE IN` identifier names.
+// refused by path, since no notice can be written for it. The files are the license files at the root, the one a
+// `SEE LICENSE IN` identifier names, and the notices the package keeps below its root.
 function readPackage(root: string): BundledPackage {
   const path = join(root, "package.json");
   const manifest: unknown = JSON.parse(readFileSync(path, "utf8"));
@@ -79,11 +85,14 @@ function readPackage(root: string): BundledPackage {
   }
 
   const named = NAMED_LICENSE.exec(license)?.[1];
-  const files = readdirSync(root, { withFileTypes: true })
+  const atRoot = readdirSync(root, { withFileTypes: true })
     .filter((entry) => entry.isFile() && (LICENSE_FILE.test(entry.name) || entry.name === named))
     .map((entry) => entry.name)
-    .sort(compare)
-    .map((file) => ({ name: file, text: readFileSync(join(root, file), "utf8") }));
+    .sort(compare);
+  const files = [...atRoot, ...(NOTICES_BELOW_ROOT[name] ?? [])].map((file) => ({
+    name: file,
+    text: readFileSync(join(root, file), "utf8"),
+  }));
 
   return { name, version, license, files };
 }

@@ -8,9 +8,9 @@
 // reads no continuation line, both of which git's grammar has.
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import stripBom from "strip-bom";
-import { asciiFolded, isMissing } from "../shared/fs.ts";
+import { asciiFolded, errorCode, isMissing, isUnderFile, within } from "../shared/fs.ts";
 import type { Repository } from "./repository.ts";
 
 // git's system file where its build puts it on a host laid out by the filesystem hierarchy standard, what the
@@ -432,7 +432,7 @@ export function fileEntries(path: string, unreadableAsAbsent = false): ConfigEnt
     if (error instanceof ConfigError) throw error;
     if (isMissing(error)) return undefined;
     // git reads its two user-level files past a permission refusal (ACCESS_EACCES_OK), as absent.
-    if (unreadableAsAbsent && (error as { code?: string }).code === "EACCES") return undefined;
+    if (unreadableAsAbsent && errorCode(error) === "EACCES") return undefined;
 
     throw new ConfigError(
       `${path} cannot be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -478,7 +478,7 @@ function standsForGit(path: string): boolean {
   } catch (error) {
     if (isMissing(error)) return false;
 
-    return !(error instanceof Error && "code" in error && error.code === "ENOTDIR");
+    return !isUnderFile(error);
   }
 }
 
@@ -724,8 +724,10 @@ function namesHomeFile(entry: ConfigEntry): boolean {
 }
 
 // The paths one configuration file names beside itself, each under the user home: the files its includes name,
-// its excludes file, its attributes file; one outside the home is refused for a user-level file, which no placement
-// can lay, and passed over for the repository's own, whose includes sit in the tree the placement lays whole.
+// its excludes file, its attributes file, each as the spelling resolves (`~/sub/../b.conf` is `b.conf`, laid
+// without `sub/`, which the fenced git's own walk through `sub` then misses); one that is no path under the home
+// (outside it, or the home itself) is refused for a user-level file, which no placement can lay, and passed over
+// for the repository's own, whose includes sit in the tree the placement lays whole.
 function namedBeside(
   path: string,
   entries: readonly ConfigEntry[],
@@ -737,18 +739,21 @@ function namedBeside(
   return entries.filter(namesHomeFile).flatMap((entry) => {
     const target = expandedPath(entry.value, base, userHome);
     if (target === undefined) return [];
-    if (target.startsWith(`${userHome}/`)) return [target];
+    const resolved = resolve(target);
+    if (resolved !== userHome && within(userHome, resolved)) return [resolved];
     if (!userLevel) return [];
 
     throw new ConfigError(
-      `${path} names ${entry.value}, which sits outside the user home ${userHome} and no placement can lay`,
+      `${path} names ${entry.value}, which no placement lays under the user home ${userHome}`,
     );
   });
 }
 
-// The entries of a configuration file read for the paths it names: none where it is absent or git's grammar
-// refuses it, since every reading of such a file refuses by name on its own.
-function namingEntries(path: string): ConfigEntry[] {
+/**
+ * The entries of a configuration file read for one setting (the format, the paths it names): none where it is
+ * absent or git's grammar refuses it, since every reading of such a file refuses by name on its own.
+ */
+export function entriesOrNone(path: string): ConfigEntry[] {
   try {
     return fileEntries(path) ?? [];
   } catch (error) {
@@ -765,7 +770,7 @@ function namingEntries(path: string): ConfigEntry[] {
  * placement lays beside the configuration files themselves, so a fenced git follows the same ones. A file git's
  * grammar refuses names none here, since every reading of it refuses by name.
  *
- * @throws {ConfigError} a user-level file names a path outside the user home, which no placement can lay
+ * @throws {ConfigError} a user-level file names a path that is no path under the user home, which no placement can lay
  */
 export function configuredUserPaths(userHome: string, repository?: Repository): string[] {
   const named = new Set<string>();
@@ -782,7 +787,7 @@ export function configuredUserPaths(userHome: string, repository?: Repository): 
   ];
   while (pending.length > 0) {
     const { path, depth, userLevel } = pending.pop() as (typeof pending)[number];
-    const entries = namingEntries(path);
+    const entries = entriesOrNone(path);
     for (const target of namedBeside(path, entries, userHome, userLevel)) named.add(target);
     if (depth >= INCLUDE_DEPTH) continue;
 
@@ -792,5 +797,5 @@ export function configuredUserPaths(userHome: string, repository?: Repository): 
     }
   }
 
-  return [...named].map((target) => target.slice(userHome.length + 1)).sort();
+  return [...named].map((target) => relative(userHome, target)).sort();
 }

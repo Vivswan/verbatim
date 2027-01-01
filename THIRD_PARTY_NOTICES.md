@@ -341,7 +341,9 @@ MIT License, as follows:
 
 ## Bundled packages
 
-The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and the license files at its root, reproduced whole. `bun run notices` rewrites the region between the markers, and `tests/scripts/third_party_notices.test.ts` fails when it is stale.
+The built programs and library inline every runtime dependency, so a copy of this package carries the packages below, direct dependencies and what they pull in. Each entry is read from the installed package: `package.json` for its name, version, and license identifier, and its license files, reproduced whole (the root's, and the one below it the script names where the root file omits a license).
+
+`bun run notices` rewrites the region between the markers, and `tests/scripts/build/third_party_notices.test.ts` fails when it is stale.
 
 <!-- BEGIN GENERATED: scripts/third_party_notices.ts writes this region from the installed packages, and `bun run notices` rewrites it -->
 
@@ -426,6 +428,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `html-entities`                                     | 2.6.3              | MIT            |
 | `human-signals`                                     | 8.0.1              | Apache-2.0     |
 | `ignore`                                            | 5.3.2              | MIT            |
+| `ignore`                                            | 7.0.19             | MIT            |
 | `is-extendable`                                     | 0.1.1              | MIT            |
 | `is-network-error`                                  | 1.3.2              | MIT            |
 | `is-plain-obj`                                      | 4.1.0              | MIT            |
@@ -4548,6 +4551,34 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### ignore 7.0.19
+
+`LICENSE-MIT`:
+
+```text
+Copyright (c) 2013 Kael Zhang <i@kael.me>, contributors
+http://kael.me/
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### is-extendable 0.1.1
 
 `LICENSE`:
@@ -6284,6 +6315,70 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+`lib/zlib/README`:
+
+```text
+Content of this folder follows zlib C sources as close as possible.
+That's intended to simplify maintainability and guarantee equal API
+and result.
+
+Key differences:
+
+- Everything is in JavaScript.
+- No platform-dependent blocks.
+- Some things like crc32 rewritten to keep size small and make JIT
+  work better.
+- Some code is different due missed features in JS (macros, pointers,
+  structures, header files)
+- Specific API methods are not implemented (see notes in root readme)
+
+This port is based on zlib 1.2.8.
+
+This port is under zlib license (see below) with contribution and addition of javascript
+port under expat license (see LICENSE at root of project)
+
+Copyright:
+(C) 1995-2013 Jean-loup Gailly and Mark Adler
+(C) 2014-2017 Vitaly Puzrin and Andrey Tupitsin
+
+
+From zlib's README
+=============================================================================
+
+Acknowledgments:
+
+  The deflate format used by zlib was defined by Phil Katz.  The deflate and
+  zlib specifications were written by L.  Peter Deutsch.  Thanks to all the
+  people who reported problems and suggested various improvements in zlib; they
+  are too numerous to cite here.
+
+Copyright notice:
+
+ (C) 1995-2013 Jean-loup Gailly and Mark Adler
+
+Copyright (c) <''year''> <''copyright holders''>
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
 ```
 
 ### parse-ms 4.0.0

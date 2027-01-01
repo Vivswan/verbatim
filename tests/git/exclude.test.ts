@@ -6,17 +6,18 @@
 // `git check-ignore`, under letter case kept and folded. A subject is asked as a file and as a directory, each
 // without a slash in a tree where it stands as that (a missing path is a file to check-ignore, which no
 // directory-only pattern matches), so git resolves its kind as the untracked walk does (a trailing slash would
-// ask for the empty name inside the directory instead, which `*` matches). Where the library decides a form
-// otherwise than git, the reader refuses it by name, and this table grounds each refusal: a refused form is one
-// whose raw library verdicts differ from git's here; a form the library decides as git does composes. git is the
-// oracle: the harness prints its listing.
+// ask for the empty name inside the directory instead, which `*` matches), and never opens with a `:`, which
+// check-ignore reads as pathspec magic and strips (`:]y` would be asked as `]y`). The reader hands the library the
+// file's bytes one unit each, so every row here holds the reader's verdict to git's; a refusal is the library's own
+// (a rule it cannot compile, a name it refuses to judge), and no row earns one. git is the oracle: the harness
+// prints its listing.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ignore from "ignore";
-import { ExcludeRefusal, ExcludeRules, patternList } from "../../src/git/exclude.ts";
+import { ExcludeRefusal, ExcludeRules, PatternList } from "../../src/git/exclude.ts";
 import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { gitEnv } from "../helpers/host/git.ts";
 
@@ -94,6 +95,8 @@ const PATTERNS: readonly string[] = [
   "a\\-b",
   "tab\t ",
   "sub/\\\\[!a]",
+  "a/**/ ",
+  "build/ ",
 ];
 
 // Lists of several patterns: the last matching one decides, and a negation re-includes a path alone, never what
@@ -107,6 +110,7 @@ const LISTS: readonly (readonly string[])[] = [
   ["a/b", "!a"],
   ["/dist/", "!*.keep"],
   ["*", "!"],
+  ["*", "! "],
 ];
 
 const PATHS: readonly string[] = [
@@ -210,9 +214,9 @@ const PATHS: readonly string[] = [
   "ef",
   "]e",
   "a-c",
-  ":]",
-  ":]y",
-  ":]z",
+  "x:]",
+  "x:]y",
+  "x:]z",
   "nested/one",
   "nested/one/two",
   "a.bom",
@@ -323,7 +327,7 @@ function readerVerdicts(text: string, ignoreCase: boolean): Verdict[] {
   const file = ".gitignore";
   let rules: ExcludeRules | undefined;
   try {
-    const list = patternList(Buffer.from(text, "utf8"), "", ignoreCase, file);
+    const list = new PatternList(Buffer.from(text, "utf8"), "", ignoreCase, file);
     rules = new ExcludeRules({
       perDirectory: (directory) => (directory === "" ? list : undefined),
       beyondTree: [],

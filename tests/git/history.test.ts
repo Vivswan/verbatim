@@ -340,3 +340,36 @@ test(
   },
   REPOSITORY_CAP,
 );
+
+// A sha256 repository's ids are 64 hex digits: a detached HEAD there was read to its first 40 (the reader's id
+// grammar) and handed to the library's log, whose NotFoundError left the reader as a crash where the status reader
+// refused by name; the derive then wraps the refusal as an unmeasured block. The format is the repository's, not the
+// extension's alone: a sha1 repository declaring sha256 under no format version logs in sha1 under git, which
+// reads the version as no format at all; under version 1 git reads sha256 and the repository is broken.
+test(
+  "a repository under the sha256 object format is refused by name, its detached HEAD never handed to the library; a sha1 repository declaring it under no format version reads as git reads it",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-log-sha256-"));
+    const home = scratch.path;
+    const tree = join(home, "work");
+    git(home, home, ["init", "-q", "-b", "main", "--object-format=sha256", tree]);
+    git(tree, home, ["commit", "-q", "--allow-empty", "-m", "empty"]);
+    git(tree, home, ["checkout", "-q", "--detach"]);
+    expect(gitLog(tree, home)).toHaveLength(1);
+
+    expect(await refusal(tree, home)).toMatch(/object format is not sha1/);
+
+    const declared = committedRepository(home, "declared");
+    const settings =
+      "[core]\n\tbare = false\n\tfilemode = true\n[extensions]\n\tobjectFormat = sha256\n";
+    writeFileSync(join(declared, ".git", "config"), settings);
+    expect(await lines(declared, home)).toEqual(gitLog(declared, home));
+    writeFileSync(
+      join(declared, ".git", "config"),
+      settings.replace("[core]\n", "[core]\n\trepositoryformatversion = 1\n"),
+    );
+    expect(() => gitLog(declared, home)).toThrow();
+    expect(await refusal(declared, home)).toMatch(/object format is not sha1/);
+  },
+  REPOSITORY_CAP,
+);

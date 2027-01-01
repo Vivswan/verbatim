@@ -21,7 +21,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import git, { Errors } from "isomorphic-git";
-import { asciiFolded } from "../shared/fs.ts";
+import { asciiFolded, errorCode } from "../shared/fs.ts";
 import {
   binarySpelled,
   booleanOf,
@@ -36,19 +36,13 @@ import {
   localFilters,
   maybeBoolean,
 } from "./config.ts";
-import {
-  directoriesAbove,
-  ExcludeRefusal,
-  ExcludeRules,
-  type PatternList,
-  patternList,
-  ruleLines,
-} from "./exclude.ts";
+import { directoriesAbove, ExcludeRefusal, ExcludeRules, PatternList } from "./exclude.ts";
 import { hasAlternates } from "./history.ts";
 import {
   type IndexEntry,
-  IndexError,
   indexEntriesOf,
+  ObjectStoreError,
+  refuseUnreadObjectFormat,
   refuseUnreadPackIndexes,
   repositoryFs,
 } from "./layout.ts";
@@ -57,7 +51,6 @@ import {
   headOid,
   headTarget,
   nestedRepositoryAt,
-  objectFormat,
   RefError,
   type Repository,
   repositoryRootedAt,
@@ -84,6 +77,7 @@ const INFO_EXCLUDE = join("info", "exclude");
 const IGNORE_FILE = ".gitignore";
 const CARRIAGE_RETURN = 0x0d;
 const IDENT_KEYWORD = "$Id";
+const UTF8 = new TextDecoder();
 // The attributes that change what git compares a work tree file to (convert.c): a filter, end-of-line
 // normalization, keyword expansion, a work tree encoding.
 const FILTER_ATTRIBUTE = /^filter=(.+)$/;
@@ -292,15 +286,20 @@ function byBytes(left: string, right: string): number {
   return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
 }
 
+// Whether a failure's system code is one of `codes`.
+function codeAmong(error: unknown, codes: ReadonlySet<string>): boolean {
+  const code = errorCode(error);
+
+  return code !== undefined && codes.has(code);
+}
+
 // What stands at `path` in the work tree: its lstat, or nothing where no entry is there, a path under a file
 // included (git reads both as a removal).
 function statOf(path: string): Stats | undefined {
   try {
     return lstatSync(path);
   } catch (error) {
-    if (error instanceof Error && "code" in error && ABSENT_CODES.has(String(error.code))) {
-      return undefined;
-    }
+    if (codeAmong(error, ABSENT_CODES)) return undefined;
 
     throw error;
   }
@@ -311,9 +310,7 @@ function followedStatOf(path: string): Stats | undefined {
   try {
     return statSync(path);
   } catch (error) {
-    if (error instanceof Error && "code" in error && ABSENT_CODES.has(String(error.code))) {
-      return undefined;
-    }
+    if (codeAmong(error, ABSENT_CODES)) return undefined;
 
     throw error;
   }
@@ -326,9 +323,7 @@ function statOrUnreached(path: string, followed = false): Stats | undefined | ty
   try {
     return followed ? followedStatOf(path) : statOf(path);
   } catch (error) {
-    if (error instanceof Error && "code" in error && UNREACHED_CODES.has(String(error.code))) {
-      return UNREACHED;
-    }
+    if (codeAmong(error, UNREACHED_CODES)) return UNREACHED;
     throw error;
   }
 }
@@ -358,9 +353,7 @@ function ruleBytes(
     // git warns of a pattern file past its size cap and reads no rules from it.
     return bytes.length + 1 > LARGEST_RULE_FILE ? undefined : bytes;
   } catch (error) {
-    const code = error instanceof Error && "code" in error ? String(error.code) : "";
-
-    return unreadRuleBytes(code, directoryAs, indexed);
+    return unreadRuleBytes(errorCode(error) ?? "", directoryAs, indexed);
   }
 }
 
@@ -717,7 +710,7 @@ function excludeRules(
   const beyondTree = files.flatMap((file) => {
     const bytes = ruleBytes(file, false);
 
-    return bytes === undefined ? [] : [patternList(bytes, "", ignoreCase, file)];
+    return bytes === undefined ? [] : [new PatternList(bytes, "", ignoreCase, file)];
   });
   const inTree = new Map<string, PatternList | undefined>();
 
@@ -729,7 +722,7 @@ function excludeRules(
         const bytes = ruleBytes(file, true, indexed.get(relative));
         inTree.set(
           directory,
-          bytes === undefined ? undefined : patternList(bytes, directory, ignoreCase, file),
+          bytes === undefined ? undefined : new PatternList(bytes, directory, ignoreCase, file),
         );
       }
 
@@ -754,7 +747,7 @@ function listed(
     entries = readdirSync(join(top, directory), { withFileTypes: true });
   } catch (error) {
     // A directory the reader may not open git warns of and passes over.
-    if (error instanceof Error && "code" in error && error.code === "EACCES") return [];
+    if (errorCode(error) === "EACCES") return [];
     throw error;
   }
 
@@ -1274,7 +1267,7 @@ async function worktreeBlob(
       ? Buffer.from(readlinkSync(join(top, path)))
       : readFileSync(join(top, path));
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "EACCES") {
+    if (errorCode(error) === "EACCES") {
       throw new StatusRefusal(
         `${path} is an intent-to-add file the reader may not read, whose blob git's rename pass fills`,
       );
@@ -1501,6 +1494,15 @@ function attributesOf(
     .flatMap((line) => line.split(/\s+/).slice(1));
 }
 
+// The lines of an attributes file's bytes as git reads them (attr.c): the byte order mark skipped (the decoder
+// drops one opening the text, ignoreBOM false), each line's carriage return cut, the rule ended at a NUL (git
+// reads each as a C string), decoded as UTF-8.
+function ruleLines(text: Uint8Array): string[] {
+  return UTF8.decode(text)
+    .split("\n")
+    .map((line) => line.replace(/\r$/, "").split("\0", 1)[0] ?? "");
+}
+
 // A filter attribute naming no driver of the repository's own configuration (one it names the harness switches
 // off, comparing raw bytes as this reader does), or a work tree encoding: each makes git compare other bytes than
 // the tree holds, so either is refused.
@@ -1640,11 +1642,7 @@ async function statusLines(
   userHome: string,
   workspace: string,
 ): Promise<string[]> {
-  if (objectFormat(repository) !== "sha1") {
-    throw new StatusRefusal(
-      "the repository's object format is not sha1, which the reader does not read",
-    );
-  }
+  refuseUnreadObjectFormat(repository);
 
   if (hasAlternates(repository)) {
     throw new StatusRefusal(
@@ -1763,7 +1761,7 @@ export async function shortStatus(
       error instanceof StatusRefusal ||
       error instanceof ExcludeRefusal ||
       error instanceof ConfigError ||
-      error instanceof IndexError ||
+      error instanceof ObjectStoreError ||
       error instanceof RefError
     ) {
       return { kind: "refused", state: error.message };

@@ -562,8 +562,3 @@ export function pathsUnder(root: string, keep: (entry: Dirent) => boolean): stri
 export function asciiFolded(text: string): string {
   return text.replace(/[A-Z]+/g, (upper) => upper.toLowerCase());
 }
-
-/** Whether `text` holds a character outside ASCII, which is more than one byte to git. */
-export function outsideAscii(text: string): boolean {
-  return Buffer.byteLength(text, "utf8") !== text.length;
-}

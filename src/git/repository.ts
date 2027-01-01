@@ -19,12 +19,12 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import which from "which";
-import { isDirectorySync, isFileSync } from "../shared/fs.ts";
+import { isDirectorySync, isFileSync, isUnderFile } from "../shared/fs.ts";
 import {
   booleanOf,
   type ConfigEntry,
   ConfigError,
-  fileEntries,
+  entriesOrNone,
   integerOf,
   isKey,
   LARGEST_INT,
@@ -39,7 +39,9 @@ const GIT_ENTRY = ".git";
 const HEAD_FILE = "HEAD";
 const COMMON_DIR_FILE = "commondir";
 const PACKED_REFS_FILE = "packed-refs";
-const SHA1_FORMAT = "sha1";
+/** The object format git works in where the repository's format declares none. */
+export const SHA1_FORMAT = "sha1";
+const OBJECT_FORMAT = "extensions.objectFormat";
 // A gitfile past this size is none to git (read_gitfile_gently's max_file_size).
 const LARGEST_GITFILE = 1024 * 1024;
 // A loose ref's object id as parse_loose_ref_contents reads it: hex in either letter case, whitespace and anything
@@ -115,7 +117,9 @@ export const PER_WORKTREE_REF_PREFIXES = [
 /**
  * A tree's repository as git reads it: the work tree's top level, git's own directory for it, and the repository's
  * common directory, each a real path; the own directory as git spells it before resolving a link (`<tree>/.git`,
- * or a gitfile's named path); and whether the repository's format turns on the worktree's own configuration file.
+ * or a gitfile's named path); whether the repository's format turns on the worktree's own configuration file; and
+ * the object format the repository's format settles on (`extensions.objectFormat` where the format's version reads
+ * it, sha1 where the version clears the format).
  */
 export interface Repository {
   readonly top: string;
@@ -123,6 +127,7 @@ export interface Repository {
   readonly common: string;
   readonly spelled: string;
   readonly worktreeConfig: boolean;
+  readonly objectFormat: string;
 }
 
 /** What HEAD stands at: the ref at the end of its symbolic chain (one that may not exist yet, on an unborn branch), or the object a detached head names, in lower case. */
@@ -132,12 +137,13 @@ export type HeadTarget =
 /** What discovery found at a `.git`: the repository with a work tree holding the tree, no work tree where git stops with none, or no git directory at all, where git walks on. */
 type Found = Repository | "no-work-tree" | undefined;
 
-/** How the configuration git's format check reads places the work tree: none where bare, elsewhere than the tree under core.worktree, and whether the worktree's own configuration file is on; or a format git refuses outright. */
+/** How the configuration git's format check reads places the work tree: none where bare, elsewhere than the tree under core.worktree, whether the worktree's own configuration file is on, and the object format; or a format git refuses outright. */
 type WorkTreeSetting =
   | {
       readonly bare: boolean;
       readonly workTree: string | undefined;
       readonly worktreeConfig: boolean;
+      readonly objectFormat: string;
     }
   | "refused";
 
@@ -221,17 +227,6 @@ function gitDirectoryAt(own: string): CommonDirectory | undefined {
   return found;
 }
 
-// The entries of a configuration file read for the format check; a file git's grammar refuses leaves the question
-// to the readers that follow, which refuse by name.
-function formatEntries(path: string): ConfigEntry[] {
-  try {
-    return fileEntries(path) ?? [];
-  } catch (error) {
-    if (error instanceof ConfigError) return [];
-    throw error;
-  }
-}
-
 // Whether one extension entry's name is one git accepts under `version` (verify_repository_format): known (a
 // subsection makes an unknown name), of a format no later than the version's; its value is `extensionValueRead`'s.
 function extensionAccepted(entry: ConfigEntry, version: number): boolean {
@@ -278,9 +273,12 @@ function extensionsAccepted(entries: readonly ConfigEntry[], version: number): b
 // refuses under it, refuses the repository; else core.bare and core.worktree come from the common directory's
 // config, the worktree's own config.worktree overriding them under extensions.worktreeConfig in the main checkout
 // and a linked worktree alike, and in a linked worktree without the extension the common file's two say nothing,
-// so a bare repository's linked worktree has a work tree.
+// so a bare repository's linked worktree has a work tree. The object format is the extension's where a version
+// stands (below the cleared one included: git takes the hash algorithm before it judges the extensions) and sha1
+// where the version is missing or the cleared one, which git reads as no format at all (measured at 2.56.1: a
+// sha1 repository declaring sha256 under no version logs in sha1; under version 1 it is broken).
 function workTreeSetting(own: string, common: string, separate: boolean): WorkTreeSetting {
-  const commonEntries = formatEntries(join(common, LOCAL_CONFIG_FILE));
+  const commonEntries = entriesOrNone(join(common, LOCAL_CONFIG_FILE));
   const spelledVersion = lastValue(commonEntries, FORMAT_VERSION);
   const version =
     spelledVersion === undefined ? CLEARED_VERSION : integerOf(spelledVersion, LARGEST_INT);
@@ -288,25 +286,31 @@ function workTreeSetting(own: string, common: string, separate: boolean): WorkTr
   // An extension's value is read before the format is judged, so one git cannot read refuses the repository
   // whatever the version; with no version, or the one git clears at, the format's settings then say nothing.
   if (!extensionValuesRead(commonEntries)) return "refused";
-  if (version === CLEARED_VERSION)
-    return { bare: false, workTree: undefined, worktreeConfig: false };
+  if (version === CLEARED_VERSION) {
+    return { bare: false, workTree: undefined, worktreeConfig: false, objectFormat: SHA1_FORMAT };
+  }
+
+  const objectFormat = lastValue(commonEntries, OBJECT_FORMAT) ?? SHA1_FORMAT;
   // Below the cleared version git reads the common file's two and judges no extension (it returns before
   // verify_repository_format and the worktree override), the extension still turning the worktree file on for
   // every later configuration read.
   if (version < CLEARED_VERSION) {
-    return coreSetting(commonEntries, worktreeConfigRead(commonEntries) ?? false);
+    return coreSetting(commonEntries, worktreeConfigRead(commonEntries) ?? false, objectFormat);
   }
   if (!extensionsAccepted(commonEntries, version)) return "refused";
 
   const worktreeConfig = worktreeConfigRead(commonEntries);
   if (worktreeConfig === undefined) return "refused";
-  if (separate && !worktreeConfig) return { bare: false, workTree: undefined, worktreeConfig };
+  if (separate && !worktreeConfig) {
+    return { bare: false, workTree: undefined, worktreeConfig, objectFormat };
+  }
 
   return coreSetting(
     worktreeConfig
-      ? [...commonEntries, ...formatEntries(join(own, WORKTREE_CONFIG_FILE))]
+      ? [...commonEntries, ...entriesOrNone(join(own, WORKTREE_CONFIG_FILE))]
       : commonEntries,
     worktreeConfig,
+    objectFormat,
   );
 }
 
@@ -325,13 +329,19 @@ const UNSET_ENTRY: ConfigEntry = {
   bare: false,
 };
 
-// core.bare and core.worktree as `entries` set them; a value git refuses refuses the repository.
-function coreSetting(entries: readonly ConfigEntry[], worktreeConfig: boolean): WorkTreeSetting {
+// core.bare and core.worktree as `entries` set them, beside the format's object format; a value git refuses
+// refuses the repository.
+function coreSetting(
+  entries: readonly ConfigEntry[],
+  worktreeConfig: boolean,
+  objectFormat: string,
+): WorkTreeSetting {
   try {
     return {
       bare: booleanOf(entries, "core.bare", false),
       workTree: lastValue(entries, "core.worktree"),
       worktreeConfig,
+      objectFormat,
     };
   } catch (error) {
     if (error instanceof ConfigError) return "refused";
@@ -358,6 +368,7 @@ function repositoryOf(top: string, own: string, tree: string, spelled = own): Fo
     common: realpathSync.native(common),
     spelled,
     worktreeConfig: setting.worktreeConfig,
+    objectFormat: setting.objectFormat,
   };
   if (setting.workTree === undefined) return { top, ...found };
 
@@ -443,7 +454,8 @@ export function repositoryRootedAt(directory: string): Repository | undefined {
 /**
  * The git directory of a repository rooted at `directory` by its own `.git` directory or file, bare or not, as
  * diff-lib's check_removed asks before resolving its HEAD (resolve_gitlink_ref): the readers' shape, with the
- * directory as its work tree whatever the configuration says; nothing where none stands there.
+ * directory as its work tree and sha1 as its object format whatever the configuration says (its HEAD is read as
+ * a sha1 id); nothing where none stands there.
  */
 export function gitDirectoryRootedAt(directory: string): Repository | undefined {
   let dir: string;
@@ -466,6 +478,7 @@ export function gitDirectoryRootedAt(directory: string): Repository | undefined 
     common: realpathSync.native(found.common),
     spelled: own,
     worktreeConfig: false,
+    objectFormat: SHA1_FORMAT,
   };
 }
 
@@ -540,30 +553,13 @@ export function repositoryAt(tree: string): Repository | undefined {
   }
 }
 
-/** The repository's object format as its own common file declares it (extensions.objectFormat, read there alone as git reads a format extension): sha1 where it says nothing, or where git's grammar refuses the file (the readers refuse by that). */
-export function objectFormat(repository: Repository): string {
-  try {
-    const entries = fileEntries(join(repository.common, LOCAL_CONFIG_FILE)) ?? [];
-
-    return lastValue(entries, "extensions.objectFormat") ?? SHA1_FORMAT;
-  } catch (error) {
-    if (error instanceof ConfigError) return SHA1_FORMAT;
-    throw error;
-  }
-}
-
 /**
  * Whether the repository keeps its refs in reftable files, which this reader does not read (extensions.refStorage).
  */
 export function keepsReftable(repository: Repository): boolean {
-  try {
-    const entries = fileEntries(join(repository.common, LOCAL_CONFIG_FILE)) ?? [];
+  const entries = entriesOrNone(join(repository.common, LOCAL_CONFIG_FILE));
 
-    return REFTABLE.test(lastValue(entries, "extensions.refStorage") ?? "");
-  } catch (error) {
-    if (error instanceof ConfigError) return false;
-    throw error;
-  }
+  return REFTABLE.test(lastValue(entries, "extensions.refStorage") ?? "");
 }
 
 // The file a ref's loose form stands in: the worktree's own directory for a per-worktree ref, the common one else.
@@ -593,7 +589,7 @@ function symrefTarget(repository: Repository, ref: string): string | undefined {
   try {
     info = lstatSync(file, { throwIfNoEntry: false });
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOTDIR") return undefined;
+    if (isUnderFile(error)) return undefined;
     throw error;
   }
   if (info === undefined) return undefined;

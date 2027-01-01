@@ -8,7 +8,7 @@ import { chmodSync, mkdtempDisposableSync, readdirSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import git from "isomorphic-git";
-import { IndexError, indexEntriesOf, repositoryFs } from "../../src/git/layout.ts";
+import { indexEntriesOf, ObjectStoreError, repositoryFs } from "../../src/git/layout.ts";
 import { type Repository, repositoryAt } from "../../src/git/repository.ts";
 import { CHILD_CAP } from "../helpers/host/constants.ts";
 import { scratchRepositories } from "../helpers/host/git.ts";
@@ -144,7 +144,7 @@ test(
     ).toBe(true);
     expect(await read()).toEqual(listedStages(repository, env));
     run("-C", repository, "update-index", "--index-version", "4");
-    await expect(indexEntriesOf(found(repository))).rejects.toThrow(IndexError);
+    await expect(indexEntriesOf(found(repository))).rejects.toThrow(ObjectStoreError);
     await expect(indexEntriesOf(found(repository))).rejects.toThrow(/Unsupported dircache version/);
     run("-C", repository, "update-index", "--index-version", "2");
     expect(await read()).toEqual(listedStages(repository, env));

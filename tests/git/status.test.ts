@@ -499,7 +499,7 @@ test(
 test(
   [
     "the ignore rules read through the ignore library as git reads them: a negated bracket class, a named",
-    "class, and a `?` against a multi-byte character refuse by name, a plain bracket class composes, a",
+    "class, and a `?` against a multi-byte character compose as git's lines, a plain bracket class too, a",
     "negation in a deeper file over the exclude file, a directory",
     "excluded over a deeper re-inclusion under a tracked directory, a linked .gitignore unread; a `.git`",
     "entry is passed over at any depth, one that is no repository by git's check walks as a directory;",
@@ -509,17 +509,15 @@ test(
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-matcher-"));
     const home = scratch.path;
     const tree = committedRepository(home);
-    // The forms the library decides otherwise than git (tests/git/exclude.test.ts) refuse by name; a plain
-    // bracket class and a `?` against ASCII names compose.
+    // The forms tests/git/exclude.test.ts holds against git compose; a `?` counts a multi-byte character's bytes
+    // as git does, so `?.txt` leaves a two-byte name listed.
     writeFileSync(join(tree, ".gitignore"), "[!a]*\n");
-    for (const name of ["a", "b", "c"]) writeFileSync(join(tree, name), "x\n");
-    expect(gitShort(tree, home)).toEqual(["?? a"]);
-    expect(await refusal(tree, home)).toMatch(/negated bracket expression/);
+    for (const name of ["a", "b", "c", "1.tmp"]) writeFileSync(join(tree, name), "x\n");
+    expect(await same(tree, home)).toEqual(["?? a"]);
     writeFileSync(join(tree, ".gitignore"), "[[:digit:]]*.tmp\n");
-    expect(await refusal(tree, home)).toMatch(/named class/);
+    expect(await same(tree, home)).toEqual(["?? .gitignore", "?? a", "?? b", "?? c"]);
     writeFileSync(join(tree, ".gitignore"), "?.txt\n*.py[cod]\n");
-    for (const name of ["1.tmp", "a.txt", "a.py", "a.pyc", "a.pyo"])
-      writeFileSync(join(tree, name), "x\n");
+    for (const name of ["a.txt", "a.py", "a.pyc", "a.pyo"]) writeFileSync(join(tree, name), "x\n");
     expect(await same(tree, home)).toEqual([
       "?? .gitignore",
       "?? 1.tmp",
@@ -529,8 +527,7 @@ test(
       "?? c",
     ]);
     writeFileSync(join(tree, "\u00e9.txt"), "x\n");
-    expect(gitShort(tree, home)).toContain('?? "\\303\\251.txt"');
-    expect(await refusal(tree, home)).toMatch(/byte outside ASCII/);
+    expect(await same(tree, home)).toContain('?? "\\303\\251.txt"');
     for (const name of ["a", "b", "c", "1.tmp", "a.txt", "a.py", "a.pyc", "a.pyo", "\u00e9.txt"])
       rmSync(join(tree, name));
 
@@ -953,8 +950,8 @@ test(
 
 test(
   [
-    "the walk under odd names and entries: a file named `...` refused by name (the library judges no name",
-    "of dots alone) and one under a directory listed, a name outside UTF-8 refused, a pipe",
+    "the walk under odd names and entries: a file named `...` listed as git lists it, and one under a directory,",
+    "a name outside UTF-8 refused, a pipe",
     "named `.git` in an untracked directory walked past (git opens no pipe), a skip-worktree .gitignore",
     "replaced by a link read from the index",
   ].join(" "),
@@ -963,8 +960,7 @@ test(
     const home = scratch.path;
     const dotted = committedRepository(home, "dotted");
     writeFileSync(join(dotted, "..."), "x\n");
-    expect(gitShort(dotted, home)).toEqual(["?? ..."]);
-    expect(await refusal(dotted, home)).toMatch(/dots alone/);
+    expect(await same(dotted, home)).toEqual(["?? ..."]);
     git(dotted, home, ["config", "status.showUntrackedFiles", "no"]);
     expect(await same(dotted, home)).toEqual([]);
     git(dotted, home, ["config", "--unset", "status.showUntrackedFiles"]);
@@ -1166,7 +1162,7 @@ test(
 );
 
 test(
-  "a NUL ends an ignore rule, and a bracket class named like an inherited property refuses by name as a named class",
+  "a NUL ends an ignore rule, and a bracket class named like an inherited property matches as git matches it",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-nul-and-proto-"));
     const home = scratch.path;
@@ -1175,8 +1171,7 @@ test(
     writeFileSync(join(nulled, "x"), "x\n");
     expect(await same(nulled, home)).toEqual(["?? .gitignore"]);
     writeFileSync(join(nulled, ".gitignore"), "[[:__proto__:]]\n[[:constructor:]]\n");
-    expect(gitShort(nulled, home)).toEqual(["?? .gitignore", "?? x"]);
-    expect(await refusal(nulled, home)).toMatch(/named class/);
+    expect(await same(nulled, home)).toEqual(["?? .gitignore", "?? x"]);
   },
   REPOSITORY_CAP,
 );

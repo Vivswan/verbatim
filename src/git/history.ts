@@ -1,9 +1,9 @@
 // The last commits as `git log --no-show-signature --no-color --oneline --encoding=none -n 5` prints them (pretty.c,
 // object-name.c): each id abbreviated as git's default abbreviation would, the subject the first paragraph of the
 // stored message bytes joined by spaces, each line's end trimmed of git's own whitespace. A repository whose object
-// store git would count otherwise (an alternate, a multi-pack index), whose history git would rewrite (a
-// replacement ref, a grafts file), a message git would print in other bytes, or a decoration setting is named and left to a
-// refusal.
+// store git would count otherwise (an alternate, a multi-pack index) or keeps under another format than sha1, whose
+// history git would rewrite (a replacement ref, a grafts file), a message git would print in other bytes, or a
+// decoration setting is named and left to a refusal.
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +16,13 @@ import {
   isKey,
   maybeBoolean,
 } from "./config.ts";
-import { IndexError, packEntryKept, refuseUnreadPackIndexes, repositoryFs } from "./layout.ts";
+import {
+  ObjectStoreError,
+  packEntryKept,
+  refuseUnreadObjectFormat,
+  refuseUnreadPackIndexes,
+  repositoryFs,
+} from "./layout.ts";
 import { headOid, RefError, type Repository } from "./repository.ts";
 
 const OBJECTS_DIR = "objects";
@@ -259,6 +265,7 @@ async function historyLines(
   configuration: GitConfiguration,
   count: number,
 ): Promise<string[]> {
+  refuseUnreadObjectFormat(repository);
   const fs = repositoryFs(repository);
   await refuseRewrites(fs, repository, configuration);
   refuseUnreadPackIndexes(repository);
@@ -317,7 +324,7 @@ export async function recentCommits(
   } catch (error) {
     if (
       error instanceof HistoryRefusal ||
-      error instanceof IndexError ||
+      error instanceof ObjectStoreError ||
       error instanceof RefError
     ) {
       return { kind: "refused", state: error.message };

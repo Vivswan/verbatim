@@ -11,7 +11,8 @@ import * as promises from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { GitIndexManager } from "isomorphic-git/managers";
 import { FileSystem } from "isomorphic-git/models";
-import { PER_WORKTREE_REF_PREFIXES, type Repository } from "./repository.ts";
+import { errorCode } from "../shared/fs.ts";
+import { PER_WORKTREE_REF_PREFIXES, type Repository, SHA1_FORMAT } from "./repository.ts";
 
 // The files git keeps per worktree (common_list in path.c): HEAD, the index and its shared parts, HEAD's log, the
 // worktree's own configuration, the per-worktree ref namespaces, and the pseudo-refs; everything else is the
@@ -95,11 +96,11 @@ function isRegularFile(path: string): boolean {
   }
 }
 
-/** The index of a repository, or one of its pack indexes, is one this reader does not read. */
-export class IndexError extends Error {
+/** The repository's object store is one this reader does not read: its object format, its index, or one of its pack indexes. */
+export class ObjectStoreError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "IndexError";
+    this.name = "ObjectStoreError";
   }
 }
 
@@ -134,11 +135,6 @@ function underGitDirectory(repository: Repository, path: string): boolean {
 // git's own open fails and reads it (ce_compare_data); a stat git trusts still reads it as unchanged.
 function unreadableStandIn(path: string): Buffer {
   return Buffer.from(`# ${path} may not be read ${randomBytes(16).toString("hex")}\n`);
-}
-
-// A failure's system code, none where it carries none.
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && "code" in error ? String(error.code) : undefined;
 }
 
 // The path a reading under the worktree's own git directory reaches: a per-worktree file where it stands, the
@@ -230,10 +226,24 @@ export function repositoryFs(repository: Repository): { readonly promises: typeo
 }
 
 /**
+ * Refuses an object format the library does not read: its object store reads sha1 ids alone, so a sha256
+ * repository's 64-hex ids, read to their first 40, are objects it never finds.
+ *
+ * @throws {ObjectStoreError} the repository's object format is not sha1
+ */
+export function refuseUnreadObjectFormat(repository: Repository): void {
+  if (repository.objectFormat !== SHA1_FORMAT) {
+    throw new ObjectStoreError(
+      "the repository's object format is not sha1, which the reader does not read",
+    );
+  }
+}
+
+/**
  * Refuses a pack index the library does not read: one without the version-2 header (`pack.indexVersion 1`), which
  * the library's reader would dereference as a crash, in either reading.
  *
- * @throws {IndexError} a pack index git keeps is of another version than 2
+ * @throws {ObjectStoreError} a pack index git keeps is of another version than 2
  */
 export function refuseUnreadPackIndexes(repository: Repository): void {
   const directory = join(repository.common, PACK_DIR);
@@ -256,7 +266,7 @@ export function refuseUnreadPackIndexes(repository: Repository): void {
       header.readUInt32BE(0) !== PACK_INDEX_SIGNATURE ||
       header.readUInt32BE(4) !== PACK_INDEX_VERSION
     ) {
-      throw new IndexError(
+      throw new ObjectStoreError(
         `${join(directory, name)} is a pack index of a version other than 2, which the library does not read`,
       );
     }
@@ -320,14 +330,14 @@ function extensionSignatures(indexFile: string): string[] {
  * The entries of `repository`'s index, in its order, through the library's index manager (versions 2 and 3,
  * unmerged entries kept); none where no index stands yet.
  *
- * @throws {IndexError} the index carries an extension git requires a reader to understand (`link`, the split
+ * @throws {ObjectStoreError} the index carries an extension git requires a reader to understand (`link`, the split
  *   index; `sdir`, the sparse index), carries no checksum (index.skipHash), or is one the library does not read
  *   (version 4)
  */
 export async function indexEntriesOf(repository: Repository): Promise<IndexEntry[]> {
   const indexFile = join(repository.own, INDEX_FILE);
   if (hasZeroChecksum(indexFile)) {
-    throw new IndexError(
+    throw new ObjectStoreError(
       `${indexFile} carries no checksum (index.skipHash), which the library requires`,
     );
   }
@@ -335,7 +345,7 @@ export async function indexEntriesOf(repository: Repository): Promise<IndexEntry
     REQUIRED_SIGNATURE.test(signature),
   );
   if (required !== undefined) {
-    throw new IndexError(
+    throw new ObjectStoreError(
       `${indexFile} carries the ${required} extension, which this reader does not read`,
     );
   }
@@ -365,7 +375,7 @@ export async function indexEntriesOf(repository: Repository): Promise<IndexEntry
       },
     }));
   } catch (error) {
-    throw new IndexError(
+    throw new ObjectStoreError(
       `${indexFile} is one the library does not read: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
