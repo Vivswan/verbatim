@@ -9,7 +9,6 @@
 // the instruction files re-read, measured in the fence at 2.1.353 (GAPS `resume-announcements`).
 
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -288,14 +287,37 @@ function layUnder(root: string, path: string, text: string): void {
   layFile(join(root, path), text);
 }
 
+// A hand-made repository, built by git itself under a fixed identity and clock, so its shas are the ones the
+// expectations name; the home is the scratch directory, so nothing of this host's configuration reaches it.
+// rewrittenRepository (tests/helpers/host/git.ts) commits under the run's clock behind a rewriting .gitconfig, so
+// the shas and the status the expectations name need this runner.
+function git(
+  cwd: string,
+  home: string,
+  args: readonly string[],
+  date = "2026-01-01T10:00:00Z",
+): string {
+  const result = runCollectedSync(["git", ...args], {
+    cwd,
+    env: {
+      ...gitEnv(home),
+      GIT_AUTHOR_NAME: "Example User",
+      GIT_AUTHOR_EMAIL: "example-user@example.com",
+      GIT_COMMITTER_NAME: "Example User",
+      GIT_COMMITTER_EMAIL: "example-user@example.com",
+      GIT_AUTHOR_DATE: date,
+      GIT_COMMITTER_DATE: date,
+    },
+  });
+  if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+
+  return result.stdout.trim();
+}
+
 /** `tree` made a repository on an unborn `main`, under `userHome`'s git environment. */
 function repositoryAt(tree: string, userHome: string): void {
   mkdirSync(tree, { recursive: true });
-  execFileSync("git", ["init", "-q", "-b", "main"], {
-    cwd: tree,
-    env: gitEnv(userHome),
-    stdio: "ignore",
-  });
+  git(tree, userHome, ["init", "-q", "-b", "main"]);
 }
 
 // The derive with the day and environment the rows record, so only the case's own change is announced.
@@ -1705,41 +1727,13 @@ const GIT_STATUS_NOTE =
 // cover on a loaded machine.
 const REPOSITORY_CAP = scaled(60_000);
 
-// A hand-made repository, built by git itself under a fixed identity and clock, so its shas are the ones the
-// expectations name; the home is the scratch directory, so nothing of this host's configuration reaches it.
-// rewrittenRepository (tests/helpers/host/git.ts) commits under the run's clock behind a rewriting .gitconfig, so
-// the shas and the status the expectations name need this runner.
-function git(
-  cwd: string,
-  home: string,
-  args: readonly string[],
-  date = "2026-01-01T10:00:00Z",
-): string {
-  const result = runCollectedSync(["git", ...args], {
-    cwd,
-    env: {
-      ...gitEnv(home),
-      GIT_AUTHOR_NAME: "Example User",
-      GIT_AUTHOR_EMAIL: "example-user@example.com",
-      GIT_COMMITTER_NAME: "Example User",
-      GIT_COMMITTER_EMAIL: "example-user@example.com",
-      GIT_AUTHOR_DATE: date,
-      GIT_COMMITTER_DATE: date,
-    },
-  });
-  if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-
-  return result.stdout.trim();
-}
-
 // A repository of one commit on main, `74d0105 add notes`, under `scratch/<name>`; the placement for it, its homes
 // the scratch directory's `home` and the scratch directory itself.
 function oneCommitRepository(scratch: string, name = "work"): Placement {
   const workspace = join(scratch, name);
   const home = join(scratch, "home");
-  mkdirSync(workspace, { recursive: true });
   mkdirSync(home, { recursive: true });
-  git(workspace, scratch, ["init", "-q", "-b", "main"]);
+  repositoryAt(workspace, scratch);
   writeFileSync(join(workspace, "notes.txt"), "probe notes\n");
   git(workspace, scratch, ["add", "notes.txt"]);
   git(workspace, scratch, ["commit", "-q", "-m", "add notes"]);
@@ -1880,8 +1874,7 @@ test(
       );
 
       const many = join(scratch, "many");
-      mkdirSync(many, { recursive: true });
-      git(many, scratch, ["init", "-q", "-b", "main"]);
+      repositoryAt(many, scratch);
       for (let index = 1; index <= 250; index += 1) {
         writeFileSync(join(many, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
       }
