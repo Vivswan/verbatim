@@ -4,8 +4,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { createTwoFilesPatch, FILE_HEADERS_ONLY } from "diff";
-import { union } from "es-toolkit";
-import { isJsonObject, ownValue } from "../../shared/json.ts";
+import { type PairWalk, pairLeaves } from "../../shared/json.ts";
 
 const CONTEXT_LINES = 2;
 
@@ -34,34 +33,17 @@ export function pathOf(keys: readonly (string | number)[]): string {
     .join("");
 }
 
-// Two arrays of one length and two objects are walked; anything else that differs is one leaf, the whole array
-// included, so an added tool reads as the list before and after, not as every later index shifted.
-function walk(
-  before: unknown,
-  after: unknown,
-  keys: readonly (string | number)[],
-  ignore: ReadonlySet<string>,
-  out: DiffEntry[],
-): void {
-  if (ignore.has(JSON.stringify(keys)) || isDeepStrictEqual(before, after)) return;
-
-  if (Array.isArray(before) && Array.isArray(after) && before.length === after.length) {
-    for (const [index, item] of before.entries()) {
-      walk(item, after[index], [...keys, index], ignore, out);
+// Two lists of unequal length are one leaf, the whole list included, so an added tool reads as the list before and
+// after, not as every later index shifted; an ignored path, and a pair equal throughout, is passed by.
+function ruleOf(ignored: ReadonlySet<string>): PairWalk["at"] {
+  return ({ keys, before, after }) => {
+    if (ignored.has(JSON.stringify(keys)) || isDeepStrictEqual(before, after)) return "skip";
+    if (Array.isArray(before) && Array.isArray(after) && before.length !== after.length) {
+      return "leaf";
     }
-    return;
-  }
 
-  // A key is read as each record's own: a parsed `__proto__` entry is one, which the other side has not.
-  if (isJsonObject(before) && isJsonObject(after)) {
-    const names = union(Object.keys(before), Object.keys(after)).sort();
-    for (const name of names) {
-      walk(ownValue(before, name), ownValue(after, name), [...keys, name], ignore, out);
-    }
-    return;
-  }
-
-  out.push({ keys, path: pathOf(keys), before, after });
+    return undefined;
+  };
 }
 
 // Two strings are shown as they are, a missing final newline included, which the patch marks; anything else, and a
@@ -74,7 +56,7 @@ function asText(value: unknown, other: unknown): string {
 }
 
 /**
- * The leaves where two values differ, in path order.
+ * The leaves where two values differ, in path order (each record's keys sorted).
  *
  * @param ignore - key paths, as component tuples, whose subtree is not compared
  * @returns empty when the values are equal everywhere but the ignored paths
@@ -84,10 +66,12 @@ export function structuralDiff(
   after: unknown,
   ignore: readonly (readonly (string | number)[])[] = [],
 ): DiffEntry[] {
-  const entries: DiffEntry[] = [];
-  walk(before, after, [], new Set(ignore.map((keys) => JSON.stringify(keys))), entries);
+  const walk: PairWalk = {
+    at: ruleOf(new Set(ignore.map((keys) => JSON.stringify(keys)))),
+    order: (names) => names.toSorted(),
+  };
 
-  return entries;
+  return pairLeaves(before, after, [], walk).map((pair) => ({ ...pair, path: pathOf(pair.keys) }));
 }
 
 function headingOf(path: string, place: string | undefined): string {

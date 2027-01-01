@@ -1,17 +1,20 @@
-// JSON as a type, the reads every module shares, two walks over a value, and the field-path grammar. The reads: the
-// check that a value is a JSON object (every reader of a document or a wire body narrows through it, so a null, a
-// list, or a kept number literal is refused in one place), the object a text encodes or nothing, the value a wire
-// body encodes with each number spelled outside the safe range kept as its literal, and a record's own key, which
-// the walks that compare two records read, so a key one side lacks is absent there and never the prototype's answer.
-// The walks: the children a value holds, which every tree walk reads, and the one over a value's string leaves,
-// which the slot marker, the slot filler, and the probe's placement substitution map a wire body through.
+// JSON as a type, the reads every module shares, three walks, two over a value and one over two, and the
+// field-path grammar. The reads: the check that a value is a JSON object (every reader of a document or a wire body
+// narrows through it, so a null, a list, or a kept number literal is refused in one place), the object a text
+// encodes or nothing, the value a wire body encodes with each number spelled outside the safe range kept as its
+// literal, and a record's own key, which the walks that compare two records read, so a key one side lacks is
+// absent there and never the prototype's answer.
+// The walks: the children a value holds, which every tree walk reads; the one over a value's string leaves, which
+// the slot marker, the slot filler, and the probe's placement substitution map a wire body through; and the one over
+// two values in step, which the profile's diff and a store's read-back check each put their own rules to.
 // The order Go's encoding/json and serde_json write an object's keys in, UTF-8 byte order, is one comparator here.
 // The field-path grammar: the keys from a value's root to a field spelled as one text (`steps[4].metrics`, a key no
 // identifier spells quoted in brackets) and read back, which every writer spells a refusal in, the walk's drop reads,
 // and a validator's fault is spelled in.
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
-import { attempt } from "es-toolkit";
+import { isDeepStrictEqual } from "node:util";
+import { attempt, union, zip } from "es-toolkit";
 import pointer from "json-pointer";
 import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
@@ -85,6 +88,25 @@ export interface ReportedFault {
   readonly instancePath: string;
   readonly keyword: string;
   readonly params: Readonly<Record<string, unknown>>;
+}
+
+/** The keys from a value's root down to one of its leaves: an object's key, a list's index. */
+export type JsonKeys = readonly FieldKey[];
+
+/** Two values at one key path, a side with no value there undefined. */
+export interface JsonPair {
+  readonly keys: JsonKeys;
+  readonly before: unknown;
+  readonly after: unknown;
+}
+
+/** A walk's rules over the pairs `pairLeaves` meets, each asked before the walk's own rule. */
+export interface PairWalk {
+  /** The pair's own word: `skip` passes it by whole, `leaf` names it one leaf, nothing keeps the walk's rule. */
+  readonly at: (pair: JsonPair) => "skip" | "leaf" | undefined;
+
+  /** The order two records' keys are walked in, given as the walk found them; left out, that order stands. */
+  readonly order?: (names: readonly string[]) => readonly string[];
 }
 
 function isJsonNumberText(text: string): text is JsonNumberText {
@@ -212,9 +234,6 @@ export function byUtf8Bytes(a: string, b: string): number {
   return Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
-/** The keys from a value's root down to one of its leaves: an object's key, a list's index. */
-export type JsonKeys = readonly FieldKey[];
-
 /**
  * `value` with every string leaf replaced by `map` of it and its keys from the root (an index as a number, a key as
  * a string), `under` the keys the caller's root sits at; a list, an object and its key order (an own key named
@@ -244,6 +263,59 @@ export function stringLeaves(value: JsonValue): string[] {
     if (isNumberLiteral(node.value)) node.skip();
     else if (typeof node.value === "string") leaves.push(node.value);
   }
+
+  return leaves;
+}
+
+// Each record's keys are read as its own, so a parsed `__proto__` entry is one key the other side has not.
+function stepPair(pair: JsonPair, walk: PairWalk, leaves: JsonPair[]): void {
+  const word = walk.at(pair);
+  if (word === "skip") return;
+  if (word === "leaf") {
+    leaves.push(pair);
+    return;
+  }
+
+  const { keys, before, after } = pair;
+  if (Array.isArray(before) && Array.isArray(after)) {
+    for (const [index, [item, other]] of zip(before, after).entries()) {
+      stepPair({ keys: [...keys, index], before: item, after: other }, walk, leaves);
+    }
+  } else if (isJsonObject(before) && isJsonObject(after)) {
+    const names = union(Object.keys(before), Object.keys(after));
+    for (const name of walk.order?.(names) ?? names) {
+      const below = {
+        keys: [...keys, name],
+        before: ownValue(before, name),
+        after: ownValue(after, name),
+      };
+      stepPair(below, walk, leaves);
+    }
+  } else if (!isDeepStrictEqual(before, after)) {
+    leaves.push(pair);
+  }
+}
+
+/**
+ * The leaves a walk over `before` and `after` in step names under `root`, in walk order: every pair `walk.at`
+ * calls a leaf, and every pair the walk's own rule does. The rule: two lists index by index to the longer's end, a
+ * side with no value there undefined; two records by both sides' own keys, the before side's first or as
+ * `walk.order` puts them; any other pair a leaf, unless `isDeepStrictEqual` holds (a kept number literal by its
+ * text).
+ */
+// Hand-written over neotraverse's safe diff and visit, just-diff and microdiff: visit walks one value, and the
+// three diffs report two index by index (neotraverse as RFC 6902 ops, the other two as entries with key-list paths)
+// with no rule by pair, so `{t:[1]}` against `{t:[1,2]}` is an add at `t[1]` where the profile reads `t` as one leaf
+// with both lists, and two spellings of one instant at an ATIF time field, or a record of another type named
+// whole, are beyond them.
+export function pairLeaves(
+  before: unknown,
+  after: unknown,
+  root: JsonKeys,
+  walk: PairWalk,
+): JsonPair[] {
+  const leaves: JsonPair[] = [];
+  stepPair({ keys: root, before, after }, walk, leaves);
 
   return leaves;
 }
@@ -331,6 +403,7 @@ export function fieldKeys(path: string): FieldKey[] {
 export function isFieldPath(text: string): boolean {
   return attempt(() => fieldKeys(text))[0] === null;
 }
+
 // A failed call's errno code, or its message where it has none.
 function codeOf(error: unknown): string {
   return errorCode(error) ?? messageOf(error);

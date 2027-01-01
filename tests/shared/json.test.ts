@@ -24,6 +24,7 @@ import {
   losslessJson,
   mapStrings,
   PATH_PATTERN,
+  pairLeaves,
   stringLeaves,
 } from "../../src/shared/json.ts";
 import { STORE_CAP } from "../helpers/host/constants.ts";
@@ -62,6 +63,38 @@ test("mapStrings hands each string leaf with its keys in walk order, keeps the s
   const kept = mapStrings({ n: literal }, (text) => `${text}!`);
   expect(isJsonObject(kept) ? kept.n : undefined).toBe(literal);
   expect(stringLeaves({ n: literal })).toEqual([]);
+});
+
+// The walk over two values in step carries the profile's diff and a store's read-back check, each by its own rules,
+// so the rule both lean on is pinned here once.
+test("pairLeaves walks two lists to the longer's end and two records by both sides' own keys, names any other differing pair a leaf (a kept literal by its text), and takes the walk's word over its rule", () => {
+  const before = JSON.parse('{"z":[1,2],"a":{"__proto__":{},"k":"x"},"n":1,"s":"same"}');
+  const after = JSON.parse('{"z":[1],"a":{"k":"y","m":true},"n":1,"s":"same","p":null}');
+
+  expect(pairLeaves(before, after, ["root"], { at: () => undefined })).toEqual([
+    { keys: ["root", "z", 1], before: 2, after: undefined },
+    { keys: ["root", "a", "__proto__"], before: {}, after: undefined },
+    { keys: ["root", "a", "k"], before: "x", after: "y" },
+    { keys: ["root", "a", "m"], before: undefined, after: true },
+    { keys: ["root", "p"], before: undefined, after: null },
+  ]);
+  const ruled = pairLeaves(before, after, [], {
+    at: ({ keys }) => {
+      if (keys.length !== 1) return undefined;
+      if (keys[0] === "a") return "leaf";
+
+      return keys[0] === "p" ? "skip" : undefined;
+    },
+    order: (names) => names.toSorted(),
+  });
+  expect(ruled.map((pair) => pair.keys)).toEqual([["a"], ["z", 1]]);
+  expect(pairLeaves("same", "same", [], { at: () => undefined })).toEqual([]);
+  const kept = (text: string) => ({ n: JSON.rawJSON(text) });
+  const any = { at: () => undefined };
+  expect(pairLeaves(kept("9007199254740993"), kept("9007199254740993"), [], any)).toEqual([]);
+  expect(pairLeaves(kept("9007199254740993"), kept("1"), [], any).map((p) => p.keys)).toEqual([
+    ["n"],
+  ]);
 });
 
 // Each spelling with what the reader makes of it: kept as written, or the plain number as JSON.stringify spells it.
