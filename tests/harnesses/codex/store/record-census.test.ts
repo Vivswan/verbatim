@@ -51,6 +51,7 @@ import {
   REVERTED,
   readFixtureDocument,
   stepsOf,
+  WORKSPACE,
   withHome,
   writeInto,
   writeRollout,
@@ -161,7 +162,7 @@ async function silentOne(
   const mutated = mutate(object);
   const document = planted(given, [...holder.keys, ...keys], mutated);
   const { paths } = expectOnePass(
-    (reduced) => unsupportedFields(reduced, document.blobs),
+    (reduced) => unsupportedFields(reduced, WORKSPACE, document.blobs),
     document.trajectory,
     label,
   );
@@ -499,7 +500,7 @@ test("a key planted on a kept reasoning element whose item renders anew is named
     "Edited.",
   );
   const { paths } = expectOnePass(
-    (reduced) => unsupportedFields(reduced, edited.blobs),
+    (reduced) => unsupportedFields(reduced, WORKSPACE, edited.blobs),
     edited.trajectory,
     "a kept reasoning element's key, the item rendered anew",
   );

@@ -236,10 +236,15 @@ test("a start the name cannot spell on the first step is judged on the first ste
   });
 });
 
-test("a rollout written for another workspace changes the cwd of session_meta, the root that was it, and every turn_context, nothing else", async () => {
-  const document = await readFixtureDocument("second-turn.jsonl");
+// `to` claims the cwd the trajectory's environment records (src/api/session/to.ts), so a document moved to another
+// workspace claims it there too; the file then says the claim everywhere and reads it back as the environment.
+test("a rollout written for another workspace, which its environment claims, changes the cwd of session_meta, the root that was it, and every turn_context, nothing else, and reads the claim back", async () => {
+  const document = withRoot(await readFixtureDocument("second-turn.jsonl"), (own) => ({
+    ...own,
+    trajectory: { ...own.trajectory, environments: [{ cwd: "/home/example/elsewhere" }] },
+  }));
   await withHome(async (home) => {
-    const { lines } = await writeInto(home, document, "/home/example/elsewhere");
+    const { lines, path } = await writeInto(home, document, "/home/example/elsewhere");
     const original = linesOf(join(FIXTURES, "second-turn.jsonl"));
 
     expect(
@@ -250,6 +255,54 @@ test("a rollout written for another workspace changes the cwd of session_meta, t
       runtime_workspace_roots: ["/home/example/elsewhere", "/home/example/shared"],
     });
     expect(items(lines)).toEqual(items(original));
+    expect((await read(path)).trajectory.trajectories[0]?.trajectory.environments).toEqual([
+      { cwd: "/home/example/elsewhere" },
+    ]);
+  });
+});
+
+// The rollout carries the workspace as the deserialize absolutizes it, so a claim spelled with a trailing slash on
+// both the environment and the placement is refused by the cwd's path naming the spelling it reads back as, and a
+// document without the field written there reads the absolutized one back.
+test("an environment and a placement both spelling the workspace with a trailing slash meet the read-back refusal, and the file claims the absolutized spelling", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const slashed = `${WORKSPACE}/`;
+
+  expect(unsupportedFields(document.trajectory, slashed, document.blobs)).toEqual([]);
+  const claiming = withRoot(document, (own) => ({
+    ...own,
+    trajectory: { ...own.trajectory, environments: [{ cwd: slashed }] },
+  }));
+  expect(unsupportedFields(claiming.trajectory, slashed, claiming.blobs)).toMatchObject([
+    { path: "environments[0].cwd", readsBackAs: WORKSPACE },
+  ]);
+  const unclaimed = withRoot(document, (own) => ({
+    ...own,
+    trajectory: omit(own.trajectory, ["environments"]),
+  }));
+  await withHome(async (home) => {
+    const { path } = await writeInto(home, unclaimed, slashed);
+
+    expect((await read(path)).trajectory.trajectories[0]?.trajectory.environments).toEqual([
+      { cwd: WORKSPACE },
+    ]);
+  });
+});
+
+// A caller placing the write at a workspace the environment does not claim meets the cwd by its path, nothing
+// else; the refusal names the one-key environment whole, as the shared fold names every container a drop would
+// empty, and the drop leaves the file claiming the placement's, which reads back as the environment.
+test("a document whose environment claims a cwd other than the workspace written for is refused by that path alone, folded to the environment", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const elsewhere = "/home/example/elsewhere";
+
+  expect(
+    unsupportedFields(document.trajectory, elsewhere, document.blobs).map((field) => field.path),
+  ).toEqual(["environments[0].cwd"]);
+  await withHome(async (home) => {
+    await expect(write(document, PROFILE, placedAt(home, elsewhere))).rejects.toMatchObject({
+      paths: ["environments"],
+    });
   });
 });
 
@@ -280,7 +333,11 @@ test("a kept item's passthrough metadata goes back as read, its turn id and crea
 
 // Codex resumes in the cwd of the last settings event before session_meta's, so a kept one moves with the session.
 test("a kept thread_settings_applied event moves its cwd and the root that was it to the other workspace, and names the trajectory's provider", async () => {
-  const document = await readFixtureDocument("second-turn.jsonl");
+  // The document claims the other workspace, as `to` places one there (the environment is the claim).
+  const document = withRoot(await readFixtureDocument("second-turn.jsonl"), (own) => ({
+    ...own,
+    trajectory: { ...own.trajectory, environments: [{ cwd: "/home/example/elsewhere" }] },
+  }));
   const [record] = document.trajectory.extensions;
   if (record === undefined) throw new Error("the fixture keeps no record");
 
@@ -361,7 +418,9 @@ test("a kept thread_settings_applied event moves its cwd and the root that was i
       ...document,
       trajectory: withoutFields(
         named,
-        unsupportedFields(named, document.blobs).map((field) => field.path),
+        unsupportedFields(named, "/home/example/elsewhere", document.blobs).map(
+          (field) => field.path,
+        ),
       ),
     };
     const { path, lines } = await writeInto(home, unnamed, "/home/example/elsewhere");
@@ -1278,11 +1337,9 @@ test("the end state round-trips: a mapped stop reason spells on the last item, a
   });
 
   const fields = (edit: Parameters<typeof replacing>[2]) =>
-    unsupportedFields(replacing(document, answer, edit).trajectory, document.blobs).map((field) => [
-      field.path,
-      field.why,
-      field.readsBackAs,
-    ]);
+    unsupportedFields(replacing(document, answer, edit).trajectory, WORKSPACE, document.blobs).map(
+      (field) => [field.path, field.why, field.readsBackAs],
+    );
   expect(fields((step) => ({ ...step, stop_reason: "errored" }))).toEqual([
     [`steps[${answer}].stop_reason`, expect.stringMatching(/^no item status spells it/), undefined],
   ]);
@@ -1296,7 +1353,7 @@ test("the end state round-trips: a mapped stop reason spells on the last item, a
     trajectory: { ...root.trajectory, status: "cancelled" },
   }));
   expect(
-    unsupportedFields(cancelled.trajectory, document.blobs).map((field) => field.path),
+    unsupportedFields(cancelled.trajectory, WORKSPACE, document.blobs).map((field) => field.path),
   ).toEqual(["status"]);
 });
 
@@ -1308,7 +1365,7 @@ test("a stop reason on a call-ending response spells completed on the call item 
 
   expect(steps[call]?.stop_reason).toBe("tools");
   expect(
-    unsupportedFields(completed.trajectory, document.blobs).map((field) => [
+    unsupportedFields(completed.trajectory, WORKSPACE, document.blobs).map((field) => [
       field.path,
       field.readsBackAs,
     ]),
@@ -1390,7 +1447,7 @@ test("an unchanged incomplete item keeps the reason the table does not map, and 
     [abort, ...data.rollout.lines],
   );
   expect(
-    unsupportedFields(disordered.trajectory, document.blobs).map((field) => field.path),
+    unsupportedFields(disordered.trajectory, WORKSPACE, document.blobs).map((field) => field.path),
   ).toEqual(["status"]);
 });
 
@@ -1429,7 +1486,7 @@ test("the rollups are held to the steps as they read back: an action-only step w
 
   const uncounted = declaring(undefined);
   expect(totals(uncounted.trajectory)).toEqual([1, 1]);
-  const refused = unsupportedFields(uncounted.trajectory, uncounted.blobs).map(
+  const refused = unsupportedFields(uncounted.trajectory, WORKSPACE, uncounted.blobs).map(
     (field) => field.path,
   );
   expect(refused).toEqual(["final_metrics", "sessions[0].session.final_metrics"]);
@@ -1442,7 +1499,7 @@ test("the rollups are held to the steps as they read back: an action-only step w
 
   const counted = declaring("tools");
   expect(totals(counted.trajectory)).toEqual([2, 2]);
-  expect(unsupportedFields(counted.trajectory, counted.blobs)).toEqual([]);
+  expect(unsupportedFields(counted.trajectory, WORKSPACE, counted.blobs)).toEqual([]);
 });
 
 // A response whose end the document leaves out reads back ending at its last line, the usage record's, so a rollup
@@ -1461,7 +1518,9 @@ test("the rollups and the session's end are held to the times the lines give bac
   ];
 
   expect(ends(declared.trajectory)).toEqual([1000, 1000, "2026-03-04T09:00:01.000Z"]);
-  const refused = unsupportedFields(declared.trajectory, declared.blobs).map((field) => field.path);
+  const refused = unsupportedFields(declared.trajectory, WORKSPACE, declared.blobs).map(
+    (field) => field.path,
+  );
   expect(refused.toSorted()).toEqual([
     "final_metrics",
     "sessions[0].session.end_time",
@@ -1481,7 +1540,7 @@ test("the rollups and the session's end are held to the times the lines give bac
   const kept = replacing(document, answer, (step) => omit(step, ["stop_reason"]));
   const control = { ...kept, trajectory: hydrate(kept.trajectory) };
   expect(ends(control.trajectory)).toEqual([1100, 1100, "2026-03-04T09:00:01.100Z"]);
-  expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
+  expect(unsupportedFields(control.trajectory, WORKSPACE, control.blobs)).toEqual([]);
 });
 
 // Every time the writer chooses comes from the one projection the admission reads: a kept compaction's line keeps
@@ -1503,8 +1562,8 @@ test("a kept compaction without its step's times keeps its line's time in the ro
   const control = { ...document, trajectory: hydrate(document.trajectory) };
 
   expect(ends(declared.trajectory)).toEqual(ends(control.trajectory));
-  expect(unsupportedFields(declared.trajectory, declared.blobs)).toEqual([]);
-  expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
+  expect(unsupportedFields(declared.trajectory, WORKSPACE, declared.blobs)).toEqual([]);
+  expect(unsupportedFields(control.trajectory, WORKSPACE, control.blobs)).toEqual([]);
   await withHome(async (home) => {
     const { path } = await writeInto(home, declared);
 
@@ -1536,7 +1595,7 @@ test("a kept compaction without its step's times keeps its line's time in the ro
     endOnly({ ...text, end_time: started }),
     endOnly({ ...text, start_time: started }),
   ]) {
-    expect(unsupportedFields(given.trajectory, given.blobs)).toEqual([]);
+    expect(unsupportedFields(given.trajectory, WORKSPACE, given.blobs)).toEqual([]);
     await withHome(async (home) => {
       const { path } = await writeInto(home, given);
       const back = hydrate((await read(path)).trajectory);
@@ -1561,7 +1620,7 @@ test("a first step carrying only an end names the file by that end, and one the 
     });
   await withHome(async (home) => {
     const control = endOnly("2026-01-02T10:00:00Z");
-    expect(unsupportedFields(control.trajectory, control.blobs)).toEqual([]);
+    expect(unsupportedFields(control.trajectory, WORKSPACE, control.blobs)).toEqual([]);
     const written = await writeInto(join(home, "end-only"), control);
 
     expect(relative(join(home, "end-only"), written.path)).toMatch(
@@ -1604,7 +1663,7 @@ test("a timeless document's zero duration passes the walk and reads back zero", 
     },
   };
 
-  expect(unsupportedFields(document.trajectory, document.blobs)).toEqual([]);
+  expect(unsupportedFields(document.trajectory, WORKSPACE, document.blobs)).toEqual([]);
   await withHome(async (home) => {
     const { path } = await writeInto(home, document);
     const back = hydrate((await read(path)).trajectory);
@@ -1641,7 +1700,7 @@ test("a lone surrogate in the trajectory id is refused before anything is writte
   const lone = renamed("\ud800");
   const unkept = { ...lone, trajectory: { ...lone.trajectory, extensions: [] } };
   for (const given of [lone, unkept]) {
-    const [refusal] = attempt(() => unsupportedFields(given.trajectory, given.blobs));
+    const [refusal] = attempt(() => unsupportedFields(given.trajectory, WORKSPACE, given.blobs));
     expect(refusal).toBeInstanceOf(UnwritableDocumentError);
     expect(refusal).toMatchObject({ path: "trajectory_id", why: UNSPELLED_ID });
   }

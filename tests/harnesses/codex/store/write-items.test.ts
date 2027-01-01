@@ -460,7 +460,7 @@ test("a retained web search with empty arguments is refused once, by the schema'
   const emptied = replacing(document, 3, (step) =>
     setInUnsafe(step, ["actions", 0, "arguments"], {}),
   );
-  const fields = unsupportedFields(emptied.trajectory, emptied.blobs).filter(
+  const fields = unsupportedFields(emptied.trajectory, WORKSPACE, emptied.blobs).filter(
     (field) => field.path === "steps[3].actions[0].arguments",
   );
 
@@ -817,7 +817,7 @@ test("a changed trajectory id reaches the file name, session_meta, and every kep
       );
     });
 
-    expect(unsupportedFields(renamed.trajectory, renamed.blobs)).toEqual([]);
+    expect(unsupportedFields(renamed.trajectory, WORKSPACE, renamed.blobs)).toEqual([]);
     expect(written.sessionId).toBe(id);
     expect(relative(home, written.path)).toBe(
       `sessions/2016/12/31/rollout-2016-12-31T23-59-59-${id}.jsonl`,
@@ -1045,7 +1045,7 @@ test("a base mark on a retained user text or on the model's input_text is no bas
   const agentAt = steps.findIndex((step) => step.source === "agent");
   if (userAt < 0 || agentAt < 0) throw new Error("no user or agent step");
 
-  const admit = (edited: SessionDocument) => admission(edited.trajectory, edited.blobs);
+  const admit = (edited: SessionDocument) => admission(edited.trajectory, WORKSPACE, edited.blobs);
   const control = admit(document).baseText;
   const refused: [number, SessionDocument][] = [
     [userAt, replacing(document, userAt, markedBase)],

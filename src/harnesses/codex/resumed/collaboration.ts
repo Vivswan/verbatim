@@ -13,8 +13,8 @@
 //   the text beside any other snapshot (other hash, none, a plain string)     -> refused: re-emitted
 
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { CollaborationSelection } from "../request/settings.ts";
 import type { OriginatedItem } from "../request/wire.ts";
+import type { CollaborationSelection } from "../session/snapshot.ts";
 import type { PlannedLine } from "../store/plan.ts";
 import { matchesMarked } from "./replay.ts";
 import { fragmentHash, retainsFragment } from "./updates.ts";

@@ -6,7 +6,6 @@ import { Result, Schema, SchemaIssue } from "effect";
 import {
   cloneDeep,
   isPlainObject,
-  isString,
   mapValues,
   mergeWith,
   pick,
@@ -33,14 +32,21 @@ import {
   type StepExtension,
 } from "../harness/records.ts";
 import type { UnreportedItems } from "../resumed/replay.ts";
+import {
+  type CollaborationSelection,
+  type LaidSettings,
+  type SettingsLine,
+  type SettingsRecord,
+  settingsLineOf,
+} from "../session/snapshot.ts";
 import type { PlannedLine } from "../store/plan.ts";
 import {
   extensionOf,
-  lacksRequired,
-  SETTINGS_REQUIRED,
+  PERSONALITY,
+  SUMMARY_LEVELS,
+  THREAD_SETTINGS_APPLIED,
   trimWhiteSpace,
   usageOf,
-  uuidSpelled,
 } from "../store/util.ts";
 import { type ListingBudget, textTokens } from "./listing.ts";
 import type { ItemMetadata, WireShape } from "./wire.ts";
@@ -89,32 +95,6 @@ export interface CountedContext {
   readonly window: bigint | undefined;
 }
 
-/**
- * A settings record as the request reads it (`ThreadSettingsSnapshot`): the summary, one of its four levels, and
- * the tier as spelled, each absent where the record sets none.
- */
-export interface SettingsRecord {
-  /** `reasoning_summary`, one of its four levels. */
-  readonly summary: string | undefined;
-
-  /** `service_tier` as spelled. */
-  readonly tier: string | undefined;
-
-  /** `personality`, one of Codex's three names, which a resume assigns over config.toml's (`thread_processor.rs`). */
-  readonly personality: string | undefined;
-}
-
-/** The collaboration mode a settings record selects (`collaboration_mode.mode`) and the developer instructions it saves with it, which a resume restores from the record naming the thread's own id (`resumed_thread_settings`). */
-export interface CollaborationSelection {
-  readonly mode: string | undefined;
-  readonly instructions: string | undefined;
-}
-
-/** A settings record as the reader decodes it, the selection beside the model settings. */
-interface DecodedRecord extends SettingsRecord {
-  readonly selection: CollaborationSelection | undefined;
-}
-
 /** A config.toml as the derive reads it: its table, and the file a refusal at a key path names, the one whose value won that path. */
 interface ConfigFile {
   /** The table, absent for a home with no config.toml. */
@@ -160,8 +140,6 @@ interface CompactionLimits {
 // the window's prefill, a baseline Codex keeps in its own state (`auto_compact_window_snapshot`), so it refuses.
 const SCOPE_KEY = "model_auto_compact_token_limit_scope";
 
-const SETTINGS_EVENT = "thread_settings_applied";
-
 const PROFILE_KEY = "profile";
 
 const PROJECT_DOC_KEY = "project_doc_max_bytes";
@@ -175,17 +153,6 @@ const TRUST_LEVELS: readonly TrustLevel[] = ["trusted", "untrusted"];
 
 /** The `projects` table as Codex's loader reads it: each entry's `trust_level` under the entry's key, absent where the entry sets none. */
 export type ProjectsTable = ReadonlyMap<string, TrustLevel | undefined>;
-
-// The fields of a `thread_settings_applied` line whose decoding the rollout reader can fail on (`Err(_) => continue`
-// in `rollout/src/list.rs`, the line then skipped): `ThreadSettingsSnapshot`'s required fields but `cwd` and
-// `model_provider_id`, which the writer supplies on every line it writes (`movedSettings`), `model` a string, its
-// typed optional ones (`ReasoningEffort` parses any string but an empty one, `ReasoningSummary` its four levels,
-// `service_tier` any string), and `thread_id`, a UUID in any of the four spellings Codex parses (`ThreadId`). A
-// required field at null fails as a missing one does, and `disabled_plugin_ids` fails where present and no list of
-// strings (a `Vec<String>` with a default); the four structured fields' inner shapes are not checked.
-const RECORD_REQUIRED = SETTINGS_REQUIRED.filter(
-  (key) => key !== "cwd" && key !== "model_provider_id",
-);
 
 // Codex's default `project_doc_max_bytes` (`config.rs`).
 const PROJECT_DOC_BUDGET = 32_768;
@@ -369,11 +336,7 @@ const DEVELOPER_INSTRUCTIONS_KEY = "developer_instructions";
 // Codex's default project root marker (`DEFAULT_PROJECT_ROOT_MARKERS`, `config/src/project_root_markers.rs`).
 const DEFAULT_ROOT_MARKERS = [".git"];
 
-// `personality`: friendly and pragmatic move nothing in the request (measured); none strips a section of the
-// instructions, which no fenced run measured (`refuseStrippedPersonality`).
 const PERSONALITY_KEY = "personality";
-const PERSONALITY = Schema.Literals(["none", "friendly", "pragmatic"]);
-const isPersonality = Schema.is(PERSONALITY);
 
 const ENVIRONMENT_KEY = "include_environment_context";
 
@@ -741,8 +704,6 @@ const MODEL_KEY = "model";
 // refuse by name, `configuredEffort` saying why.
 const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-const SUMMARY_LEVELS = ["auto", "concise", "detailed", "none"];
-
 const VERBOSITY_LEVELS = ["low", "medium", "high"];
 
 // The tier spellings that reach the wire (`get_service_tier`, `service_tier_for_request`): config.toml's `fast` is
@@ -937,69 +898,6 @@ function retainedReasoningTokens(encrypted: readonly string[]): number {
   return encrypted.reduce((tokens, content) => tokens + reasoningTokens(content), 0);
 }
 
-// An optional string field of a record as serde decodes it: absent or null is none, a string is itself, anything
-// else fails the line.
-function optionalString(settings: JsonObject, key: string): { ok: boolean; value?: string } {
-  const value = settings[key];
-  if (value === undefined || value === null) return { ok: true };
-
-  return typeof value === "string" ? { ok: true, value } : { ok: false };
-}
-
-// The record a `thread_settings_applied` line carries where the rollout reader decodes the line; nothing for one it
-// skips, which leaves the record before it standing.
-function decodedRecord(payload: JsonObject): DecodedRecord | undefined {
-  const settings = payload.thread_settings;
-  if (!isJsonObject(settings)) return undefined;
-  if (lacksRequired(settings, RECORD_REQUIRED)) return undefined;
-  if (typeof settings.model !== "string") return undefined;
-  const plugins = settings.disabled_plugin_ids;
-  if (plugins !== undefined && !(Array.isArray(plugins) && plugins.every(isString)))
-    return undefined;
-
-  const thread = payload.thread_id;
-  if (thread !== undefined && thread !== null && uuidSpelled(thread) === undefined)
-    return undefined;
-
-  const effort = optionalString(settings, "reasoning_effort");
-  const summary = optionalString(settings, "reasoning_summary");
-  const tier = optionalString(settings, TIER_KEY);
-  const personality = optionalString(settings, PERSONALITY_KEY);
-  if (!effort.ok || effort.value === "" || !summary.ok || !tier.ok || !personality.ok) {
-    return undefined;
-  }
-  if (summary.value !== undefined && !SUMMARY_LEVELS.includes(summary.value)) return undefined;
-  // `Option<Personality>`: a name outside the enum fails serde, and Codex skips the line.
-  if (personality.value !== undefined && !isPersonality(personality.value)) return undefined;
-
-  return {
-    summary: summary.value,
-    tier: tier.value,
-    personality: personality.value,
-    selection: selectionOf(settings.collaboration_mode),
-  };
-}
-
-// The selection a record's `collaboration_mode` object carries: its mode, and the developer instructions saved
-// in its settings where they are a non-empty text; none where the object is not one.
-function selectionOf(mode: JsonValue | undefined): CollaborationSelection | undefined {
-  if (!isJsonObject(mode)) return undefined;
-
-  const saved = isJsonObject(mode.settings) ? mode.settings.developer_instructions : undefined;
-
-  return {
-    mode: typeof mode.mode === "string" ? mode.mode : undefined,
-    instructions: typeof saved === "string" && saved !== "" ? saved : undefined,
-  };
-}
-
-/** A `thread_settings_applied` line as the resume reads it: the record Codex decodes, and whose it is. */
-interface SettingsLine {
-  readonly record: DecodedRecord;
-  /** The thread's own (its id, or the one the kept rollout was recorded under, which the writer renames to the thread's: `settleIdentity`), another thread's, or none named. */
-  readonly owner: "own" | "other" | "none";
-}
-
 /** The settings readings the resume's backward scan collects. */
 interface SettingsReadings {
   record: SettingsRecord | undefined;
@@ -1018,34 +916,6 @@ function noteSettings(settings: SettingsLine, readings: SettingsReadings): void 
   if (settings.owner === "own") readings.selection ??= settings.record.selection;
 }
 
-// The record a context line carries where it is a settings event Codex decodes; nothing for any other line.
-function recordOf(line: ContextLine): DecodedRecord | undefined {
-  if (line.type !== "event_msg" || line.payload.type !== SETTINGS_EVENT) return undefined;
-
-  return decodedRecord(line.payload as unknown as JsonObject);
-}
-
-/**
- * Whether `line` is a settings event Codex decodes once the writer has supplied its cwd and provider, whatever
- * thread it names: the startup backfill then reads the thread's provider off it (GAPS `model-provider`).
- */
-export function recordsProvider(line: ContextLine): boolean {
-  return recordOf(line) !== undefined;
-}
-
-// The settings event a context line is, decoded as the reader decodes it, with its owner, ids compared in their one
-// spelling; nothing for any other line, or for one Codex's deserialize fails, which its loaders skip whole.
-function settingsLineOf(line: ContextLine, owners: readonly string[]): SettingsLine | undefined {
-  const record = recordOf(line);
-  if (record === undefined) return undefined;
-
-  const payload = line.payload as unknown as JsonObject;
-  const thread = uuidSpelled(payload.thread_id);
-  if (thread === undefined) return { record, owner: "none" };
-
-  return { record, owner: owners.some((owner) => uuidSpelled(owner) === thread) ? "own" : "other" };
-}
-
 // What Codex reads back from the lines it loads on resume (`loadedOnResume`), in the writer's own line order
 // (`planLines`): the count it seeds its token info from (`last_token_info_from_rollout`: the last token_count event
 // with info, a kept event at its place, the event the writer adds after each fresh response's usage record carrying
@@ -1058,6 +928,7 @@ export function resumeState(
   trajectory: TrajectoryWithSteps,
   lines: readonly PlannedLine[],
   owners: readonly string[],
+  laid: LaidSettings,
   profile: Profile,
   retainedReasoning: readonly string[],
 ): ResumeState {
@@ -1067,7 +938,7 @@ export function resumeState(
   for (const planned of lines.toReversed()) {
     if (planned.kind === "context") {
       counted ??= eventOf(planned.line);
-      const settings = settingsLineOf(planned.line, owners);
+      const settings = settingsLineOf(planned.line, owners, laid);
       if (settings !== undefined) noteSettings(settings, readings);
       continue;
     }
@@ -2120,7 +1991,7 @@ function settledTier(
 
   return wireTier({
     value: record.tier,
-    source: `the thread's last settings record (${SETTINGS_EVENT}) names ${TIER_KEY} = ${spelled(record.tier)}`,
+    source: `the thread's last settings record (${THREAD_SETTINGS_APPLIED}) names ${TIER_KEY} = ${spelled(record.tier)}`,
   });
 }
 

@@ -10,6 +10,16 @@ import type { KeptNameFate } from "../store/util.ts";
 
 // The reason each rule gives, in the words the refusal carries.
 export const NO_FIELD = "no rollout line has a field for it";
+export const EMPTY_ENVIRONMENTS =
+  "an empty list no rollout spells; the reader gives the thread's one environment, the cwd it resumes under";
+export const ONE_ENVIRONMENT =
+  "the rollout records one environment, the thread's: the cwd it resumes under";
+export const CWD_FROM_TARGET =
+  "the thread's cwd is the workspace the rollout is written for, which `to` takes from this field; written for another, it would read back as that one";
+export const CWD_ABSOLUTIZED = (word: string): string =>
+  `the cwd reads back as the deserialize absolutizes it, ${word}; the rollout carries that spelling`;
+export const SHELL_FROM_WORLD =
+  "the shell the stored world state names is the block Codex last sent, which the writer carries as that line, not as a field of the thread";
 export const RESPONSE_ONLY =
   "the usage record is the only line that holds it, and only a response writes one";
 export const STOP_ON_RESPONSE =
@@ -180,8 +190,17 @@ export const TOKEN_USAGE_RECORD = "token_usage_record";
 
 /** What the rollout has a place for, per record kind; `extensions` means verbatim's namespace alone. */
 export const KEPT = {
-  trajectory: ["start_time", ...OWN_HEADER, ...DERIVED_HEADER, "error", "agent", "extensions"],
+  trajectory: [
+    "start_time",
+    ...OWN_HEADER,
+    ...DERIVED_HEADER,
+    "error",
+    "agent",
+    "environments",
+    "extensions",
+  ],
   error: ["code", "message", "extensions"],
+  environment: ["cwd", "extensions"],
   agent: ["name", "version", "model", "system_instructions", "extensions"],
   agentModel: ["name", "provider", "extensions"],
   step: [

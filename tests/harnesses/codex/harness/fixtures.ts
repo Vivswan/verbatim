@@ -249,7 +249,7 @@ export async function readFixtureDocument(name: string): Promise<SessionDocument
 // The file's derived header fields go too: a test edits the steps, which would leave the file's rollup stale.
 export function foreign(name: string): SessionDocument {
   const { document } = parseAtifV2(readFileSync(join(ATIF_FIXTURES, name), "utf8"));
-  const paths = unsupportedFields(document, new Map()).map((field) => field.path);
+  const paths = unsupportedFields(document, WORKSPACE, new Map()).map((field) => field.path);
 
   return { trajectory: withoutFields(document, [...paths, ...DERIVED_HEADER]), blobs: new Map() };
 }
@@ -627,6 +627,8 @@ export function heldTrajectory(
         : trajectory.trajectory.agent.model?.provider,
     system_instructions:
       side === "expected" ? baseTextOf(edited) : trajectory.trajectory.agent.system_instructions,
+    // The thread's one environment: the workspace the file was written for, the store's own on read back.
+    environments: side === "expected" ? [{ cwd: WORKSPACE }] : trajectory.trajectory.environments,
     extensions: heldExtensions(side, trajectory.trajectory, false),
     agent_extensions: heldExtensions(side, trajectory.trajectory.agent, false),
     model_extensions: heldExtensions(side, trajectory.trajectory.agent.model, false),

@@ -5,7 +5,7 @@
 
 import { type Dirent, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { Order } from "effect";
+import { Order, Predicate, Schema } from "effect";
 import { apply as applyMergePatch } from "json-merge-patch";
 import { visit } from "neotraverse/safe";
 import { v5, validate } from "uuid";
@@ -500,62 +500,86 @@ export function checkHomeHolds(home: string, id: string, laid: readonly RolloutF
   }
 }
 
-// The event Codex takes a resumed thread's settings from, and the line kind it rides in.
-const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
+/** The event Codex takes a resumed thread's settings from, and the line kind it rides in. */
+export const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
 const EVENT_MSG = "event_msg";
 
-/** A line as every reading here needs it: its kind and its payload. */
-interface KindedLine {
+/** A line as every reading of a settings event needs it: its kind and its payload, a kept line or the one the writer lays. */
+export interface KindedLine {
   readonly type: string;
   readonly payload: unknown;
 }
 
+// The enums `ThreadSettingsSnapshot` types its plain fields with (protocol.rs and config_types.rs at the tag):
+// `ApprovalsReviewer` with its serde alias, `ReasoningSummaryConfig`, and `Personality` (friendly and pragmatic move
+// nothing in the request, measured; none strips a section of the instructions, which no fenced run measured).
+const APPROVALS_REVIEWER = Schema.Literals(["user", "auto_review", "guardian_subagent"]);
+export const SUMMARY_LEVELS = ["auto", "concise", "detailed", "none"] as const;
+export const PERSONALITY = Schema.Literals(["none", "friendly", "pragmatic"]);
+// `AbsolutePathBuf` as Codex deserializes it with no base guard: an absolute path; a relative or empty one fails the
+// line (whether a guard higher in the resume stack admits one is unverified).
+const ABSOLUTE = Schema.makeFilter((value: string) => isAbsolute(value), {
+  expected: "an absolute path",
+});
+const AbsolutePath = Schema.String.check(ABSOLUTE);
+// A structure read to its presence alone: serde fails a required field that is missing or null.
+const Present = Schema.Unknown.check(
+  Schema.makeFilter(Predicate.isNotNullish, { expected: "a value" }),
+);
+const Optional = Schema.optionalKey;
+
 /**
- * The fields `ThreadSettingsSnapshot` requires (protocol.rs at the tag): a line whose snapshot lacks one does not
- * decode, and Codex skips it (`decode_rollout_line` in the recorder), the record before it standing.
+ * `ThreadSettingsSnapshot` as serde decodes a `thread_settings_applied` line's settings (protocol.rs at the tag),
+ * the one reading every reader shares: the launcher's provider, the resume's cwd, and the writer's acceptance once
+ * its fill stands. The plain fields are typed; `approval_policy`, `permission_profile` and `collaboration_mode` are
+ * read to their presence; a key past these passes as serde passes it.
  */
-export const SETTINGS_REQUIRED = [
-  "model",
-  "model_provider_id",
-  "approval_policy",
-  "approvals_reviewer",
-  "permission_profile",
-  "cwd",
-  "collaboration_mode",
-] as const;
+const THREAD_SETTINGS_SNAPSHOT = Schema.Struct({
+  model: Schema.String,
+  model_provider_id: Schema.String,
+  approval_policy: Present,
+  approvals_reviewer: APPROVALS_REVIEWER,
+  requested_approvals_reviewer: Optional(Schema.NullOr(APPROVALS_REVIEWER)),
+  permission_profile: Present,
+  cwd: AbsolutePath,
+  runtime_workspace_roots: Optional(Schema.NullOr(Schema.Array(AbsolutePath))),
+  spawn_environment_ids: Optional(Schema.NullOr(Schema.Array(Schema.String))),
+  service_tier: Optional(Schema.NullOr(Schema.String)),
+  reasoning_effort: Optional(Schema.NullOr(Schema.NonEmptyString)),
+  reasoning_summary: Optional(Schema.NullOr(Schema.Literals(SUMMARY_LEVELS))),
+  personality: Optional(Schema.NullOr(PERSONALITY)),
+  collaboration_mode: Present,
+  disabled_plugin_ids: Optional(Schema.Array(Schema.String)),
+});
 
-/** Whether `object` lacks one of `keys` as serde sees a required field: absent, or null where the type is no Option. */
-export function lacksRequired(object: JsonObject, keys: readonly string[]): boolean {
-  return keys.some((key) => object[key] === undefined || object[key] === null);
-}
+/** A settings snapshot as the schema decodes it, the plain fields typed and the structures unknown past their presence. */
+export type ThreadSettingsSnapshot = Schema.Schema.Type<typeof THREAD_SETTINGS_SNAPSHOT>;
+
+// Whether `settings` decodes as a `ThreadSettingsSnapshot` (THREAD_SETTINGS_SNAPSHOT); settingsOf reads a line by it.
+const decodesAsSettings: (settings: unknown) => settings is ThreadSettingsSnapshot =
+  Schema.is(THREAD_SETTINGS_SNAPSHOT);
 
 /**
- * Whether `settings` decodes as a settings snapshot: every required field present and not null, the string ones
- * strings, `cwd` an absolute path (`AbsolutePathBuf`; whether a relative one passes under a guard is unverified).
+ * A path as `AbsolutePathBuf`'s deserialize absolutizes an absolute one (`absolutize.rs`: `.` dropped, `..` popped,
+ * the separators collapsed, no trailing one), which `resolve` spells the same way; a relative one, which the
+ * snapshot schema refuses and a header carries as spelled (`PathBuf`), is left as it is.
  */
-function decodesAsSettings(settings: unknown): settings is JsonObject {
-  if (!isJsonObject(settings) || lacksRequired(settings, SETTINGS_REQUIRED)) return false;
-  if (!["model", "model_provider_id", "cwd"].every((key) => typeof settings[key] === "string")) {
-    return false;
-  }
-
-  return isAbsolute(String(settings.cwd));
+export function absolutized(path: string): string {
+  return isAbsolute(path) ? resolve(path) : path;
 }
 
 /**
  * The decodable settings a `thread_settings_applied` line carries, whatever thread the event names; none for
  * another line or one Codex skips: a snapshot that does not decode, or a `thread_id` present and no UUID
- * (`Option<ThreadId>`, absent or null allowed).
+ * (`Option<ThreadId>`, absent or null allowed). The one reading of the event: the launcher's provider, the
+ * resume's cwd and record, and the writer's acceptance (session/snapshot.ts) all take the line through it.
  */
-function settingsOf(line: KindedLine): JsonObject | undefined {
+export function settingsOf(line: KindedLine): ThreadSettingsSnapshot | undefined {
   if (line.type !== EVENT_MSG || !isJsonObject(line.payload)) return undefined;
   if (line.payload.type !== THREAD_SETTINGS_APPLIED) return undefined;
 
   const { thread_id, thread_settings } = line.payload;
-  const named = thread_id === undefined || thread_id === null;
-  if (!named && (typeof thread_id !== "string" || uuidSpelled(thread_id) === undefined)) {
-    return undefined;
-  }
+  if (Predicate.isNotNullish(thread_id) && uuidSpelled(thread_id) === undefined) return undefined;
 
   return decodesAsSettings(thread_settings) ? thread_settings : undefined;
 }

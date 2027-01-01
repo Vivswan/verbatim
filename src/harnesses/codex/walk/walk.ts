@@ -18,6 +18,7 @@ import {
   type AgentMetadata,
   type AtifTrajectory,
   type ContentPart,
+  type EnvironmentDefinition,
   type ExtensionRecord,
   type Step,
   type TrajectoryWithSteps,
@@ -35,6 +36,7 @@ import {
   refuseDocumentRecords,
   refuseEncoding,
   refuseField,
+  refuseReadBack,
   refuseUnwrittenNamespace,
   refuseWhole,
   type UnsupportedField,
@@ -70,6 +72,7 @@ import {
 } from "../store/plan.ts";
 import { recordFault } from "../store/record-schema.ts";
 import {
+  absolutized,
   compareRollouts,
   EARLIEST_RESUMED_START_MS,
   extensionOf,
@@ -90,8 +93,11 @@ import {
   BARE_ITEM_PLACE,
   BASE_BY_TEXT,
   BASE_FROM_TRAJECTORY,
+  CWD_ABSOLUTIZED,
+  CWD_FROM_TARGET,
   DUPLICATE_ITEM_ID,
   DUPLICATE_RESPONSE_ID,
+  EMPTY_ENVIRONMENTS,
   EMPTY_PROVIDER,
   END_EVENT_ONLY,
   type IdCensus,
@@ -105,11 +111,13 @@ import {
   NO_FIELD,
   NO_TURN_LINE,
   NOTHING_LEFT,
+  ONE_ENVIRONMENT,
   ONE_THREAD,
   type Out,
   RECORD_FAULT,
   REMOVED_TURN,
   type Read,
+  SHELL_FROM_WORLD,
   SOURCE_BY_TEXT,
   type StepWalk,
   TELLS_APART,
@@ -621,8 +629,44 @@ function checkUniqueIds(
   }
 }
 
-function checkHeader(out: Out, root: TrajectoryWithSteps, at: readonly FieldKey[]): void {
+// The thread's one environment is the workspace the rollout is written for (the cwd it resumes under, as the
+// deserialize absolutizes it): the document may say it, or nothing. A cwd spelled otherwise than it reads back,
+// another cwd, a second environment, an empty list, a shell (the stored world state's, no field) and a key no line
+// has go by their paths.
+function checkEnvironments(
+  out: Out,
+  environments: readonly EnvironmentDefinition[] | undefined,
+  at: readonly FieldKey[],
+  workspace: string,
+): void {
+  if (environments === undefined) return;
+  if (environments.length === 0) refuseField(out, [...at, "environments"], EMPTY_ENVIRONMENTS);
+  const claimed = absolutized(workspace);
+  for (const [index, given] of environments.entries()) {
+    const own = [...at, "environments", index];
+    if (index > 0) {
+      refuseField(out, own, ONE_ENVIRONMENT);
+      continue;
+    }
+
+    const { shell, ...rest } = given;
+    knownRecord(out, rest, own, { kept: KEPT.environment, noField: NO_FIELD });
+    if (shell !== undefined) refuseField(out, [...own, "shell"], SHELL_FROM_WORLD);
+    if (given.cwd === undefined) continue;
+    const spelled = absolutized(given.cwd);
+    if (spelled !== claimed) refuseField(out, [...own, "cwd"], CWD_FROM_TARGET);
+    else if (given.cwd !== spelled) refuseReadBack(out, [...own, "cwd"], spelled, CWD_ABSOLUTIZED);
+  }
+}
+
+function checkHeader(
+  out: Out,
+  root: TrajectoryWithSteps,
+  at: readonly FieldKey[],
+  workspace: string,
+): void {
   knownRecord(out, root.trajectory, at, { kept: KEPT.trajectory, noField: NO_FIELD });
+  checkEnvironments(out, root.trajectory.environments, at, workspace);
   if (root.trajectory.error !== undefined) {
     knownRecord(out, root.trajectory.error, [...at, "error"], {
       kept: KEPT.error,
@@ -1206,8 +1250,9 @@ function projectedSteps(
  * step as the drops leave it, every other trajectory record whole, and the kept usage lines the written file
  * would give to a response; `settle` then reads the model every turn context and usage record carries.
  *
- * `now` is the instant a line with no time of its own takes, the writer's when it admits the document it renders,
- * so the admission holds the document to what the file will read back.
+ * `workspace` is the one the rollout is written for, the cwd the thread resumes under, which the thread's
+ * environment is held to. `now` is the instant a line with no time of its own takes, the writer's when it admits
+ * the document it renders, so the admission holds the document to what the file will read back.
  *
  * @throws {UnwritableDocumentError} the document holds no trajectory, or the root's id is not well formed (the
  * thread id is its hash); `settle` throws it where the document writes a turn context or usage record and names no
@@ -1215,6 +1260,7 @@ function projectedSteps(
  */
 export function admission(
   document: AtifTrajectory,
+  workspace: string,
   blobs: Blobs,
   now: string = new Date().toISOString(),
 ): Admission {
@@ -1224,7 +1270,7 @@ export function admission(
   // rollout carries no other trajectory.
   unspelledIds(document, HARNESS_NAME);
   const at = trajectoryKeys(document, rootIndex(document));
-  checkHeader(out, root, at);
+  checkHeader(out, root, at, workspace);
   const walked = walkSteps(root, at, blobs);
   markWhole(walked, root, at);
   const kept = admitSteps(out, at, walked);
@@ -1297,13 +1343,17 @@ export function admission(
 }
 
 /** The fields of one pass alone, the walk as the shared helper and the tests run it. */
-export function unsupportedFields(document: AtifTrajectory, blobs: Blobs): UnsupportedField[] {
-  return admission(document, blobs).fields;
+export function unsupportedFields(
+  document: AtifTrajectory,
+  workspace: string,
+  blobs: Blobs,
+): UnsupportedField[] {
+  return admission(document, workspace, blobs).fields;
 }
 
-/** The store's walk: this plug-in's admission over the document and its blobs, its fields alone. */
-export const walk: SessionWalk = (document) =>
-  unsupportedFields(document.trajectory, document.blobs);
+/** The store's walk: this plug-in's admission over the document and its blobs under the target's workspace, its fields alone. */
+export const walk: SessionWalk = (document, target) =>
+  unsupportedFields(document.trajectory, target.workspace, document.blobs);
 
 /** The root trajectory's compaction steps with no kept record, each refused whole under `why`: what a profile with no compacted record cannot write (a kept record is written as read, the exemplar unread). */
 export function unwritableCompactions(document: AtifTrajectory, why: string): UnsupportedField[] {

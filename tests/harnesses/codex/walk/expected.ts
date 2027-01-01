@@ -11,6 +11,7 @@ import {
   type Action,
   type AtifTrajectory,
   type ContentPart,
+  type EnvironmentDefinition,
   type MediaPart,
   type MediaSource,
   type Step,
@@ -180,7 +181,7 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "trajectory.error": "carried",
   "trajectory.start_time": "carried",
   "trajectory.end_time": "own",
-  "trajectory.environments": "refused",
+  "trajectory.environments": "own",
   "trajectory.first_step_id": "own",
   "trajectory.final_metrics": "derived",
   "trajectory.tags": "refused",
@@ -301,7 +302,7 @@ export const ATIF_FIELDS: Readonly<Record<string, AtifClass>> = {
   "trajectory.environments.os": "refused",
   "trajectory.environments.os_version": "refused",
   "trajectory.environments.arch": "refused",
-  "trajectory.environments.cwd": "refused",
+  "trajectory.environments.cwd": "own",
   "trajectory.environments.shell": "refused",
   "trajectory.environments.identifier": "refused",
   "trajectory.environments.sandbox.type": "refused",
@@ -519,6 +520,25 @@ function keysOutside(record: object, kept: readonly string[], at: string): strin
   return Object.keys(record)
     .filter((key) => !kept.includes(key))
     .map((key) => spell(at, key));
+}
+
+// The thread's one environment is the workspace the fixture is written for (the cwd it resumes under): an empty
+// list, a second entry, a key no line has, and a cwd other than WORKSPACE go by their paths, its extensions by
+// namespace.
+function environmentPaths(environments: readonly EnvironmentDefinition[] | undefined): string[] {
+  if (environments === undefined) return [];
+  if (environments.length === 0) return ["environments"];
+
+  return environments.flatMap((environment, index) => {
+    const at = spell("", "environments", index);
+    if (index > 0) return [at];
+
+    return [
+      ...keysOutside(environment, ["cwd", "extensions"], at),
+      ...otherNamespaces(environment, at),
+      ...(environment.cwd !== undefined && environment.cwd !== WORKSPACE ? [spell(at, "cwd")] : []),
+    ];
+  });
 }
 
 // A record goes whole when nothing of it would be carried: no key kept, an extensions map without verbatim's
@@ -2990,6 +3010,7 @@ export async function expectedUnsupported(document: SessionDocument): Promise<st
   const before = [
     ...refusedKeys(header, "trajectory", ""),
     ...otherNamespaces(header, ""),
+    ...environmentPaths(header.environments),
     ...refusedKeys(header.error, "trajectory.error", "error"),
     ...otherNamespaces(header.error, "error"),
     ...refusedKeys(header.agent, "agent", "agent"),

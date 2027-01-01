@@ -49,6 +49,7 @@ import {
   readFixtureDocument,
   replacing,
   stepsOf,
+  WORKSPACE,
   withHome,
   withRoot,
   withSteps,
@@ -514,6 +515,55 @@ function trajectoryCases(document: SessionDocument): Case[] {
         })),
       ),
     },
+    // The thread's one environment is the workspace the fixture is written for: another cwd (its one key, so the
+    // shared fold names the environment whole), a field no header has, a second environment and an empty list go
+    // by their paths, and the file reads its own back.
+    {
+      name: "trajectory: an environment cwd other than the workspace written for",
+      document: withRoot(document, (own) => ({
+        ...own,
+        trajectory: { ...own.trajectory, environments: [{ cwd: "/home/example/elsewhere" }] },
+      })),
+      refused: ["environments"],
+    },
+    {
+      name: "trajectory: an environment cwd spelled otherwise than it reads back",
+      document: withRoot(document, (own) => ({
+        ...own,
+        trajectory: { ...own.trajectory, environments: [{ cwd: `${WORKSPACE}/` }] },
+      })),
+      refused: ["environments"],
+    },
+    {
+      name: "trajectory: an environment shell, which the stored world state names and no header lays",
+      document: withRoot(document, (own) => ({
+        ...own,
+        trajectory: { ...own.trajectory, environments: [{ cwd: WORKSPACE, shell: "bash" }] },
+      })),
+      refused: ["environments[0].shell"],
+    },
+    {
+      name: "trajectory: a second environment",
+      document: withRoot(document, (own) => ({
+        ...own,
+        trajectory: {
+          ...own.trajectory,
+          environments: [
+            { name: "here", cwd: WORKSPACE },
+            { name: "there", cwd: WORKSPACE },
+          ],
+        },
+      })),
+      refused: ["environments[0].name", "environments[1]"],
+    },
+    {
+      name: "trajectory: an empty list of environments",
+      document: withRoot(document, (own) => ({
+        ...own,
+        trajectory: { ...own.trajectory, environments: [] },
+      })),
+      refused: ["environments"],
+    },
     ...agentFields.map((key) => ({
       name: `agent: delete ${key}`,
       document: withRoot(document, (own) => {
@@ -773,8 +823,10 @@ test("the projection compares every carried path, the action's derived flag, and
     trajectory: { agent: { name: "x" } },
     steps: [],
   } as unknown as TrajectoryWithSteps;
+  // The identity and the environment are the store's own on read back (the thread id, the workspace written for),
+  // compared as such; they map to no carried field.
   const trajectory = Object.keys(heldTrajectory("expected", bare, bare, undefined, undefined))
-    .filter((key) => key !== "trajectory_id")
+    .filter((key) => key !== "trajectory_id" && key !== "environments")
     .map((key) => `trajectory.${key}`);
   // The extensions keys compare that nothing under a namespace the walk refuses survives a write, and that the
   // reader's own record stands where it writes one; they map to no carried field.

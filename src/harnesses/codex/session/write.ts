@@ -8,7 +8,9 @@
 // run of lines and cuts it at the kept headers, one file each, so a step appended lands in the newest file and an
 // earlier file comes back as the prefix its successor retained. The files alone are the session: codex-cli
 // 0.180.0 resumes the newest by the id in its name with no index beside it, follows each header's history base
-// by the rollout id in a file name, and the cwd it records is the target workspace.
+// by the rollout id in a file name, and the cwd it records is the target workspace as the deserialize absolutizes
+// it, which `to` takes from the trajectory's first environment (src/api/session/to.ts) and the walk holds that
+// environment's cwd to.
 
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
@@ -60,6 +62,7 @@ import {
 } from "../store/plan.ts";
 import { assertBaseInstructions } from "../store/record-schema.ts";
 import {
+  absolutized,
   checkHomeHolds,
   compareRollouts,
   extensionOf,
@@ -70,18 +73,19 @@ import {
   laterHeaderOrdinals,
   type RolloutName,
   rolloutPath,
+  THREAD_SETTINGS_APPLIED,
   threadIdOf,
   usageOf,
   uuidSpelled,
 } from "../store/util.ts";
 import { type AdmittedRollout, admission, unwritableCompactions } from "../walk/walk.ts";
+import { laidSnapshot } from "./snapshot.ts";
 
 const TURN_CONTEXT = "turn_context";
 const TOKEN_USAGE = "token_usage_record";
 const EVENT_MSG = "event_msg";
 const TOKEN_COUNT = "token_count";
 const TOKEN_COUNT_EXEMPLAR = "event_msg.token_count";
-const THREAD_SETTINGS_APPLIED = "thread_settings_applied";
 const THREAD_ID = "thread_id";
 const COMPACTED = "compacted";
 const SESSION_META = "session_meta";
@@ -1109,6 +1113,7 @@ export async function writeSeed(
 export function admitted(
   document: SessionDocument,
   profile: Profile,
+  workspace: string,
   now: string,
 ): AdmittedRollout {
   const under = profile.provider === undefined ? "" : ` under the provider ${profile.provider}`;
@@ -1118,7 +1123,7 @@ export function admitted(
         "Codex compacting through the provider's own route there, which no fenced run measures (remote-compaction)"
       : undefined;
   return admitWalk(HARNESS_NAME, document.trajectory, (reduced) => {
-    const pass = admission(reduced, document.blobs, now);
+    const pass = admission(reduced, workspace, document.blobs, now);
 
     return {
       fields:
@@ -1131,16 +1136,16 @@ export function admitted(
 }
 
 /**
- * Admit the document for `write` under the profile, nothing created: the admission `write` opens with, its model
- * left to the writer.
+ * Admit the document for `write` under the profile and the target's workspace, nothing created: the admission
+ * `write` opens with, its model left to the writer.
  *
  * @throws {UnsupportedFieldsError} the document carries a field the rollout has no place for, every one named
  * @throws {UnwritableDocumentError} the document holds no trajectory, or writes a turn context or usage record
  * and names no model for it
  */
-export function admit(document: SessionDocument, profile: Profile): void {
+export function admit(document: SessionDocument, profile: Profile, target: SessionTarget): void {
   // An instant of its own: nothing is rendered against it here.
-  admitted(document, profile, new Date().toISOString());
+  admitted(document, profile, target.workspace, new Date().toISOString());
 }
 
 /** Where a settings event is moved to: the target workspace, the provider the thread resumes under, and the model as settled. */
@@ -1151,7 +1156,8 @@ interface SettledSettings {
   readonly readModel: JsonValue | undefined;
 }
 
-// A settings event under the target workspace, the roots that named its cwd or the session's recorded one (`from`)
+// A settings event under the target workspace (laidSnapshot, the projection the derivation judges a kept line by
+// too), the roots that named its cwd or the session's recorded one (`from`)
 // moved as session_meta's are; its provider the one the thread resumes under (`writtenProvider`: Codex resumes under
 // the newest file's last settings event, any thread's, before its header, measured), since the snapshot requires
 // one (`ThreadSettingsSnapshot` in `protocol.rs`) and Codex skips a line it cannot read; its model as the turn
@@ -1161,20 +1167,16 @@ function movedSettings(
   from: JsonValue | undefined,
   to: SettledSettings,
 ): JsonObject {
-  const roots = Array.isArray(settings.runtime_workspace_roots)
-    ? settings.runtime_workspace_roots
-    : [];
+  // A model the line carries and the trajectory was read with follows the trajectory's edit; one it lacks is not
+  // filled, so the line decodes as the derivation judged it (laidSnapshot).
   const model =
-    settings.model === to.readModel && to.model !== undefined ? to.model : settings.model;
+    typeof settings.model === "string" && settings.model === to.readModel && to.model !== undefined
+      ? to.model
+      : settings.model;
 
   return {
-    ...settings,
-    model_provider_id: to.provider,
+    ...laidSnapshot(settings, { workspace: to.workspace, provider: to.provider, from }),
     ...(model === undefined ? {} : { model }),
-    cwd: to.workspace,
-    runtime_workspace_roots: roots.map((root) =>
-      root === settings.cwd || root === from ? to.workspace : root,
-    ),
   };
 }
 
@@ -1215,8 +1217,8 @@ function placeContext(lines: Lines, plan: Plan, settled: SettledContext): void {
       payload.cwd = settled.workspace;
       if (payload.model === readModel && settled.model !== undefined) payload.model = settled.model;
     }
-    // Codex resumes in the cwd of the last settings event it finds, before session_meta's, so a moved session
-    // moves it too (`resumed_thread_settings` in the history crate).
+    // Codex resumes in the cwd of the thread's newest own settings event, before session_meta's, so a moved
+    // session moves every kept one too (`resumed_thread_settings` in the history crate).
     if (
       entry.type === EVENT_MSG &&
       payload.type === THREAD_SETTINGS_APPLIED &&
@@ -1306,7 +1308,9 @@ export async function write(
   // One instant for every line with no time of its own, the admission's and the rendering's alike, so what the
   // admission held the document to is what the file reads back.
   const now = new Date().toISOString();
-  const { model, names, steps, baseText } = admitted(document, profile, now);
+  // The workspace as the deserialize absolutizes it, the one spelling the rollout carries and reads back.
+  const placement: Placement = { ...target, workspace: absolutized(target.workspace) };
+  const { model, names, steps, baseText } = admitted(document, profile, placement.workspace, now);
   const trajectory: AdmittedTrajectory = { ...rootTrajectory(document.trajectory), steps };
   const kept = keptExtension(document, trajectory.trajectory_id);
   const context = kept?.rollout.lines ?? [];
@@ -1321,9 +1325,9 @@ export async function write(
     now,
   );
   const lines = new Lines();
-  const laid = laidFiles({ trajectory, target, id, startTime }, segments);
+  const laid = laidFiles({ trajectory, target: placement, id, startTime }, segments);
   checkHomeHolds(
-    target.home,
+    placement.home,
     id,
     laid.map((file) => ({ ...file.name, path: file.path })),
   );
@@ -1334,7 +1338,7 @@ export async function write(
   );
   placeContext(lines, plan, {
     model,
-    workspace: target.workspace,
+    workspace: placement.workspace,
     provider: writtenProvider(trajectory.trajectory),
     recordedCwd: kept?.rollout.meta.payload.cwd,
   });
@@ -1345,7 +1349,7 @@ export async function write(
       : "";
   const body = new Body({
     profile,
-    target,
+    target: placement,
     plan,
     lines,
     builder: new ItemBuilder(profile, { id, steps: trajectory.steps, context }),

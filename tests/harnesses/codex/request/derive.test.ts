@@ -82,8 +82,10 @@ import {
   REVERTED,
   readFixtureDocument,
   replacing,
+  WORKSPACE,
   withHome,
   withModel,
+  withRoot,
   withSteps,
   writeInto,
   writeRollout,
@@ -2254,7 +2256,7 @@ test("a kept declaration without its role or its tools is refused whole as a rec
     "item",
   ];
   const paths = (edited: SessionDocument) =>
-    unsupportedFields(edited.trajectory, edited.blobs).map((field) => field.path);
+    unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs).map((field) => field.path);
   const refused = ['steps[0].extensions["com.github.vivswan.verbatim"]'];
 
   expect(
@@ -3954,7 +3956,11 @@ test.each([
 ])(
   "a workspace %j is read whole from the environment block: a world at that cwd re-sends no block, one elsewhere does",
   async (cwd) => {
-    const document = await readFixtureDocument("text-turn.jsonl");
+    // The document claims the workspace, as `request` places a session at the cwd its trajectory records.
+    const document = withRoot(await readFixtureDocument("text-turn.jsonl"), (own) => ({
+      ...own,
+      trajectory: { ...own.trajectory, environments: [{ cwd }] },
+    }));
     // Marked as the build marks it: the escaped form inside the tags Codex escapes, the raw form elsewhere.
     const marked = JSON.parse(
       JSON.stringify(PROFILE)

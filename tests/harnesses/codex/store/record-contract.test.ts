@@ -26,6 +26,7 @@ import {
   readFixtureDocument,
   replacing,
   stepsOf,
+  WORKSPACE,
   withHome,
   writeInto,
 } from "../harness/fixtures.ts";
@@ -145,12 +146,14 @@ interface OwnedIn extends Owned {
 }
 
 function walkPaths(document: SessionDocument): string[] {
-  return unsupportedFields(document.trajectory, document.blobs).map((field) => field.path);
+  return unsupportedFields(document.trajectory, WORKSPACE, document.blobs).map(
+    (field) => field.path,
+  );
 }
 
 /** The walk over `document`'s blobs as one pass takes it, for the one-pass contract. */
 function walkOf(document: SessionDocument): (trajectory: AtifTrajectory) => UnsupportedField[] {
-  return (trajectory) => unsupportedFields(trajectory, document.blobs);
+  return (trajectory) => unsupportedFields(trajectory, WORKSPACE, document.blobs);
 }
 
 async function roundTrip(document: SessionDocument, home: string): Promise<SessionDocument> {

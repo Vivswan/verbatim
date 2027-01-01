@@ -31,7 +31,13 @@ import {
 } from "../../census/namespace-census.ts";
 import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
-import { readFixtureDocument, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
+import {
+  readFixtureDocument,
+  replacing,
+  stepsOf,
+  WORKSPACE,
+  withHome,
+} from "../harness/fixtures.ts";
 import { runCase } from "../walk/differential.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -123,9 +129,10 @@ test("a payload under verbatim's namespace at any holder the schema gives extens
         const target = namespacePath(extensionsPath(field.shape, site.at, field.keys));
         const named = [
           ...new Set(
-            foldEmptied(edited.trajectory, unsupportedFields(edited.trajectory, edited.blobs)).map(
-              (own) => own.path,
-            ),
+            foldEmptied(
+              edited.trajectory,
+              unsupportedFields(edited.trajectory, WORKSPACE, edited.blobs),
+            ).map((own) => own.path),
           ),
         ];
         expect([name, covered(named, fieldKeys(target), plantedKey(payload))]).toEqual([
@@ -144,6 +151,6 @@ test("a payload under verbatim's namespace at any holder the schema gives extens
 
 test("an empty extensions map under a modified_fields entry named arguments is covered on pass one", async () => {
   const document = await readFixtureDocument("tool-calls.jsonl");
-  const walk = (reduced: AtifTrajectory) => unsupportedFields(reduced, document.blobs);
+  const walk = (reduced: AtifTrajectory) => unsupportedFields(reduced, WORKSPACE, document.blobs);
   expectCoveredByPosition(walk, document.trajectory);
 });

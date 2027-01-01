@@ -54,6 +54,7 @@ import {
   replacing,
   stepsOf,
   uncounted,
+  WORKSPACE,
   withElementType,
   withHome,
   withModel,
@@ -447,7 +448,9 @@ test("a kept turn context between two kept items of one step is written, and the
     withOrdinals(uncounted(steps[response] as Step), { 1: second + 1 }),
   ]);
   const between = withLineMoved(alone, Number(turn.ordinal), second);
-  const paths = unsupportedFields(between.trajectory, between.blobs).map((field) => field.path);
+  const paths = unsupportedFields(between.trajectory, WORKSPACE, between.blobs).map(
+    (field) => field.path,
+  );
 
   expect(paths.filter((path) => pathUnder(path, "agent.model"))).toEqual([]);
   await withHome(async (home) => {
@@ -538,7 +541,9 @@ test("the walk judges usage lines and the model line on the plan: a fresh item b
     usageLineOf(toolCalls, called, { ordinal: outputAt, responseId: "resp_y" }),
   );
   const refuses = (document: SessionDocument, path: string) =>
-    unsupportedFields(document.trajectory, document.blobs).some((field) => field.path === path);
+    unsupportedFields(document.trajectory, WORKSPACE, document.blobs).some(
+      (field) => field.path === path,
+    );
 
   expect(refuses(omitted, "agent.model.name")).toBe(true);
   expect(refuses(disordered, "agent.model.name")).toBe(true);
@@ -1044,7 +1049,7 @@ test("an empty payload under verbatim's namespace on a fresh step, a part, or an
     for (const [name, edited, path] of cases) {
       await runCase(join(home, name), edited, [path]);
       const { reduced } = expectOnePass(
-        (current) => unsupportedFields(current, edited.blobs),
+        (current) => unsupportedFields(current, WORKSPACE, edited.blobs),
         edited.trajectory,
         name,
       );
@@ -1389,7 +1394,7 @@ test("an empty provider is refused by its path, under a turn context and beside 
     "",
   );
   const modelPaths = (given: SessionDocument) =>
-    unsupportedFields(given.trajectory, given.blobs)
+    unsupportedFields(given.trajectory, WORKSPACE, given.blobs)
       .filter((field) => pathUnder(field.path, "agent.model"))
       .map((field) => [field.path, field.why]);
 
@@ -1432,7 +1437,7 @@ test("every kept turn emptied and none opened: the agent's model name is refused
   ];
   await withHome(async (home) => {
     for (const [name, document, providerStands] of trimmed) {
-      const paths = unsupportedFields(document.trajectory, document.blobs).map(
+      const paths = unsupportedFields(document.trajectory, WORKSPACE, document.blobs).map(
         (field) => field.path,
       );
       expect([name, paths]).toEqual([name, expect.arrayContaining(["agent.model.name"])]);
@@ -1470,7 +1475,9 @@ test("a retained output record of no shape is refused whole and read as none: th
       }),
     ),
   );
-  const paths = unsupportedFields(moved.trajectory, moved.blobs).map((field) => field.path);
+  const paths = unsupportedFields(moved.trajectory, WORKSPACE, moved.blobs).map(
+    (field) => field.path,
+  );
 
   expect(paths.filter((path) => path.startsWith("steps[0].actions[0].extensions"))).toHaveLength(1);
   expect(paths.filter((path) => pathUnder(path, "agent.model"))).toEqual([]);
@@ -2108,7 +2115,7 @@ test("a call shifted on a later reading is refused after one shifted on an earli
     },
   }));
   const at = `steps[${response}]`;
-  expect(unsupportedFields(built.trajectory, built.blobs)).toEqual([
+  expect(unsupportedFields(built.trajectory, WORKSPACE, built.blobs)).toEqual([
     { path: `${at}.actions[1].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`, why: ITEM_SHIFT },
     { path: `${at}.actions[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"]`, why: ITEM_SHIFT },
     {

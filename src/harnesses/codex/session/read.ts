@@ -81,6 +81,7 @@ import {
   searchOutputReading,
 } from "../store/util.ts";
 import { locate } from "./locate.ts";
+import { resumedCwd } from "./snapshot.ts";
 
 const SOURCE_BY_ROLE: Readonly<Record<MessageItem["role"], StepSource>> = {
   developer: "system",
@@ -583,7 +584,8 @@ function namedProvider(
  * Read a rollout file, with the lineage its header names before it, into a session document: one session, one
  * trajectory, one extension record, and the bytes of every image the thread carried inline, by digest. The
  * thread starts where its oldest rollout did; its agent, model and base instructions are the leaf's, which Codex
- * resumes under.
+ * resumes under, and its cwd the one Codex resumes under (resumedCwd), the trajectory's one environment; no line
+ * records an os or the thread's shell.
  *
  * @throws {Error} a file cannot be read, a line is not one the verified codex-cli writes, in that line's shape, or
  * the lineage is not as its headers name it (readLineage)
@@ -601,6 +603,7 @@ export async function read(path: string): Promise<SessionDocument> {
 
   const { steps, context } = walk;
   const meta = leaf.meta.payload;
+  const lines = lineage.flatMap((rollout) => rollout.lines);
   const first = lineage[0] as Rollout;
   const lastTurn = context.findLast(
     (line): line is TurnContextLine => line.type === "turn_context",
@@ -637,6 +640,7 @@ export async function read(path: string): Promise<SessionDocument> {
         model: Object.keys(model).length === 0 ? undefined : model,
         system_instructions: meta.base_instructions?.text,
       }),
+      environments: [{ cwd: resumedCwd(meta, lines) }],
       start_time: first.meta.payload.timestamp,
     }),
     steps,

@@ -588,6 +588,15 @@ function settingsUnder(request: ReturnType<typeof deriveRequest>): JsonObject {
   return { ...settingsOf(request), model: String(bodyOf(request).model) };
 }
 
+// A read document claims the cwd `request` places it at (its recorded one, which the walk holds to the placement's
+// workspace); these derive it at the laid tree, so the document claims that workspace.
+function claiming(document: SessionDocument, placement: Placement): SessionDocument {
+  return withRoot(document, (own) => ({
+    ...own,
+    trajectory: { ...own.trajectory, environments: [{ cwd: placement.workspace }] },
+  }));
+}
+
 // Measured in the fence on 0.180.0 under gpt-6.3-astra on a written thread (GAPS project-layer): a trusted layer's
 // settings win over the home's as the loader merges the layer over it, and the same layer untrusted changes
 // nothing. The layers merge before any value is read (`effective_config` in config/src/state.rs), so a home level
@@ -604,7 +613,9 @@ test("a trusted layer's effort, summary, verbosity and tier settle the body over
     withPlacement({ "workspace/.codex/config.toml": text }, (laid) => {
       trusting(laid, laid.workspace, level, "", top);
 
-      return settingsUnder(deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED));
+      return settingsUnder(
+        deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+      );
     });
   const layered = {
     ...LITE_BODY,
@@ -647,7 +658,9 @@ test("a trusted marker root above the tree is read with its layer and trusts the
           : "";
         trusting(laid, root, "trusted", `project_root_markers = [".hg"]\n${workspace}`);
 
-        return settingsUnder(deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED));
+        return settingsUnder(
+          deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+        );
       },
     );
   const both = {
@@ -673,7 +686,7 @@ test("a trusted parent layer's unreadable model is replaced by the child layer's
       writeFileSync(join(root, ".codex", "config.toml"), "model = 123\n");
       trusting(laid, root, "trusted", 'project_root_markers = [".hg"]\n');
       const [error] = attempt(() =>
-        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+        deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
       );
 
       return error === null ? "derived" : (error as Error).message.replace(root, "<root>");
@@ -695,7 +708,7 @@ test("the home's run table refuses as ExternalRunError ahead of a trusted layer'
     (laid) => {
       trusting(laid, laid.workspace, "trusted", '[mcp_servers.docs]\ncommand = "docs-server"\n');
       const [error] = attempt(() =>
-        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+        deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
       );
 
       expect(error).toBeInstanceOf(ExternalRunError);
@@ -809,7 +822,7 @@ test("a trusted layer's refusals name its file: the instructions keys, ultra, a 
     withPlacement({ "workspace/.codex/config.toml": text }, (laid) => {
       trusting(laid, laid.workspace, "trusted", "", home);
       const [error] = attempt(() =>
-        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+        deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
       );
 
       return (error as Error).message.replace(
@@ -879,7 +892,7 @@ test("a home config.toml that is a directory or not UTF-8 refuses by name as a l
       const file = join(laid.home, "config.toml");
       lay(file);
       const [error, request] = attempt(() =>
-        deriveRequest(lite, ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
+        deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
       );
 
       return request === null

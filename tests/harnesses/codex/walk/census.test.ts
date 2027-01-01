@@ -27,6 +27,7 @@ const REFUSED_UNDER: Readonly<Record<string, string>> = {
   ...SHAPE_BULLETS,
   "step.content.": "on a part:",
   "action.output.": "on an output part:",
+  "trajectory.environments.": "on an environment:",
 };
 
 test("ATIF_FIELDS names every field the census offers (the editable paths, the required keys, and the leaves under them), and nothing else", () => {

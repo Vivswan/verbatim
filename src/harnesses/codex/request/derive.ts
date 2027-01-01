@@ -122,10 +122,12 @@ import {
   selectedSkillsNotice,
   sessionsBlock,
 } from "../resumed/updates.ts";
+import { type LaidSettings, recordsProvider, type SettingsRecord } from "../session/snapshot.ts";
 import { admitted, laidHeaders } from "../session/write.ts";
 import { exemplarPayload, ItemBuilder } from "../store/items.ts";
 import { type AdmittedTrajectory, type Plan, type PlannedLine, planLines } from "../store/plan.ts";
 import {
+  absolutized,
   keptExtension,
   laterHeaderOrdinals,
   leafLines,
@@ -170,10 +172,8 @@ import {
   layeredSettings,
   projectTrust,
   type ResumeState,
-  recordsProvider,
   refuseStrippedPersonality,
   resumeState,
-  type SettingsRecord,
   type SettledRequest,
   settleRequest,
   skillsBudget,
@@ -1173,6 +1173,20 @@ function laidProvider(trajectory: TrajectoryWithSteps): string {
   return launchedProvider(writtenProvider(trajectory.trajectory));
 }
 
+// What the writer supplies on every kept settings line it lays (laidSnapshot), as the derivation judges one: the
+// placement's workspace as the deserialize absolutizes it, the provider the launcher lays, and the kept header's cwd.
+function laidSettingsOf(
+  placement: Placement,
+  trajectory: TrajectoryWithSteps,
+  kept: ReturnType<typeof keptExtension>,
+): LaidSettings {
+  return {
+    workspace: absolutized(placement.workspace),
+    provider: laidProvider(trajectory),
+    from: kept?.rollout.meta.payload.cwd,
+  };
+}
+
 // What the resumed home and thread bring that the fence's never did stops every turn kind, a compaction too: the
 // dynamic tools and the capability roots the thread restores, a sub-agent or internal source, and one of the
 // launcher's own config.toml keys set away from the laid value.
@@ -1197,7 +1211,10 @@ function refuseUnmeasuredResume(
   // alone (GAPS `model-provider`).
   const recorded =
     trajectory.trajectory.agent.model?.provider !== undefined ||
-    (kept !== undefined && leafLines(kept).some(recordsProvider));
+    (kept !== undefined &&
+      leafLines(kept).some((line) =>
+        recordsProvider(line, laidSettingsOf(config.placement, trajectory, kept)),
+      ));
   refuseHomeDifference(
     homeDifference(config, laidTable(model, laidProvider(trajectory)), recorded),
   );
@@ -1216,6 +1233,7 @@ interface ResumeInputs {
   readonly trajectory: TrajectoryWithSteps;
   readonly lines: readonly PlannedLine[];
   readonly owners: readonly string[];
+  readonly laid: LaidSettings;
   readonly profile: Profile;
 }
 
@@ -1276,6 +1294,7 @@ function judgedTurn(
     inputs.trajectory,
     inputs.lines,
     inputs.owners,
+    inputs.laid,
     inputs.profile,
     replay.retainedReasoning,
   );
@@ -1465,7 +1484,12 @@ function restoredThread(
   const context = kept?.rollout.lines ?? [];
   const { profiles, named } = requestFill(profile, slots, document, context);
   const { filled } = profiles;
-  const { steps, baseText } = admitted(document, filled, new Date().toISOString());
+  const { steps, baseText } = admitted(
+    document,
+    filled,
+    placement.workspace,
+    new Date().toISOString(),
+  );
   const trajectory: AdmittedTrajectory = { ...root, steps };
   const { config, configured, trust } = configuredPlacement(placement);
   const threadId = threadIdOf(trajectory.trajectory_id);
@@ -1479,6 +1503,7 @@ function restoredThread(
     trajectory,
     lines: loaded,
     owners,
+    laid: laidSettingsOf(placement, trajectory, kept),
     profile: filled,
   });
   const own = settledLive(filled, judged.asked, configured, judged.resumed.record);

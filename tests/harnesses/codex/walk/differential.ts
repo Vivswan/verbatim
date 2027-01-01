@@ -74,7 +74,12 @@ const MINTED_METADATA = [
  */
 export function profileFor(document: SessionDocument): Profile {
   const kept = keptExtension(document, rootTrajectory(document.trajectory).trajectory_id);
-  const { steps, baseText } = admitted(document, PROFILE, new Date().toISOString());
+  const { steps, baseText } = admitted(
+    document,
+    PROFILE,
+    PLACEMENT.workspace,
+    new Date().toISOString(),
+  );
   const header = laidHeaders(kept, PROFILE, baseText).leaf.laid.payload;
   const plan = planLines(steps, kept?.rollout.lines ?? [], laterHeaderOrdinals(kept));
   const loaded = loadedOnResume(
@@ -194,7 +199,7 @@ export async function runCase(
     // The one-pass contract: the walk's own first pass is the refusal, names nothing under another path, and
     // names nothing on the document those drops leave.
     const { paths, reduced } = expectOnePass(
-      (current) => unsupportedFields(current, edited.blobs),
+      (current) => unsupportedFields(current, PLACEMENT.workspace, edited.blobs),
       edited.trajectory,
       "the walk",
     );

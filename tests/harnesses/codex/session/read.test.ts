@@ -692,6 +692,82 @@ const APPROVAL_POLICIES = [
   },
 ] as const;
 
+// The thread's cwd, the one it resumes under, is the trajectory's one environment, which `to`, `request` and
+// `verify` claim (recordedCwd in src/api/session/to.ts): the header's where no settings event of the thread's own
+// stands. No line records an os, and the stored world state's shell is the block Codex last sent, the resumed
+// replay's to read, not the thread's, so the environment names neither.
+test("the trajectory's one environment is the thread's cwd, session_meta's without a settings event, with no shell or os", async () => {
+  const document = await readLines([META_LINE, USER_LINE]);
+
+  expect(document.trajectory.trajectories[0]?.trajectory.environments).toEqual([
+    { cwd: "/home/example/project" },
+  ]);
+
+  const { trajectory } = await readFixture("compaction.jsonl");
+  expect(trajectory.trajectory.environments).toEqual([{ cwd: WORKSPACE }]);
+});
+
+// Codex resumes under the cwd of the newest `thread_settings_applied` event naming the thread itself that its
+// decoder takes, the header's only without one (`resumed_thread_settings` in the history crate; the app server's
+// resume: only a snapshot the thread owns restores its cwd), so a thread moved by a settings event reads back at
+// the newest moved cwd; an event Codex skips leaves the one before it standing, and another thread's event, copied
+// or referenced history, leaves the header's standing.
+test("the environment's cwd is the thread's newest own settings event's that Codex decodes; one it skips, or another thread's, leaves the earlier standing", async () => {
+  const [, recorded] = readFileSync(join(FIXTURES, "settings-record.jsonl"), "utf8").split("\n");
+  if (recorded === undefined) throw new Error("the fixture keeps no settings event");
+  const own = "00000000-0000-4000-8000-000000000009";
+  const other = "00000000-0000-4000-8000-000000000020";
+  const event = (thread: string, cwd: string, ordinal: number): string =>
+    recorded
+      .replace(other, thread)
+      .replaceAll("/home/example/project", cwd)
+      .replace('"ordinal":1', `"ordinal":${ordinal}`);
+  const user = USER_LINE.replace('"ordinal":1', '"ordinal":3');
+  const environmentsOf = async (...events: string[]) =>
+    (await readLines([META_LINE, ...events, user])).trajectory.trajectories[0]?.trajectory
+      .environments;
+
+  expect(
+    await environmentsOf(
+      event(own, "/home/example/first", 1),
+      event(own, "/home/example/elsewhere", 2),
+    ),
+  ).toEqual([{ cwd: "/home/example/elsewhere" }]);
+  // Each later own event Codex's deserialize rejects (`ThreadSettingsSnapshot`: `model_provider_id` a string it
+  // requires, `cwd` and each root an absolute path, the plugin ids strings, the requested reviewer one of its names)
+  // leaves the decodable one before it standing.
+  const later = event(own, "/home/example/skipped", 2);
+  for (const skipped of [
+    later.replace('"disabled_plugin_ids":[]', '"disabled_plugin_ids":[1]'),
+    later.replace('"model_provider_id":"verbatim",', ""),
+    later.replace('"model_provider_id":"verbatim"', '"model_provider_id":null'),
+    later.replace('"model_provider_id":"verbatim"', '"model_provider_id":1'),
+    later.replace('"cwd":"/home/example/skipped"', '"cwd":"relative/dir"'),
+    later.replace('"cwd":"/home/example/skipped"', '"cwd":""'),
+    later.replace('"requested_approvals_reviewer":"user"', '"requested_approvals_reviewer":1'),
+    later.replace(
+      '"runtime_workspace_roots":["/home/example/skipped"]',
+      '"runtime_workspace_roots":["relative"]',
+    ),
+    later.replace(
+      '"runtime_workspace_roots":["/home/example/skipped"]',
+      '"runtime_workspace_roots":[1]',
+    ),
+  ]) {
+    expect(skipped).not.toBe(later);
+    expect(await environmentsOf(event(own, "/home/example/elsewhere", 1), skipped)).toEqual([
+      { cwd: "/home/example/elsewhere" },
+    ]);
+  }
+  expect(await environmentsOf(event(other, "/home/example/elsewhere", 1))).toEqual([
+    { cwd: "/home/example/project" },
+  ]);
+  // The deserialize absolutizes the path it decodes, so the cwd reads back as Codex holds it.
+  expect(await environmentsOf(event(own, "/home/example/tmp/../elsewhere/", 1))).toEqual([
+    { cwd: "/home/example/elsewhere" },
+  ]);
+});
+
 test.each(APPROVAL_POLICIES)(
   "a turn context whose approval policy is $name reads and rides on the trajectory as written",
   async ({ policy }) => {
@@ -881,6 +957,11 @@ const REFUSALS: readonly {
     name: "a second session_meta line",
     lines: [META_LINE, META_LINE],
     why: "second session_meta",
+  },
+  {
+    name: "a session_meta whose cwd is empty, which names no directory to resume under",
+    lines: [META_LINE.replace('"cwd":"/home/example/project"', '"cwd":""'), USER_LINE],
+    why: /cwd/,
   },
   {
     name: "a session_meta without a version",
