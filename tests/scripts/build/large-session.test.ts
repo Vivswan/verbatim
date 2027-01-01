@@ -1,4 +1,4 @@
-// V8 refuses a string past 0x1fffffe8 characters (node's buffer.constants.MAX_STRING_LENGTH), and a real
+// node refuses a string past its buffer.constants.MAX_STRING_LENGTH characters (V8's cap), and a real
 // claude-code session ran past it: a file read as one string, or an output joined into one, stops there while
 // every line fits. The shipped program runs under node, the one runtime with that limit, so the built CLI reads
 // and writes such a session here, each planted line by line; node's whole read of each file is the control.
@@ -46,7 +46,21 @@ import {
 
 setDefaultTimeout(CHILD_CAP);
 
-const V8_MAX_STRING_LENGTH = 0x1fffffe8;
+// node's cap, read from node: the shipped program runs under it, and bun's own cap is wider.
+const NODE_CAP = Bun.spawnSync([
+  "node",
+  "-p",
+  "require('node:buffer').constants.MAX_STRING_LENGTH",
+]);
+const V8_MAX_STRING_LENGTH = Number(NODE_CAP.stdout.toString());
+if (
+  NODE_CAP.exitCode !== 0 ||
+  !Number.isSafeInteger(V8_MAX_STRING_LENGTH) ||
+  V8_MAX_STRING_LENGTH <= 0
+) {
+  throw new Error("node's string cap could not be read, so no fixture here can be sized");
+}
+const V8_CAP_HEX = `0x${V8_MAX_STRING_LENGTH.toString(16)}`;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
 const WRITE_SESSION_ID = "44444444-4444-4444-8444-444444444444";
 const LONG_LINE_SESSION_ID = "55555555-5555-4555-8555-555555555556";
@@ -72,7 +86,7 @@ const PAD_LINES = 6;
 const RETAINED_ROWS = 6;
 const RETAINED_BYTES = 100 * 1024 * 1024;
 const WHOLE_READ = "require('node:fs').readFileSync(process.argv[1], 'utf8')";
-const TOO_LONG = "Cannot create a string longer than 0x1fffffe8 characters";
+const TOO_LONG = `Cannot create a string longer than ${V8_CAP_HEX} characters`;
 // The read-back of the written document through the reader, by the source under node: no shipped operation reads an
 // ATIF file back without a session writer or a profile.
 const READ_BACK = `
@@ -712,7 +726,9 @@ test(
 
     expect(written.run.code).toBe(2);
     expect(written.run.stdout).toBe("");
-    expect(written.run.stderr).toMatch(/^verbatim to: .*one JSON string.*0x1fffffe8/);
+    expect(written.run.stderr).toMatch(
+      new RegExp(`^verbatim to: .*one JSON string.*${V8_CAP_HEX}`),
+    );
     expect(existsSync(join(written.home, ".example"))).toBe(false);
 
     for (const path of [atif, written.home]) rmSync(path, { recursive: true, force: true });
@@ -728,7 +744,7 @@ test.each([
     "passes the limit alone",
     BASE64_LIMIT_BYTES + 1,
     (digest: string) =>
-      `refuses blob ${digest}: its base64 is 536870892 characters, and the runtime`,
+      `refuses blob ${digest}: its base64 is ${V8_MAX_STRING_LENGTH + 4} characters, and the runtime`,
   ],
   [
     "fits alone and not beside the text",
@@ -753,7 +769,7 @@ test.each([
 
     expect([written.run.code, written.run.stdout]).toEqual([2, ""]);
     expect(written.run.stderr).toContain(refusal(digest));
-    expect(written.run.stderr).toMatch(/^verbatim to: example refuses .*0x1fffffe8/);
+    expect(written.run.stderr).toMatch(new RegExp(`^verbatim to: example refuses .*${V8_CAP_HEX}`));
     expect(existsSync(join(dir, "home", ".example"))).toBe(false);
 
     rmSync(dir, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-// The field script is what the owner points at a session file with an account's key.
+// The field script is what a caller points at a session file with an account's key.
 //
 // Each of these would misreport a run on the caller's account: a half-given endpoint running as if none were
 // given, a key echoed in a row, an error line, or bun's own echo of the command.
@@ -14,6 +14,8 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
+import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
@@ -448,7 +450,11 @@ test(
 test(
   "a turn starting with a dash is refused for antigravity before anything runs, since agy reads it as a flag",
   async () => {
-    const outcome = await run(["antigravity@1.6.5", raw, ...endpointFlags(), "--turn", "-v"]);
+    const agy = printHarnessRef({
+      name: "antigravity",
+      version: harnessNamed("antigravity").lines.current,
+    });
+    const outcome = await run([agy, raw, ...endpointFlags(), "--turn", "-v"]);
 
     expect(outcome.code).toBe(2);
     expect(outcome.stdout).toBe("");
@@ -539,7 +545,7 @@ test(
   BUILD_CAP,
 );
 
-// The documented launcher is what the owner types; the plain form is the control that the echo it suppresses is
+// The documented launcher is what a caller types; the plain form is the control that the echo it suppresses is
 // real, so the silent form's clean stderr is evidence and not an idle assertion.
 test(
   "through the documented launcher the example resumes against the stub behind its path prefix with the key and headers its plug-in's env hands it, the derived request is posted with a one-reply budget, and no line prints the key; plain, it echoes",

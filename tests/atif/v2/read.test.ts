@@ -45,6 +45,7 @@ const PIPE_PROBE = `
 // counts. A heap cap would not do: node keeps a large decoded string outside the V8 heap.
 const PADDED_RECORDS = 500;
 const PADDED_LINE_BYTES = 100 * 1024;
+const PROCFS = process.platform === "linux";
 const READ_PROBE = `
   const [, file, mode] = process.argv;
   const { readFileSync } = await import("node:fs");
@@ -1058,8 +1059,8 @@ test("the reader takes a pipe: a fixture piped to a child's stdin reads back thr
 // A refusal ends the read before the stream's loop (the opening record), inside it (the second record), or after
 // the first chunk is behind (the second record past a 64 KiB first line), and the refusal is the one named with
 // its line, not the stream's abort, and the descriptor closes all the same: five refused reads leave the process
-// the descriptors it had, counted through /proc (the unit tier runs on Linux).
-test.each([
+// the descriptors it had, counted through /proc where the platform has it.
+test.skipIf(!PROCFS).each([
   ["the opening record", '{"type":"meta"}\n', 1],
   ["the second record", `${META_LINE}\n{"type":"step"}\n`, 2],
   [
