@@ -10,7 +10,6 @@ import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
 import { modelOf } from "../../atif/document/model.ts";
-
 import { droppedBefore, type Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   HomeOwned,
@@ -28,6 +27,7 @@ import {
 } from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
 import { leafCoverage } from "../../profile/measure/unstable.ts";
+import { AmbiguousLabelError, modelUnder } from "../../profile/store/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { firstLine } from "../../sandbox/process/util.ts";
@@ -38,11 +38,12 @@ import {
   bindHarness,
   harnessId,
   type Notice,
+  namedProvider,
   type ResolvedHarness,
   SILENT,
 } from "../profile/harnesses.ts";
 import { profileBuild } from "../profile/profile.ts";
-import { request, requestCheck } from "../request/request.ts";
+import { type RequestInputs, request, requestCheck } from "../request/request.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
 import { type ToResult, to } from "./to.ts";
@@ -176,13 +177,17 @@ export interface VerifyOptions {
 }
 
 /**
- * What a run found: the five verdicts, where things were put, and the model string the request was derived for
- * (the caller's, else the trajectory's; none when neither names one, which reads the probe profile).
+ * What a run found: the five verdicts, where things were put, the model string the request was asked for (the
+ * caller's, else the trajectory's; none when neither names one, which reads the probe profile), and `launchModel`,
+ * the string the request ran under and a field run resumes the harness under: the id a label resolves to through
+ * that model's profile (`modelUnder`), else the model, a failed build or lookup included; absent where none is
+ * named, or the labels refused the label, which the derived row says.
  */
 export interface VerifyResult {
   readonly harness: HarnessId;
   readonly file: string;
   readonly model: string | undefined;
+  readonly launchModel: string | undefined;
   readonly layout: VerifyLayout;
   readonly steps: VerifySteps;
 }
@@ -274,15 +279,60 @@ async function layInto(
   }
 }
 
-// The profile a step reads, made to exist first, the binary fetched when the version is not installed, so no step
-// refuses for want of one; a model naming none reads the probe profile. A built one is a no-op.
-function ensureProfile(options: VerifyOptions, notice: Notice, name: string | undefined) {
+// The profile a step reads, under `name` and the provider the step's key carries, made to exist first, the binary
+// fetched when the version is not installed, so no step refuses for want of one; a model naming none reads the
+// probe profile. A built one is a no-op.
+function ensureProfile(
+  options: VerifyOptions,
+  notice: Notice,
+  name: string | undefined,
+  provider: string | undefined,
+) {
   return profileBuild({
     harness: harnessId(options.harness),
     models: [name ?? ""],
+    ...(provider === undefined ? {} : { provider }),
     fence: options.fence,
     notice,
   });
+}
+
+/** The derived step's verdict, with the string the request ran under: the asked one until the labels say otherwise, none where they refused it. */
+interface DerivedVerdict {
+  readonly derived: Verdict<"derived">;
+  readonly launchModel: string | undefined;
+}
+
+// The request runs under the string the asked one resolves to through its profile's labels, so that profile is
+// made to exist too, with the same binary, before the request reads both from the cache. The asked string stands
+// until the labels say otherwise, a failed build or lookup included, which a field run still resumes under; a
+// label no one id stands for leaves none, its refusal the derived row's.
+async function derivedVerdict(
+  options: VerifyOptions,
+  notice: Notice,
+  inputs: RequestInputs,
+  model: string | undefined,
+  provider: string | undefined,
+): Promise<DerivedVerdict> {
+  let launchModel = model;
+  try {
+    const [asked] = await ensureProfile(options, notice, model, provider);
+    if (model !== undefined) launchModel = modelUnder(asked.profile, model);
+    if (launchModel !== undefined && launchModel !== model) {
+      await ensureProfile(options, notice, launchModel, provider);
+    }
+    const made = await request({ ...inputs, live: false });
+
+    return {
+      derived: ok("derived", `${made.request.messages?.length ?? 0} messages`),
+      launchModel,
+    };
+  } catch (error) {
+    return {
+      derived: failedVerdict("derived", error),
+      launchModel: error instanceof AmbiguousLabelError ? undefined : launchModel,
+    };
+  }
 }
 
 // The verdicts once `lay` or `from` failed: the three steps that need the ATIF file wait on `after`.
@@ -390,6 +440,8 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   // An empty `model` is none, as `request` takes it; the trajectory's stands in once `from` has read it.
   const override = options.model || undefined;
   let model = override;
+  let launchModel: string | undefined;
+  let provider: string | undefined;
   await using stack = new AsyncDisposableStack();
   const rooted: Rooted =
     options.outDir === undefined
@@ -400,6 +452,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     harness: harnessId(options.harness),
     file: options.file,
     model,
+    launchModel,
     layout,
     steps,
   });
@@ -420,6 +473,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     );
     await writeAtif({ session: document, path: layout.atif });
     recorded = modelOf(document.trajectory);
+    provider = namedProvider(plugin, document.trajectory);
     model = override ?? recorded;
     read = ok("from", countsOf(document));
   } catch (error) {
@@ -436,7 +490,8 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   };
   let wrote: ToVerdict;
   try {
-    await ensureProfile(options, notice, recorded);
+    // `to` reads the recorded model's profile under no provider, so that is the key made to exist.
+    await ensureProfile(options, notice, recorded, undefined);
     const written = await to({ ...shared, home: layout.target.home });
     wrote = { ...ok("to", `${written.dropped.length} dropped`), written };
   } catch (error) {
@@ -449,14 +504,9 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     turn: { type: "user", text: options.turn ?? DEFAULT_TURN } as const,
     model: override,
   };
-  let derived: Verdict<"derived">;
-  try {
-    await ensureProfile(options, notice, model);
-    const made = await request({ ...inputs, live: false });
-    derived = ok("derived", `${made.request.messages?.length ?? 0} messages`);
-  } catch (error) {
-    derived = failedVerdict("derived", error);
-  }
+  const made = await derivedVerdict(options, notice, inputs, model, provider);
+  launchModel = made.launchModel;
+  const { derived } = made;
 
   let check: CheckVerdict;
   try {

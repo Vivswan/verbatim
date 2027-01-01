@@ -3,10 +3,9 @@
 // id), opencode's list is the source pins' union under the plug-in's own wire rule, and the order where a catalog
 // has none is the version rule. The binaries are read by scripts/pins_catalog.ts alone; nothing here runs one.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { listingOf } from "../../../src/harnesses/antigravity/launch/catalog.ts";
 import { wireOf } from "../../../src/harnesses/opencode/harness/records.ts";
 import {
-  agyLabelCandidates,
-  agyListing,
   agyStrings,
   catalogDifference,
   claudeCandidates,
@@ -237,26 +236,17 @@ test(
 
 test(
   [
-    "agy's labels name its candidates, its listing is read line by line, and the strings are the defaults",
-    "newest first then the labeled candidates newest first, each id once, a bare default listed, its own",
-    "entries beside either listing, a default no headless turn starts under, and a bare candidate listed",
-    "nowhere left out",
+    "agy's strings are the defaults newest first then the labeled candidates newest first, each id once, a bare",
+    "default listed, its own entries beside either listing, a default no headless turn starts under, and a bare",
+    "candidate listed nowhere left out",
   ].join(" "),
   () => {
-    expect(
-      agyLabelCandidates("Gemini 9 Argon (High)\u0000Gemini 9 Argon (Low)Claude Opus 9.5 (Medium)"),
-    ).toEqual(["claude-opus-9-5", "claude-opus-9.5", "gemini-9-argon"]);
-    const named = agyListing(
+    const named = listingOf(
       `${AGY_LISTING}gemini-9-argon\tGemini 9 Argon (High)\nclaude-opus-9.5\tclaude-opus-9.5\nclaude-opus-9-5\tclaude-opus-9-5\ngemini-3-flash-preview\tGemini 3 Flash\ngemini-orchestrator\tOrchestrator\ngemini-planner\tPlanner\n`,
     );
-    const defaults = agyListing(
+    const defaults = listingOf(
       `${AGY_LISTING}gemini-8-preview\tGemini 8\nclaude-opus-9.5\tclaude-opus-9.5\ngemini-7-preview\tgemini-7-preview\ngemini-orchestrator\tOrchestrator\n`,
     );
-
-    expect(named.slice(0, 2)).toEqual([
-      { id: "gemini-9-argon", label: "Gemini 9 Argon (High)" },
-      { id: "claude-opus-9.5", label: "claude-opus-9.5" },
-    ]);
     const read = agyStrings({
       candidates: [
         "claude-opus-9-5",

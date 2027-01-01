@@ -61,7 +61,13 @@ import {
   slotValues,
 } from "../../profile/measure/slots.ts";
 import { runTurn, SUMMARY_TURN } from "../../profile/probe/runner/run.ts";
-import { type Gap, gapKinds, openUnder, type Profile } from "../../profile/store/records.ts";
+import {
+  type Gap,
+  gapKinds,
+  modelUnder,
+  openUnder,
+  type Profile,
+} from "../../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../../request/dialects.ts";
 import {
   type DialectName,
@@ -123,7 +129,9 @@ export type CalendarDay = string & { readonly [CALENDAR_DAY]: true };
  * as the kernel resolves it when named (resolvedDirectory); absent, `userHome` and `workspace` are empty temp
  * directories and `home` sits where the plug-in lays it under `userHome`.
  *
- * `model` defaults to the trajectory's. `dropUnsupported` drops the fields the harness's store cannot carry, as
+ * `model` defaults to the trajectory's; a label the harness shows one id under (the profile's `model_labels`) runs
+ * under that id, and one under several is refused (`AmbiguousLabelError`). `dropUnsupported` drops the fields the
+ * harness's store cannot carry, as
  * `to` does; without it such a field is refused by path.
  * `history` says how the harness met the steps that carry none of its rows, `resumed` by default.
  */
@@ -519,6 +527,30 @@ function refuseHistory(plugin: Plugin, history: History, live: boolean): void {
   if (live) throw new ContinuousLiveError();
 }
 
+// A request asked under a label the harness shows an id under runs under that id, the session having recorded the
+// label of the id it ran under: the id's profile serves the derive, and the live run launches under it (`modelUnder`,
+// GAPS model-labels). Nothing moves for an id, or for a string the profile's labels do not show.
+async function underLabel(
+  harness: BoundHarness,
+  asked: Profile,
+  settings: Settings,
+  fence: FenceChoice,
+  notice: Notice,
+  provider: string | undefined,
+): Promise<Pick<Prepared, "profile" | "settings">> {
+  const model = modelUnder(asked, settings.model);
+  if (model === settings.model) return { profile: asked, settings };
+
+  notice(
+    `${printHarnessRef(harness.resolved)} shows ${model} under the name ${JSON.stringify(settings.model)}, so the request runs under ${model}`,
+  );
+
+  return {
+    profile: await profileFor(harness, model, fence, notice, provider),
+    settings: { ...settings, model },
+  };
+}
+
 // The plug-in is looked up first, then the inputs are read, then the placement is made, then the profile: an
 // unknown harness is named before a fault in the file or the document, that before a root not there or no
 // directory, that before a kept directory taken, and that before a missing profile, whose build would run a
@@ -549,16 +581,16 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
         : await freshDirectory(given.keep, "a kept session goes into an empty directory"),
   };
   const provider = writtenProvider(harness.plugin, settings);
-  const profile = await profileFor(harness, settings.model, fence, notice, provider);
+  const asked = await profileFor(harness, settings.model, fence, notice, provider);
+  const under = await underLabel(harness, asked, settings, fence, notice, provider);
 
   const kept = stack.move();
 
   return {
     harness,
     placement,
-    profile,
+    ...under,
     provider,
-    settings,
     fence,
     notice,
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
@@ -1042,6 +1074,7 @@ async function derivedRequest(run: Prepared): Promise<RequestResult> {
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {AtifError} the file or the document breaks a rule of ATIF, or a blob does not hash to its digest
  * @throws {MissingModelError} the trajectory names no model and `model` was not given
+ * @throws {AmbiguousLabelError} the model, given or the trajectory's, is a label the profile's labels show several ids under
  * @throws {UnsupportedFieldsError} the store cannot carry a field and `dropUnsupported` is not set; no request is built
  * @throws {InexactProfileError} derived, and the profile's derivation is inexact
  * @throws {MissingToolsError} derived, and the derived request omits a tool the trajectory's agent declares

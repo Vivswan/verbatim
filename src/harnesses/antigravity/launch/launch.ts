@@ -35,6 +35,7 @@ import type { Binary } from "../../contract/records/records.ts";
 import { COMPACT_TURN, HARNESS_NAME, homeOf, PROBE_INPUT_TOKENS } from "../harness/records.ts";
 import { locate } from "../session/locate.ts";
 import { startConversation } from "../session/write.ts";
+import { modelLabels } from "./catalog.ts";
 
 const BINARY_NAME = "agy";
 
@@ -217,11 +218,12 @@ function providerBase(base: string): string {
   return `${base}${GATEWAY_ROUTE}#`;
 }
 
-// The gateway list names the string as given: an id agy labels it shows under Google's own label (GAPS
-// `model-labels`); a label handed back is a name agy does not know, stored under a hash placeholder and sent as the
-// body's model. The headers go as the JSON object Google
-// documents beside `KEY: VALUE` pairs separated by commas or line breaks, since the object keeps a comma inside a
-// value (GAPS `gateway-headers`). The plug-in configures no compaction window, so the probe's window is not read.
+// The gateway list names the string as given: an id agy labels it shows under Google's own label, and a label
+// handed back is a name agy does not know, sent as the body's model; the request path resolves a label to its id
+// before the requested derive or live turn, through the profile built under the label (GAPS `model-labels`,
+// `modelUnder`). The headers go as the JSON object Google documents beside
+// `KEY: VALUE` pairs separated by commas or line breaks, since the object keeps a comma inside a value (GAPS
+// `gateway-headers`). The plug-in configures no compaction window, so the probe's window is not read.
 async function env(input: EnvInput): Promise<Record<string, string>> {
   const { endpoint } = input;
 
@@ -291,6 +293,7 @@ export const launch: Launch = {
   providerBase,
   env,
   configuredPaths: () => [],
+  modelLabels,
   resume,
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,

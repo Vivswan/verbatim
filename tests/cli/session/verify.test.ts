@@ -5,18 +5,22 @@
 // cannot run.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { setInUnsafe } from "@thi.ng/paths";
 import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/entry/index.ts";
+import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { rowOf } from "../../../src/cli/session/verify.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
-import { cacheRoot } from "../../../src/profile/store/records.ts";
-import { writeProfile } from "../../../src/profile/store/store.ts";
+import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
 import { HOME_TOOL, writeToolsFile } from "../../harnesses/example/harness/fixtures.ts";
+import { atifText } from "../../helpers/atif/text.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
+import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { EXAMPLE_KEY, type SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { exampleSessionFile, fixture } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
@@ -224,6 +228,109 @@ test(
   BUILD_CAP,
 );
 
+// The request runs under the id a label resolves to through the profile's labels, and a field run resumes the
+// harness under the same string: the result carries it as `launchModel` beside the asked label, and every step,
+// the live check included, is green under the example's own profile.
+test(
+  "--model naming a label the profile's labels show an id under: to reads the recorded model's profile, derived and check the id's, " +
+    "the result naming the label as the model and the id as the launch model, on a cached id and on one built for an uninstalled version",
+  async () => {
+    const cache = cacheRoot(process.env);
+    const exact = await readProfile(cache, EXAMPLE_KEY);
+    await writeProfile(cache, {
+      ...exact,
+      model: "Example Label (High)",
+      model_labels: [{ id: PROBE_MODEL, label: "Example Label (High)" }],
+    });
+
+    const outcome = await verbatim(
+      "verify",
+      "example",
+      raw,
+      "--json",
+      "--model",
+      "Example Label (High)",
+    );
+
+    expect(outcome.code).toBe(0);
+    const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect([result?.model, result?.launchModel]).toEqual(["Example Label (High)", PROBE_MODEL]);
+    expect(outcomesOf(result as VerifyResult)).toEqual(VERIFY_STEPS.map((step) => [step, "ok"]));
+
+    // An uninstalled version with its recorded and label profiles planted and the id's absent: verify builds the
+    // id's profile with the version's fetched binary before the request, which the request api, building with the
+    // installed binary alone, could not.
+    const uninstalled = { name: "example", version: "9.9.9" };
+    await writeProfile(cache, { ...exact, harness: uninstalled });
+    await writeProfile(cache, {
+      ...exact,
+      harness: uninstalled,
+      model: "Listed Label (High)",
+      model_labels: [{ id: "listed-model", label: "Listed Label (High)" }],
+    });
+    const built = await verbatim(
+      "verify",
+      "example@9.9.9",
+      raw,
+      "--json",
+      "--model",
+      "Listed Label (High)",
+    );
+
+    expect(built.code).toBe(0);
+    const [builtResult] = JSON.parse(built.stdout) as VerifyResult[];
+    expect([builtResult?.model, builtResult?.launchModel]).toEqual([
+      "Listed Label (High)",
+      "listed-model",
+    ]);
+    expect(outcomesOf(builtResult as VerifyResult)).toEqual(
+      VERIFY_STEPS.map((step) => [step, "ok"]),
+    );
+  },
+  2 * BUILD_CAP,
+);
+
+// verify prepares each step's profile under the key that step reads: `to` the recorded model's under no provider,
+// derived and check the resolved id's under the trajectory's declared provider. Pinned where every miss would have
+// to build with a binary the request api does not fetch (an uninstalled version, an empty cache): a `to` prepared
+// under the provider's key would leave its own read a miss and the row red.
+test(
+  "a session naming a declared provider, on an uninstalled version with an empty cache, runs every step green: to under the recorded model's default key, derived and check under the provider's",
+  async () => {
+    const { document } = await readAtifFile(fx.atif("fresh"));
+    const named = join(fx.work, "provider.atif.jsonl");
+    writeFileSync(
+      named,
+      atifText(
+        setInUnsafe(
+          document,
+          ["trajectories", 0, "trajectory", "agent", "model", "provider"],
+          "example-provider",
+        ),
+      ),
+    );
+    const home = join(fx.work, "provider-home");
+    const written = await verbatim("to", "example", "--atif", named, "--home", home);
+    expect(written.code).toBe(0);
+    const session = join(home, ".example", "sessions", "probe-fresh.json");
+
+    using cache = cacheScope();
+    const outcome = await verbatimWith(
+      { XDG_CACHE_HOME: dirname(cache.root) },
+      "verify",
+      "example@9.9.9",
+      session,
+      "--json",
+    );
+
+    expect(outcome.code).toBe(0);
+    const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
+    expect([result?.model, result?.launchModel]).toEqual([PROBE_MODEL, PROBE_MODEL]);
+    expect(outcomesOf(result as VerifyResult)).toEqual(VERIFY_STEPS.map((step) => [step, "ok"]));
+  },
+  3 * BUILD_CAP,
+);
+
 test(
   "--model naming a model with no profile leaves to green under the trajectory's, and derived is the row that fails",
   async () => {
@@ -239,7 +346,8 @@ test(
 
     expect(outcome.code).toBe(1);
     const [result] = JSON.parse(outcome.stdout) as VerifyResult[];
-    expect(result?.model).toBe("another-model");
+    // The lookup failed before any label could resolve, so a field run would still resume under the asked string.
+    expect([result?.model, result?.launchModel]).toEqual(["another-model", "another-model"]);
     expect(outcomesOf(result as VerifyResult)).toEqual([
       ["lay", "ok"],
       ["from", "ok"],

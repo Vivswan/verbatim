@@ -9,6 +9,8 @@
 import Ajv2020 from "ajv/dist/2020.js";
 import { Effect, Option, Result } from "effect";
 import { intersection, isEqual, orderBy, partition, unionBy, uniq } from "es-toolkit";
+import type { Listings } from "../../../src/harnesses/antigravity/launch/catalog.ts";
+import type { ModelLabel } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { type Family, modelsOf } from "./pins.ts";
 
@@ -57,10 +59,9 @@ const CLAUDE_REFUSED: readonly string[] = ["ECONNREFUSED", "ConnectionRefused"];
 const CLAUDE_ACCEPTED: ReadonlySet<ClaudeLine> = new Set(["accepted", "retiring"]);
 const TIMED_OUT = -1;
 
-// agy's listing: the model name inside a label `<Model> (<Effort>)` (a Gemini, Claude or GPT name; the id is the
-// name lowercased, hyphens for spaces), the mark of a default agy gives no label, and the default whose headless
-// turn does not start at 1.6.6 (the first user turn of a fresh conversation exits 3), which no build can place.
-const AGY_LABEL = /(?:Gemini|Claude|GPT)[A-Za-z0-9 .]+?(?= \((?:High|Medium|Low|XHigh)\))/g;
+// agy's listing (the plug-in's launch/catalog.ts reads it): the mark of a default agy gives no label, and the default
+// whose headless turn does not start at 1.6.6 (the first user turn of a fresh conversation exits 3), which no build
+// can place.
 /** The mark of a default agy lists with no label of its own. */
 const AGY_DEFAULT = "default";
 const AGY_UNSTARTABLE: ReadonlyMap<string, string> = new Map([
@@ -110,19 +111,6 @@ export interface ClaudeRun {
   readonly model: string;
   readonly code: number;
   readonly output: string;
-}
-
-/** One line of `agy models`: the id, and the label agy printed beside it, the id again where it knows none. */
-export interface AgyListed {
-  readonly id: string;
-  readonly label: string;
-}
-
-/** The two listings the antigravity rule reads: under the candidates, and under no gateway list at all. */
-export interface AgyListings {
-  readonly candidates: readonly string[];
-  readonly named: readonly AgyListed[];
-  readonly defaults: readonly AgyListed[];
 }
 
 /** A reading under construction: the two lists before they are sealed. */
@@ -359,29 +347,9 @@ export function claudeStrings(runs: readonly ClaudeRun[]): CatalogReading {
   return { listed: newestFirst(accepted), leftOut: refused };
 }
 
-/** The ids agy's labels name, each once, sorted: a label's model name lowercased with hyphens for the spaces, and, where the name carries a dot, the same with the dot hyphenated too, since agy spells one line's ids each way. */
-export function agyLabelCandidates(text: string): string[] {
-  const ids = (text.match(AGY_LABEL) ?? []).flatMap((name) => {
-    const dotted = name.toLowerCase().replaceAll(" ", "-");
-
-    return dotted.includes(".") ? [dotted, dotted.replaceAll(".", "-")] : [dotted];
-  });
-
-  return uniq(ids).toSorted();
-}
-
-/** The lines of an `agy models` listing, the id and the label tab-separated; any other line is agy's own talk. */
-export function agyListing(output: string): AgyListed[] {
-  return output
-    .split("\n")
-    .map((line) => line.split("\t"))
-    .filter((parts): parts is [string, string] => parts.length === 2)
-    .map(([id, label]) => ({ id, label }));
-}
-
 // Where a listed id goes: left out where no headless turn starts under it; listed under its label where agy gives
 // one; a bare id listed as a default or left out as an unlabeled candidate, `bare` being which of the two it is.
-function placeAgy(entry: AgyListed, bare: string, reading: OpenReading): void {
+function placeAgy(entry: ModelLabel, bare: string, reading: OpenReading): void {
   const unstartable = AGY_UNSTARTABLE.get(entry.id);
   if (unstartable !== undefined) reading.leftOut.push({ model: entry.id, mark: unstartable });
   else if (entry.label !== entry.id) reading.listed.push({ model: entry.id, mark: entry.label });
@@ -396,7 +364,7 @@ function placeAgy(entry: AgyListed, bare: string, reading: OpenReading): void {
  * agy labels nowhere is left out as unlabeled; an entry agy adds beside the asked ids (one no candidate named) is
  * left out as its own; an id whose headless turn does not start (`AGY_UNSTARTABLE`) is left out with the reason.
  */
-export function agyStrings(listings: AgyListings): CatalogReading {
+export function agyStrings(listings: Listings): CatalogReading {
   const candidates = new Set(listings.candidates);
   const ownIds = new Set(
     listings.named.filter((entry) => !candidates.has(entry.id)).map((entry) => entry.id),

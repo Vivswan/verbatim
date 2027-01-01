@@ -382,6 +382,48 @@ test("a trajectory naming no model rejects with MissingModelError until a model 
   expect(given.request.model).toBe("given-model");
 });
 
+// The build measures which labels a harness shows its ids under (`model_labels`); the request path reads the
+// profile under the asked string, resolves the string through its table once, and runs every path under the id:
+// the id's profile serves the derive, and the label's own profile, read for its table alone, serves nothing (it is
+// inexact here, so its serving would refuse the request). A label under several ids refuses naming them, since a
+// session records the label alone. Controls: an id the table lists, and a string it does not show, run as given.
+test("a request asked under a label the profile's labels show an id under runs under the id, that profile serving and the notice saying so; a label under several ids refuses naming them", async () => {
+  using cache = cacheScope();
+  const labels = [
+    { id: "labeled-model", label: "Labeled Model (High)" },
+    { id: "pro-model", label: "Pro Model" },
+    { id: "pro-model-low", label: "Pro Model" },
+  ];
+  await writeProfile(
+    cache.root,
+    exampleProfile({ ...exact, model: "Labeled Model (High)", model_labels: labels }, ["system"]),
+  );
+  await writeProfile(cache.root, { ...exact, model: "labeled-model", model_labels: labels });
+  await writeProfile(cache.root, { ...exact, model: "Pro Model", model_labels: labels });
+  await writeProfile(cache.root, { ...exact, model: "other-model", model_labels: labels });
+  const notices: string[] = [];
+  const inputs = {
+    harness: example,
+    atif: fx.atif("fresh"),
+    turn: TURN,
+    notice: (line: string) => notices.push(line),
+  };
+
+  const under = await request({ ...inputs, model: "Labeled Model (High)" });
+  expect(under.request.model).toBe("labeled-model");
+  expect(notices).toEqual([
+    'example@1.0.0 shows labeled-model under the name "Labeled Model (High)", so the request runs under labeled-model',
+  ]);
+  expect((await request({ ...inputs, model: "labeled-model" })).request.model).toBe(
+    "labeled-model",
+  );
+  expect((await request({ ...inputs, model: "other-model" })).request.model).toBe("other-model");
+  expect(notices).toHaveLength(1);
+  await expect(request({ ...inputs, model: "Pro Model" })).rejects.toThrow(
+    'example@1.0.0 shows 2 ids under "Pro Model" (pro-model, pro-model-low), and a session records the label alone; ask for one of them with --model',
+  );
+});
+
 // The profile a request reads is keyed by the provider the trajectory's agent names where the plug-in declares it;
 // an undeclared id, or none, reads the launcher's own. The provider profile stood up here is inexact, so its
 // selection shows as the refusal the launcher's own never raises.

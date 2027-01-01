@@ -3,7 +3,7 @@
 // process boundary reads its file through, since both sides read the same four records.
 
 import { Option, Schema } from "effect";
-import type { Harness } from "../../harnesses/contract/harness/harness.ts";
+import type { CommandOutput, Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   Binary,
   Placement,
@@ -339,13 +339,10 @@ export interface CommandRunInput {
 }
 
 /** What one command run left: the fence it ran through, the control it passed first, and the command's exit and output. */
-export interface CommandRun {
+export interface CommandRun extends CommandOutput {
   readonly fence: Fence;
   readonly os: string;
   readonly check: NetworkCheck | undefined;
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
 }
 
 /** What the outer process hands the command program, as a JSON file: the whole argv (the canonical binary first), the rest of the command, the sandbox it runs in, the zone the outer process resolved, and the caller's account where it has one. */

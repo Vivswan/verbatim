@@ -7,7 +7,7 @@
 // GAPS.md to match. The build's sandboxes run at once under the fence's cap; a build that drove them one after
 // another would pass every other test here, slower by the sum.
 import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -95,6 +95,7 @@ import {
 } from "../../../src/profile/store/records.ts";
 import type { History, NamedSpan } from "../../../src/request/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
+import { EXECUTABLE_MODE } from "../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
@@ -195,6 +196,9 @@ const PROCESS_TURNS: readonly string[] = example.probe(PROBE_MODEL).flatMap((sui
 
   return typed.map((_turn, index) => `${suite.name} user turn ${index + 1} as one process`);
 });
+
+/** The flag under which the stand-in prints the model variable it was started with, and nothing else. */
+const LISTING_FLAG = "--listing";
 
 let binary: Binary;
 let exactBuilt: Promise<Profile> | undefined;
@@ -651,6 +655,64 @@ test.concurrent(
     const profile = await buildProfile(input(spelled));
 
     expect(Object.keys(profile.exemplars).sort()).toEqual(["__proto__", "toString", "user"]);
+  },
+  BUILD_CAP,
+);
+
+// An executable stand-in for the example's binary, which the checkout's script (a .ts file, no program) cannot be:
+// its fetched launcher under node's hashbang (the bundle targets node, and a container fence carries no bun) with
+// the executable bit set after the write (a write's mode never changes a file that stands), so the example's own
+// launches run it through bun as before and the sandbox's command spawns it as a program. Under the listing flag
+// it prints the model variable it received, the one reading of the environment the example's own flags never make.
+async function executableExample(into: string): Promise<Binary> {
+  const fetched = await example.launch.fetch(binary.version, into);
+  const listing = `if (process.argv[2] === ${JSON.stringify(LISTING_FLAG)}) {\n  process.stdout.write(process.env[${JSON.stringify(MODEL_VAR)}] ?? "");\n  process.exit(0);\n}\n`;
+  writeFileSync(
+    fetched.path,
+    `#!/usr/bin/env node\n${listing}${readFileSync(fetched.path, "utf8")}`,
+  );
+  chmodSync(fetched.path, EXECUTABLE_MODE);
+
+  return fetched;
+}
+
+// The build stores the labels a plug-in's launch reads from its listing, run inside the fence through the
+// sandbox's binary under the launcher's own variables: the stand-in prints the model variable it received, the
+// model built under when the listing lays the launcher's variables, none when it lays none (the control); the
+// example reads none, so its own profile carries none.
+test.concurrent(
+  "model_labels are what the launch's listing read inside the fence under the launcher's variables, through the sandbox's binary; a launch reading none stores none",
+  async () => {
+    using into = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-listing-"));
+    const listing: Harness = {
+      ...example,
+      launch: {
+        ...example.launch,
+        modelLabels: async ({ command, variables }) => {
+          const under = await command([LISTING_FLAG], 20000, variables);
+          const without = await command([LISTING_FLAG], 20000);
+          for (const run of [under, without]) {
+            if (run.code !== 0) throw new Error(`the stand-in exited ${run.code}: ${run.stderr}`);
+          }
+
+          return [
+            { id: under.stdout, label: "the model the listing ran under" },
+            { id: without.stdout || "none", label: "the model without the launcher's variables" },
+          ];
+        },
+      },
+    };
+
+    const [profile, bare] = await Promise.all([
+      buildProfile({ ...input(listing), binary: await executableExample(into.path) }),
+      exactBuild(),
+    ]);
+
+    expect(profile.model_labels).toEqual([
+      { id: PROBE_MODEL, label: "the model the listing ran under" },
+      { id: "none", label: "the model without the launcher's variables" },
+    ]);
+    expect(bare.model_labels).toEqual([]);
   },
   BUILD_CAP,
 );

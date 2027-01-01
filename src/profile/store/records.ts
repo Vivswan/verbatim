@@ -248,6 +248,12 @@ export interface SideCall {
   readonly path: string;
 }
 
+/** A name the harness shows a model id under, read from its own listing: the label, and the id it stands for. */
+export interface ModelLabel {
+  readonly id: string;
+  readonly label: string;
+}
+
 /** A wire leaf's path pattern from the live request's root: under its body, one of its headers, or the query, the grammar the schema's `leafPattern` spells. */
 export type WireLeafPath = `body.${string}` | `headers.${string}` | "query";
 
@@ -346,6 +352,9 @@ export interface ProfileFields extends ProfileKey {
   readonly exemplars: Exemplars;
   readonly side_calls: readonly SideCall[];
 
+  /** The names the harness shows model ids under at this version, each with its id (`Launch.modelLabels`); a session records the label, so a request asked under one runs under its id (`modelUnder`). Empty for a harness that shows ids as they are. */
+  readonly model_labels: readonly ModelLabel[];
+
   /**
    * The wire paths (an index as `*`) of the string and number leaves the two probe runs disagreed in under a token
    * the grammar names (a number by its decimal spelling, a creation time): `request --check` settles a difference
@@ -395,6 +404,33 @@ export function gapKinds(gaps: readonly UnverifiedGap[]): readonly string[] {
 /** The open rows that decide the derive of `history`: its own and the ones of both; empty where that derive is exact. */
 export function openUnder(profile: Profile, history: History): readonly OpenGap[] {
   return profile.gaps.open.filter((gap) => gap.history === history || gap.history === "both");
+}
+
+/** A label the harness shows several ids under, which a session records alike, so no one id is the session's: the request asks for one by its id. */
+export class AmbiguousLabelError extends Error {
+  constructor(harness: HarnessId, label: string, ids: readonly string[]) {
+    super(
+      `${printHarnessRef(harness)} shows ${ids.length} ids under ${JSON.stringify(label)} (${ids.join(", ")}), and a session records the label alone; ask for one of them with --model`,
+    );
+    this.name = "AmbiguousLabelError";
+  }
+}
+
+/**
+ * The model string a request asked under `model` runs under, by the profile's measured labels: an id the harness
+ * lists runs as itself; a label the harness shows one id under runs under that id, since the harness records the
+ * label and sends the id; a string in no row runs as given.
+ *
+ * @throws {AmbiguousLabelError} the harness shows several ids under the label
+ */
+export function modelUnder(profile: Profile, model: string): string {
+  const { model_labels } = profile;
+  if (model_labels.some((entry) => entry.id === model)) return model;
+
+  const ids = uniq(model_labels.filter((entry) => entry.label === model).map((entry) => entry.id));
+  if (ids.length > 1) throw new AmbiguousLabelError(profile.harness, model, ids);
+
+  return ids[0] ?? model;
 }
 
 /** An unstable row as a person reads it: its place, then the excerpt quoted; a span with no width is a place the other run put text, named alone. */

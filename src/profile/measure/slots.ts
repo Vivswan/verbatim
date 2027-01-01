@@ -192,6 +192,7 @@ const FIELD_KINDS = {
   request: "measured",
   exemplars: "identity",
   side_calls: "identity",
+  model_labels: "identity",
   unstable_leaves: "identity",
   owned_leaves: "identity",
   sessions: "identity",

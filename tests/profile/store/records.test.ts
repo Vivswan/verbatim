@@ -52,6 +52,7 @@ const FIELDS: ProfileFields = {
   },
   exemplars: {},
   side_calls: [],
+  model_labels: [],
   unstable_leaves: [],
   owned_leaves: [],
   sessions: { turn: "session-fixture", compact: null, members: {}, process: null },

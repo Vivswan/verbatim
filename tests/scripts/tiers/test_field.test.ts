@@ -14,13 +14,15 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
+import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import type { SuiteFixture } from "../../helpers/profile/example.ts";
+import { EXAMPLE_KEY, type SuiteFixture } from "../../helpers/profile/example.ts";
 
 setDefaultTimeout(CLI_CAP);
 
@@ -628,6 +630,61 @@ test(
     });
     expect(record?.real?.resume).toMatchObject({ outcome: "ok" });
     expect(seen.map((request) => request.body.max_tokens === SHAPE_BUDGET)).toEqual([false, true]);
+  },
+  BUILD_CAP,
+);
+
+// The field run resumes the real harness under the string the request ran under, never the label a session
+// records: the stub sees the id as the resumed turn's model and as the shape post's, and the record carries it as
+// `launchModel` beside the asked label; a label under several ids runs nothing, the resume and the shape failing on
+// the derived row's refusal, so no request reaches the provider under the label.
+test(
+  "--model naming a label resumes the harness under the id it resolves to, the record naming both; a label under several ids resumes nothing and says why",
+  async () => {
+    const cache = cacheRoot(process.env);
+    const exact = await readProfile(cache, EXAMPLE_KEY);
+    await writeProfile(cache, {
+      ...exact,
+      model: "Field Label (High)",
+      model_labels: [{ id: PROBE_MODEL, label: "Field Label (High)" }],
+    });
+    await writeProfile(cache, {
+      ...exact,
+      model: "Twin Label",
+      model_labels: [
+        { id: PROBE_MODEL, label: "Twin Label" },
+        { id: "other-model", label: "Twin Label" },
+      ],
+    });
+    seen.length = 0;
+
+    const under = await run([
+      "example",
+      raw,
+      ...endpointFlags(),
+      "--json",
+      "--model",
+      "Field Label (High)",
+    ]);
+
+    expect(under.code).toBe(0);
+    const [record] = JSON.parse(under.stdout) as FieldRecord[];
+    expect([record?.model, record?.launchModel]).toEqual(["Field Label (High)", PROBE_MODEL]);
+    expect(record?.real?.resume).toMatchObject({ outcome: "ok" });
+    expect(seen.map((request) => request.body.model)).toEqual([PROBE_MODEL, PROBE_MODEL]);
+
+    seen.length = 0;
+    const twin = await run(["example", raw, ...endpointFlags(), "--json", "--model", "Twin Label"]);
+
+    expect(twin.code).toBe(1);
+    const [twinRecord] = JSON.parse(twin.stdout) as FieldRecord[];
+    expect(twinRecord?.launchModel).toBeUndefined();
+    expect(twinRecord?.real?.resume).toMatchObject({
+      outcome: "failed",
+      detail: expect.stringContaining("resolves to no one id"),
+    });
+    expect(twinRecord?.real?.shape).toMatchObject({ outcome: "skipped" });
+    expect(seen).toEqual([]);
   },
   BUILD_CAP,
 );

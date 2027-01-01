@@ -79,6 +79,7 @@
     "ascii-json": "0.2.0",
     "cc-session-io": "0.4.2",
     "commander": "15.1.0",
+    "csv-parse": "7.0.3",
     "csv-stringify": "6.9.0",
     "date-fns": "4.4.0",
     "detect-libc": "2.1.2",

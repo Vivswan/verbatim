@@ -99,6 +99,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   },
   exemplars: { user: { type: "user", id: "", text: "" } },
   side_calls: [],
+  model_labels: [],
   unstable_leaves: [],
   owned_leaves: [],
   sessions: { turn: "session-example", compact: null, members: {}, process: null },

@@ -14,24 +14,21 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createCommand } from "commander";
-import { differenceWith, omit, once } from "es-toolkit";
+import { differenceWith, once } from "es-toolkit";
 import { fenceOption, refuseFlagValues } from "../src/cli/app/util.ts";
+import { labelCandidates, listingsOf } from "../src/harnesses/antigravity/launch/catalog.ts";
 import { turnArgs } from "../src/harnesses/claude-code/launch/launch.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
 import { type Binary, parseHarnessRef } from "../src/harnesses/contract/records/records.ts";
 import { wireOf } from "../src/harnesses/opencode/harness/records.ts";
-import { fetchForFence } from "../src/profile/build/build.ts";
+import { fetchForFence, listingInput } from "../src/profile/build/build.ts";
 import { resolvedBinary } from "../src/profile/build/profiles.ts";
 import { cachedBinary } from "../src/profile/store/binaries.ts";
 import { cacheRoot } from "../src/profile/store/records.ts";
 import { pickFence } from "../src/sandbox/fence/select/pick.ts";
-import { recorderEndpoint } from "../src/sandbox/process/environment.ts";
-import { sandboxPlacement } from "../src/sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../src/sandbox/process/run.ts";
 import { messageOf } from "../src/shared/error.ts";
 import {
-  agyLabelCandidates,
-  agyListing,
   agyStrings,
   type CatalogReading,
   type ClaudeRun,
@@ -48,8 +45,6 @@ import { type Pin, pinnedHarness, pinnedModels, pinsOf } from "../tests/helpers/
 import { REPO_ROOT } from "./bundle_entries.ts";
 
 const PINS_FILE = join(REPO_ROOT, "tests", "e2e", "release", "pins.json");
-// The runs below ask a binary about a string and never for a reply: nothing listens here.
-const DEAD_ENDPOINT = "http://127.0.0.1:9";
 // Claude Code is asked to make no retry, and bounded in case it retries anyway; the turn's text is any.
 const CLAUDE_ENV = { CLAUDE_CODE_MAX_RETRIES: "0" };
 const CLAUDE_RUN_MS = 20000;
@@ -57,10 +52,6 @@ const CLAUDE_TEXT = "hi";
 const MODEL_FLAG = "--model";
 const OUTPUT_FORMAT_FLAG = "--output-format";
 const PROMPT_SEPARATOR = "--";
-// agy's gateway list, which the launcher's environment names and the defaults listing goes without.
-const AGY_MODELS_VARIABLE = "AGY_LLM_GATEWAY_MODELS";
-const AGY_MODELS_ARGS = ["models"];
-const AGY_RUN_MS = 60000;
 // codex prints its bundled catalog on this command, no refresh, no account.
 const CODEX_CATALOG_ARGS = ["debug", "models", "--bundled"];
 const CODEX_RUN_MS = 20000;
@@ -75,7 +66,7 @@ interface Reading {
   installed(): Promise<Binary | undefined>;
   /** The cache's fetched binary at the version, the platform package's native executable. */
   fetched(): Promise<Binary>;
-  /** A fresh sandbox under the picked fence around `binary`, disposed by the caller; `model` reaches a command only through the plug-in's variables a reader builds (`launcherVariables`), so a reader building none opens under the made-up one. */
+  /** A fresh sandbox under the picked fence around `binary`, disposed by the caller; `model` reaches a command only through the plug-in's variables a reader builds (`listingInput`), so a reader building none opens under the made-up one. */
   sandbox(binary: Binary, model: string): Promise<Sandbox>;
 }
 
@@ -92,26 +83,6 @@ function fail(message: string): never {
 
 function notice(line: string): void {
   process.stderr.write(`pins_catalog: ${line}\n`);
-}
-
-// The plug-in's own variables for a run in `sandbox`: pointed at the dead endpoint in the model's dialect, no
-// window, as a run against a real provider; the command program lays them over the sandbox's environment inside
-// the fence, so nothing of this process's configuration but PATH, SHELL and the caller's account reaches the binary.
-function launcherVariables(
-  plugin: Harness,
-  sandbox: Sandbox,
-  model: string,
-  sessionId: string,
-): Promise<Record<string, string>> {
-  return plugin.launch.env({
-    ...sandboxPlacement(sandbox),
-    endpoint: recorderEndpoint(DEAD_ENDPOINT, plugin.dialect(model)),
-    window: undefined,
-    model,
-    sessionId,
-    tempDir: sandbox.tempDir,
-    runtimeDir: sandbox.runtimeDir,
-  });
 }
 
 // The binary's text as the spelling rules read it.
@@ -203,11 +174,14 @@ async function readClaude(reading: Reading): Promise<CatalogReading> {
   for (const model of candidates) {
     await using sandbox = await reading.sandbox(binary, model);
     const sessionId = randomUUID();
-    const own = {
-      ...(await launcherVariables(reading.plugin, sandbox, model, sessionId)),
-      ...CLAUDE_ENV,
+    const { variables } = await listingInput(reading.plugin, sandbox, binary, { model, sessionId });
+    const own = { ...variables, ...CLAUDE_ENV };
+    const turn = {
+      home: sandbox.home,
+      workspace: sandbox.workspace,
+      sessionId,
+      text: CLAUDE_TEXT,
     };
-    const turn = { home: sandbox.home, workspace: sandbox.workspace, sessionId, text: CLAUDE_TEXT };
     const args = textTurn(await turnArgs(turn, own), model);
     const { code, stdout, stderr } = await sandbox.command({ args, own, timeout: CLAUDE_RUN_MS });
     runs.push({ model, code, output: `${stderr}\n${stdout}` });
@@ -216,37 +190,18 @@ async function readClaude(reading: Reading): Promise<CatalogReading> {
   return claudeStrings(runs);
 }
 
-// `agy models` under the launcher's gateway variables, twice: under the candidates, and with no gateway list. A
-// listing that failed or printed no model is no reading.
+// `agy models` under the launcher's gateway variables, twice, as the plug-in's own build reads it: under the
+// candidates, and with no gateway list; the pins' placement of each line is this script's.
 async function readAgy(reading: Reading): Promise<CatalogReading> {
-  const { binary, candidates } = await spelledBy(reading, agyLabelCandidates);
+  const { binary, candidates } = await spelledBy(reading, labelCandidates);
   await using sandbox = await reading.sandbox(binary, MADE_UP_MODEL);
-  const base = await launcherVariables(reading.plugin, sandbox, MADE_UP_MODEL, randomUUID());
-  const listing = async (models: string | undefined) => {
-    const own =
-      models === undefined
-        ? omit(base, [AGY_MODELS_VARIABLE])
-        : { ...base, [AGY_MODELS_VARIABLE]: models };
-    const { code, stdout, stderr } = await sandbox.command({
-      args: AGY_MODELS_ARGS,
-      own,
-      timeout: AGY_RUN_MS,
-    });
-    const lines = agyListing(stdout);
-    if (code !== 0 || lines.length === 0) {
-      throw new Error(
-        `agy models under ${models ?? "no gateway list"} exited ${code} with ${lines.length} model lines: ${stderr.trim()}`,
-      );
-    }
 
-    return lines;
-  };
-
-  return agyStrings({
-    candidates,
-    named: await listing(candidates.join(",")),
-    defaults: await listing(undefined),
-  });
+  return agyStrings(
+    await listingsOf(
+      await listingInput(reading.plugin, sandbox, binary, { model: MADE_UP_MODEL }),
+      candidates,
+    ),
+  );
 }
 
 const READERS: Readonly<Record<string, Reader>> = {

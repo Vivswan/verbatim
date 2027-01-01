@@ -276,6 +276,8 @@ The `models` cell lists the strings the tiers build beyond the probe name (tests
 
 Any other string builds its own profile on first use where its version is installed (`profile build --model` builds it ahead, a named version fetched for the build). Derived `request` under a history is refused until no open row of that profile names it; `--live` and `--check` run either way.
 
+A string the harness shows an id under (antigravity's catalog labels, measured into the profile's `model_labels`) runs under that id: the id's profile is the one the gate reads and serves, for the derive, `--live` and `--check` alike; a label under several ids refuses naming them ([model-labels](gaps/antigravity.md)).
+
 A harness that sends another request shape under one of its own provider identities (Codex under its built-in `openai` provider, which a ChatGPT login runs) gets a profile under that provider too, built on first use for a trajectory whose agent names it (`profile build --provider` builds it ahead); GAPS names each such provider under its harness.
 
 A derived request is refused by name too when the trajectory's agent declares a tool the request does not offer (a session whose harness offered more tools than the profile's probe home, a deferred tool it discovered among them): `--live` runs the binary with its own tool list, and each harness's `declared-tools` row in GAPS.md says where its store carries the declaration.

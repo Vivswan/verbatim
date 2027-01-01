@@ -48,7 +48,10 @@
   "wrapping": {
     "first_turn": {
       "blocks_before": [],
-      "text": { "prefix": "", "suffix": "" },
+      "text": {
+        "prefix": "",
+        "suffix": ""
+      },
       "blocks_after": []
     },
     "tool_result": {
@@ -608,6 +611,7 @@
     }
   },
   "side_calls": [],
+  "model_labels": [],
   "derived_exact": true,
   "gaps": {
     "slots": [],

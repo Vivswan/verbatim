@@ -1830,15 +1830,17 @@ function underRowModel(fixture: Conversation, model: RowModel): Conversation {
 
 // Measured on agy 1.6.5 and 1.6.6 in the fence, one turn per id handed to the gateway list (GAPS `model-labels`):
 // agy stores its catalog label as the configured name of gemini-4-neon (`Gemini 4 Neon (High)`) and prints it in
-// the settings blocks, the body naming the id it was handed. The derive takes both from the asked string's
-// profile: the probe profile fills its markers with the asked string; a profile built under the id carries the
-// label as measured in its block and the marker in its body, which fills the same way. Control: the fixture's rows
-// answer with their own name, and its expected request stands (the first test).
+// the settings blocks, the body naming the id it was handed. The derive takes both from the profile it is handed
+// with the model slot, and maps nothing itself: the request path resolves a label to its id through the profile's
+// labels before the derive (`modelUnder`, request.test.ts), so the id's profile arrives with the id as the slot.
+// The probe profile fills its markers with the string it is handed; a profile built under the id carries the label
+// as measured in its block and the marker in its body, which fills the same way. Control: the fixture's rows answer
+// with their own name, and its expected request stands (the first test).
 test(
   [
-    "a session whose rows carry agy's label derives the body's model and the printed name from the asked string's",
-    "profile: the probe profile's markers fill with the string as given, a profile built under the id keeps the label",
-    "it measured and fills its body marker the same way, whatever the rows answer",
+    "a session whose rows carry agy's label derives the body's model and the printed name from the profile handed",
+    "with the slot: the probe profile's markers fill with the string as given, a profile built under the id keeps",
+    "the label it measured and fills its body marker the same way, whatever the rows answer",
   ].join(" "),
   async () => {
     const neon: RowModel = {

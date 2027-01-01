@@ -13,7 +13,7 @@
 // another order (two tool results of one turn landing as they finish) left out as the check's own reading; the
 // profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -38,6 +38,7 @@ import { authored, rootTrajectory, UnwritableDocumentError } from "../../atif/do
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
   type DroppedWrite,
+  type ListingInput,
   type Harness as Plugin,
   reduceSession,
   type SlotProse,
@@ -58,8 +59,9 @@ import { atFoldSeam } from "../../request/util.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
+import { recorderEndpoint } from "../../sandbox/process/environment.ts";
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
-import { openPickedSandbox } from "../../sandbox/process/run.ts";
+import { openPickedSandbox, type Sandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { integerOf, isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { alignRequest, compareRequests } from "../measure/compare.ts";
@@ -132,6 +134,7 @@ import {
   type LiveRequest,
   type LiveRequests,
   type MemberName,
+  type ModelLabel,
   memberNameOf,
   type OpenGap,
   type Profile,
@@ -207,6 +210,10 @@ const BODY = "body" satisfies keyof LiveRequest;
 // The blank line a fold puts between a result's text and the piece it folds after it.
 const SEAM = "\n\n";
 
+// A command run of the binary (a listing, a catalog read) asks for no reply, so the launcher's variables point it
+// at a loopback port nothing listens on.
+const LISTING_ENDPOINT = "http://127.0.0.1:9";
+
 /** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key, and `provider` the plug-in's provider identity every run goes under, the launcher's own when absent, the key's other half. */
 export interface BuildInput {
   readonly plugin: Plugin;
@@ -225,6 +232,13 @@ export interface BuildInput {
    * pool as it is, or the fence's cap at its first use.
    */
   readonly concurrency?: Concurrency;
+}
+
+/** What a listing's command run of the sandbox's binary is asked under: the model, the provider identity where the plug-in has one, and the session id the launcher's variables name, minted where the caller names none. */
+export interface ListingOptions {
+  readonly model: string;
+  readonly provider?: string;
+  readonly sessionId?: string;
 }
 
 /** How many sandboxes a build may run at once, checked once where a number enters through `concurrencyOf`: a whole number of 1 or more. */
@@ -354,6 +368,14 @@ type AnsweredTurn = CapturedTurn & { readonly first: Answered };
 interface CapturedCompaction {
   readonly capture: ProbeCapture;
   readonly turn: AnsweredTurn;
+}
+
+/** What the probe stage captured: the two resumed runs, the continuous run's captures, and the labels the launch's listing read. */
+interface Captured {
+  readonly first: Run;
+  readonly second: Run;
+  readonly continuous: readonly ProbeCapture[];
+  readonly labels: readonly ModelLabel[];
 }
 
 function answered(turn: CapturedTurn): turn is AnsweredTurn {
@@ -951,6 +973,73 @@ async function captureSuite(
   return capture;
 }
 
+/**
+ * What a command run of the sandbox's binary goes with (a plug-in's listing, a catalog read): the launcher's own
+ * variables for a run in `sandbox` under `options`, pointed at a loopback endpoint nothing answers with no window,
+ * since such a run asks for no reply; and the binary run inside the fence under variables laid over the sandbox's
+ * environment.
+ */
+export async function listingInput(
+  plugin: Plugin,
+  sandbox: Sandbox,
+  binary: Binary,
+  options: ListingOptions,
+): Promise<ListingInput> {
+  const { model, provider, sessionId } = options;
+  const variables = await plugin.launch.env({
+    ...sandboxPlacement(sandbox),
+    endpoint: recorderEndpoint(LISTING_ENDPOINT, plugin.dialect(model)),
+    window: undefined,
+    model,
+    ...(provider === undefined ? {} : { provider }),
+    sessionId: sessionId ?? randomUUID(),
+    tempDir: sandbox.tempDir,
+    runtimeDir: sandbox.runtimeDir,
+  });
+
+  return {
+    binary,
+    variables,
+    command: (args, timeout, own = {}) => sandbox.command({ args, own, timeout }),
+  };
+}
+
+// A sandbox of the build's own around its binary under the picked fence: the default layout, nothing laid, nothing
+// configured, as a suite member's or a listing's run takes it.
+function openBuildSandbox(input: BuildInput, picked: PickedFence): Promise<Sandbox> {
+  return openPickedSandbox(picked, {
+    harness: input.plugin,
+    homeLayout: "default",
+    binary: input.binary,
+    model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
+    files: () => [],
+    configured: [],
+  });
+}
+
+// The names the plug-in's binary shows model ids under, read in a sandbox of its own under the launcher's
+// variables, one leaf under the permits like a suite; none where the plug-in's launch reads no listing.
+async function modelLabelsOf(
+  input: BuildInput,
+  fenced: BuildFence,
+): Promise<readonly ModelLabel[]> {
+  const read = input.plugin.launch.modelLabels;
+  if (read === undefined) return [];
+
+  return underPermit(fenced.pool, async () => {
+    await using sandbox = await openBuildSandbox(input, fenced.picked);
+
+    // Awaited here, so the sandbox stands until the listing's last command has run.
+    return await read(
+      await listingInput(input.plugin, sandbox, input.binary, {
+        model: input.model,
+        ...(input.provider === undefined ? {} : { provider: input.provider }),
+      }),
+    );
+  });
+}
+
 // The base suite is the plug-in's first: its prompt is the bare one, and what a later suite's placement files add
 // is the plug-in's derive to recompute. The suites run at once, as many as the permits admit, and come back in the
 // plug-in's order; the sandboxes stay open on the stack until the derive has run against them.
@@ -1001,6 +1090,23 @@ async function captureContinuous(
       }),
     ),
   );
+}
+
+// The two resumed runs, the continuous one and the label listing at once, each a leaf under the permits; the
+// sandboxes stay open on the stack until the derive has run against them.
+async function captured(
+  input: BuildInput,
+  fenced: BuildFence,
+  sandboxes: AsyncDisposableStack,
+): Promise<Captured> {
+  const [first, second, continuous, labels] = await settledInOrder([
+    captureRun(input, 1, fenced, sandboxes),
+    captureRun(input, 2, fenced, sandboxes),
+    captureContinuous(input, fenced, sandboxes),
+    modelLabelsOf(input, fenced),
+  ]);
+
+  return { first, second, continuous, labels };
 }
 
 // The first turn's call, which every capture the build reads has drawn.
@@ -1543,15 +1649,7 @@ async function memberGaps(
   entry: SuiteTrajectory,
   kind: MemberKind,
 ): Promise<MemberGaps> {
-  await using sandbox = await openPickedSandbox(picked, {
-    harness: input.plugin,
-    homeLayout: "default",
-    binary: input.binary,
-    model: input.model,
-    ...(input.provider === undefined ? {} : { provider: input.provider }),
-    files: () => [],
-    configured: [],
-  });
+  await using sandbox = await openBuildSandbox(input, picked);
   const placement = sandboxPlacement(sandbox);
   // The written session names the provider too, so the harness resumes it under the provider's own table.
   const whole: SessionDocument = {
@@ -1709,6 +1807,7 @@ interface Measurement {
   readonly reading: WrappingReading;
   readonly lists: LeafLists;
   readonly render: SlotRenderer;
+  readonly labels: readonly ModelLabel[];
 }
 
 // A draft's measured fields marked, with the prompt's named spans, what the two runs' first-turn framings varied
@@ -1813,7 +1912,7 @@ function processOf(continuous: readonly ProbeCapture[]): ProcessDraft {
 // own turn, so each is marked with the day of the call it came from, and a base suite whose turns straddle midnight
 // keeps every day a slot.
 async function draftFields(measured: Measurement): Promise<DraftFields> {
-  const { input, first, second, continuous, compaction, reading, lists, render } = measured;
+  const { input, first, second, continuous, compaction, reading, lists, render, labels } = measured;
   const process = processOf(continuous);
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
@@ -1837,6 +1936,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     },
     exemplars: await exemplarsOfRun(input.plugin, first),
     side_calls: sideCallsOf([...first.captures, ...second.captures]),
+    model_labels: labels,
     unstable_leaves: lists.unstable,
     owned_leaves: lists.owned,
     sessions: {
@@ -1903,12 +2003,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
   const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  // The two resumed runs and the continuous one at once, each suite a leaf under the permits.
-  const [first, second, continuous] = await settledInOrder([
-    captureRun(input, 1, fenced, sandboxes),
-    captureRun(input, 2, fenced, sandboxes),
-    captureContinuous(input, fenced, sandboxes),
-  ]);
+  const { first, second, continuous, labels } = await captured(input, fenced, sandboxes);
 
   const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({
@@ -1928,6 +2023,7 @@ export async function measureProfile(input: BuildInput): Promise<Measured> {
     reading,
     lists,
     render,
+    labels,
   });
   const rules = rulesOf(input.plugin);
   const slotRows = (marked: ProfileFields): Gap[] =>

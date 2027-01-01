@@ -201,6 +201,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       request,
       exemplars: {},
       side_calls: [],
+      model_labels: [],
       unstable_leaves: [],
       owned_leaves: [],
       sessions: {

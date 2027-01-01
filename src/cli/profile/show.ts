@@ -116,6 +116,8 @@ export function renderProfile(profile: Profile): string {
     row("kinds", Object.keys(profile.exemplars).join(", ") || "-"),
     `\nside_calls (${profile.side_calls.length})\n`,
     ...profile.side_calls.map((call) => row(call.method, call.path)),
+    `\nmodel_labels (${profile.model_labels.length})\n`,
+    ...profile.model_labels.map((entry) => row(entry.label, entry.id)),
     "\ngaps\n",
     gapRows("slots", gaps.slots),
     unstableRows("unstable", gaps.unstable),
@@ -129,7 +131,7 @@ function line() {
   return new Command("show")
     .summary("print the stored profile, section by section")
     .description(
-      "Print the stored profile of a harness version under a model string as a person reads it: its header, the prompt with its slots, the tools, the wrapping, the request shapes, the exemplars, the side calls, and the gaps.",
+      "Print the stored profile of a harness version under a model string as a person reads it: its header, the prompt with its slots, the tools, the wrapping, the request shapes, the exemplars, the side calls, the model labels, and the gaps.",
     )
     .addArgument(harnessArgument())
     .addOption(modelOption("read"))

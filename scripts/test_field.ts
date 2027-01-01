@@ -547,11 +547,16 @@ async function realVerdicts(
   }
 
   const { written } = to;
-  const { model } = result;
+  // The harness resumes under the string the request ran under: the id a label resolved to, never the label.
+  const model = result.launchModel;
   if (model === undefined) {
-    // No string for the harness to run under; the derive, which needs one too, has its own row for the shape to
-    // wait on.
-    const unnamed = new Error("the trajectory names no model; pass --model");
+    // No string for the harness to run under: none named, or a label no one id stands for; the derive, which needs
+    // one too, has its own row for the shape to wait on.
+    const unnamed = new Error(
+      result.model === undefined
+        ? "the trajectory names no model; pass --model"
+        : `${result.model} resolves to no one id; pass --model with the id`,
+    );
     const shape =
       result.steps.derived.outcome === "ok"
         ? failedVerdict("shape", unnamed)

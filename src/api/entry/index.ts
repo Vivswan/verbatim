@@ -131,6 +131,7 @@ export type {
   LiveRequest,
   LiveRequests,
   MemberName,
+  ModelLabel,
   OpenGap,
   OpenHistory,
   Profile,
@@ -152,6 +153,7 @@ export type {
   Wrapping,
 } from "../../profile/store/records.ts";
 export {
+  AmbiguousLabelError,
   gapKinds,
   openUnder,
   PROBE_MODEL,

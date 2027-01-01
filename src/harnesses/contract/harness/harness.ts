@@ -6,6 +6,7 @@ import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
   Exemplars,
+  ModelLabel,
   Profile,
   SlotName,
   SlotSites,
@@ -51,14 +52,44 @@ export type TokensBeforeCompact = number & { readonly [BEFORE_COMPACT]: true };
  */
 export type SessionWalk = (document: SessionDocument, target: SessionTarget) => UnsupportedField[];
 
+/** What a run of the sandbox's binary left: its exit code and what it printed; the sandbox's record of a command run extends it with the fence facts. */
+export interface CommandOutput {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/**
+ * What a plug-in's label listing runs with: the binary as found or fetched, the launcher's own variables for a run
+ * in the sandbox (its `env` at a loopback endpoint nothing answers, since a listing asks for no reply), and the
+ * sandbox's binary run inside the fence.
+ */
+export interface ListingInput {
+  readonly binary: Binary;
+
+  readonly variables: Readonly<Record<string, string>>;
+
+  /** The sandbox's binary run once inside the fence with `args`, bounded by `timeout` milliseconds, under the plug-in's variables `own` laid over the sandbox's environment (none by default): its exit code and what it printed. */
+  command(
+    args: readonly string[],
+    timeout: number,
+    own?: Readonly<Record<string, string>>,
+  ): Promise<CommandOutput>;
+}
+
 /** The profiles under the model strings a plug-in names for a document, by string: a store's writer's from the document it admitted, a derive's from `Harness.namedModels`. */
 export type RecordedProfiles = ReadonlyMap<string, Profile>;
 
-/** The read of `RecordedProfiles` under the model strings a plug-in names, bound by the caller to its store and cache; a store composing no request index, or a derive composing under the asked string alone, never asks. */
+/**
+ * The read of `RecordedProfiles` under the model strings a plug-in names, bound by the caller to its store and
+ * cache; a store composing no request index, or a derive composing under the request's own string alone (the asked
+ * string, or the id a label resolved to), never asks.
+ */
 export type ProfilesUnder = (models: readonly string[]) => Promise<RecordedProfiles>;
 
 /**
- * The profiles a request is derived from: `own`, built under the asked string, its slots marked; `named`, by
+ * The profiles a request is derived from: `own`, built under the string the request runs under (the asked string,
+ * or the id a label resolved to, the model slot's value), its slots marked; `named`, by
  * string, one under each other string `Harness.namedModels` gave for the document, read before the derive runs and
  * held to its own exactness where the derive composes from it. The build hands none, so a derive composing under
  * a named string refuses by name there, into that member's gap.
@@ -218,6 +249,16 @@ export interface Launch {
    * @throws {Error} the configuration file cannot be read as the harness reads it, where the harness itself stops
    */
   configuredPaths(roots: Roots): readonly Rebind[];
+
+  /**
+   * The names the harness shows model ids under at this version, read from the binary's own listing inside the
+   * fence and stored as the profile's `model_labels`. A session records the label, so the request path reads the
+   * profile under the asked string (building it on a cache miss), resolves a label to its id through that table
+   * (`modelUnder`), and derives or launches under the id. Absent on a harness that shows ids as they are.
+   *
+   * @throws {Error} the listing failed, or the binary spells nothing to ask it about
+   */
+  modelLabels?(input: ListingInput): Promise<readonly ModelLabel[]>;
 
   /** Continues the session under `sessionId`, or starts one under that id when the home holds none. */
   resume(input: ResumeInput): Promise<void>;
@@ -420,7 +461,7 @@ export interface Harness {
    * model, decided on the turn's kind, the home's settings, and the thread's count). The request path reads each
    * into `RequestProfiles.named` before the derive runs, since the derive is synchronous and starts no fenced
    * build, which a missing profile needs; the build reads none, and the derive's refusal by name is that member's
-   * gap. A plug-in composing under the asked string alone names none. A request composed under a named string is
+   * gap. A plug-in composing under the request's own string alone names none. A request composed under a named string is
    * held to that profile's exactness for the member it composes, and refuses by name where it is inexact.
    */
   namedModels(

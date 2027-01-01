@@ -19,6 +19,7 @@
     "request",
     "exemplars",
     "side_calls",
+    "model_labels",
     "unstable_leaves",
     "owned_leaves",
     "sessions",
@@ -184,6 +185,22 @@
             "type": "string"
           },
           "path": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "model_labels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
             "type": "string"
           }
         }
