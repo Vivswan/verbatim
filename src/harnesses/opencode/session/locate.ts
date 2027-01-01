@@ -96,7 +96,7 @@ export function files(home: string, id: string): readonly string[] {
  */
 export async function lay(file: string, home: string): Promise<void> {
   const target = databasePath(home);
-  await copySqlite(file, target);
+  copySqlite(file, target);
 
   const blobs = join(dirname(file), BLOBS_DIR);
   if (isDirectorySync(blobs)) {

@@ -1,11 +1,10 @@
 // What the session modules share: the store opened on a copy of the database file and its WAL sidecars, the
 // schema check that refuses tables other than the verified ones by name, and the model a row's JSON names.
 
-import { copyFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
-import { isPresent, SQLITE_SIDECARS } from "../../../shared/fs.ts";
+import { copySqlite, isPresent } from "../../../shared/fs.ts";
 import { tempRoot } from "../../../shared/temp.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
@@ -79,10 +78,7 @@ export function openStoreCopy(database: string): StoreCopy {
   using stack = new DisposableStack();
   const dir = stack.use(tempRoot("verbatim-opencode-")).path;
   const copy = join(dir, basename(database));
-  copyFileSync(database, copy);
-  for (const suffix of SQLITE_SIDECARS) {
-    if (isPresent(database + suffix)) copyFileSync(database + suffix, copy + suffix);
-  }
+  copySqlite(database, copy);
 
   const db = stack.use(new DatabaseSync(copy, { readOnly: true }));
   checkSchema(db);

@@ -6,10 +6,13 @@ import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
   openSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   statSync,
   symlinkSync,
@@ -18,9 +21,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   ancestorDirectories,
   claimedDirectory,
+  copySqlite,
   errorCode,
   freshDirectory,
   GIT_MARKER,
@@ -651,3 +656,31 @@ for (const spelling of SPELLINGS) {
     },
   );
 }
+
+// SQLite in WAL mode keeps committed rows in the -wal until a checkpoint, so a copy of the database file alone
+// reads as a store with no such table; the copy that carries the sidecars reads the rows.
+test("copySqlite carries the -wal and -shm beside the file into a parent it makes, so uncheckpointed rows read from the copy, and refuses an occupied target", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-sqlite-"));
+  const source = join(scratch.path, "live.db");
+  using writer = new DatabaseSync(source);
+  writer.exec("PRAGMA journal_mode = WAL");
+  writer.exec("CREATE TABLE rows (id INTEGER PRIMARY KEY)");
+  writer.exec("INSERT INTO rows (id) VALUES (1), (2)");
+  const copied = join(scratch.path, "copies", "deep", "live.db");
+  const bare = join(scratch.path, "bare", "live.db");
+  const taken = join(scratch.path, "taken", "live.db");
+  mkdirSync(dirname(taken));
+  writeFileSync(taken, "kept");
+
+  copySqlite(source, copied);
+  mkdirSync(dirname(bare), { recursive: true });
+  copyFileSync(source, bare);
+
+  expect(readdirSync(dirname(copied)).sort()).toEqual(["live.db", "live.db-shm", "live.db-wal"]);
+  using reader = new DatabaseSync(copied, { readOnly: true });
+  expect(reader.prepare("SELECT id FROM rows ORDER BY id").all()).toEqual([{ id: 1 }, { id: 2 }]);
+  using bareReader = new DatabaseSync(bare, { readOnly: true });
+  expect(() => bareReader.prepare("SELECT id FROM rows").all()).toThrow(/no such table/);
+  expect(() => copySqlite(source, taken)).toThrow(/EEXIST/);
+  expect(readFileSync(taken, "utf8")).toBe("kept");
+});

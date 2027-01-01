@@ -6,6 +6,7 @@
 import { isUtf8 } from "node:buffer";
 import {
   constants,
+  copyFileSync,
   type Dirent,
   lstatSync,
   mkdirSync,
@@ -16,7 +17,7 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
-import { copyFile, mkdir, readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, format, join, parse, relative, resolve, sep } from "node:path";
 import { ok } from "empathic/access";
 import { up } from "empathic/walk";
@@ -534,15 +535,18 @@ export async function freshDirectory(path: string, filling: string): Promise<str
  * Copy a SQLite database file to `target`, its parent made, with the WAL sidecars beside it when they are there;
  * nothing at the target is overwritten.
  *
+ * The copy is physical, byte for byte, through no connection. node:sqlite's backup wants the source open as a
+ * DatabaseSync and writes one consolidated file. A reader here wants the writer's uncheckpointed rows as the
+ * `-wal` holds them, and a placement wants the sidecars laid as the harness left them.
+ *
  * @throws {Error} a file is already at `target` or at a sidecar's place, or the copy failed
  */
-export async function copySqlite(file: string, target: string): Promise<void> {
-  await mkdir(dirname(target), { recursive: true });
-  await copyFile(file, target, constants.COPYFILE_EXCL);
+export function copySqlite(file: string, target: string): void {
+  mkdirSync(dirname(target), { recursive: true });
+  copyFileSync(file, target, constants.COPYFILE_EXCL);
   for (const suffix of SQLITE_SIDECARS) {
-    if (isPresent(file + suffix)) {
-      await copyFile(file + suffix, target + suffix, constants.COPYFILE_EXCL);
-    }
+    if (isPresent(file + suffix))
+      copyFileSync(file + suffix, target + suffix, constants.COPYFILE_EXCL);
   }
 }
 

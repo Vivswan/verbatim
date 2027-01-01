@@ -106,7 +106,7 @@ export async function lay(file: string, home: string): Promise<void> {
 
   const id = name.slice(0, -DB_SUFFIX.length);
   const target = locate(home, id);
-  await copySqlite(file, target);
+  copySqlite(file, target);
 
   const mirror = mirrorBeside(file, id);
   if (mirror !== undefined) {
