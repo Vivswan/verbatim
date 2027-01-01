@@ -90,6 +90,34 @@ function body(request: Request, dialect: Dialect = ANTHROPIC): { request: Reques
   return { request: dialect.parse(wire, request.harness, request), body: JSON.stringify(wire) };
 }
 
+// A request check on a trajectory declaring tools the live run offered none of sets the tool list aside whole
+// (the derive carries the declared tools, and one tool's place shifts every tool after it, a served tool's own
+// drift included) and says so in one line after the launcher's; with none unserved the same difference is the
+// tools remainder it always was.
+test("unserved declared tools set body.tools aside whole, named in one report line; with none unserved the tools difference remains", () => {
+  const derived = {
+    ...DERIVED,
+    tools: [{ ...READ_TOOL, description: "Read a file." }, WRITE_TOOL],
+  };
+  const live = body({ ...DERIVED, tools: [READ_TOOL] });
+  const unserved: SetAside = { ...NOTHING, unserved: ["write_file"] };
+
+  const aside = compareRequests(derived, live, PROMPT, ANTHROPIC, unserved, UNPLACED);
+  const counted = compareRequests(derived, live, PROMPT, ANTHROPIC, NOTHING, UNPLACED);
+
+  expect(aside.entries).toEqual([]);
+  expect(aside.gaps).toEqual([]);
+  expect(aside.report).toBe(
+    "unserved tools: write_file; the live run offers none of these the trajectory declares, so body.tools stands aside and the derived list is the trajectory's\n",
+  );
+  expect(counted.entries.map((entry) => entry.path)).toEqual([
+    "body.tools[0].description",
+    "body.tools[1]",
+  ]);
+  expect(counted.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
+  expect(counted.report).not.toContain("unserved tools");
+});
+
 // The head is compared beside the body: a header the derived request lacks or spells otherwise, or another query,
 // is a leaf of its own kind, placed behind no step; a header the two runs showed vary (a request id the grammar
 // owns) is set aside as a body's varying leaf is, and a difference beside the owned token is not.

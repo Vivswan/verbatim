@@ -16,7 +16,6 @@ import {
   HISTORIES,
   InexactProfileError,
   MissingModelError,
-  MissingToolsError,
   parseHarnessRef,
   type RequestOptions,
   type RequestResult,
@@ -181,9 +180,9 @@ function render(
 }
 
 // A live turn that fails is reported under the command's own label, under --check as under --live; a refusal after
-// a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile, or of a derived
-// request that omits a tool the trajectory's agent declares, is --live, which a dated line cannot take as it stands,
-// and which the continuous history has none of: its way out is the resumed one. An inexact profile names the
+// a drop keeps the dropped fields, which the action lists first. The way out of an inexact profile is --live, which
+// a dated line cannot take as it stands, and which the continuous history has none of: its way out is the resumed
+// one. An inexact profile names the
 // history whose rows are open, the one that ran (a session the harness wrote runs resumed whatever was asked), so
 // the hint follows that one, never the flag.
 function withFlag(error: unknown, flags: Flags): unknown {
@@ -201,7 +200,7 @@ function withFlag(error: unknown, flags: Flags): unknown {
   if (error instanceof ExternalRunError) {
     return withDropped(new ExternalRunError(error.run, left), droppedBefore(error));
   }
-  if (error instanceof InexactProfileError || error instanceof MissingToolsError) {
+  if (error instanceof InexactProfileError) {
     let hint =
       left.length === 0 ? "run with --live" : `run with --live, without ${left.join(" and ")}`;
     if (error instanceof InexactProfileError && error.history === "continuous") {

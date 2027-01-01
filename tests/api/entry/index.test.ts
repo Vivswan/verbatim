@@ -76,8 +76,6 @@ import {
   inventory,
   type LauncherLeaf,
   type MissingModelError,
-  type MissingToolsError,
-  type MissingToolsSource,
   type MemberName,
   type OpenGap,
   openUnder,
@@ -180,8 +178,6 @@ export const nested = {
   resumedOnly: (error: ContinuousHistoryError) => error.message,
   liveResumed: (error: ContinuousLiveError) => error.message,
   detail: (error: TurnExitError) => error.detail,
-  tools: (error: MissingToolsError): readonly string[] => error.tools,
-  source: (error: MissingToolsError): MissingToolsSource => error.source,
 };
 
 export const records = {

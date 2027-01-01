@@ -1,12 +1,13 @@
 // The tools the next-turn request sends and lists, as the harness builds them on resume: the latest prompt_snapshot
-// row's definitions where the row had them, its MCP tools where the config file names their server, the ToolSearch-loaded
-// tools the row lacks at their name's place among the own or before the placeholder, an own tool the row lacks at
-// its place deferred and named for the derive's announcement (GAPS `prompt-snapshot`,
-// `tool-order`, `tool-reference-result`), and the set a stored tool reference is held to. The deny rules whose effect no
-// capture measured refuse here by file. A row without ToolSearch turns tool search off, and the list goes inline
-// (`inlineTools`).
+// row's definitions where the row had them, its MCP tools as the row defines them whatever the config file names
+// (the session supplies the tools; the file decides the served servers alone), the ToolSearch-loaded tools the row
+// lacks at their name's place among the own or before the placeholder, an own tool the row lacks at its place
+// deferred and named for the derive's announcement, a tool the shape row declares beyond all those as it defines it
+// (GAPS `prompt-snapshot`, `tool-order`, `mcp-row-tool`, `declared-tools`, `tool-reference-result`), and the set a
+// stored tool reference is held to. The deny rules whose effect no capture measured refuse here by file. A row
+// without ToolSearch turns tool search off, and the list goes inline (`inlineTools`).
 
-import { difference, intersection, partition, union, uniq } from "es-toolkit";
+import { difference, partition, uniq } from "es-toolkit";
 import type {
   OutputContentPart,
   Step,
@@ -21,7 +22,6 @@ import {
   isMcpName,
   type McpName,
   type McpServers,
-  type McpToolServer,
   mcpToolServerOf,
   type RequestSettings,
   refusedBy,
@@ -42,8 +42,7 @@ const REPLAYED_PREFIXES: ReadonlySet<string> = new Set([
 const DEFERRED_TOOL_PLACEHOLDER = "DeferredToolPlaceholder";
 
 // The tool whose presence in a snapshot row keeps tool search on at the resume; without it every tool goes inline, no `caller` and one beta fewer (GAPS `tool-order`).
-/** The tool the string carries for tool search; a snapshot row without it turns tool search off (GAPS `tool-order`). */
-export const TOOL_SEARCH = "ToolSearch";
+const TOOL_SEARCH = "ToolSearch";
 const RECORD_KIND = "deferred_tools_record";
 // The flag on a tool the resume sends deferred: a loaded tool's record entry carries it, an own tool the row lacks gets it (GAPS `tool-order`).
 const DEFER_LOADING = "defer_loading";
@@ -79,14 +78,11 @@ export interface Snapshot {
   /** The tool definitions by name where the row carries them, its MCP tools apart. */
   readonly tools: ReadonlyMap<string, NamedTool> | undefined;
 
-  /** The row's MCP tools whose server the config file names, in the row's order; `resumeMcpTools` orders them with the loaded ones. */
+  /** The row's MCP tools, in the row's order, whatever the config file names; `resumeMcpTools` orders them with the loaded ones. */
   readonly mcp: readonly NamedTool[];
 
-  /** The servers of the kept MCP tools, each in the form its tools carry. */
+  /** The configured servers among the row's MCP tools, each in the form its tools carry. */
   readonly servers: ReadonlySet<string>;
-
-  /** The names of the row's MCP tools whose server the file does not name, which the resume drops. */
-  readonly dropped: ReadonlySet<string>;
 }
 
 /** The resume's tool list, and the own tools the row lacked, which the list carries deferred and the derive's system turn announces. */
@@ -108,8 +104,33 @@ export interface LoadedTools {
   readonly stale: readonly NamedTool[];
 }
 
+/** What the session supplies to the resume's tool list: its latest snapshot row as read, the tools it loaded through ToolSearch, and the tools its shape row declares (`declaredToolsOf`). */
+export interface SessionTools {
+  readonly snapshot: Snapshot | undefined;
+  readonly loaded: LoadedTools;
+  readonly declared: readonly NamedTool[];
+}
+
+/** The tools the shape row declares beyond the row's, the string's own and the loaded, the MCP ones apart. */
+interface DeclaredBeyond {
+  readonly mcp: readonly NamedTool[];
+  readonly other: readonly NamedTool[];
+}
+
 function isNamedTool(tool: JsonValue): tool is NamedTool {
   return isJsonObject(tool) && typeof tool.name === "string";
+}
+
+/**
+ * The tools the trajectory declares (`agent.tools`, the reader's reading of the session's last shape row: the
+ * request the harness sent last), each as a wire definition of its name, description and input_schema.
+ */
+export function declaredToolsOf(trajectory: TrajectoryWithSteps): NamedTool[] {
+  return (trajectory.trajectory.agent.tools ?? []).map(({ name, description, input_schema }) => ({
+    name,
+    ...(description === undefined ? {} : { description }),
+    ...(input_schema === undefined ? {} : { input_schema }),
+  }));
 }
 
 function isMcpTool(tool: NamedTool): tool is McpTool {
@@ -134,48 +155,37 @@ function refuseSnapshotShape(what: string): never {
   );
 }
 
-/** A snapshot row's tools parted: the MCP tools the resume keeps with their servers, the names of those it drops, and every other tool by name. */
-type PartedTools = Pick<Snapshot, "mcp" | "servers" | "dropped" | "tools"> & {
+/** A snapshot row's tools parted: the MCP tools with the configured servers among them, and every other tool by name. */
+type PartedTools = Pick<Snapshot, "mcp" | "servers" | "tools"> & {
   readonly tools: ReadonlyMap<string, NamedTool>;
 };
 
-/** An MCP name's server where a request can follow it: a configured server, or none (a well-formed name no configured server prefixes). */
-type FollowedServer = Extract<McpToolServer, { readonly kind: "server" | "unserved" }>;
-
 /**
- * The server an MCP name in `where` (a snapshot row, a deferred-tool row) belongs to, or none for a well-formed
- * name no configured server prefixes; a plugin's server, a name with no server and tool parts, and a name two
- * configured servers prefix are unmeasured and refuse.
+ * The configured servers an MCP name of the session's tools evidences (`mcpToolServerOf`): the one that prefixes
+ * it, each of two that do, none for a name no configured server prefixes, a plugin's or a malformed one among
+ * them; the tool rides whatever the reading, the session's declaration standing (GAPS `declared-tools`).
  */
-export function resolvedServer(name: McpName, servers: McpServers, where: string): FollowedServer {
+export function serversOf(name: McpName, servers: McpServers): string[] {
   const resolved = mcpToolServerOf(name, servers);
-  const refusal = (what: string): never => {
-    throw new Error(
-      `${where} names ${name}, ${what}, which no capture measured (GAPS mcp-row-tool); run with --live`,
-    );
-  };
   switch (resolved.kind) {
-    case "malformed":
-      return refusal("an MCP name with no server and tool parts");
-    case "plugin":
-      return refusal("a tool of a plugin's MCP server");
+    case "server":
+      return [resolved.server];
     case "ambiguous":
-      return refusal(
-        `an MCP name the configured servers ${resolved.keys.join(" and ")} both prefix, ambiguous`,
+      return [...servers.names].flatMap(([form, key]) =>
+        resolved.keys.includes(key) ? [form] : [],
       );
     default:
-      return resolved;
+      return [];
   }
 }
 
-// A snapshot row's MCP tools, by their names (GAPS `mcp-row-tool`, fenced resumes with a stdio server under fable
-// and sonnet-5-5): one whose server the config file names rides as the row defines it, kept here in the row's
-// order and sorted on resume with the loaded ones (`resumeMcpTools`); one whose server it does not name is
-// dropped, as the fence with no server dropped every one.
+// A snapshot row's MCP tools, by their names (GAPS `mcp-row-tool`): every one rides as the row defines it whatever
+// the config file names (a session under an orchestrator's server, resumed with none), kept in the row's order and
+// sorted on resume with the loaded ones (`resumeMcpTools`). The file decides the served servers alone (`serversOf`),
+// which the withdrawal and the loaded tools' notice read.
 function mcpToolsOf(definitions: readonly NamedTool[], servers: McpServers): PartedTools {
   const kept: NamedTool[] = [];
   const served = new Set<string>();
-  const dropped = new Set<string>();
   const tools = new Map<string, NamedTool>();
   for (const definition of definitions) {
     const { name } = definition;
@@ -184,16 +194,11 @@ function mcpToolsOf(definitions: readonly NamedTool[], servers: McpServers): Par
       continue;
     }
 
-    const resolved = resolvedServer(name, servers, `the session's latest ${SNAPSHOT_KIND} row`);
-    if (resolved.kind === "server") {
-      kept.push(definition);
-      served.add(resolved.server);
-    } else {
-      dropped.add(name);
-    }
+    kept.push(definition);
+    for (const server of serversOf(name, servers)) served.add(server);
   }
 
-  return { mcp: kept, servers: served, dropped, tools };
+  return { mcp: kept, servers: served, tools };
 }
 
 /**
@@ -206,8 +211,8 @@ function mcpToolsOf(definitions: readonly NamedTool[], servers: McpServers): Par
  * A row whose sections are not strings, whose cliPrefix is no string, or whose tools carry no whole definition,
  * is refused: the binary carries a refusal for a row that does not read as one, and what it sends then is
  * unmeasured beyond the numeric cliPrefix case (a number drew its own sentence and prompt, the row dropped
- * whole). The row's MCP tools are parted off by `servers`, the config file's. A row naming the placeholder,
- * which the harness adds itself, refuses before either tool list is composed from the row.
+ * whole). The row's MCP tools are parted off, every one kept, the config file's `servers` read among them. A row
+ * naming the placeholder, which the harness adds itself, refuses before either tool list is composed from the row.
  */
 export function snapshotOf(
   trajectory: TrajectoryWithSteps,
@@ -235,7 +240,7 @@ export function snapshotOf(
   const { tools } = latest;
   // An empty list reads as no tools: the string's own, tool search on (a hand-authored row under fable).
   if (tools === undefined || (Array.isArray(tools) && tools.length === 0)) {
-    return { prompt, prefix, tools: undefined, mcp: [], servers: new Set(), dropped: new Set() };
+    return { prompt, prefix, tools: undefined, mcp: [], servers: new Set() };
   }
 
   const definitions = Array.isArray(tools) ? tools.map(snapshotToolOf) : [];
@@ -254,26 +259,6 @@ export function snapshotOf(
   }
 
   return { prompt, prefix, ...mcpToolsOf(named, servers) };
-}
-
-/**
- * A row's MCP tool the resume drops that the session also loaded through ToolSearch refuses by name, whether the
- * record's definition rides being unmeasured; judged before the tool list is composed.
- */
-export function refuseDroppedLoaded(
-  snapshot: Snapshot | undefined,
-  loaded: readonly NamedTool[],
-): void {
-  const returned = loaded.filter((tool) => snapshot?.dropped.has(tool.name) === true);
-  if (returned.length === 0) return;
-
-  throw new Error(
-    [
-      `the session's latest ${SNAPSHOT_KIND} row names ${returned.map((tool) => tool.name).join(", ")} of an MCP server`,
-      "the config file does not name, which the session also loaded through ToolSearch;",
-      "whether the record's definition rides is unmeasured (GAPS mcp-row-tool); run with --live",
-    ].join(" "),
-  );
 }
 
 /**
@@ -386,13 +371,12 @@ export function loadedToolsOf(trajectory: AdmittedTrajectory): NamedTool[] {
 /**
  * The loaded tools' MCP ones parted by the config file (GAPS `mcp-row-tool`): a named server's, and a gone server's,
  * whose definitions still ride (fenced resumes at 2.1.358 with the server removed) under the removal notice; a
- * plugin's, a malformed, or an ambiguous name refuses as a snapshot row's would.
+ * plugin's or a malformed name reads as a gone server's (`serversOf`).
  */
 export function loadedToolsUnder(loaded: readonly NamedTool[], servers: McpServers): LoadedTools {
   const [served, stale] = partition(
     loaded.filter(isMcpTool),
-    (tool) =>
-      resolvedServer(tool.name, servers, "the session's deferred-tool record").kind === "server",
+    (tool) => serversOf(tool.name, servers).length > 0,
   );
 
   return { all: loaded, served, stale };
@@ -422,22 +406,106 @@ function byListedName(a: NamedTool, b: NamedTool): number {
   return compareListedNames(a.name, b.name);
 }
 
+// `tools` grouped under the own tool each follows in its list, that own tool leading its group; those before any
+// own tool under none.
+function groupedAfterOwn(
+  tools: readonly NamedTool[],
+  ownSet: ReadonlySet<string>,
+): Map<string | undefined, NamedTool[]> {
+  let preceding: string | undefined;
+
+  return Map.groupBy(tools, (tool) => {
+    if (ownSet.has(tool.name)) preceding = tool.name;
+
+    return preceding;
+  });
+}
+
+/** What places an own tool's group: the row's definitions by name, the names the session loaded, and an own tool's recorded definition. */
+interface OwnPlacing {
+  readonly named: ReadonlyMap<string, NamedTool>;
+  readonly loaded: ReadonlySet<string>;
+  readonly recorded: (name: string) => NamedTool | undefined;
+}
+
+// An own tool's group: its row definition with its followers where the row has it; nothing where the session
+// loaded it through ToolSearch (it rides as loaded, its followers with it); else its deferred self leading the
+// followers.
+function ownGroupOf(
+  name: string,
+  followers: readonly NamedTool[],
+  { named, loaded, recorded }: OwnPlacing,
+): JsonObject[] {
+  if (named.has(name)) return [...followers];
+  if (loaded.has(name)) return [];
+
+  return [{ [DEFER_LOADING]: true, ...recorded(name) }, ...followers];
+}
+
+/** The tools that follow an own tool (`key`; none for those before every own tool): the row's, and the shape row's beyond them. */
+interface Followers {
+  readonly row: (key: string | undefined) => NamedTool[];
+  readonly beyond: (key: string | undefined) => NamedTool[];
+}
+
+// The row's tools and the shape row's beyond them (`beyond`) under the own tool each follows in its list.
+function followersOf(
+  named: ReadonlyMap<string, NamedTool>,
+  declared: readonly NamedTool[],
+  beyond: readonly NamedTool[],
+  ownSet: ReadonlySet<string>,
+): Followers {
+  const rowGroups = groupedAfterOwn([...named.values()], ownSet);
+  const declaredGroups = groupedAfterOwn(declared, ownSet);
+  const beyondNames = new Set(beyond.map((tool) => tool.name));
+
+  return {
+    row: (key) => rowGroups.get(key) ?? [],
+    beyond: (key) => (declaredGroups.get(key) ?? []).filter((tool) => beyondNames.has(tool.name)),
+  };
+}
+
+// The tools the shape row declares beyond the row's, the string's own and the loaded (a session of one prompt, whose
+// snapshot row carries no tools, declaring an orchestrator's MCP tools), the MCP ones apart.
+function declaredBeyond(
+  { snapshot, loaded, declared }: SessionTools,
+  named: ReadonlyMap<string, NamedTool>,
+  own: ReadonlyMap<string, NamedTool>,
+): DeclaredBeyond {
+  const present = new Set([
+    DEFERRED_TOOL_PLACEHOLDER,
+    ...named.keys(),
+    ...own.keys(),
+    ...(snapshot?.mcp ?? []).map((tool) => tool.name),
+    ...loaded.all.map((tool) => tool.name),
+  ]);
+  const [mcp, other] = partition(
+    declared.filter((tool) => !present.has(tool.name)),
+    isMcpTool,
+  );
+
+  return { mcp, other };
+}
+
 // The MCP tools the resume sends after the own tools, by name with letter case aside whatever the row's, the
 // server's, or the references' order (GAPS `mcp-row-tool`; fenced at 2.1.358: `alpha`, `Beta`, `Gamma` from a server
-// offering them as `Gamma`, `alpha`, `Beta`, loaded so): the row's kept ones, a loaded one of a named server among
-// `extraNames`, and, with a named server's tool loaded (in the row or not), a gone server's loaded ones too
-// (fenced: a gone server's tool beside a named server's); with no served one loaded they ride as loaded tools (no
-// server named; a named server with none of its tools loaded).
+// offering them as `Gamma`, `alpha`, `Beta`, loaded so): the row's and the shape row's beyond it (`declared`), a
+// loaded one of a named server among `extraNames`, and, beside one of those or a named server's loaded one, a gone
+// server's loaded ones too (fenced: a gone server's tool beside a named server's); with neither they ride as loaded
+// tools (no server named; a named server with none of its tools loaded).
 function resumeMcpTools(
-  snapshot: Snapshot | undefined,
-  loaded: LoadedTools,
+  { snapshot, loaded }: SessionTools,
   extraNames: ReadonlySet<string>,
+  declared: readonly NamedTool[],
 ): NamedTool[] {
+  const row = [...(snapshot?.mcp ?? []), ...declared];
   const served = loaded.served.filter((tool) => extraNames.has(tool.name));
   const stale =
-    loaded.served.length === 0 ? [] : loaded.stale.filter((tool) => extraNames.has(tool.name));
+    row.length === 0 && loaded.served.length === 0
+      ? []
+      : loaded.stale.filter((tool) => extraNames.has(tool.name));
 
-  return [...(snapshot?.mcp ?? []), ...served, ...stale].sort(byListedName);
+  return [...row, ...served, ...stale].sort(byListedName);
 }
 
 /**
@@ -446,21 +514,25 @@ function resumeMcpTools(
  * MCP tools `resumeMcpTools` gathers after those, a tool loaded through ToolSearch at its name's place among the
  * own where the string's deferred listing holds it and before the placeholder otherwise (a gone server's with no
  * served one loaded among them), the deferred-tool placeholder before the last, every definition the row's or the
- * record's but the placeholder's. An own tool the row lacks stands at its place as the string's own definition
- * under `defer_loading`, named in `added` (Write under fable and sonnet-5-5); one the session also loaded through
- * ToolSearch has two declarations to choose from, which no capture ranks, so it refuses, as does an own tool
- * without a name, which the list cannot place, and a kept MCP tool beside a loaded tool the listing lacks, whose
- * order no capture shows. A row's tool the
- * session also loaded through ToolSearch goes as the row has it, a kept MCP tool included (`refuseDroppedLoaded`
- * judged a dropped one).
+ * record's, the placeholder's and an own tool's the row has no definition for being the shape row's as the session
+ * recorded them, else the string's own. An own tool the row lacks stands at its place under `defer_loading`, named
+ * in `added` (Write under fable and sonnet-5-5); one the session also loaded through ToolSearch rides as loaded,
+ * the record's definition being the session's; an own tool without a name, which the list cannot place, refuses; a
+ * loaded tool the listing lacks stands before the placeholder beside MCP tools as without them (unmeasured, the
+ * derive's rule). A row's tool the session also loaded through ToolSearch goes as the row has it, an MCP tool
+ * included. A tool the shape row declares beyond the row's, the own and the loaded (a session of one prompt,
+ * whose snapshot row carries no tools, declaring an orchestrator's MCP tools) rides as the shape row defines it:
+ * an MCP one among the MCP tools, another after the own tool it followed there (GAPS `declared-tools`).
  */
 function resumeTools(
   tools: JsonValue | undefined,
-  snapshot: Snapshot | undefined,
-  loaded: LoadedTools,
+  session: SessionTools,
   listed: ReadonlySet<string>,
 ): ResumeTools {
-  if (!Array.isArray(tools)) return { tools, added: [] };
+  const { snapshot, loaded, declared } = session;
+  // A profile with no tool list sends the session's declared tools as the shape row lists them.
+  if (!Array.isArray(tools))
+    return { tools: declared.length === 0 ? tools : [...declared], added: [] };
   const ownDefinitions = new Map(
     tools.flatMap((tool) =>
       isNamedTool(tool) && tool.name !== DEFERRED_TOOL_PLACEHOLDER
@@ -468,70 +540,71 @@ function resumeTools(
         : [],
     ),
   );
-  const named = snapshot?.tools ?? ownDefinitions;
+  // An own tool the row has no definition for goes as the shape row recorded it, its description and schema over
+  // the string's own framing fields (`defer_loading` among them, which the reader's declaration does not carry).
+  const declaredByName = new Map(declared.map((tool) => [tool.name, tool] as const));
+  const recorded = (name: string): NamedTool | undefined => {
+    const own = ownDefinitions.get(name);
+
+    return own === undefined ? undefined : { ...own, ...declaredByName.get(name) };
+  };
+  const named =
+    snapshot?.tools ??
+    new Map(
+      [...ownDefinitions].map(([name, own]) => [name, { ...own, ...declaredByName.get(name) }]),
+    );
   const rowKept = new Set((snapshot?.mcp ?? []).map((tool) => tool.name));
+  const beyond = declaredBeyond(session, named, ownDefinitions);
   const extraNames = new Set(
     loaded.all.flatMap((tool) =>
       named.has(tool.name) || rowKept.has(tool.name) ? [] : [tool.name],
     ),
   );
-  const mcp = resumeMcpTools(snapshot, loaded, extraNames);
+  const mcp = resumeMcpTools(session, extraNames, beyond.mcp);
   const mcpNames = new Set(mcp.map((tool) => tool.name));
   const extra = loaded.all.filter((tool) => extraNames.has(tool.name) && !mcpNames.has(tool.name));
-  if (snapshot?.tools === undefined && extraNames.size === 0) return { tools, added: [] };
+  const recordedOwn = [...ownDefinitions.keys(), DEFERRED_TOOL_PLACEHOLDER].some((name) =>
+    declaredByName.has(name),
+  );
+  const untouched =
+    extraNames.size === 0 && beyond.mcp.length + beyond.other.length === 0 && !recordedOwn;
+  if (snapshot?.tools === undefined && untouched) return { tools, added: [] };
 
   const own = ownToolsOf(tools);
-  const placeholder = own.find((tool) => tool.name === DEFERRED_TOOL_PLACEHOLDER);
+  const framing = own.find((tool) => tool.name === DEFERRED_TOOL_PLACEHOLDER);
+  const placeholder =
+    framing === undefined
+      ? undefined
+      : { ...framing, ...declaredByName.get(DEFERRED_TOOL_PLACEHOLDER) };
   const ownNames = own.flatMap((tool) =>
     tool.name === DEFERRED_TOOL_PLACEHOLDER ? [] : [tool.name],
   );
   const ownSet = new Set(ownNames);
-  const added = difference(ownNames, [...named.keys()]);
-  const twice = intersection(
-    added,
-    extra.map((tool) => tool.name),
-  );
-  if (twice.length > 0) {
-    throw new Error(
-      `the session's latest ${SNAPSHOT_KIND} row lacks ${twice.join(", ")} of the model string's own tools, which the session also loaded through ${TOOL_SEARCH}; which declaration the harness sends is unmeasured (GAPS tool-order); run with --live`,
-    );
-  }
+  const loadedNames = new Set(loaded.all.map((tool) => tool.name));
+  const added = difference(ownNames, [...named.keys(), ...loadedNames]);
 
-  // The row's tools grouped under the own tool each follows in the row, that own tool leading its group; those
-  // before any own tool under none; an own tool the row lacks leads a group of its deferred self.
-  let preceding: string | undefined;
-  const groups = Map.groupBy(named, ([name]) => {
-    if (ownSet.has(name)) preceding = name;
-
-    return preceding;
-  });
-  const definitions = (key: string | undefined): JsonObject[] =>
-    (groups.get(key) ?? []).map(([, definition]) => definition);
+  // An own tool the row lacks leads its group as its deferred self, or rides as a loaded tool where the session
+  // loaded it through ToolSearch, the record's definition being the session's own, its followers with it.
+  const followers = followersOf(named, declared, beyond.other, ownSet);
+  const definitions = (key: string | undefined): NamedTool[] => [
+    ...followers.row(key),
+    ...followers.beyond(key),
+  ];
   const ownGroups = ownNames.map((name) =>
-    named.has(name) ? definitions(name) : [{ [DEFER_LOADING]: true, ...ownDefinitions.get(name) }],
+    ownGroupOf(name, definitions(name), { named, loaded: loadedNames, recorded }),
   );
-  const after: JsonObject[] = [];
+  const after: NamedTool[] = [];
   for (const tool of extra) {
+    const group = [tool, ...followers.beyond(tool.name)];
     if (listed.has(tool.name)) {
       // A placed name counts for the next, so two in one gap stand in name order, the registry's (measured one per
       // gap).
       const at = placeByName(ownNames, tool.name);
-      ownGroups.splice(at, 0, [tool]);
+      ownGroups.splice(at, 0, group);
       ownNames.splice(at, 0, tool.name);
     } else {
-      after.push(tool);
+      after.push(...group);
     }
-  }
-  if (mcp.length > 0 && after.length > 0) {
-    const keptNames = mcp.map((tool) => tool.name).join(", ");
-    const loadedNames = after.map((tool) => tool.name).join(", ");
-    throw new Error(
-      [
-        `the session's MCP tools (${keptNames}) ride after the own tools, and ${loadedNames},`,
-        "loaded through ToolSearch outside the string's listing, has no measured place beside them",
-        "(GAPS mcp-row-tool); run with --live",
-      ].join(" "),
-    );
   }
   const ordered = [...definitions(undefined), ...ownGroups.flat(), ...mcp];
   if (placeholder === undefined) return { tools: [...ordered, ...after], added };
@@ -539,7 +612,7 @@ function resumeTools(
   return { tools: ordered.toSpliced(-1, 0, ...after, placeholder), added };
 }
 
-/** A resume with tool search off: the string's own tools, each named, the snapshot row's definitions every sent tool takes, and the row's MCP tools the config file keeps. */
+/** A resume with tool search off: the string's own tools, each named, the snapshot row's definitions every sent tool takes, and the row's MCP tools. */
 export interface InlineResume {
   readonly own: readonly NamedTool[];
   readonly named: ReadonlyMap<string, JsonObject>;
@@ -578,15 +651,17 @@ function memberToolsOf(
 }
 
 // The tool list as the harness sends it with tool search off (measured under fable and sonnet-5-5, GAPS
-// `tool-order`): the string's own tools but ToolSearch and the placeholder, and every name of its deferred listing,
-// in name order, each the row's definition, the binary's own for a name the row lacks (an own tool among them,
-// GAPS `inline-own-tool`), which the profile's member request holds, then the row's MCP tools the config file
-// keeps in name order (GAPS `mcp-row-tool`); a tool the row names beyond those is dropped. A profile without the
-// member refuses, as does a name neither holds.
+// `tool-order`): the string's own tools but ToolSearch and the placeholder, every name of its deferred listing, and
+// every tool the shape row declares beyond them (a row's tool beyond both, which the live drops there; GAPS
+// `declared-tools`), in name order, each the row's definition, the shape row's for a name the row lacks, the
+// binary's own for a name neither defines (an own tool among them, GAPS `inline-own-tool`), which the profile's
+// member request holds, then the row's MCP tools and the shape row's beyond them in name order (GAPS
+// `mcp-row-tool`). A profile without the member refuses, as does a name none holds.
 function inlineTools(
   { own, named, mcp }: InlineResume,
   listing: readonly string[],
   member: ReadonlyMap<string, JsonObject> | undefined,
+  declared: readonly NamedTool[],
 ): JsonObject[] {
   if (member === undefined) {
     throw new Error(
@@ -594,39 +669,58 @@ function inlineTools(
     );
   }
 
-  const ownNames = own.flatMap((tool) =>
-    tool.name === DEFERRED_TOOL_PLACEHOLDER || tool.name === TOOL_SEARCH ? [] : [tool.name],
+  const aside = new Set([DEFERRED_TOOL_PLACEHOLDER, TOOL_SEARCH]);
+  const ownNames = own.flatMap((tool) => (aside.has(tool.name) ? [] : [tool.name]));
+  const [declaredMcp, declaredOther] = partition(
+    declared.filter((tool) => !aside.has(tool.name)),
+    isMcpTool,
   );
+  const declaredByName = new Map(declaredOther.map((tool) => [tool.name, tool] as const));
+  // A name the row lacks goes as the shape row recorded it over the member's framing fields, else as the member's.
+  const recorded = (name: string): JsonObject | undefined => {
+    const own = member.get(name);
+    const declared = declaredByName.get(name);
+
+    return declared === undefined ? own : { ...own, ...declared };
+  };
   const definitions: JsonObject[] = [];
   const missing: string[] = [];
-  for (const name of union(ownNames, listing).toSorted()) {
-    const definition = named.get(name) ?? member.get(name);
+  for (const name of uniq([...ownNames, ...listing, ...declaredByName.keys()]).toSorted()) {
+    const definition = named.get(name) ?? recorded(name);
     if (definition === undefined) missing.push(name);
     else definitions.push(definition);
   }
   if (missing.length > 0) {
     throw new Error(
-      `the session's latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}, so the harness sends every tool inline, and lacks ${missing.join(", ")}, which the profile's ${INLINE_TOOLS_MEMBER} member lacks too (GAPS tool-order); run with --live`,
+      [
+        `the session's latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}, so the harness sends every tool inline,`,
+        `and lacks ${missing.join(", ")}, which neither the shape row's declaration nor the profile's`,
+        `${INLINE_TOOLS_MEMBER} member defines (GAPS tool-order); run with --live`,
+      ].join(" "),
     );
   }
 
-  return [...definitions, ...mcp.toSorted(byListedName)];
+  const rowMcp = new Set(mcp.map((tool) => tool.name));
+  const beyond = declaredMcp.filter((tool) => !rowMcp.has(tool.name));
+
+  return [...definitions, ...[...mcp, ...beyond].toSorted(byListedName)];
 }
 
-/** The resume's tool list: `inlineTools` where the row turned tool search off, which adds no tool, else `resumeTools`. */
+/** The resume's tool list over what the session supplies: `inlineTools` where the row turned tool search off, which adds no tool, else `resumeTools`. */
 export function toolListOf(
   tools: JsonValue | undefined,
-  snapshot: Snapshot | undefined,
+  session: SessionTools,
   inline: InlineResume | undefined,
-  loaded: LoadedTools,
   deferred: DeferredListing,
   members: LiveRequests["members"],
 ): ResumeTools {
   if (inline !== undefined) {
-    return { tools: inlineTools(inline, deferred.listing, memberToolsOf(members)), added: [] };
+    const list = inlineTools(inline, deferred.listing, memberToolsOf(members), session.declared);
+
+    return { tools: list, added: [] };
   }
 
-  return resumeTools(tools, snapshot, loaded, new Set(deferred.names));
+  return resumeTools(tools, session, new Set(deferred.names));
 }
 
 /**

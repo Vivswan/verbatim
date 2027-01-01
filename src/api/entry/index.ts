@@ -236,8 +236,6 @@ export {
   type DerivedRequestOptions,
   type LiveRequestOptions,
   MissingModelError,
-  MissingToolsError,
-  type MissingToolsSource,
   type RenderedRequest,
   type RenderRequestOptions,
   type RequestCheckOptions,

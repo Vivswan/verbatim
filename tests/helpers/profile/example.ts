@@ -10,6 +10,7 @@ import { setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { outputFileSync } from "fs-extra/esm";
 import { profileBuild } from "../../../src/api/entry/index.ts";
+import type { ToolDefinition } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
@@ -232,18 +233,17 @@ export function builtProfile(): Promise<Profile> {
   return readProfile(cacheRoot(process.env), EXAMPLE_KEY);
 }
 
-/** The fresh member with `tools` declared on its agent, written under the fixture's work directory as `<name>.atif.jsonl`. */
+/** The fresh member with `tools` declared on its agent as given, written under the fixture's work directory as `<name>.atif.jsonl`. */
 export async function declaringTools(
   fx: SuiteFixture,
   name: string,
-  tools: readonly string[],
+  tools: readonly ToolDefinition[],
 ): Promise<string> {
   const path = join(fx.work, `${name}.atif.jsonl`);
-  const declared = tools.map((tool) => ({ name: tool }));
   const given = (await readAtifFile(fx.atif("fresh"))).document;
   await writeAtifFile(
     path,
-    setInUnsafe(given, ["trajectories", 0, "trajectory", "agent", "tools"], declared),
+    setInUnsafe(given, ["trajectories", 0, "trajectory", "agent", "tools"], tools),
   );
 
   return path;

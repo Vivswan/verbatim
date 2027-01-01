@@ -743,25 +743,33 @@ test("request with no version and no binary refuses naming the reference form an
   );
 });
 
-// The derived request's tools are the profile's clone, so a trajectory declaring more is refused with the same way
-// out as an inexact profile: the message names the tools, and a dated line names the flag to leave behind.
+// The derived request carries the tools the trajectory declares, as listed, a tool the profile's probe never
+// measured among them (the session supplies the tools, the profile the framing), on the dated line too; the live
+// run sends the script's own list.
 test(
-  "a trajectory declaring a tool the derived request does not offer is refused by name and points at --live",
+  "a trajectory declaring a tool the profile does not offer derives with it in the tools, dated or not",
   async () => {
-    const planted = await declaringTools(fx, "declared-more", ["read_file", "run_shell"]);
+    const planted = await declaringTools(fx, "declared-more", [
+      { name: "read_file" },
+      { name: "run_shell" },
+    ]);
     const line = ["request", "example", "--atif", planted, "--turn", "Next."];
+    // A declared tool without a schema prints as an opaque tool, its name inside its body.
+    const names = (outcome: { stdout: string }): string[] =>
+      (
+        JSON.parse(outcome.stdout) as { tools: { name?: string; body?: { name: string } }[] }
+      ).tools.map((tool) => tool.name ?? tool.body?.name ?? "");
 
     const derived = await verbatim(...line);
     const dated = await verbatim(...line, "--date", "2024-02-29");
     const live = await verbatim(...line, "--live");
 
-    expect(derived.code).toBe(2);
-    expect(derived.stderr).toBe(
-      "verbatim request: the profile for example@1.0.0 under probe-model lacks a tool the trajectory's agent declares, so the derived request omits it: run_shell; run with --live\n",
-    );
-    expect(dated.code).toBe(2);
-    expect(dated.stderr).toEndWith("omits it: run_shell; run with --live, without --date\n");
+    expect(derived.code).toBe(0);
+    expect(names(derived)).toEqual(["read_file", "run_shell"]);
+    expect(dated.code).toBe(0);
+    expect(names(dated)).toEqual(["read_file", "run_shell"]);
     expect(live.code).toBe(0);
+    expect(names(live)).toEqual(["read_file"]);
   },
   CLI_CAP,
 );

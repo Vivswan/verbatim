@@ -424,7 +424,7 @@ export type McpName = string & { readonly [MCP_NAME]: true };
 export type McpToolServer =
   /** One configured server prefixes the name: its form, and the key the file spells. */
   | { readonly kind: "server"; readonly server: string; readonly key: string }
-  /** A well-formed name no configured server prefixes, which the resume drops. */
+  /** A well-formed name no configured server prefixes, which no server serves at the launch. */
   | { readonly kind: "unserved" }
   /** No server and tool parts around a separator. */
   | { readonly kind: "malformed" }

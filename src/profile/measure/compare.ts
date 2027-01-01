@@ -74,6 +74,7 @@ import {
 import type { FilledPrompt } from "./slots.ts";
 import {
   heldByStamps,
+  leafCoverage,
   leafMatcher,
   leafText,
   matchesShape,
@@ -128,10 +129,21 @@ const CONTENT_SEPARATOR = "\n\n";
 // What heads the launcher's own leaves in a report, the word of the `launcher-owned` row.
 const LAUNCHER_OWNED_LABEL = "launcher-owned";
 
-/** What a live comparison sets aside as not drift: the profile's unstable leaves with the plug-in's grammar, and the plug-in's owned declaration, whose launcher entries the comparison reads. */
+// What heads the report's line on the declared tools the live run offered none of.
+const UNSERVED_LABEL = "unserved tools";
+
+// The tool list's wire path, set aside whole with unserved tools, since one tool's place shifts every tool after it.
+const TOOLS_PATH = "body.tools";
+
+/**
+ * What a live comparison sets aside as not drift: the profile's unstable leaves with the plug-in's grammar, the
+ * plug-in's owned declaration, whose launcher entries the comparison reads, and, on a request check, the tools the
+ * trajectory declares that the live run offered none of, which set the tool list aside.
+ */
 export interface SetAside {
   readonly unstable: UnstableLeaves;
   readonly owned: readonly Owned[];
+  readonly unserved?: readonly string[];
 }
 
 /** One differing wire leaf the launcher's own run decided: its class, in the words of the `launcher-owned` row, and its path. */
@@ -154,7 +166,7 @@ export interface Remainder {
   /** The leaves the launcher's own run decided, by class. */
   readonly launcherOwned: readonly LauncherLeaf[];
 
-  /** The rendered diff, the launcher-owned lines after it. */
+  /** The rendered diff, the launcher-owned lines after it, then the unserved-tools line where a check set the tool list aside. */
   readonly report: string;
 }
 
@@ -431,6 +443,15 @@ function launcherJudge(
 
     return { entry, claimed: owning.map((rule) => ({ kind: rule.kind, path: entry.path })) };
   };
+}
+
+// The report's one line on the declared tools the live run offered none of; none for none.
+function unservedLines(names: readonly string[]): string[] {
+  return names.length === 0
+    ? []
+    : [
+        `${UNSERVED_LABEL}: ${names.join(", ")}; the live run offers none of these the trajectory declares, so ${TOOLS_PATH} stands aside and the derived list is the trajectory's`,
+      ];
 }
 
 /** The launcher's own leaves as a report and a verify row list them, one line per class with its paths, `launcher-owned: entrypoint at body.metadata.user_id`; none for none. */
@@ -1034,8 +1055,11 @@ function compared(
   const siteOf = dialect.sites(derived);
   const stamped = stampedOwnership(derived, siteOf, setAside.unstable.namer);
   const owned = ownedVariation(setAside.unstable, leaves);
+  const unserved = setAside.unserved ?? [];
+  const underTools = leafCoverage([TOOLS_PATH]);
   const judged = leaves
     .filter((leaf) => !(stamped(leaf) ?? owned(leaf)))
+    .filter((leaf) => unserved.length === 0 || !underTools(leaf.keys))
     .map(launcherJudge(setAside.owned));
   const [theirs, ours] = partition(judged, ({ claimed }) => claimed.length > 0);
   const launcherOwned = theirs.flatMap(({ claimed }) => claimed);
@@ -1073,7 +1097,7 @@ function compared(
       entries,
       gaps: gapsOf(kept),
       launcherOwned,
-      report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLines(launcherOwnedLines(launcherOwned))}`,
+      report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLines([...launcherOwnedLines(launcherOwned), ...unservedLines(unserved)])}`,
     },
     kept,
   };
@@ -1085,7 +1109,8 @@ function compared(
  *
  * @param live - the live request as the recorder parsed it, head included, and the body it parsed
  * @param setAside - the profile's leaves the two runs showed vary with the grammar settling a difference inside one,
- *   and the plug-in's owned declaration, whose launcher entries set a differing leaf aside by class
+ *   the plug-in's owned declaration, whose launcher entries set a differing leaf aside by class, and the declared
+ *   tools the live run offered none of, which set the tool list aside, named in one line of the report
  * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
  * @returns empty everywhere when they agree; a render or a read back the dialect refuses is one entry and one gap
  * @throws {SyntaxError} the live body is not JSON

@@ -388,6 +388,68 @@ export const MIXED_STRINGS_SESSION = sessionPath(
   MIXED_STRINGS_SESSION_ID,
 );
 
+/** The session id of the hand-authored home whose rows declare MCP tools. */
+const MCP_TOOLS_SESSION_ID = "12121212-1212-4121-8121-121212121212";
+
+/**
+ * The hand-authored home of a session recorded under an orchestrator serving MCP tools, resumed with no such
+ * server at the launch (the field tier's class): its snapshot row carries the string's own tools and three MCP
+ * tools of the server `example`, which no config file names; one more of them the session loaded through
+ * ToolSearch, defined by a `deferred_tools_record` row; its last shape row declares them all, so the reader puts
+ * every one on `agent.tools`.
+ */
+const MCP_TOOLS_HOME = join(ROOT, "mcp-tools", "home");
+
+/** The session file inside the MCP-tools home. */
+export const MCP_TOOLS_SESSION = sessionPath(MCP_TOOLS_HOME, WORKSPACE, MCP_TOOLS_SESSION_ID);
+
+/** The string's own tools the MCP-tools session's snapshot row names, every one, in the string's order with the placeholder before the last. */
+export const MCP_TOOLS_OWN = [
+  "Agent",
+  "Bash",
+  "Edit",
+  "ListAgents",
+  "Read",
+  "ReportFindings",
+  "ScheduleWakeup",
+  "Skill",
+  "ToolSearch",
+  "Workflow",
+  "DeferredToolPlaceholder",
+  "Write",
+] as const;
+
+/** The MCP tools the MCP-tools session's snapshot row carries, in the row's order. */
+export const MCP_TOOLS_ROW = [
+  "mcp__example__request_input",
+  "mcp__example__send_note",
+  "mcp__example__background_wait",
+] as const;
+
+/** The MCP tool the MCP-tools session loaded through ToolSearch, its definition the record row's. */
+export const MCP_TOOLS_LOADED = "mcp__example__thread_wait";
+
+/** The fixture profile under the MCP-tools session's own model with the string's own tools under fable at 2.1.358 and the system-turns layout, so a derive of that session adds no own tool and composes the deferred listing's pieces. */
+export function mcpToolsProfile(): Profile {
+  const base = systemTurnsProfile([PIECES.environment, PIECES.model, PIECES.deferred, PIECES.date]);
+  // The placeholder carries the harness's own flag, as a built profile's does, which the shape row's declaration lacks.
+  const tools = MCP_TOOLS_OWN.map((name) => ({
+    name,
+    description: `${name} (own)`,
+    input_schema: { type: "object", properties: {} },
+    ...(name === "DeferredToolPlaceholder" ? { defer_loading: true } : {}),
+  }));
+
+  return {
+    ...base,
+    model: SESSION_MODEL,
+    request: {
+      ...base.request,
+      turn: { ...base.request.turn, body: { ...base.request.turn.body, tools } },
+    },
+  };
+}
+
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };

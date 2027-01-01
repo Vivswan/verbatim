@@ -290,7 +290,7 @@ A string the harness shows an id under (antigravity's catalog labels, measured i
 
 A harness that sends another request shape under one of its own provider identities (Codex under its built-in `openai` provider, which a ChatGPT login runs) gets a profile under that provider too, built on first use for a trajectory whose agent names it (`profile build --provider` builds it ahead); GAPS names each such provider under its harness.
 
-A derived request is refused by name too when the trajectory's agent declares a tool the request does not offer (a session whose harness offered more tools than the profile's probe home, a deferred tool it discovered among them): `--live` runs the binary with its own tool list, and each harness's `declared-tools` row in GAPS.md says where its store carries the declaration.
+A derived request carries the tools the trajectory's agent declares, as the session recorded them, an MCP tool of a server the launch does not serve included: the profile supplies the framing, the session the tools. A fenced check whose live run lacks some sets the tool list aside and says so in one line; each harness's `declared-tools` row in GAPS.md says where its store carries the declaration.
 
 ATIF v2.0 is read and written; v1.8 is read. A trajectory's `status` is derived from its last step's stop reason, as the spec's reference derives it, unless the store's kept end state settles it (codex's end event); `to` and `request` refuse a declared value other than the one the session gives back, naming both values and the way out.
 

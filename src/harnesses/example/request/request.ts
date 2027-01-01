@@ -33,6 +33,7 @@ import {
   originsOf,
   type Part,
   type Request,
+  type Tool,
   type ToolResultPart,
   withOrigins,
 } from "../../../request/records.ts";
@@ -253,6 +254,39 @@ function bodyOf(request: LiveRequests, turn: Turn, history: History): LiveReques
   return request.process;
 }
 
+// The tools the derived request offers: the trajectory's declared tools as listed where it declares any, the
+// profile's list where it declares none. A declared tool goes as the session recorded it, the profile's definition
+// of a tool the script offers filling what the declaration lacks (its description, its schema); one the script does
+// not offer rides with the declaration alone, a schema-less one as its bare name, which the wire reads back as an
+// opaque tool, and a check sets the list aside naming it. The session supplies the tools, the profile the framing.
+function declaredToolsOf(
+  document: AtifTrajectory,
+  offered: readonly Tool[] | undefined,
+): readonly Tool[] | undefined {
+  const declared = rootTrajectory(document).trajectory.agent.tools;
+  if (declared === undefined || declared.length === 0) return offered;
+
+  const own = new Map(
+    (offered ?? []).flatMap((tool) =>
+      tool.type === "function" ? [[tool.name, tool] as const] : [],
+    ),
+  );
+
+  return declared.map(({ name, description, input_schema }): Tool => {
+    const filled = own.get(name);
+    const text = description ?? filled?.description;
+    const parameters = input_schema ?? filled?.parameters;
+
+    return {
+      type: "function",
+      name,
+      ...(text === undefined ? {} : { description: text }),
+      ...(parameters === undefined ? {} : { parameters }),
+      ...(filled?.extras === undefined ? {} : { extras: filled.extras }),
+    };
+  });
+}
+
 // The model the shared rule reads off the document, named: the agent's, else the last step's that names one.
 function namedModel(document: AtifTrajectory): string {
   const model = modelOf(document);
@@ -323,10 +357,13 @@ export function deriveRequest(
   const filled = fillProfile(profile, { ...slots, model }, slotSite);
   const live = bodyOf(filled.request, turn, history);
 
+  const parsed = anthropic.parse(live.body, filled.harness, live);
+  const tools = declaredToolsOf(document.trajectory, parsed.tools);
   const cloned: Request = {
-    ...anthropic.parse(live.body, filled.harness, live),
+    ...parsed,
     model,
     system: [{ text: promptFor(filled.prompt.text, placement.tree), origin: { from: "prompt" } }],
+    ...(tools === undefined ? {} : { tools }),
     messages: messagesFor(document.trajectory, turn, filled.wrapping.compaction_prompt),
   };
 

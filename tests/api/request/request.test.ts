@@ -23,7 +23,7 @@ import {
 } from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { deleteInUnsafe, setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
+import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { escapeRegExp, omit } from "es-toolkit";
 import { readJson, writeJson } from "fs-extra/esm";
 import { split } from "shlex";
@@ -34,7 +34,6 @@ import {
   from,
   InexactProfileError,
   MissingModelError,
-  MissingToolsError,
   NoFenceError,
   profileBuild,
   type ResolvedHarness,
@@ -61,6 +60,7 @@ import type { AtifTrajectory, ContentPart, Step } from "../../../src/atif/docume
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { readSession as readClaudeCodeSession } from "../../../src/harnesses/claude-code/session/read.ts";
 import {
   droppedBefore,
   ExternalRunError,
@@ -110,6 +110,11 @@ import {
   beforeCompaction,
   FOREIGN_ATIF,
   FULL_TREE,
+  MCP_TOOLS_LOADED,
+  MCP_TOOLS_OWN,
+  MCP_TOOLS_ROW,
+  MCP_TOOLS_SESSION,
+  mcpToolsProfile,
   SESSION_ID,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
 import {
@@ -803,38 +808,97 @@ test("with no workspace named, request judges the write against the trajectory's
   expect(mapped.alignment.messages).toContainEqual({ from: "turn" });
 });
 
-// A derived request that omits a tool the trajectory's agent declares is refused by name on the derived paths: the
-// history may reference such a tool with nothing defining it (the Messages API expands a tool_reference from `tools`
-// alone), and the live binary with its own list is the way. The check keeps deriving, its comparison being where a
-// tool-list difference is measured. The control declares the one tool the example offers.
-test(
-  "a trajectory declaring a tool the derived request does not offer is refused by name on the derived paths, the check still runs, and one declaring offered tools alone derives",
-  async () => {
-    const planted = await declaringTools(fx, "declared-more", [
-      "read_file",
-      "run_shell",
-      "spawn_subagent",
-    ]);
-    const control = await declaringTools(fx, "declared-offered", ["read_file"]);
+// A session recorded under an orchestrator serving MCP tools (their definitions on its snapshot and shape rows, one
+// more loaded through ToolSearch and defined by its record row), derived with no such server at the launch: the
+// derived request carries the tools the session declares, MCP tools included, each as the rows define it, with no
+// refusal for a tool the profile's probe never measured; the profile supplies the framing, the session the tools.
+test("a claude-code session declaring MCP tools of a server the launch does not serve derives with every one of them in its tools, as the rows define them", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, mcpToolsProfile());
+  vi.stubEnv("SHELL", "/bin/bash");
+  onTestFinished(() => vi.unstubAllEnvs());
+  const session = await readClaudeCodeSession(MCP_TOOLS_SESSION);
+  const declared = toolNames(
+    (rootTrajectory(session.trajectory).trajectory.agent.tools ?? []).map((tool) => ({
+      type: "function",
+      name: tool.name,
+    })),
+  );
 
-    for (const run of [
-      () => request({ harness: example, atif: planted, turn: TURN }),
-      () => requestMap({ harness: example, atif: planted, turn: TURN }),
-    ]) {
-      const refusal = run();
-      await expect(refusal).rejects.toBeInstanceOf(MissingToolsError);
-      await expect(refusal).rejects.toMatchObject({
-        tools: ["run_shell", "spawn_subagent"],
-        source: "profile",
-      });
-      await expect(refusal).rejects.toThrow(
-        "the profile for example@1.0.0 under probe-model lacks 2 tools the trajectory's agent declares, so the derived request omits them: run_shell, spawn_subagent",
-      );
-    }
+  const derived = await request({ harness: CLAUDE_CODE, atif: session, turn: TURN });
+  const tools = derived.request.tools ?? [];
+  const names = toolNames(tools);
+  const byName = new Map(
+    tools.flatMap((tool) => (tool.type === "function" ? [[tool.name, tool]] : [])),
+  );
+
+  expect(declared).toEqual(expect.arrayContaining([...MCP_TOOLS_ROW, MCP_TOOLS_LOADED]));
+  expect(names).toEqual(expect.arrayContaining(declared));
+  expect(names.slice(0, MCP_TOOLS_OWN.length - 1)).toEqual(
+    MCP_TOOLS_OWN.filter((name) => name !== "DeferredToolPlaceholder"),
+  );
+  expect(byName.get("mcp__example__send_note")).toMatchObject({
+    description: "mcp__example__send_note, as the row says.",
+    parameters: { type: "object", properties: { message: { type: "string" } } },
+  });
+  expect(byName.get(MCP_TOOLS_LOADED)).toMatchObject({
+    description: `${MCP_TOOLS_LOADED}, as the record says.`,
+    extras: { defer_loading: true },
+  });
+  expect(
+    (JSON.parse(derived.body) as { tools: { name: string }[] }).tools.map((tool) => tool.name),
+  ).toEqual(names);
+});
+
+// The derived request carries the tools the trajectory declares, as listed and as recorded: the profile supplies
+// the framing and the session the tools, so a declared tool the profile's probe never measured rides with its
+// declared definition (a schema-less one as its bare name, an opaque tool on the wire), a declared definition of a
+// tool the script offers wins over the script's, and a bare declaration of that tool takes the script's fields;
+// nothing refuses. The check's live run offers the script's tools alone, so it sets the tool list aside and says so
+// in one line, no remainder. The control declares the script's one tool by name alone, and a document declaring
+// none derives the profile's list.
+test(
+  "a trajectory declaring tools derives with them as listed and recorded, the check sets the tool list aside naming the ones the live run lacks, and one declaring none derives the profile's",
+  async () => {
+    const schema = {
+      type: "object",
+      properties: { file_path: { type: "string" } },
+      required: ["file_path"],
+    };
+    const planted = await declaringTools(fx, "declared-more", [
+      { name: "read_file", description: "Read a file by its own path.", input_schema: schema },
+      { name: "run_shell" },
+      { name: "spawn_subagent", input_schema: { type: "object", properties: {} } },
+    ]);
+    const control = await declaringTools(fx, "declared-offered", [{ name: "read_file" }]);
+    const offered = (await request({ harness: example, atif: fx.atif("fresh"), turn: TURN }))
+      .request.tools;
+
+    const derived = await request({ harness: example, atif: planted, turn: TURN });
+    const mapped = await requestMap({ harness: example, atif: planted, turn: TURN });
     const checked = await requestCheck({ harness: example, atif: planted, turn: TURN });
+    const declaring = await request({ harness: example, atif: control, turn: TURN });
+
+    expect(toolNames(offered)).toEqual(["read_file"]);
+    expect(toolNames(derived.request.tools)).toEqual(["read_file", "run_shell", "spawn_subagent"]);
+    expect(derived.request.tools?.[0]).toMatchObject({
+      type: "function",
+      name: "read_file",
+      description: "Read a file by its own path.",
+      parameters: schema,
+    });
+    expect(derived.request.tools?.[1]).toEqual({ type: "opaque", body: { name: "run_shell" } });
+    expect(derived.request.tools?.[2]).toEqual({
+      type: "function",
+      name: "spawn_subagent",
+      parameters: { type: "object", properties: {} },
+    });
+    expect(mapped.alignment.messages).toContainEqual({ from: "turn" });
     expect(checked.entries).toEqual([]);
-    const derived = await request({ harness: example, atif: control, turn: TURN });
-    expect(toolNames(derived.request.tools)).toEqual(["read_file"]);
+    expect(checked.report).toBe(
+      "unserved tools: run_shell, spawn_subagent; the live run offers none of these the trajectory declares, so body.tools stands aside and the derived list is the trajectory's\n",
+    );
+    expect(declaring.request.tools).toEqual(offered);
   },
   BUILD_CAP,
 );
@@ -943,18 +1007,8 @@ test(
       const written = await sessionDocumentOf(
         await from({ harness: { name: "claude-code" }, home, id: SESSION_ID }),
       );
-      // The written session declares the harness's own tools, which the fixture profile's body lacks and the
-      // missing-tools refusal would name before the gate; the gate is what this test reads, so the declaration
-      // goes (an emptied one the writer refuses, having no place for the field beside its own row).
-      const undeclared = deleteInUnsafe(written.trajectory, [
-        "trajectories",
-        0,
-        "trajectory",
-        "agent",
-        "tools",
-      ]);
       const atif = join(fx.work, "written.atif.jsonl");
-      await writeAtifFile(atif, undeclared, written.blobs);
+      await writeAtifFile(atif, written.trajectory, written.blobs);
       const inputs = { harness: CLAUDE_CODE, turn: TURN, history: "continuous" } as const;
 
       // The fixture's tree, copied out of the repository (a workspace inside one is refused by name), stands at the

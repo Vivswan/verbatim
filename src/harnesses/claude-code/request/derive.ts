@@ -11,8 +11,8 @@
 // own where its rows carry one; the derive reads each off the profile's own body and copies no table of models. A
 // session the harness wrote carries its prompt, and from its second snapshot row its tools, in its latest
 // prompt_snapshot row since its last compaction, which a resume replays whatever the model string, the identity
-// sentence the row's cliPrefix names with them where it is one of the binary's own, its MCP tools
-// riding where the config file names their server and dropped where it does not; a later turn
+// sentence the row's cliPrefix names with them where it is one of the binary's own, its MCP tools riding as the
+// row defines them whatever the config file names (the session supplies the tools); a later turn
 // announces what the session's rows have not, a piece per row: the model piece under another string, the deferred
 // names the rows never listed, the agents and skills listings, the auto-mode note, and the attribution reminder,
 // and withdraws a listed deferred tool or agent type the placement lacks; where the placement changed since the
@@ -149,6 +149,7 @@ import {
 } from "./settings.ts";
 import {
   type DeferredListing,
+  declaredToolsOf,
   inlineResumeOf,
   type LoadedTools,
   loadedToolsOf,
@@ -156,12 +157,10 @@ import {
   mcpRuleRefusal,
   refuseAdditionUnmeasured,
   refuseDenyUnmeasured,
-  refuseDroppedLoaded,
-  resolvedServer,
   SNAPSHOT_KIND,
   type Snapshot,
+  serversOf,
   snapshotOf,
-  TOOL_SEARCH,
   toolListOf,
   toolSetOf,
 } from "./tools.ts";
@@ -674,16 +673,17 @@ function listedNames(deltas: readonly JsonObject[], added: string, removed: stri
   return listed;
 }
 
-// A server the config file names with none of its tools in the latest snapshot row or in the deferred listing the
-// delta rows since the last boundary leave (the rows a turn after it reads, GAPS `reopening-rows`) refuses by file
-// as a run outside the process, the first such server named: what the harness sends for it follows a handshake no
-// derivation performs (its tools the rows lack joined the turn's deferred listing in every capture, GAPS
-// `mcp-row-tool`); a server the rows stand for is read from them. With tool search off (`inline`) a server's tools
-// ride inline from the snapshot row alone and a delta row counts for nothing (`announcedOf`), so the row alone
-// stands for a server.
+// A server the config file names with none of its tools in the latest snapshot row, in the shape row's declaration
+// (a session of one prompt, GAPS `declared-tools`) or in the deferred listing the delta rows since the last boundary
+// leave (the rows a turn after it reads, GAPS `reopening-rows`) refuses by file as a run outside the process, the
+// first such server named: what the harness sends for it follows a handshake no derivation performs (its tools the
+// rows lack joined the turn's deferred listing in every capture, GAPS `mcp-row-tool`); a server the rows stand for
+// is read from them. With tool search off (`inline`) a server's tools ride inline from the snapshot row alone and a
+// delta row counts for nothing (`announcedOf`), so the row and the declaration alone stand for a server.
 function refuseUnseenServers(
   servers: McpServers,
   snapshot: Snapshot | undefined,
+  declared: readonly { readonly name: string }[],
   since: readonly Step[],
   inline: boolean,
 ): void {
@@ -692,9 +692,12 @@ function refuseUnseenServers(
   const deltas = inline ? [] : attachmentsOf(since, DEFERRED_DELTA_KIND);
   const listed = [...listedNames(deltas, "addedNames", "removedNames")]
     .filter(isMcpName)
-    .map((name) => resolvedServer(name, servers, "the session's deferred-tool rows list"))
-    .flatMap((resolved) => (resolved.kind === "server" ? [resolved.server] : []));
-  const carried = [...(snapshot?.servers ?? []), ...listed];
+    .flatMap((name) => serversOf(name, servers));
+  const shaped = declared
+    .map((tool) => tool.name)
+    .filter(isMcpName)
+    .flatMap((name) => serversOf(name, servers));
+  const carried = [...(snapshot?.servers ?? []), ...shaped, ...listed];
   const [unseen] = difference([...servers.names.keys()], carried);
   if (unseen === undefined) return;
 
@@ -703,8 +706,8 @@ function refuseUnseenServers(
     file: servers.file,
     key: fieldPath(MCP_SERVERS_KEY, servers.names.get(unseen) ?? unseen),
     effect: inline
-      ? `none of whose tools the latest ${SNAPSHOT_KIND} row carries, and a deferred-tool row counts for nothing with tool search off, so what the harness sends for it follows a handshake`
-      : `none of whose tools the latest ${SNAPSHOT_KIND} row carries or the deferred listing lists, so what the harness sends for it follows a handshake`,
+      ? `none of whose tools the latest ${SNAPSHOT_KIND} row carries or the shape row declares, and a deferred-tool row counts for nothing with tool search off, so what the harness sends for it follows a handshake`
+      : `none of whose tools the latest ${SNAPSHOT_KIND} row carries, the shape row declares or the deferred listing lists, so what the harness sends for it follows a handshake`,
     row: "mcp-row-tool",
   });
 }
@@ -714,9 +717,7 @@ function refuseUnseenServers(
 // names lead, each group in code-unit order (fenced captures under fable with one, two and four names).
 function withdrawnToolsOf(gone: readonly string[], servers: McpServers): WithdrawnTools {
   const withdrawn = gone.filter(
-    (name) =>
-      !isMcpName(name) ||
-      resolvedServer(name, servers, "the session's deferred-tool rows list").kind === "unserved",
+    (name) => !isMcpName(name) || serversOf(name, servers).length === 0,
   );
   const [mcp, builtIn] = partition(withdrawn, isMcpName);
 
@@ -836,7 +837,10 @@ function announcedOf(
     deferred: deferredNames,
     withdrawnTools,
     withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
-    removedServerTools: loaded.stale.map((tool) => tool.name).sort(compareListedNames),
+    // With tool search off no deferred piece goes out, the notice for a gone server's loaded tools with it.
+    removedServerTools: inputs.inline
+      ? []
+      : loaded.stale.map((tool) => tool.name).sort(compareListedNames),
     agents: agentDeltas.length === 0,
     skills: skillsAnnouncementOf(ofKind(SKILL_LISTING_KIND), inputs),
     autoMode: attachmentsOf(rendered, AUTO_MODE_KIND).length === 0,
@@ -2150,20 +2154,6 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
   );
 }
 
-// With tool search off the opening sends no deferred-tools piece (the inline-tools member under fable; GAPS
-// `inline-tools`), so the derive leaves the piece out, and a deferred_tools_delta row changes nothing (measured at
-// 2.1.358, `announcedOf`). A session that loaded a tool through ToolSearch from an MCP server the config file no
-// longer names (a withdrawal due) has a turn no capture shows under tool search off: refused by that reason,
-// rather than a withdrawal composed for a piece that is not sent (GAPS `tool-order`).
-function refuseStaleLoadedUnderInline(loaded: LoadedTools): void {
-  if (loaded.stale.length === 0) return;
-
-  const names = loaded.stale.map((tool) => tool.name).join(", ");
-  throw new Error(
-    `the session loaded ${names} through ToolSearch from an MCP server the config file no longer names, and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what a turn carries for their withdrawal with tool search off is unmeasured (GAPS tool-order); run with --live`,
-  );
-}
-
 /** The body under the turn's effort, and the per-turn control the composer replays where the body carries one. */
 interface ShapedBody {
   readonly shaped: JsonObject;
@@ -2221,12 +2211,11 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
  *   project scope, or a user-scope server with no tool in the latest snapshot row or the deferred listing): a run
  *   outside the process the derive never makes
  * @throws {Error} a compaction request with no prompt or whose history holds no response, a compacted session
- *   under a compaction prompt of another wording, rows recording auto mode, a snapshot or deferred-tool row refused
- *   by name (a tool it lacks with tool search off, on a compaction turn, or under the reminders or
- *   wrapped-system-turns layout, and one the session also loaded through ToolSearch, among them), an MCP tool of a
- *   plugin's server or beside a loaded tool the listing lacks, a withdrawal with no listing to place it in or on
- *   the turn after the harness's own compaction, a settings file out of shape or unmeasured, or under the
- *   continuous history a compaction step or a response without metrics
+ *   under a compaction prompt of another wording, rows recording auto mode, a snapshot row refused by name (a tool
+ *   it lacks with tool search off, on a compaction turn, or under the reminders or wrapped-system-turns layout,
+ *   among them), a withdrawal with no listing to place it in or on the turn after the harness's own compaction, a
+ *   settings file out of shape or unmeasured, or under the continuous history a compaction step or a response
+ *   without metrics
  */
 // biome-ignore lint/complexity/useMaxParams: the plug-in contract's positional shape, its seventh parameter the check's result order
 export function deriveRequest(
@@ -2372,7 +2361,8 @@ function composeRequest(
   const live = liveExemplarOf(exemplars, turn);
   const { body } = live;
   const inline = inlineResumeOf(body.tools, snapshot);
-  refuseUnseenServers(settings.mcpServers, snapshot, since, inline !== undefined);
+  const declared = declaredToolsOf(main);
+  refuseUnseenServers(settings.mcpServers, snapshot, declared, since, inline !== undefined);
   const model = String(body.model ?? filled.model);
   const turnMessages = bodyMessages(exemplars.turn.body);
   const layout: Layout = layoutOf(turnMessages);
@@ -2384,14 +2374,12 @@ function composeRequest(
   };
   const pieces = markedPieces(exemplarsOf(profile, opened, turn).turn, layout, slots, launch);
   const deferred = deferredListingOf(pieces, settings);
-  // The tools the session loaded through ToolSearch, a dropped MCP tool among them refusing, and the tools the
-  // resume sends under the row, the inline-tools member supplying the binary's own definitions with tool search
-  // off.
+  // The tools the session loaded through ToolSearch, and the tools the resume sends under the row, the
+  // inline-tools member supplying the binary's own definitions with tool search off.
   const loaded = loadedToolsUnder(loadedToolsOf(walked.main), settings.mcpServers);
-  refuseDroppedLoaded(snapshot, loaded.all);
-  const resume = toolListOf(body.tools, snapshot, inline, loaded, deferred, exemplars.members);
+  const session = { snapshot, loaded, declared };
+  const resume = toolListOf(body.tools, session, inline, deferred, exemplars.members);
   refuseAdditionUnmeasured(resume.added, turn, layout);
-  if (inline !== undefined) refuseStaleLoadedUnderInline(loaded);
   const inputs: TurnInputs = {
     turn,
     situation: situationOf(main, opened, since, snapshot),
