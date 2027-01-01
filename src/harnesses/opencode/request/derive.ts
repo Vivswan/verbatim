@@ -8,6 +8,7 @@
 // back by the model's dialect into the neutral form, and each message is named by the built message it renders.
 
 import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
+import { platform } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
@@ -256,7 +257,14 @@ const DATE_NAMES = new Intl.DateTimeFormat("en-US", {
 
 const GIT_PREFIX = "Is directory a git repo: ";
 const OS_PREFIX = "Platform: ";
-const SHELL_PREFIX = "Commands run on Linux using ";
+
+// The platform's word in the shell tool's description, as @opencode/core 2.7.0's shell tool spells it.
+const PLATFORM_WORDS: ReadonlyMap<string, string> = new Map([
+  ["darwin", "macOS"],
+  ["win32", "Windows"],
+  ["linux", "Linux"],
+]);
+
 const MODEL_NAME_PREFIX = "- Name: ";
 const MODEL_ID_PREFIX = "- Model ID: ";
 // The system prompt names the harness's own temp directory once, in `Prefer <temp>/opencode over generic system
@@ -426,11 +434,16 @@ function tempChildOf(temp: string): string {
   return resolvedWhenMade(join(temp, TEMP_CHILD));
 }
 
+/** The text before the shell's name in the shell tool's description on `os`, node's platform name, as the harness spells it. */
+export function shellPrefix(os: string): string {
+  return `Commands run on ${PLATFORM_WORDS.get(os) ?? os} using `;
+}
+
 /**
  * Where and how the harness prints a slot, as the probe measured it: the model in the body's `model` and on the
  * model block's `Name:` and `Model ID:` lines, the date in `Date.toDateString()` form on the `Today's date:` line,
  * the git state as `yes` or `no` on the `Is directory a git repo:` line, the platform on the `Platform:` line, the
- * login shell's name after `Commands run on Linux using` in the shell tool's description, the temp directory's
+ * shell's name after `Commands run on <Platform> using` in the shell tool's description, the temp directory's
  * `opencode` child after `Prefer `, spelled as the kernel will once the harness makes it, and a path as it is
  * wherever the harness refers to it.
  *
@@ -447,7 +460,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   }
   if (name === "date") return [{ before: DATE_PREFIX, text: dateText(value) }];
   if (name === "os") return [{ before: OS_PREFIX, text: value }];
-  if (name === "shell") return [{ before: SHELL_PREFIX, text: value }];
+  if (name === "shell") return [{ before: shellPrefix(platform()), text: value }];
   if (name === "temp") return [{ before: TEMP_PREFIX, text: tempChildOf(value) }];
   if (name !== "git") return [{ before: "", text: value }];
 

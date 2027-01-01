@@ -49,7 +49,11 @@ import {
   OWN_PROVIDER,
   PACKAGES,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { deriveRequest, slotSite } from "../../../../src/harnesses/opencode/request/derive.ts";
+import {
+  deriveRequest,
+  shellPrefix,
+  slotSite,
+} from "../../../../src/harnesses/opencode/request/derive.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots, localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
@@ -2109,23 +2113,30 @@ test("the date slot spells every weekday and month as toDateString does, keeps a
   );
   expect(slotSite("git", "true")).toEqual([{ before: "Is directory a git repo: ", text: "yes" }]);
   expect(slotSite("os", "linux")).toEqual([{ before: "Platform: ", text: "linux" }]);
-  expect(slotSite("shell", "bash")).toEqual([
-    { before: "Commands run on Linux using ", text: "bash" },
-  ]);
   expect(() => slotSite("git", "maybe")).toThrow('the git slot takes true or false, not "maybe"');
 });
 
+// The fenced build's measured text on Linux, which the marker spells byte for byte to find the slot there.
+test.skipIf(process.platform !== "linux")(
+  "the shell slot's site on Linux is the shell tool's measured text",
+  () => {
+    expect(slotSite("shell", "bash")).toEqual([
+      { before: "Commands run on Linux using ", text: "bash" },
+    ]);
+  },
+);
+
 test("the shell slot is marked where the shell tool's description names the login shell and nowhere else; the control without the site marks every bash", () => {
-  const text =
-    "Execute a shell command and return its output. Commands run on Linux using bash. Quote paths; bash -c runs a string.";
+  const prefix = shellPrefix(process.platform);
+  const text = `Execute a shell command and return its output. ${prefix}bash. Quote paths; bash -c runs a string.`;
   const values = { shell: "bash" };
 
   expect(findSlots(text, values, slotSite)).toEqual({
-    text: "Execute a shell command and return its output. Commands run on Linux using {shell}. Quote paths; bash -c runs a string.",
+    text: `Execute a shell command and return its output. ${prefix}{shell}. Quote paths; bash -c runs a string.`,
     slots: ["shell"],
   });
   expect(findSlots(text, values).text).toBe(
-    "Execute a shell command and return its output. Commands run on Linux using {shell}. Quote paths; {shell} -c runs a string.",
+    `Execute a shell command and return its output. ${prefix}{shell}. Quote paths; {shell} -c runs a string.`,
   );
 });
 
