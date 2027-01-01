@@ -33,6 +33,7 @@ import { isJsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { derivedOf } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   FIXTURES,
@@ -684,12 +685,11 @@ async function expectReducedWrites(
   expect([...new Set(paths)].toSorted(), `${label}: the refusal is the walk's one pass`).toEqual(
     [...error.paths].toSorted(),
   );
-  const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  }).catch((thrown: unknown) => {
+  const written = await writeTrajectory(
+    { ...document, trajectory: reduced },
+    profile,
+    placedAt(home, WORKSPACE),
+  ).catch((thrown: unknown) => {
     throw new Error(
       `${label}: the reduced document (less ${error.paths.join(", ")}) was refused: ${String(thrown)}`,
     );
@@ -718,12 +718,7 @@ async function attempted(
   const edited: Path = ["steps", index, ...mutation.path];
   let written: { readonly paths: readonly string[] };
   try {
-    written = await writeTrajectory(mutated, profile, {
-      home,
-      userHome: home,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    written = await writeTrajectory(mutated, profile, placedAt(home, WORKSPACE));
   } catch (thrown) {
     const error = typedRefusal(thrown, label);
     expectRefusedOnBranch(error, mutation, edited, label);
@@ -836,12 +831,11 @@ async function attemptedHeaderEdit(fixture: HeaderFixture, edit: HeaderEdit): Pr
   const label = `${fixture.name}: ${edit.name}`;
   let written: { readonly paths: readonly string[] };
   try {
-    written = await writeTrajectory(withHeader(fixture.document, edit.header), fixture.profile, {
-      home: join(fixture.dir, label),
-      userHome: join(fixture.dir, label),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    written = await writeTrajectory(
+      withHeader(fixture.document, edit.header),
+      fixture.profile,
+      placedAt(join(fixture.dir, label), WORKSPACE),
+    );
   } catch (thrown) {
     const error = typedRefusal(thrown, label);
     expect(onBranch(error, edit.path), `${label}: ${String(error)}`).toBe(true);
@@ -1001,12 +995,7 @@ test.each(CONVERSATIONS)(
       // Written back where it was: the workspace is the conversation's own.
       const workspace =
         document.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd ?? WORKSPACE;
-      const written = await writeTrajectory(document, profile, {
-        home: dir,
-        userHome: dir,
-        workspace,
-        tree: workspace,
-      });
+      const written = await writeTrajectory(document, profile, placedAt(dir, workspace));
       const target = written.paths[0] as string;
 
       for (const table of TABLES) {

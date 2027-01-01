@@ -14,6 +14,7 @@ import {
 } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
@@ -40,7 +41,7 @@ function placementIn(dir: string): Placement {
   mkdirSync(home, { recursive: true });
   layUnder(workspace, { "AGENTS.md": RULES });
 
-  return { home, userHome: home, workspace, tree: workspace };
+  return placedAt(home, workspace);
 }
 
 // The derive as the CLI reaches it: the document less what the store refuses (the one drop), then the derivation.
@@ -483,12 +484,7 @@ test("the repository's personal customization folder names its hooks and plug-in
 test("an excluded single plug-in's manifests are never read and nothing under it is listed, where the same entry kept refuses by the first read", async () => {
   await withScratch((dir) => {
     const root = join(dir, "repo");
-    const placement: Placement = {
-      home: join(dir, "home"),
-      userHome: join(dir, "home"),
-      workspace: root,
-      tree: root,
-    };
+    const placement: Placement = placedAt(join(dir, "home"), root);
     layUnder(root, {
       ".jj/repo": "",
       ".agents/plugins.json": JSON.stringify({
@@ -661,12 +657,7 @@ test("a resolved entry's own exclusion is judged by the claimed name the harness
 test("a .gemini file at the root names no personal folder; a personal directory that is the root counts its folder once", async () => {
   await withScratch((dir) => {
     const root = join(dir, "repo");
-    const placement: Placement = {
-      home: join(dir, "home"),
-      userHome: join(dir, "home"),
-      workspace: root,
-      tree: root,
-    };
+    const placement: Placement = placedAt(join(dir, "home"), root);
     layUnder(root, {
       ".jj/repo": "",
       ".gemini": "a file, not a folder\n",

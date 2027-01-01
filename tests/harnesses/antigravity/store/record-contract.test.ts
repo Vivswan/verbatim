@@ -21,6 +21,7 @@ import { spanNamer } from "../../../../src/profile/measure/unstable.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
@@ -103,12 +104,7 @@ async function roundTrip(
   profile: Profile,
   dir: string,
 ): Promise<SessionDocument> {
-  const written = await writeTrajectory(document, profile, {
-    home: dir,
-    userHome: dir,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const written = await writeTrajectory(document, profile, placedAt(dir, WORKSPACE));
 
   return readTrajectory(written.paths[0] as string);
 }
@@ -184,7 +180,7 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const workspace = join(dir, "workspace");
     mkdirSync(home, { recursive: true });
     mkdirSync(workspace, { recursive: true });
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(fixture, document, placement);
     const derived = deriveRequest(

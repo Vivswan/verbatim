@@ -33,6 +33,7 @@ import { RECORD_KEYS, refusalOf } from "../../../../src/harnesses/contract/walk/
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { atifFields, shaped } from "../../census/atif-schema.ts";
 import {
@@ -863,12 +864,11 @@ test.each(CASES.map((item) => [item.name, item] as const))(
         ...refused,
       ]);
       const { reduced } = expectOnePass(unsupportedFields, document.trajectory, _name);
-      const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-        home: join(dir, "written"),
-        userHome: join(dir, "written"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const written = await writeTrajectory(
+        { ...document, trajectory: reduced },
+        profile,
+        placedAt(join(dir, "written"), WORKSPACE),
+      );
       const back = await readTrajectory(written.paths[0] as string);
       // A call no part names comes back with its marker after the content (markedStep, the store's own fill).
       expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
@@ -924,12 +924,11 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
     ]);
     const { reduced } = expectOnePass(unsupportedFields, document.trajectory, "empty summary");
     expect(reduced.trajectories[0]?.steps[6]?.compaction).toBeUndefined();
-    const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-      home: join(dir, "written"),
-      userHome: join(dir, "written"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeTrajectory(
+      { ...document, trajectory: reduced },
+      profile,
+      placedAt(join(dir, "written"), WORKSPACE),
+    );
     const back = await readTrajectory(written.paths[0] as string);
     const plain = omit(original, ["compaction"]);
     expect(withoutNamespace(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
@@ -943,12 +942,7 @@ test("a checkpoint's empty summary takes the compaction with it in one pass, and
     );
     const keyless = withStep(source, 6, (step) => ({ ...step, compaction: {} }));
     expect(unsupportedFields(keyless.trajectory)).toEqual([]);
-    const kept = await writeTrajectory(keyless, profile, {
-      home: join(dir, "keyless"),
-      userHome: join(dir, "keyless"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const kept = await writeTrajectory(keyless, profile, placedAt(join(dir, "keyless"), WORKSPACE));
     expect(kinds(kept.paths[0] as string)).toEqual(kinds(path));
     const keptBack = await readTrajectory(kept.paths[0] as string);
     expect(keptBack.trajectory.trajectories[0]?.steps[6]?.compaction).toEqual({});
@@ -975,12 +969,11 @@ test("a checkpoint's empty summary beside a text takes the compaction alone, and
       "steps[6].compaction.summary",
     ]);
     const { reduced } = expectOnePass(unsupportedFields, document.trajectory, "text kept");
-    const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-      home: join(dir, "written"),
-      userHome: join(dir, "written"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeTrajectory(
+      { ...document, trajectory: reduced },
+      profile,
+      placedAt(join(dir, "written"), WORKSPACE),
+    );
     const back = await readTrajectory(written.paths[0] as string);
     const plain = omit(original, ["compaction"]);
     expect(withoutNamespace(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
@@ -1030,12 +1023,11 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
       "steps[6].compaction",
     ]);
     const { reduced } = expectOnePass(unsupportedFields, document.trajectory, "empty map");
-    const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-      home: join(dir, "written"),
-      userHome: join(dir, "written"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeTrajectory(
+      { ...document, trajectory: reduced },
+      profile,
+      placedAt(join(dir, "written"), WORKSPACE),
+    );
     const back = await readTrajectory(written.paths[0] as string);
     const plain = omit(original, ["compaction"]);
     expect(withoutNamespace(back.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
@@ -1054,12 +1046,11 @@ test("a compaction of an empty summary and an empty extensions map goes whole be
       "steps[6].compaction",
     ]);
     const plainStep = expectOnePass(unsupportedFields, mapOnly.trajectory, "map alone").reduced;
-    const kept = await writeTrajectory({ ...mapOnly, trajectory: plainStep }, profile, {
-      home: join(dir, "map-alone"),
-      userHome: join(dir, "map-alone"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const kept = await writeTrajectory(
+      { ...mapOnly, trajectory: plainStep },
+      profile,
+      placedAt(join(dir, "map-alone"), WORKSPACE),
+    );
     const keptBack = await readTrajectory(kept.paths[0] as string);
     expect(withoutNamespace(keptBack.trajectory.trajectories[0]?.steps[6], ["steps", 6])).toEqual(
       withoutNamespace({ ...plain, content: [...text] }, ["steps", 6]),
@@ -1097,12 +1088,11 @@ test("a compaction's extensions are refused by path: with the summary gone the c
       'steps[6].compaction.extensions["com.example"]',
     ]);
     const { reduced } = expectOnePass(unsupportedFields, kept.trajectory, "kept");
-    const written = await writeTrajectory({ ...kept, trajectory: reduced }, profile, {
-      home: join(dir, "written"),
-      userHome: join(dir, "written"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeTrajectory(
+      { ...kept, trajectory: reduced },
+      profile,
+      placedAt(join(dir, "written"), WORKSPACE),
+    );
     const back = await readTrajectory(written.paths[0] as string);
     expect(back.trajectory.trajectories[0]?.steps[6]?.compaction).toEqual({ summary: "kept" });
     expect(
@@ -1154,12 +1144,11 @@ test("a header record the store could not take back is refused whole, and the he
         name,
       ).toEqual([RECORD]);
       const { reduced } = expectOnePass(unsupportedFields, edited, name);
-      const written = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-        home: join(dir, name),
-        userHome: join(dir, name),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const written = await writeTrajectory(
+        { ...document, trajectory: reduced },
+        profile,
+        placedAt(join(dir, name), WORKSPACE),
+      );
       const back = await readTrajectory(written.paths[0] as string);
       const header = back.trajectory.trajectories[0]?.trajectory;
       expect(header?.start_time, name).toBe(trajectory.trajectory.start_time);
@@ -1291,12 +1280,11 @@ test("a first workspace entry naming another URI than the first workspace URI is
         name,
       ).toEqual(refused);
       const { reduced } = expectOnePass(unsupportedFields, edited, name);
-      const out = await writeTrajectory({ ...document, trajectory: reduced }, profile, {
-        home: join(dir, name.replaceAll(/[^a-z]+/g, "-")),
-        userHome: join(dir, name.replaceAll(/[^a-z]+/g, "-")),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const out = await writeTrajectory(
+        { ...document, trajectory: reduced },
+        profile,
+        placedAt(join(dir, name.replaceAll(/[^a-z]+/g, "-")), WORKSPACE),
+      );
       expect([name, readConversation(out.paths[0] as string).metadata.workspaces]).toEqual([
         name,
         written,
@@ -1420,12 +1408,11 @@ test.each([
       const path = place(root);
       expect(unsupportedFields(document).map((field) => field.path)).toEqual([path]);
       const { reduced } = expectOnePass(unsupportedFields, document, name);
-      const written = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
-        home: join(dir, "written"),
-        userHome: join(dir, "written"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const written = await writeTrajectory(
+        { ...session, trajectory: reduced },
+        profile,
+        placedAt(join(dir, "written"), WORKSPACE),
+      );
       const back = await readTrajectory(written.paths[0] as string);
       const marks = own(back.trajectory.trajectories[0] as TrajectoryWithSteps);
       expect(isJsonObject(marks) && isJsonObject(marks.record)).toBe(true);
@@ -1445,12 +1432,11 @@ test.each(PAYLOADS)(
       const path = place(root);
       expect(unsupportedFields(document).map((field) => field.path)).toEqual([path]);
       const { reduced } = expectOnePass(unsupportedFields, document, name);
-      const written = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
-        home: join(dir, "written"),
-        userHome: join(dir, "written"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const written = await writeTrajectory(
+        { ...session, trajectory: reduced },
+        profile,
+        placedAt(join(dir, "written"), WORKSPACE),
+      );
       const back = await readTrajectory(written.paths[0] as string);
       expect(withoutNamespace(back.trajectory.trajectories[0]?.steps, ["steps"])).toEqual(
         withoutNamespace(reduced.trajectories[0]?.steps, ["steps"]),
@@ -1632,12 +1618,7 @@ test("a fresh model step named by a placeholder the rows name twice passes the w
     };
     expect(unsupportedFields(appended.trajectory)).toEqual([]);
 
-    const written = await writeTrajectory(appended, profile, {
-      home: dir,
-      userHome: dir,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await writeTrajectory(appended, profile, placedAt(dir, WORKSPACE));
     const conversation = readConversation(written.paths[0] as string);
     expect(conversation.steps.at(-1)?.payload.metadata).toMatchObject({
       model_info: { model_name: "MODEL_PLACEHOLDER_M341" },

@@ -27,6 +27,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectEntries, RECORD_MUTATIONS } from "../../census/record-census.ts";
 import { at, planted } from "../../census/record-contract.ts";
@@ -203,12 +204,11 @@ async function expectNamedOrCarried(given: Case): Promise<void> {
   if (covered(named, [...owner, ...RECORD, ...keys], plantedKey)) return;
 
   expect(named, label).toEqual([]);
-  const out = await writeTrajectory({ ...session, trajectory: reduced }, profile, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const out = await writeTrajectory(
+    { ...session, trajectory: reduced },
+    profile,
+    placedAt(home, WORKSPACE),
+  );
   const back = await readTrajectory(out.paths[0] as string);
   const carried = at(back, [...recordKeys(back.trajectory, owner), ...keys]) as
     | JsonValue

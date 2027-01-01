@@ -7,17 +7,13 @@ import { PROBE } from "../../../../src/harnesses/antigravity/launch/probe.ts";
 import { RULE_FILES } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { ModelStep, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { profileFixture } from "../harness/shared.ts";
 
 setDefaultTimeout(STORE_CAP);
 
-const PLACEMENT = {
-  home: "/tmp/example-home",
-  userHome: "/tmp/example-home",
-  workspace: "/tmp/example-workspace",
-  tree: "/tmp/example-workspace",
-};
+const PLACEMENT = placedAt("/tmp/example-home", "/tmp/example-workspace");
 
 function filled(value: JsonObject): JsonObject {
   return JSON.parse(

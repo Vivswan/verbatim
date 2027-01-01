@@ -13,6 +13,7 @@ import {
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { repositoryDirectories } from "../../../../src/shared/fs.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { withScratch } from "../harness/shared.ts";
@@ -77,7 +78,7 @@ function probeTree(dir: string): Placement {
     "home/.gemini/skills/gemini-skill/SKILL.md": skill("gemini-skill", "Gemini root."),
   });
 
-  return { home, userHome: home, workspace, tree: workspace };
+  return placedAt(home, workspace);
 }
 
 test("the rules block lists the home's files under one tag, each directory's files root down, the always-on folder rules (legacy first), then the model-decision ones; manual, glob and bare files and a folder named like a rule leave no trace", async () => {
@@ -135,8 +136,7 @@ test("a .jj directory and a .git file mark the repository root, a .jj file and a
     });
     const home = join(dir, "home");
     mkdirSync(home);
-    const at = (workspace: string) =>
-      rulesBlock({ home, userHome: home, workspace, tree: workspace });
+    const at = (workspace: string) => rulesBlock(placedAt(home, workspace));
 
     expect(at(join(dir, "jj", "workspace"))).toBe(
       `<user_rules>\n${PREAMBLE}${block(join(dir, "jj", "AGENTS.md"), "rule: jj root\n")}${block(join(dir, "jj", "workspace", "AGENTS.md"), "rule: jj workspace\n")}</user_rules>\n`,
@@ -170,29 +170,13 @@ test("the directories end at the repository root: a workspace holding .git lists
     expect(repositoryDirectories(join(dir, "b", "workspace"))).toEqual([
       join(dir, "b", "workspace"),
     ]);
-    expect(
-      rulesBlock({
-        home,
-        userHome: home,
-        workspace: join(dir, "a", "repo"),
-        tree: join(dir, "a", "repo"),
-      }),
-    ).toBe(
+    expect(rulesBlock(placedAt(home, join(dir, "a", "repo")))).toBe(
       `<user_rules>\n${PREAMBLE}${block(join(dir, "a", "repo", "AGENTS.md"), "rule: root\n")}</user_rules>\n`,
     );
-    expect(
-      rulesBlock({
-        home,
-        userHome: home,
-        workspace: join(dir, "b", "workspace"),
-        tree: join(dir, "b", "workspace"),
-      }),
-    ).toBe(
+    expect(rulesBlock(placedAt(home, join(dir, "b", "workspace")))).toBe(
       `<user_rules>\n${PREAMBLE}${block(join(dir, "b", "workspace", "AGENTS.md"), "rule: workspace no git\n")}</user_rules>\n`,
     );
-    expect(
-      rulesBlock({ home, userHome: home, workspace: join(dir, "home"), tree: join(dir, "home") }),
-    ).toBeUndefined();
+    expect(rulesBlock(placedAt(home, join(dir, "home")))).toBeUndefined();
   });
 });
 
@@ -224,7 +208,7 @@ test("with directories above the workspace, each directory's top files precede t
     const mid = join(repo, "mid");
     const workspace = join(mid, "workspace");
 
-    expect(rulesBlock({ home, userHome: home, workspace, tree: workspace })).toBe(
+    expect(rulesBlock(placedAt(home, workspace))).toBe(
       `<user_rules>\n${PREAMBLE}${[
         block(join(repo, "AGENTS.md"), "rule: root AGENTS\n"),
         block(join(repo, ".agents/AGENTS.md"), "rule: root dot-agents AGENTS\n"),
@@ -264,7 +248,7 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
     const workspace = join(dir, "workspace");
 
     expect(Buffer.byteLength(big)).toBe(29_215);
-    expect(rulesBlock({ home, userHome: home, workspace, tree: workspace })).toBe(
+    expect(rulesBlock(placedAt(home, workspace))).toBe(
       `<user_rules>\n${PREAMBLE}${[
         block(
           join(workspace, "AGENTS.md"),

@@ -25,6 +25,7 @@ import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Message, Request, ResultPart } from "../../../../src/request/records.ts";
 import type { StampedText } from "../../../../src/request/util.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
@@ -132,7 +133,7 @@ async function withDerivation(run: (derivation: Derivation) => void): Promise<vo
     const workspace = join(dir, "workspace");
     mkdirSync(home, { recursive: true });
     mkdirSync(workspace, { recursive: true });
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
     const document = await readTrajectory(fixtureDb(dir));
     const filled = (date?: string) =>
       date === undefined

@@ -57,6 +57,7 @@ import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
@@ -134,7 +135,7 @@ function placementIn(dir: string, withRules: boolean): Placement {
   }
   if (withRules) writeFileSync(join(workspace, "AGENTS.md"), RULES);
 
-  return { home, userHome: home, workspace, tree: workspace };
+  return placedAt(home, workspace);
 }
 
 // The placement paths and the two time slots become markers, so the expectation is a fixture.
@@ -1292,12 +1293,7 @@ test("the skills block keeps its shape with one newline before its close, with n
     },
   };
   await withScratch(async (dir) => {
-    const placement = {
-      home: join(dir, "home"),
-      userHome: join(dir, "home"),
-      workspace: join(dir, "bare"),
-      tree: join(dir, "bare"),
-    };
+    const placement = placedAt(join(dir, "home"), join(dir, "bare"));
     mkdirSync(placement.workspace, { recursive: true });
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(tight, document, placement);
@@ -2093,12 +2089,11 @@ test("a conversation that switched gateway models renders each user step's setti
       [{ type: "text", text: "Retyped first." }],
     ) as SessionDocument;
     const home = join(dir, "home");
-    const written = await writeTrajectory(retypedFirst, fixtureProfile, {
-      home,
-      userHome: home,
-      workspace: join(dir, "workspace"),
-      tree: join(dir, "workspace"),
-    });
+    const written = await writeTrajectory(
+      retypedFirst,
+      fixtureProfile,
+      placedAt(home, join(dir, "workspace")),
+    );
     const reread = await readTrajectory(written.paths[0] as string);
     expect(changes("probe-model", retypedFirst)).toEqual([
       "None -> probe-model",
@@ -2424,12 +2419,11 @@ test("under a profile whose compaction body opens with the first user request no
         ),
     ) as SessionDocument;
     expect(() => deriveOf(retypedHeavy)).toThrow("reported 95001 input tokens");
-    const written = await writeTrajectory(retypedHeavy, untrimmed, {
-      home: join(dir, "retyped-home"),
-      userHome: join(dir, "retyped-home"),
-      workspace: join(dir, "workspace"),
-      tree: join(dir, "workspace"),
-    });
+    const written = await writeTrajectory(
+      retypedHeavy,
+      untrimmed,
+      placedAt(join(dir, "retyped-home"), join(dir, "workspace")),
+    );
     const reread = await readTrajectory(written.paths[0] as string);
     expect(() => deriveOf(reread)).toThrow("reported 95001 input tokens");
   });
@@ -2484,12 +2478,11 @@ test("a generation's step copied past a checkpoint, and one whose result lost it
       return JSON.stringify(request.messages).includes("ON-DEMAND COMPACTION");
     };
     const rereadOf = async (document: SessionDocument, name: string) => {
-      const written = await writeTrajectory(document, fixtureProfile, {
-        home: join(dir, name),
-        userHome: join(dir, name),
-        workspace: join(dir, "workspace"),
-        tree: join(dir, "workspace"),
-      });
+      const written = await writeTrajectory(
+        document,
+        fixtureProfile,
+        placedAt(join(dir, name), join(dir, "workspace")),
+      );
 
       return readTrajectory(written.paths[0] as string);
     };
