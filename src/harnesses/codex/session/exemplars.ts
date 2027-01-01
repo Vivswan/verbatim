@@ -10,7 +10,12 @@ import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { SessionFiles } from "../../contract/records/records.ts";
 import type { RolloutLine } from "../harness/records.ts";
-import { INSTALLED_SKILLS_EXEMPLAR, measureInstalledSkills } from "../request/customizations.ts";
+import {
+  INSTALLED_SKILLS_EXEMPLAR,
+  measureInstalledSkills,
+  measureSystemMarker,
+  SYSTEM_MARKER_EXEMPLAR,
+} from "../request/customizations.ts";
 import { readRollout } from "../store/rollout.ts";
 
 const IDENTITY_KEY =
@@ -96,12 +101,15 @@ function authored(line: RolloutLine): boolean {
 }
 
 /**
- * One blanked line of each kind across the given rollouts, and the installed set the run left under the home's
- * system root (`installed_skills`), which the derive installs again into a home that lacks the marker.
+ * One blanked line of each kind across the given rollouts, the installed set the run left under the home's system
+ * root (`installed_skills`), which the derive installs again into a home that lacks the marker, and that marker
+ * (`system_marker`), by which the derive tells a kept root from one Codex would replace; a home with no marker, one
+ * the binary installed nothing into, carries none.
  *
  * @throws {Error} a file cannot be read, or a line of it is out of its shape
  */
 export async function exemplars(files: SessionFiles, home: string): Promise<Exemplars> {
+  const marker = measureSystemMarker(home);
   const chosen = new Map<string, RolloutLine>();
   for (const path of files.paths) {
     const rollout = await readRollout(path);
@@ -125,5 +133,8 @@ export async function exemplars(files: SessionFiles, home: string): Promise<Exem
       type: INSTALLED_SKILLS_EXEMPLAR,
       payload: measureInstalledSkills(home),
     },
+    ...(marker === undefined
+      ? {}
+      : { [SYSTEM_MARKER_EXEMPLAR]: { type: SYSTEM_MARKER_EXEMPLAR, payload: marker } }),
   };
 }

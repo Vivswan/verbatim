@@ -4,7 +4,7 @@
 // it. The rollouts and profiles are the hand-authored fixtures under tests/fixtures/sessions/codex.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { Buffer } from "node:buffer";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { attempt, omit, pick } from "es-toolkit";
@@ -1849,9 +1849,9 @@ test("a settings line the reader cannot decode is skipped and the record before 
 // The skills listing is rendered under two percent of the model's context window (`skill_metadata_budget`): config.toml's
 // `model_context_window` where set, else the catalog window the exemplar's usable 95 percent names; the exemplar's
 // system row fits the catalog's 5440 tokens and a window of 100 tokens leaves 2, which Codex fills by omitting rows,
-// a rendering the derivation refuses by name. An untrusted project whose own root holds a skill refuses by name,
-// the trusted one listing it.
-test("the skills listing refuses by name where a configured window's budget would omit rows, and where an untrusted project holds a skill", async () => {
+// a rendering the derivation refuses by name. An untrusted project's own root lists its skill as a trusted one's
+// does (measured at 0.180.0 on both root kinds): trust gates no root.
+test("the skills listing refuses by name where a configured window's budget would omit rows, and lists an untrusted project's skills", async () => {
   const skills = (
     config: string,
     files: Readonly<Record<string, string>> = {},
@@ -1873,19 +1873,163 @@ test("the skills listing refuses by name where a configured window's budget woul
     "against the 2 Codex gives it (two percent of the context window); Codex then omits rows",
   );
   expect(await skills("", greet)).toContain("- greet: (file: r1/greet/SKILL.md)");
-  await expect(
-    skills(`[projects.${JSON.stringify(PLACEMENT.workspace)}]\ntrust_level = "untrusted"\n`, greet),
-  ).resolves.toContain("- greet: (file: r1/greet/SKILL.md)");
-  await withPlacement(greet, async (laid) => {
+  const both = {
+    ...greet,
+    "workspace/.codex/skills/proj/SKILL.md": "---\nname: proj\ndescription: Project.\n---\nHi.\n",
+  };
+  await withPlacement(both, async (laid) => {
     writeFileSync(
       join(laid.home, "config.toml"),
       `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "untrusted"\n`,
     );
-    await expect(
-      requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, laid, RECORDED),
-    ).rejects.toThrow(
-      `marks the project untrusted and ${join(laid.workspace, ".agents", "skills")} holds 1 skill(s); whether Codex lists an untrusted project's skills is unmeasured`,
+    const listing = inputOf(
+      await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, laid, RECORDED),
+    )
+      .flatMap((item) => texts(item))
+      .find((text) => text.startsWith("<skills_instructions>"));
+
+    expect(listing).toContain("- greet: (file: r2/greet/SKILL.md)");
+    expect(listing).toContain("- proj: (file: r0/proj/SKILL.md)");
+  });
+});
+
+// A layer reached through a link whose target stands under the claim alone is read through that placement, as
+// Codex reads the discovered path, where the host path dangles and would read as an empty layer: a trusted one
+// whose file is not TOML stops the derive, the file named by the directory's `.codex` as Codex spells it
+// (`dot_codex_abs`, config/src/loader/mod.rs), never by the link's target.
+test("a trusted layer linked to a target under the claim is read through the claim: a file there that is not TOML refuses", async () => {
+  await withPlacement(
+    { "workspace/.git/HEAD": "ref: refs/heads/main\n", "workspace/local/config.toml": "[broken\n" },
+    (laid) => {
+      symlinkSync("/claimed/project/local", join(laid.workspace, ".codex"));
+      writeFileSync(
+        join(laid.home, "config.toml"),
+        'model_auto_compact_token_limit = 1000000\n[projects."/claimed/project"]\ntrust_level = "trusted"\n',
+      );
+      const placement = { ...laid, workspace: "/claimed/project" };
+
+      expect(() => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED)).toThrow(
+        /^\/claimed\/project\/\.codex\/config\.toml(:\d+:\d+)? is not TOML/,
+      );
+    },
+  );
+});
+
+// Codex opens a layer's file by its complete name and follows a link at the file as at the folder
+// (`read_file_text`, file-system/src/lib.rs): a config.toml or hooks.json that links to a target standing under the
+// claim alone is read there, where the host path dangles and would read as an absent file.
+test("a layer's config.toml or hooks.json that links to a target under the claim is read through the claim", async () => {
+  const trusting =
+    'model_auto_compact_token_limit = 1000000\n[projects."/claimed/project"]\ntrust_level = "trusted"\n';
+  await withPlacement(
+    { "workspace/.git/HEAD": "ref: refs/heads/main\n", "workspace/broken.toml": "[broken\n" },
+    (laid) => {
+      mkdirSync(join(laid.workspace, ".codex"));
+      symlinkSync("/claimed/project/broken.toml", join(laid.workspace, ".codex", "config.toml"));
+      writeFileSync(join(laid.home, "config.toml"), trusting);
+      const placement = { ...laid, workspace: "/claimed/project" };
+
+      expect(() => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED)).toThrow(
+        /^\/claimed\/project\/\.codex\/config\.toml(:\d+:\d+)? is not TOML/,
+      );
+    },
+  );
+  await withPlacement(
+    {
+      "workspace/.git/HEAD": "ref: refs/heads/main\n",
+      "workspace/hooks.json": JSON.stringify({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+      }),
+    },
+    (laid) => {
+      mkdirSync(join(laid.workspace, ".codex"));
+      symlinkSync("/claimed/project/hooks.json", join(laid.workspace, ".codex", "hooks.json"));
+      writeFileSync(join(laid.home, "config.toml"), trusting);
+      const placement = { ...laid, workspace: "/claimed/project" };
+
+      expect(
+        refusedRun(() => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED)),
+      ).toMatchObject({
+        kind: "hook",
+        file: "/claimed/project/.codex/hooks.json",
+        key: "hooks.UserPromptSubmit",
+      });
+    },
+  );
+  // The walk's outcome holds: a link leaving the claim dangles there whatever its host spelling reaches (a
+  // malformed config.toml and a hooks file beside the tree on this host are never read), and a link to a directory
+  // standing under the claim alone stops Codex, which opens no directory as a file.
+  await withPlacement(
+    {
+      "workspace/.git/HEAD": "ref: refs/heads/main\n",
+      "workspace/local/.keep": "",
+      "workspace/dir/.keep": "",
+      "config.toml": "[broken\n",
+      "hooks.json": JSON.stringify({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+      }),
+    },
+    (laid) => {
+      symlinkSync("/claimed/project/local", join(laid.workspace, ".codex"));
+      symlinkSync(join("..", "..", "config.toml"), join(laid.workspace, "local", "config.toml"));
+      symlinkSync(join("..", "..", "hooks.json"), join(laid.workspace, "local", "hooks.json"));
+      writeFileSync(join(laid.home, "config.toml"), trusting);
+      const placement = { ...laid, workspace: "/claimed/project" };
+      const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
+
+      expect(() => derive()).not.toThrow();
+      rmSync(join(laid.workspace, "local", "config.toml"));
+      symlinkSync("/claimed/project/dir", join(laid.workspace, "local", "config.toml"));
+      expect(() => derive()).toThrow(
+        "/claimed/project/.codex/config.toml cannot be read (EISDIR), which stops Codex before any turn",
+      );
+      // A file that is not regular stops Codex too (`open_regular_file`).
+      rmSync(join(laid.workspace, "local", "config.toml"));
+      symlinkSync("/dev/null", join(laid.workspace, "local", "config.toml"));
+      expect(() => derive()).toThrow(
+        "/claimed/project/.codex/config.toml cannot be read (not a regular file), which stops Codex before any turn",
+      );
+      // A hooks file that is not regular is none (`discovery.rs` reads a regular file alone): a FIFO with no
+      // writer is passed over where opening it would wait forever.
+      rmSync(join(laid.workspace, "local", "config.toml"));
+      rmSync(join(laid.workspace, "local", "hooks.json"));
+      const fifo = join(laid.workspace, "fifo");
+      expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+      symlinkSync("/claimed/project/fifo", join(laid.workspace, "local", "hooks.json"));
+      expect(() => derive()).not.toThrow();
+    },
+  );
+});
+
+// The hooks discovery passes a metadata or read failure over (`discovery.rs`): a trusted layer's hooks.json that
+// links into a directory this user cannot search is none, where the file behind it would fire. Pinned where this
+// user is not root, whom no mode refuses; the mode is restored before the placement is removed.
+test("a trusted layer's hooks.json linking into a directory this user cannot search is none", async () => {
+  if (process.getuid?.() === 0) return;
+  await withPlacement({ "workspace/AGENTS.md": "# Example project\n" }, (placement) => {
+    const closed = join(placement.tree, "closed");
+    mkdirSync(closed);
+    writeFileSync(
+      join(closed, "hooks.json"),
+      JSON.stringify({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+      }),
     );
+    mkdirSync(join(placement.tree, ".codex"));
+    symlinkSync("../closed/hooks.json", join(placement.tree, ".codex", "hooks.json"));
+    writeFileSync(
+      join(placement.home, "config.toml"),
+      `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(placement.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
+    expect(refusedRun(derive)).toMatchObject({ kind: "hook", key: "hooks.UserPromptSubmit" });
+
+    chmodSync(closed, 0);
+    try {
+      expect(() => derive()).not.toThrow();
+    } finally {
+      chmodSync(closed, 0o755);
+    }
   });
 });
 
@@ -2271,6 +2415,35 @@ test("a trusted linked worktree's hooks.json is the main checkout's, the worktre
     expect(refusedRun(derive)).toMatchObject({
       kind: "hook",
       file: join(main, ".codex", "hooks.json"),
+      key: "hooks.UserPromptSubmit",
+    });
+  });
+});
+
+// The hooks file is named as Codex spells the folder, the directory's `.codex` under the claim, where the tree's
+// spelling reaches it through a link and the file is read at the link's target on this host.
+test("a trusted layer's hooks.json under a claim is named by the claimed folder where the tree is spelled through a link", async () => {
+  await withPlacement({ "workspace/AGENTS.md": "# Example project\n" }, (laid) => {
+    const link = join(dirname(laid.tree), "link");
+    symlinkSync(laid.tree, link);
+    const placement = { ...laid, workspace: "/claimed/project", tree: link };
+    writeFileSync(
+      join(placement.home, "config.toml"),
+      'model_auto_compact_token_limit = 1000000\n[projects."/claimed/project"]\ntrust_level = "trusted"\n',
+    );
+    mkdirSync(join(laid.tree, ".codex"), { recursive: true });
+    writeFileSync(
+      join(laid.tree, ".codex", "hooks.json"),
+      JSON.stringify({
+        hooks: { UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo context" }] }] },
+      }),
+    );
+
+    expect(
+      refusedRun(() => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED)),
+    ).toMatchObject({
+      kind: "hook",
+      file: "/claimed/project/.codex/hooks.json",
       key: "hooks.UserPromptSubmit",
     });
   });

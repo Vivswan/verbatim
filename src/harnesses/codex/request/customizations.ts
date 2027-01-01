@@ -56,20 +56,26 @@ import {
   type JsonValue,
 } from "../../../shared/json.ts";
 import { claimedPath, type Placement, spelledUnder } from "../../contract/records/records.ts";
-import { fencedView, isStanding, resolvePath, type View } from "../../contract/view/resolve.ts";
+import { fencedView, isStanding, type View } from "../../contract/view/resolve.ts";
 import {
   injectedOpening,
   SKILLS_INSTRUCTIONS_CLOSE,
   SKILLS_INSTRUCTIONS_OPEN,
 } from "../harness/blocks.ts";
-import { fileBytes, fileText, isAbsent } from "../harness/files.ts";
+import { fileBytes, fileText, isAbsent, utf8Text, walkedOrNothing } from "../harness/files.ts";
 import type { InjectedKind } from "../harness/records.ts";
 import { isUserInstructionsText } from "../resumed/replay.ts";
 import { retainsFragment } from "../resumed/updates.ts";
 import { exemplarOf } from "../store/items.ts";
 import { asciiLower, trimWhiteSpace } from "../store/util.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
-import { instructionDirectories, resolvedPath, skillProjectDirectories } from "./trust.ts";
+import {
+  instructionDirectories,
+  PROJECT_LAYER_DIR,
+  projectLayerDirectories,
+  resolvedPath,
+  skillProjectDirectories,
+} from "./trust.ts";
 import type { OriginatedItem } from "./wire.ts";
 
 export const AGENTS_FILES = ["AGENTS.override.md", "AGENTS.md"];
@@ -193,14 +199,10 @@ function markedExemplar(
   return inputText(profiles.marked, exemplarPlace(profiles, kind));
 }
 
-/** What bounds the skills listing beside the files: Codex's token budget for it, and the project's trust. */
+/** What bounds the skills listing beside the files: Codex's token budget for it, and the project root markers. */
 interface ListingBounds {
   /** The token budget, from `skillsBudget`. */
   readonly budget: ListingBudget;
-
-  /** Whether the `projects` table marks the project untrusted, and the path of the config.toml that does. */
-  readonly untrusted: boolean;
-  readonly path: string;
 
   /** The project root markers, from `rootMarkers`. */
   readonly markers: readonly string[];
@@ -306,9 +308,9 @@ function aliasPlanOf(roots: readonly SkillRoot[]): AliasPlan {
  * Codex's order (`render.rs` in the source): the system root's, the project roots', the user roots', by name
  * within a rank, by the SKILL.md's resolved path within a name; the listing checked against Codex's budget; the
  * usage section where the exemplar closes on one; nothing where no skill is listed, since Codex renders no fragment
- * for a catalog without an entry (`PreparedSkillCatalog::render`, `render_dedup.rs`). An untrusted project with a
- * skill under its own root refuses by name: the source gates no skill root by trust, and the fence cannot place the
- * claimed path to measure it.
+ * for a catalog without an entry (`PreparedSkillCatalog::render`, `render_dedup.rs`). Trust gates no root: a project
+ * the `projects` table marks untrusted listed its `.codex/skills` and `.agents/skills` skills alike (measured at
+ * 0.180.0).
  */
 export function skillsBlock(
   profiles: FilledProfile,
@@ -328,17 +330,7 @@ export function skillsBlock(
     throw new Error("the profile's skills block has no line after its heading");
   }
 
-  const roots = skillRoots(placement, installedSkillsOf(profiles.filled), bounds.markers);
-  const repository = roots.find(
-    (root) => root.rank === REPO_RANK && root.skills.some((skill) => skill.listed),
-  );
-  if (bounds.untrusted && repository !== undefined) {
-    const held = repository.skills.filter((skill) => skill.listed).length;
-    throw new Error(
-      `${bounds.path} marks the project untrusted and ${repository.named} holds ${held} skill(s); whether Codex lists an untrusted project's skills is unmeasured, so trust the project or run Codex itself`,
-    );
-  }
-
+  const roots = skillRoots(placement, systemRootOf(profiles.filled), bounds.markers);
   const plan = aliasPlanOf(roots);
   const entries = plan.listed
     .map(({ root, skill }) => {
@@ -545,9 +537,13 @@ const SYSTEM_DIR = ".system";
 const SYSTEM_SKILLS = join(USER_SKILLS, SYSTEM_DIR);
 const SYSTEM_MARKER = ".codex-system-skills.marker";
 export const AGENTS_SKILLS = join(".agents", "skills");
+const PROJECT_SKILLS = join(PROJECT_LAYER_DIR, USER_SKILLS);
 
 /** The exemplar the build keeps the installed set under: what the probe measured in the built home's system root. */
 export const INSTALLED_SKILLS_EXEMPLAR = "installed_skills";
+
+/** The exemplar the build keeps the system root's marker under: the fingerprint of its embedded skills the probe's binary wrote (`install_system_skills`). */
+export const SYSTEM_MARKER_EXEMPLAR = "system_marker";
 
 // One skill Codex's install writes into the system root, as the probe measures it under the built home: its
 // directory, the name its SKILL.md gives, and whether its interface file leaves implicit invocation on.
@@ -716,9 +712,9 @@ const InterfaceFileSchema = Schema.Struct({
 const decodeInterfaceFile = Schema.decodeUnknownOption(InterfaceFileSchema);
 const THIS_PRODUCT: ReadonlySet<string> = new Set(["codex", "CODEX"]);
 
-// The files an installed system root holds in a view: its marker, a SKILL.md under the measured name (a description
-// is never listed, `omit_skill_descriptions` on by default), and the interface file that hides a skill.
-const SYNTHETIC_MARKER = "installed\n";
+// The files an installed system root holds in a view beside the measured marker: a SKILL.md under the measured
+// name (a description is never listed, `omit_skill_descriptions` on by default), and the interface file that hides
+// a skill.
 const SYNTHETIC_DESCRIPTION = "installed";
 const HIDDEN_INTERFACE = "policy:\n  allow_implicit_invocation: false\n";
 
@@ -1046,9 +1042,11 @@ function interfaceOf(text: string | undefined, named: string): Interface {
  * The installed set the probe measures under `home` after a build: each directory of the system root (as Codex's
  * system walk reads it: a hidden name pruned, a link no entry) holding a SKILL.md Codex's parser accepts, by the
  * name it gives, with whether its interface file leaves implicit invocation on, in directory order; none for a home
- * without a system root.
+ * without a system root, no skill for a directory whose SKILL.md is not a regular, readable UTF-8 file, and the
+ * default interface for one whose interface file is not (`utf8Text`).
  *
- * @throws {Error} the system root or a file under it cannot be read for a reason other than its absence
+ * @throws {Error} the system root or an entry's metadata cannot be read for a reason other than its absence, or an
+ *   interface file is written in a YAML form the parser refuses (`interfaceOf`)
  */
 export function measureInstalledSkills(home: string): InstalledSkill[] {
   const system = join(home, SYSTEM_SKILLS);
@@ -1063,12 +1061,12 @@ export function measureInstalledSkills(home: string): InstalledSkill[] {
   return names.toSorted(byUtf8Bytes).flatMap((directory) => {
     if (directory.startsWith(".") || !lstatSync(join(system, directory)).isDirectory()) return [];
 
-    const text = fileText(join(system, directory, SKILL_FILE));
+    const text = utf8Text(join(system, directory, SKILL_FILE));
     const skill = text === undefined ? undefined : skillOf(text, directory, directory);
     if (skill === undefined) return [];
 
     const face = interfaceOf(
-      fileText(join(system, directory, SKILL_INTERFACE)),
+      utf8Text(join(system, directory, SKILL_INTERFACE)),
       join(system, directory, SKILL_INTERFACE),
     );
 
@@ -1076,48 +1074,69 @@ export function measureInstalledSkills(home: string): InstalledSkill[] {
   });
 }
 
+/** The system root's marker as the build's binary left it under `home`, trimmed as Codex reads it (`read_marker`); nothing where none stands or the file is blank. */
+export function measureSystemMarker(home: string): string | undefined {
+  const text = utf8Text(join(home, SYSTEM_SKILLS, SYSTEM_MARKER));
+  const marker = text === undefined ? "" : trimWhiteSpace(text);
+
+  return marker === "" ? undefined : marker;
+}
+
+/** The system root as the build measured it: the installed set, and the marker Codex wrote over it. */
+interface SystemRoot {
+  readonly installed: readonly InstalledSkill[];
+  readonly marker: string;
+}
+
 /**
- * The installed set a profile carries, as the probe measured it.
+ * The installed set and the marker a profile carries, as the probe measured them.
  *
  * @throws {Error} the profile holds no such exemplar, or one off its shape
  */
-function installedSkillsOf(profile: Profile): InstalledSkill[] {
+function systemRootOf(profile: Profile): SystemRoot {
   const decoded = decodeInstalledSkills(exemplarOf(profile, INSTALLED_SKILLS_EXEMPLAR).payload);
   if (Option.isNone(decoded)) {
     throw new Error(`the profile's ${INSTALLED_SKILLS_EXEMPLAR} exemplar is off its shape`);
   }
+  const marker = exemplarOf(profile, SYSTEM_MARKER_EXEMPLAR).payload;
+  if (typeof marker !== "string" || marker === "") {
+    throw new Error(`the profile's ${SYSTEM_MARKER_EXEMPLAR} exemplar is off its shape`);
+  }
 
-  return [...decoded.value];
+  return { installed: [...decoded.value], marker };
 }
 
-// The text of the file at a path of the view, through its links: a copy's host file (nothing where it is gone), a
-// written file's text; nothing where no file stands there.
+// The text of the file at a path of the view, through its links: a copy's host file (nothing where it is gone or
+// is not UTF-8, which the skills loader and `read_marker` pass over), a written file's text; nothing where no file
+// stands there.
 function viewText(view: LaidView, path: string): string | undefined {
   const file = viewFile(view, path);
   if (file === undefined) return undefined;
 
-  return file.kind === "host" ? fileText(file.from) : file.text;
+  return file.kind === "host" ? utf8Text(file.from) : file.text;
 }
 
 // The home's `skills` view as Codex leaves it before discovery (`install_system_skills`, skills/src/lib.rs): `skills`
 // is made where nothing stands, and a file there fails the install; a `.system` that resolves to a directory holding
-// a file at the marker is kept (Codex compares the file to a fingerprint of its embedded skills, which the derivation
-// does not have: any file passes, the `system-marker` row), a file at `.system` fails the install, and anything else
-// is removed (a link unlinked, never followed) and the installed set written under a fresh marker.
-function withSystemInstall(view: LaidView, installed: readonly InstalledSkill[]): LaidView {
+// a file at the marker whose text, trimmed as Rust trims, is the fingerprint the build measured is kept (the
+// `system-marker` row: a marker another version wrote has the root replaced), a file at `.system` fails the install,
+// and anything else is removed (a link unlinked, never followed) and the installed set written under a fresh marker.
+function withSystemInstall(view: LaidView, system: SystemRoot): LaidView {
   const skills = viewKind(view, "", true);
   if (skills === undefined) viewMkdir(view, "");
   else if (skills !== "directory") return view;
 
+  const marker = viewText(view, posix.join(SYSTEM_DIR, SYSTEM_MARKER));
   const kept =
     viewKind(view, SYSTEM_DIR, true) === "directory" &&
-    viewKind(view, posix.join(SYSTEM_DIR, SYSTEM_MARKER), true) === "file";
+    marker !== undefined &&
+    trimWhiteSpace(marker) === system.marker;
   if (kept || viewKind(view, SYSTEM_DIR, false) === "file") return view;
 
   viewRemove(view, SYSTEM_DIR);
   viewMkdir(view, SYSTEM_DIR);
-  viewWrite(view, posix.join(SYSTEM_DIR, SYSTEM_MARKER), SYNTHETIC_MARKER);
-  for (const skill of installed) {
+  viewWrite(view, posix.join(SYSTEM_DIR, SYSTEM_MARKER), `${system.marker}\n`);
+  for (const skill of system.installed) {
     const directory = posix.join(SYSTEM_DIR, skill.directory);
     viewWrite(view, posix.join(directory, SKILL_FILE), syntheticSkill(skill.name));
     if (!skill.listed) viewWrite(view, posix.join(directory, SKILL_INTERFACE), HIDDEN_INTERFACE);
@@ -1169,29 +1188,34 @@ function laidFs(view: LaidView): RootFs {
 // leads, and read at the host place the view has for it. A path that reaches nothing (a missing name, a name under
 // a file, a dangling link, a loop past the hop limit) or lands in a directory the fence makes fresh with nothing of
 // this host behind it is nothing, where Codex keeps the original path and its walk of the root is the empty
-// discovery it logs a warning for.
+// discovery it logs a warning for; so is a path whose lookup this host refuses (a directory this user may not
+// search), which Codex records and walks on from (`metadata.rs` takes the default interface, `host.rs` no skill).
 function boundFs(view: View): RootFs {
-  const placed = memoize((path: string) => resolvePath(path, view));
+  const placed = memoize((path: string) => walkedOrNothing(path, view));
   const standing = (path: string) => {
     const walk = placed(path);
 
-    return isStanding(walk) && walk.hostPath !== undefined ? walk : undefined;
+    return walk !== undefined && isStanding(walk) && walk.hostPath !== undefined ? walk : undefined;
   };
 
   return {
     kind: (path) => standing(path)?.kind,
     canonical: (path) => standing(path)?.path,
+    // A directory this user cannot list is an empty one: Codex records the read error and walks on
+    // (exec-server/src/local_file_system.rs; the walk's errors are warnings, ext/skills/src/loader/discovery.rs).
     entries: (path) => {
       const walk = standing(path);
-
-      return walk?.kind === "directory"
-        ? listedKinds(readdirSync(walk.hostPath, { withFileTypes: true }))
-        : [];
+      if (walk?.kind !== "directory") return [];
+      try {
+        return listedKinds(readdirSync(walk.hostPath, { withFileTypes: true }));
+      } catch {
+        return [];
+      }
     },
     text: (path) => {
       const placed = standing(path);
 
-      return placed?.kind === "file" ? fileText(placed.hostPath) : undefined;
+      return placed?.kind === "file" ? utf8Text(placed.hostPath) : undefined;
     },
   };
 }
@@ -1317,24 +1341,25 @@ function rootOf(fs: RootFs, start: string, rank: number, walk: Walk): SkillRoot 
   };
 }
 
-// Codex's roots in its order (`host_roots.rs`): the home's own `skills`, the user home's `.agents/skills` (by HOME,
-// not CODEX_HOME: measured with the two apart), the system root it installs under the home, then `.agents/skills`
-// from the project root (the nearest directory holding one of `markers`) down to the workspace, each path once by
-// the name the harness sees. A home root is a listed path laid whole at its configured path. The workspace is
+// Codex's roots in its order (`host_roots.rs`): each project layer's `.codex/skills` (measured: aliased first, under
+// a project with no trust decision and under one marked untrusted alike), the home's own `skills`, the user home's
+// `.agents/skills` (by HOME, not CODEX_HOME: measured with the two apart), the system root it installs under the
+// home, then `.agents/skills` from the project root (the nearest directory holding one of `markers`) down to the
+// workspace, each path once by the name the harness sees. A home root is a listed path laid whole at its configured path. The workspace is
 // bound at the claim as it stands, read through the fence's view: a repository root under it is spelled under the
 // claim, where Codex canonicalizes it inside the fence; one above it is spelled as configured and stands as the
 // host has it (bwrap and `unshare` bind the host's tree through), a link of its own followed, one into the
 // workspace resolving through the claim's bind. A root with no skill to list has no alias.
 function skillRoots(
   placement: Placement,
-  installed: readonly InstalledSkill[],
+  system: SystemRoot,
   markers: readonly string[],
 ): SkillRoot[] {
   const userSkills = join(placement.home, USER_SKILLS);
   const home = laidFs(
     withSystemInstall(
       viewOf(userSkills, readEntrySync("home", placement.home, USER_SKILLS)),
-      installed,
+      system,
     ),
   );
   const userAgents = join(placement.userHome, AGENTS_SKILLS);
@@ -1347,19 +1372,25 @@ function skillRoots(
   const treeReal = resolvedPath(treePath) ?? treePath;
   const named = resolve(claimedPath(placement, { root: "workspace", path: "" }));
   const bound = boundFs(fencedView(named, treeReal));
-  const repository = (directory: string): SkillRoot => {
+  // A repository-scope root `under` a directory: its `.agents/skills`, or a project layer's `.codex/skills`.
+  const repository = (directory: string, under: string): SkillRoot => {
     const real = resolvedPath(directory) ?? resolve(directory);
     const configured = within(treeReal, real)
-      ? join(named, relative(treeReal, real), AGENTS_SKILLS)
-      : join(directory, AGENTS_SKILLS);
+      ? join(named, relative(treeReal, real), under)
+      : join(directory, under);
 
     return rootOf(bound, configured, REPO_RANK, HOST_WALK);
   };
   const roots: SkillRoot[] = [
+    ...projectLayerDirectories(placement, markers).map((directory) =>
+      repository(directory, PROJECT_SKILLS),
+    ),
     rootOf(home, userSkills, USER_RANK, HOST_WALK),
     rootOf(userHome, userAgents, USER_RANK, HOST_WALK),
     rootOf(home, join(userSkills, SYSTEM_DIR), SYSTEM_RANK, SYSTEM_WALK),
-    ...skillProjectDirectories(placement, markers).map(repository),
+    ...skillProjectDirectories(placement, markers).map((directory) =>
+      repository(directory, AGENTS_SKILLS),
+    ),
   ];
   // Codex's order (`host_roots.rs`, `host_merge.rs`): the configured paths once each, every root canonicalized and
   // walked by its own rules, a skill not served dropped, then a skill the first discovery of the path the harness

@@ -66,8 +66,9 @@ test("one line of each kind the writer clones, keyed by type, item type, and rol
   ]);
 });
 
-// The installed set is the probe's measurement of the built home's system root, handed to every derivation through
-// the profile: a skill its interface file hides is carried hidden, and a fresh home lists the visible one alone.
+// The installed set and the marker are the probe's measurement of the built home's system root, handed to every
+// derivation through the profile: a skill its interface file hides is carried hidden, and a fresh home lists the
+// visible one alone.
 test("the installed set measured in a built home reaches a fresh placement's listing through the profile, the hidden skill hidden", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-exemplars-"));
   const system = join(home.path, "skills", ".system");
@@ -91,23 +92,37 @@ test("the installed set measured in a built home reaches a fresh placement's lis
       { directory: "visible", name: "visible", listed: true },
     ],
   });
-  await withPlacement({ "home/skills/.keep": "" }, async (placement) => {
-    const profile = {
-      ...PROFILE,
-      exemplars: {
-        ...PROFILE.exemplars,
-        ...(installed === undefined ? {} : { installed_skills: installed }),
-      },
-    };
-    const [, developer] = inputOf(
-      await requestFor(fresh(), profile, { type: "user", text: "Hi." }, placement, {}),
-    );
-    const lines = texts(developer)[0]?.split("\n") ?? [];
+  expect(found.system_marker).toEqual({ type: "system_marker", payload: "installed" });
+  const profile = {
+    ...PROFILE,
+    exemplars: {
+      ...PROFILE.exemplars,
+      ...(installed === undefined ? {} : { installed_skills: installed }),
+      ...(found.system_marker === undefined ? {} : { system_marker: found.system_marker }),
+    },
+  };
+  const listed = (files: Readonly<Record<string, string>>): Promise<string[]> =>
+    withPlacement(files, async (placement) => {
+      const [, developer] = inputOf(
+        await requestFor(fresh(), profile, { type: "user", text: "Hi." }, placement, {}),
+      );
 
-    expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
-      "- visible: (file: r0/visible/SKILL.md)",
-    ]);
-  });
+      return (texts(developer)[0]?.split("\n") ?? []).filter(
+        (line) => line.startsWith("- ") && line.includes("(file: "),
+      );
+    });
+
+  expect(await listed({ "home/skills/.keep": "" })).toEqual([
+    "- visible: (file: r0/visible/SKILL.md)",
+  ]);
+  // The measured marker, not a fixed one, keeps a root: a home marked with it keeps its own skill, where the
+  // installed set would list `visible`.
+  expect(
+    await listed({
+      "home/skills/.system/.codex-system-skills.marker": "installed\n",
+      "home/skills/.system/kept/SKILL.md": "---\nname: kept\ndescription: Kept.\n---\n",
+    }),
+  ).toEqual(["- kept: (file: r0/kept/SKILL.md)"]);
 });
 
 test("every id, timestamp, path, and duration is blanked and every content the writer supplies is emptied; the shape stays", async () => {

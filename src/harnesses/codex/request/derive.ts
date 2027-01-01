@@ -749,14 +749,12 @@ function windowPrefix(
 
 // What the host section has to list: nothing under `skills.include_instructions` off, else the placement's listing,
 // or none where it lists no skill (skillsBlock).
-function hostListing(from: DerivedFrom, untrusted: boolean): HostListing {
+function hostListing(from: DerivedFrom): HostListing {
   const { profiles, slots, placement, configured } = from;
   if (!configured.skillsListing) return { kind: "hidden" };
 
   const text = skillsBlock(profiles, placement, slots, slotSite, RULES, {
     budget: skillsBudget(configured, catalogWindow(profiles.filled)),
-    untrusted,
-    path: configured.path,
     markers: configured.rootMarkers,
   });
 
@@ -775,7 +773,7 @@ function deltaBlocks(
   // before reading), whatever the budget.
   const untrusted =
     projectTrust(configured.projects, trustLookup(placement, trust)) === "untrusted";
-  const skills = hostListing(from, untrusted);
+  const skills = hostListing(from);
   const permissions = profileWorld(profile).permissions;
   const samePermissions =
     stored !== undefined &&
