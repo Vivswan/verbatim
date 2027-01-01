@@ -190,6 +190,10 @@ async function entriesUnder(tree: Tree, level: Level): Promise<void> {
 // each entry, no more than `bound` of them visited. An entry missing when it is read after a listing named it (at
 // its stat or its own listing) is the tree changing under the run: refused by the path the error names, never
 // passed over.
+//
+// fsPromises.cp and fs-extra's copy lay as they walk, with one dereference switch for every link.
+// cp spells a link `b -> ../a` inside the tree as the source's absolute `a`, and fs-extra keeps an outside link
+// pointing out of the laid tree.
 async function treeUnder(
   root: PlacementRoot,
   dir: string,
