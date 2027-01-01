@@ -309,6 +309,13 @@ export interface Launch {
   /** The window `env` configures for a probe so `compact` draws exactly one compaction; `undefined` for a plug-in that configures no window and compacts through the harness's own command. */
   readonly probeWindow: ProbeWindow | undefined;
 
+  /**
+   * Whether the harness holds a compaction's reply to its summary template and asks once more with a nudge when the
+   * reply misses it, so a live compaction outside a suite gets the probe's template-filling reply second; false
+   * where the harness takes the first reply, so a later call of the turn gets the recorder's done turn.
+   */
+  readonly compactionAsksAgain: boolean;
+
   /** The headers `env` can have the harness send its key under, at least one: both where it spells a knob for each, the bearer token alone where it spells one. */
   readonly keyHeaders: readonly [KeyHeader, ...KeyHeader[]];
 }

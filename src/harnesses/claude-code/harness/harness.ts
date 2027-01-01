@@ -57,6 +57,7 @@ export const harness: Harness = {
     compact,
     tokensBeforeCompact,
     probeWindow: undefined,
+    compactionAsksAgain: false,
     keyHeaders: KEY_HEADERS,
   },
   session: {

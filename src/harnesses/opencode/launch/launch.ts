@@ -373,5 +373,6 @@ export const launch: Launch = {
 
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
   probeWindow: { kind: "capacity", context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+  compactionAsksAgain: true,
   keyHeaders: KEY_HEADERS,
 };

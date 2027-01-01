@@ -13,10 +13,12 @@ import { harness as example } from "../../../../src/harnesses/example/harness/ha
 import type { ProbeStep, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import {
   keepEvidence,
+  liveTurns,
   type ProbeCapture,
   type ProbeOptions,
   runProbe,
   runTurn,
+  SUMMARY_TURN,
   scriptedTurns,
 } from "../../../../src/profile/probe/runner/run.ts";
 import { segmentsOf } from "../../../../src/profile/probe/runner/segments.ts";
@@ -443,4 +445,29 @@ test("a model step's own counts reach the recorder's answer, the base stands whe
   expect(plain).toEqual([own, { ...own, input_tokens: 1200 }, own]);
   const compacted = scriptedTurns(segment, 0, compacting, placement).map((turn) => turn.usage);
   expect(compacted).toEqual([own, { ...own, input_tokens: 1200 }, compacting]);
+});
+
+test("a live turn outside a suite gets the generic summary, and the probe's own reply after its compact step second only where the plug-in's compaction asks again", () => {
+  const summary = "## Summary\n- The probe's own, which the template accepts.";
+  const probe = (): ProbeSuite[] => [
+    {
+      name: "asks",
+      files: () => [],
+      steps: [
+        { type: "user", text: "Go." },
+        { type: "model", text: "Done.", tool_calls: [] },
+        { type: "compact" },
+        { type: "model", text: summary, tool_calls: [] },
+      ],
+    },
+  ];
+  // The example takes the first reply, so a second call of its turn gets the done turn, never the probe's summary.
+  const once = { ...example, probe };
+  expect(liveTurns(once, "example-model")).toEqual([SUMMARY_TURN]);
+
+  const again = { ...once, launch: { ...example.launch, compactionAsksAgain: true } };
+  expect(liveTurns(again, "example-model").map((turn) => turn.text)).toEqual([
+    SUMMARY_TURN.text,
+    summary,
+  ]);
 });

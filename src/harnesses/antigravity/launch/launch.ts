@@ -380,5 +380,6 @@ export const launch: Launch = {
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,
   probeWindow: undefined,
+  compactionAsksAgain: false,
   keyHeaders: ["authorization"],
 };
