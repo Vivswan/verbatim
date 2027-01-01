@@ -61,6 +61,7 @@ A profile is built under the exact model string a request names (`request --mode
 
 ### unverified
 
+- `compaction` the fresh-session, skill-description-changed, with-memory, and with-repository suites have no compact step, so among the probe's suites a build measures the after-compaction suite's manual compaction alone, the plain placement's, which the profile's compaction body comes from; no build measures a compaction over the other probe suites' placements (a skill described anew, a memory file, a repository with a history), and an automatic compaction is settled (`auto-compaction`)
 - `served-catalog` a claude.ai login reads a per-user model list (the binary's `servedCatalog`) that may carry a row the binary lacks; the launcher's `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` turns the read off and the fence denies the network a login needs, so a signed-in user's model piece under a string the binary has no row for is outside the fence's reach
 - `text-provenance` the ids under `body.safeguards[0].classifier_context.text_provenance` are 32 hex digits, one per instruction text, stable across runs and sandboxes, moved by the text or its path, never by the row's uuid; no common digest over the texts, their files or paths reproduced them and the binary is bytecode under a name table, so the derive composes no `safeguards`
   - the launcher's own runs go under its bypass flag, which carries none, so the other modes' own pieces stay unmeasured
