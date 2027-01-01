@@ -1563,7 +1563,8 @@ const SHELL_LINES = [
 ];
 const EDIT_LINES = [
   "- Use the write tool to create files or completely replace their content. Prefer using the edit tool for targeted changes.",
-  "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
+  "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. " +
+    "By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
 ];
 
 /** The fixture profile with its prompt's first block carrying `catalog` lines, then `guidance` on the placeholder's line, and the `offered` tools after its others. */
@@ -1811,45 +1812,52 @@ test("a deny of every tool of a namespace is refused for its line, one of every 
   expect(denied(unlisted.slice(1))).not.toThrow();
 });
 
-test("a universal literal deny under a listed namespace the derive holds no tools for is refused by the namespace's prefix, a later allow folded in; a narrow one, or another prefix, passes; a pattern over every resource is refused whatever follows it", async () => {
-  using place = await scratch();
-  // The console namespace enters the fixture's namespace list after the automation line.
-  const body = PROFILE.request.turn.body;
-  const system = (body.system as JsonObject[]).map((block) => {
-    const text = String(block.text);
-    if (!text.includes("- automation // Schedule jobs.")) return block;
+test(
+  [
+    "a universal literal deny under a listed namespace the derive holds no tools for is refused by",
+    "the namespace's prefix, a later allow folded in; a narrow one, or another prefix, passes; a",
+    "pattern over every resource is refused whatever follows it",
+  ].join(" "),
+  async () => {
+    using place = await scratch();
+    // The console namespace enters the fixture's namespace list after the automation line.
+    const body = PROFILE.request.turn.body;
+    const system = (body.system as JsonObject[]).map((block) => {
+      const text = String(block.text);
+      if (!text.includes("- automation // Schedule jobs.")) return block;
 
-    return {
-      ...block,
-      text: text.replace(
-        "- automation // Schedule jobs.\n",
-        "- automation // Schedule jobs.\n- console // Watch the console.\n",
-      ),
+      return {
+        ...block,
+        text: text.replace(
+          "- automation // Schedule jobs.\n",
+          "- automation // Schedule jobs.\n- console // Watch the console.\n",
+        ),
+      };
+    });
+    const profile: Profile = {
+      ...PROFILE,
+      request: { ...PROFILE.request, turn: { ...PROFILE.request.turn, body: { ...body, system } } },
     };
-  });
-  const profile: Profile = {
-    ...PROFILE,
-    request: { ...PROFILE.request, turn: { ...PROFILE.request.turn, body: { ...body, system } } },
-  };
-  const under = (rules: readonly JsonObject[]) => denying(place, profile, rules);
-  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
-  const whole = [{ action: "console_watch", resource: "*", effect: "deny" }];
-  expectUnwritable(under(whole), permission);
-  expect(under(whole)).toThrow("may take a tool of the console namespace");
-  expect(under([{ action: "console_watch", resource: "/tmp/*", effect: "deny" }])).not.toThrow();
-  expect(under([{ action: "consoles_watch", resource: "*", effect: "deny" }])).not.toThrow();
-  // The literal is the policy's own fold: a later allow, however narrow, leaves it reachable.
-  expect(
-    under([...whole, { action: "console_watch", resource: "/tmp/*", effect: "allow" }]),
-  ).not.toThrow();
-  // A pattern over every resource may reach the namespace's tools, which the derive cannot name, so no later rule
-  // is read as clearing it, not even one on the same pattern.
-  const pattern = [{ action: "*_watch", resource: "*", effect: "deny" }];
-  expect(under(pattern)).toThrow("may take a tool of the console namespace");
-  expect(under([...pattern, { action: "*_watch", resource: "/tmp/*", effect: "allow" }])).toThrow(
-    "may take a tool of the console namespace",
-  );
-});
+    const under = (rules: readonly JsonObject[]) => denying(place, profile, rules);
+    const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+    const whole = [{ action: "console_watch", resource: "*", effect: "deny" }];
+    expectUnwritable(under(whole), permission);
+    expect(under(whole)).toThrow("may take a tool of the console namespace");
+    expect(under([{ action: "console_watch", resource: "/tmp/*", effect: "deny" }])).not.toThrow();
+    expect(under([{ action: "consoles_watch", resource: "*", effect: "deny" }])).not.toThrow();
+    // The literal is the policy's own fold: a later allow, however narrow, leaves it reachable.
+    expect(
+      under([...whole, { action: "console_watch", resource: "/tmp/*", effect: "allow" }]),
+    ).not.toThrow();
+    // A pattern over every resource may reach the namespace's tools, which the derive cannot name, so no later rule
+    // is read as clearing it, not even one on the same pattern.
+    const pattern = [{ action: "*_watch", resource: "*", effect: "deny" }];
+    expect(under(pattern)).toThrow("may take a tool of the console namespace");
+    expect(under([...pattern, { action: "*_watch", resource: "/tmp/*", effect: "allow" }])).toThrow(
+      "may take a tool of the console namespace",
+    );
+  },
+);
 
 test("a catalog entry is read from the prompt the request carries, the leading developer message under Responses, so a deny of its action is refused there too", async () => {
   using place = await scratch();

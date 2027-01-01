@@ -65,7 +65,8 @@ const CONTEXT_SUMMARY_REQUESTS =
 const CONTEXT_SUMMARY_TAIL =
   "# Conversation Logs\n" +
   "The compaction summary above is lossy and incomplete; exact details, constraints, and earlier tool outputs may be omitted or paraphrased. " +
-  "To recover lost context or verify specific details, query the conversation transcript at `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` programmatically using CLI tools or an inline script to project only the fields you need rather than reading raw lines directly.\n" +
+  "To recover lost context or verify specific details, query the conversation transcript at `<appDataDir>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl` " +
+  "programmatically using CLI tools or an inline script to project only the fields you need rather than reading raw lines directly.\n" +
   "</CONTEXT_SUMMARY>";
 
 /** The display of a model that is not the one the gateway serves now: agy prints the name only for the current one. */

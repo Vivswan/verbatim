@@ -133,7 +133,11 @@ export interface Manifest {
   readonly inherits: boolean;
 }
 
-/** Where a customization folder stands, as agy spells it, and where its manifests' relative paths are tried (the discovery page): beside the folder's own directory, where it has one to try, then from the repository root; the personal folder's from the root alone. */
+/**
+ * Where a customization folder stands, as agy spells it, and where its manifests' relative paths are tried. A
+ * path is tried beside the folder's own directory first, where it has one, then from the repository root. The
+ * personal folder's paths are tried from the root alone. The order is the discovery page's.
+ */
 export interface AgentsFolder {
   readonly folder: string;
   readonly beside: string | undefined;
@@ -154,7 +158,11 @@ export interface Reader {
   readonly userHome: string;
 }
 
-/** What stands at a spelling in a reader's view: a regular file, where this host holds it; or a directory, where this host holds it, none for one the fence makes fresh; either with whether the spelling's own last name is a link, which a listing of agy's does not follow. */
+/**
+ * What stands at a spelling in a reader's view. A file names where this host holds it. A directory names where
+ * this host holds it, or nothing for one the fence makes fresh. Either says whether the spelling's own last name
+ * is a link, which a listing of agy's does not follow.
+ */
 export type Stood =
   | { readonly kind: "file"; readonly hostPath: string; readonly linked: boolean }
   | { readonly kind: "directory"; readonly hostPath: string | undefined; readonly linked: boolean };

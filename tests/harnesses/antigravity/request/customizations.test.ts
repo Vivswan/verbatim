@@ -413,83 +413,94 @@ test("the rules block reads the workspace's files under the tree and names them 
 // Measured on 1.6.7 in the fence: the personal folder's top files follow the workspace's, the home's rule folder
 // comes between them and the personal `.agents` files, and the personal folder's own rule folders close the list;
 // its skills win over every directory's and lose to the CLI's shared root.
-test("the repository's personal folder is read after the workspace: its top files, then the home's rule folder and the nested files, its .agents files, its manifests and its own folders; its skills stand after the CLI roots and before every directory's", async () => {
-  await withVariable("USER", "example-user", () =>
-    withScratch((dir) => {
-      const repo = join(dir, "repo");
-      const home = join(dir, "home");
-      const personal = join(repo, "people", "example-user");
-      layUnder(dir, {
-        "repo/.git/HEAD": "ref: refs/heads/main\n",
-        "repo/AGENTS.md": "rule: workspace\n",
-        "repo/.agents/rules/w.md": ALWAYS("rule: workspace folder"),
-        "repo/.gemini/config.json": JSON.stringify({ personal_customization_dir: "people/{user}" }),
-        "repo/people/example-user/AGENTS.md": "rule: personal top\n",
-        "repo/people/example-user/.agents/GEMINI.md": "rule: personal dot\n",
-        "repo/people/example-user/.agent/rules/legacy.md": ALWAYS("rule: personal legacy"),
-        "repo/people/example-user/.agents/rules/p.md": ALWAYS("rule: personal folder"),
-        "repo/people/example-user/.agents/rules.json": manifest([
-          { path: "people/example-user/pvendor" },
-          { path: "beside-only" },
-        ]),
-        "repo/people/example-user/pvendor/pv.md": ALWAYS("rule: personal manifest"),
-        "repo/.agents/rules.json": manifest([
-          { path: ".agents/rules", include_only: ["nested/deep.md"] },
-        ]),
-        "repo/.agents/rules/nested/deep.md": ALWAYS("rule: nested, after the home's folder"),
-        "repo/people/example-user/beside-only/b.md": ALWAYS(
-          "rule: never, since personal paths start at the root",
-        ),
-        "repo/people/example-user/.agents/skills/dup/SKILL.md": skill("dup", "Personal."),
-        "repo/.agents/skills/dup/SKILL.md": skill("dup", "Workspace."),
-        "repo/people/example-user/.agent/skills/dup2/SKILL.md": skill("dup2", "Personal legacy."),
-        "repo/.agents/skills/dup2/SKILL.md": skill("dup2", "Workspace."),
-        "repo/people/example-user/.agents/skills.json": manifest([
-          { path: "people/example-user/pskills" },
-        ]),
-        "repo/people/example-user/pskills/pm/SKILL.md": skill("pm", "Personal manifest."),
-        "home/.gemini/skills/dup/SKILL.md": skill("dup", "Shared CLI root."),
-        "home/.gemini/config/skills/dup2/SKILL.md": skill("dup2", "Config root."),
-        "home/.gemini/config/rules/h.md": ALWAYS("rule: home folder"),
-      });
-      const placement: Placement = { home, userHome: home, workspace: repo, tree: repo };
+test(
+  [
+    "the repository's personal folder is read after the workspace: its top files, then the home's",
+    "rule folder and the nested files, its .agents files, its manifests and its own folders; its",
+    "skills stand after the CLI roots and before every directory's",
+  ].join(" "),
+  async () => {
+    await withVariable("USER", "example-user", () =>
+      withScratch((dir) => {
+        const repo = join(dir, "repo");
+        const home = join(dir, "home");
+        const personal = join(repo, "people", "example-user");
+        layUnder(dir, {
+          "repo/.git/HEAD": "ref: refs/heads/main\n",
+          "repo/AGENTS.md": "rule: workspace\n",
+          "repo/.agents/rules/w.md": ALWAYS("rule: workspace folder"),
+          "repo/.gemini/config.json": JSON.stringify({
+            personal_customization_dir: "people/{user}",
+          }),
+          "repo/people/example-user/AGENTS.md": "rule: personal top\n",
+          "repo/people/example-user/.agents/GEMINI.md": "rule: personal dot\n",
+          "repo/people/example-user/.agent/rules/legacy.md": ALWAYS("rule: personal legacy"),
+          "repo/people/example-user/.agents/rules/p.md": ALWAYS("rule: personal folder"),
+          "repo/people/example-user/.agents/rules.json": manifest([
+            { path: "people/example-user/pvendor" },
+            { path: "beside-only" },
+          ]),
+          "repo/people/example-user/pvendor/pv.md": ALWAYS("rule: personal manifest"),
+          "repo/.agents/rules.json": manifest([
+            { path: ".agents/rules", include_only: ["nested/deep.md"] },
+          ]),
+          "repo/.agents/rules/nested/deep.md": ALWAYS("rule: nested, after the home's folder"),
+          "repo/people/example-user/beside-only/b.md": ALWAYS(
+            "rule: never, since personal paths start at the root",
+          ),
+          "repo/people/example-user/.agents/skills/dup/SKILL.md": skill("dup", "Personal."),
+          "repo/.agents/skills/dup/SKILL.md": skill("dup", "Workspace."),
+          "repo/people/example-user/.agent/skills/dup2/SKILL.md": skill("dup2", "Personal legacy."),
+          "repo/.agents/skills/dup2/SKILL.md": skill("dup2", "Workspace."),
+          "repo/people/example-user/.agents/skills.json": manifest([
+            { path: "people/example-user/pskills" },
+          ]),
+          "repo/people/example-user/pskills/pm/SKILL.md": skill("pm", "Personal manifest."),
+          "home/.gemini/skills/dup/SKILL.md": skill("dup", "Shared CLI root."),
+          "home/.gemini/config/skills/dup2/SKILL.md": skill("dup2", "Config root."),
+          "home/.gemini/config/rules/h.md": ALWAYS("rule: home folder"),
+        });
+        const placement: Placement = { home, userHome: home, workspace: repo, tree: repo };
 
-      expect(tagsOf(placement).tags).toEqual([
-        join(repo, "AGENTS.md"),
-        join(repo, ".agents/rules/w.md"),
-        join(personal, "AGENTS.md"),
-        join(home, ".gemini/config/rules/h.md"),
-        join(repo, ".agents/rules/nested/deep.md"),
-        join(personal, ".agents/GEMINI.md"),
-        join(personal, "pvendor/pv.md"),
-        join(personal, ".agent/rules/legacy.md"),
-        join(personal, ".agents/rules/p.md"),
-      ]);
-      const skills = skillsOf(placement);
-      expect(skills.get("dup")?.description).toBe("Shared CLI root.");
-      expect(skills.get("dup2")?.description).toBe("Personal legacy.");
-      expect(skills.get("pm")?.path).toBe(join(personal, "pskills/pm/SKILL.md"));
+        expect(tagsOf(placement).tags).toEqual([
+          join(repo, "AGENTS.md"),
+          join(repo, ".agents/rules/w.md"),
+          join(personal, "AGENTS.md"),
+          join(home, ".gemini/config/rules/h.md"),
+          join(repo, ".agents/rules/nested/deep.md"),
+          join(personal, ".agents/GEMINI.md"),
+          join(personal, "pvendor/pv.md"),
+          join(personal, ".agent/rules/legacy.md"),
+          join(personal, ".agents/rules/p.md"),
+        ]);
+        const skills = skillsOf(placement);
+        expect(skills.get("dup")?.description).toBe("Shared CLI root.");
+        expect(skills.get("dup2")?.description).toBe("Personal legacy.");
+        expect(skills.get("pm")?.path).toBe(join(personal, "pskills/pm/SKILL.md"));
 
-      // A personal folder that is no directory adds nothing; one that is the repository root, a directory walked
-      // already, is read once, as the external-run reader counts it.
-      const without = [
-        join(repo, "AGENTS.md"),
-        join(repo, ".agents/rules/w.md"),
-        join(home, ".gemini/config/rules/h.md"),
-        join(repo, ".agents/rules/nested/deep.md"),
-      ];
-      layUnder(dir, {
-        "repo/.gemini/config.json": JSON.stringify({ personal_customization_dir: "people/nobody" }),
-      });
-      expect(tagsOf(placement).tags).toEqual(without);
-      expect(skillsOf(placement).get("dup2")?.description).toBe("Workspace.");
-      layUnder(dir, {
-        "repo/.gemini/config.json": JSON.stringify({ personal_customization_dir: "." }),
-      });
-      expect(tagsOf(placement).tags).toEqual(without);
-    }),
-  );
-});
+        // A personal folder that is no directory adds nothing; one that is the repository root, a directory walked
+        // already, is read once, as the external-run reader counts it.
+        const without = [
+          join(repo, "AGENTS.md"),
+          join(repo, ".agents/rules/w.md"),
+          join(home, ".gemini/config/rules/h.md"),
+          join(repo, ".agents/rules/nested/deep.md"),
+        ];
+        layUnder(dir, {
+          "repo/.gemini/config.json": JSON.stringify({
+            personal_customization_dir: "people/nobody",
+          }),
+        });
+        expect(tagsOf(placement).tags).toEqual(without);
+        expect(skillsOf(placement).get("dup2")?.description).toBe("Workspace.");
+        layUnder(dir, {
+          "repo/.gemini/config.json": JSON.stringify({ personal_customization_dir: "." }),
+        });
+        expect(tagsOf(placement).tags).toEqual(without);
+      }),
+    );
+  },
+);
 
 // Measured on 1.6.7 in the fence with entries in every shape: the manifest's files follow the directory's `.agents`
 // files and precede its rule folders, grouped by folder in path order, a file entry among them by its folder; the
@@ -498,94 +509,101 @@ test("the repository's personal folder is read after the workspace: its top file
 // `exclude` hides the standard folder's file and a nested item too; an empty `include_only` keeps everything; an
 // entry naming the standard folder adds nothing of its own, whose `AGENTS.md` still needs a trigger; a file a
 // standard location lists, named by a file entry or through `.`, goes where the location lists it alone.
-test("a rules manifest's files stand after the .agents files in path order, a file entry among them, the nested items last, exclude and include_only matching with or without .md, by relative path on a nested item, a manifest-wide exclude reaching the folder", async () => {
-  await withScratch((dir) => {
-    const ws = join(dir, "ws");
-    const home = join(dir, "home");
-    layUnder(ws, {
-      "AGENTS.md": "rule: top\n",
-      ".agents/AGENTS.md": "rule: dot\n",
-      ".agents/rules.json": manifest(
-        [
-          { path: "zdir" },
-          { path: "bdir", exclude: ["x.md", "y"] },
-          { path: "cfile.md" },
-          { path: "adir/one.md" },
-          { path: "dfile.md", exclude: ["dfile"] },
-          {
-            path: "only",
-            include_only: [
-              "keep.md",
-              "nested/deep.md/",
-              "nested/other",
-              "nested/gone",
-              "nested/rel.md",
-              "nested/rel2",
-              "nested/wide",
-              "../../escape.md",
-            ],
-            exclude: ["gone", "nested/rel", "nested/rel2.md"],
-          },
-          { path: ".agents/rules", include_only: ["f1.md"] },
-          { path: "missing" },
-          { path: "edir", include_only: [] },
-          { path: "tdir/" },
-          { path: ".agents/rules/f1.md" },
-          { path: ".", include_only: ["AGENTS.md", "cfile.md"] },
-        ],
-        { exclude: ["g.md", "nested/wide.md"] },
-      ),
-      "zdir/0.md": ALWAYS("rule: zdir"),
-      "zdir/AGENTS.md": "rule: zdir agents file, always on\n",
-      "zdir/bare.md": "rule: no frontmatter, nothing\n",
-      "zdir/manual.md": "---\ntrigger: manual\n---\nrule: manual, nothing\n",
-      "zdir/decide.md": DECIDE("rule: decide", "When deciding."),
-      "bdir/a.md": ALWAYS("rule: bdir a"),
-      "bdir/x.md": ALWAYS("rule: excluded with .md"),
-      "bdir/y.md": ALWAYS("rule: excluded without .md"),
-      "bdir/g.md": ALWAYS("rule: hidden everywhere"),
-      "cfile.md": ALWAYS("rule: a file entry"),
-      "adir/one.md": ALWAYS("rule: a file entry in a folder"),
-      "adir/two.md": ALWAYS("rule: never, the entry is one file"),
-      "only/keep.md": ALWAYS("rule: kept"),
-      "only/drop.md": ALWAYS("rule: never, not included"),
-      "only/nested/deep.md": ALWAYS("rule: nested deep"),
-      "only/nested/other.md": ALWAYS("rule: nested other, without .md"),
-      ".agents/rules/f1.md": ALWAYS("rule: folder f1"),
-      ".agents/rules/f2.md": ALWAYS("rule: folder f2"),
-      ".agents/rules/g.md": ALWAYS("rule: hidden in the folder too"),
-      ".agents/rules/AGENTS.md": "rule: never, a rule folder's file needs a trigger\n",
-      "dfile.md": ALWAYS("rule: never, excluded by its own name"),
-      "only/nested/gone.md": ALWAYS("rule: never, a nested item excluded by name"),
-      "only/nested/rel.md": ALWAYS("rule: never, a nested item excluded by relative path"),
-      "only/nested/rel2.md": ALWAYS("rule: never, excluded by relative path with .md"),
-      "only/nested/wide.md": ALWAYS("rule: never, excluded manifest-wide by relative path"),
-      "edir/e.md": ALWAYS("rule: an empty include_only keeps everything"),
-      "tdir/t.md": ALWAYS("rule: under a trailing separator, cleaned"),
-    });
-    layUnder(dir, { "escape.md": ALWAYS("rule: never, above the repository") });
-    const placement: Placement = { home, userHome: home, workspace: ws, tree: ws };
+test(
+  [
+    "a rules manifest's files stand after the .agents files in path order, a file entry among them,",
+    "the nested items last, exclude and include_only matching with or without .md, by relative path",
+    "on a nested item, a manifest-wide exclude reaching the folder",
+  ].join(" "),
+  async () => {
+    await withScratch((dir) => {
+      const ws = join(dir, "ws");
+      const home = join(dir, "home");
+      layUnder(ws, {
+        "AGENTS.md": "rule: top\n",
+        ".agents/AGENTS.md": "rule: dot\n",
+        ".agents/rules.json": manifest(
+          [
+            { path: "zdir" },
+            { path: "bdir", exclude: ["x.md", "y"] },
+            { path: "cfile.md" },
+            { path: "adir/one.md" },
+            { path: "dfile.md", exclude: ["dfile"] },
+            {
+              path: "only",
+              include_only: [
+                "keep.md",
+                "nested/deep.md/",
+                "nested/other",
+                "nested/gone",
+                "nested/rel.md",
+                "nested/rel2",
+                "nested/wide",
+                "../../escape.md",
+              ],
+              exclude: ["gone", "nested/rel", "nested/rel2.md"],
+            },
+            { path: ".agents/rules", include_only: ["f1.md"] },
+            { path: "missing" },
+            { path: "edir", include_only: [] },
+            { path: "tdir/" },
+            { path: ".agents/rules/f1.md" },
+            { path: ".", include_only: ["AGENTS.md", "cfile.md"] },
+          ],
+          { exclude: ["g.md", "nested/wide.md"] },
+        ),
+        "zdir/0.md": ALWAYS("rule: zdir"),
+        "zdir/AGENTS.md": "rule: zdir agents file, always on\n",
+        "zdir/bare.md": "rule: no frontmatter, nothing\n",
+        "zdir/manual.md": "---\ntrigger: manual\n---\nrule: manual, nothing\n",
+        "zdir/decide.md": DECIDE("rule: decide", "When deciding."),
+        "bdir/a.md": ALWAYS("rule: bdir a"),
+        "bdir/x.md": ALWAYS("rule: excluded with .md"),
+        "bdir/y.md": ALWAYS("rule: excluded without .md"),
+        "bdir/g.md": ALWAYS("rule: hidden everywhere"),
+        "cfile.md": ALWAYS("rule: a file entry"),
+        "adir/one.md": ALWAYS("rule: a file entry in a folder"),
+        "adir/two.md": ALWAYS("rule: never, the entry is one file"),
+        "only/keep.md": ALWAYS("rule: kept"),
+        "only/drop.md": ALWAYS("rule: never, not included"),
+        "only/nested/deep.md": ALWAYS("rule: nested deep"),
+        "only/nested/other.md": ALWAYS("rule: nested other, without .md"),
+        ".agents/rules/f1.md": ALWAYS("rule: folder f1"),
+        ".agents/rules/f2.md": ALWAYS("rule: folder f2"),
+        ".agents/rules/g.md": ALWAYS("rule: hidden in the folder too"),
+        ".agents/rules/AGENTS.md": "rule: never, a rule folder's file needs a trigger\n",
+        "dfile.md": ALWAYS("rule: never, excluded by its own name"),
+        "only/nested/gone.md": ALWAYS("rule: never, a nested item excluded by name"),
+        "only/nested/rel.md": ALWAYS("rule: never, a nested item excluded by relative path"),
+        "only/nested/rel2.md": ALWAYS("rule: never, excluded by relative path with .md"),
+        "only/nested/wide.md": ALWAYS("rule: never, excluded manifest-wide by relative path"),
+        "edir/e.md": ALWAYS("rule: an empty include_only keeps everything"),
+        "tdir/t.md": ALWAYS("rule: under a trailing separator, cleaned"),
+      });
+      layUnder(dir, { "escape.md": ALWAYS("rule: never, above the repository") });
+      const placement: Placement = { home, userHome: home, workspace: ws, tree: ws };
 
-    const { tags, conditional } = tagsOf(placement);
-    expect(tags).toEqual([
-      join(ws, "AGENTS.md"),
-      join(ws, ".agents/AGENTS.md"),
-      join(ws, "cfile.md"),
-      join(ws, "adir/one.md"),
-      join(ws, "bdir/a.md"),
-      join(ws, "edir/e.md"),
-      join(ws, "only/keep.md"),
-      join(ws, "tdir/t.md"),
-      join(ws, "zdir/0.md"),
-      join(ws, "zdir/AGENTS.md"),
-      join(ws, ".agents/rules/f1.md"),
-      join(ws, ".agents/rules/f2.md"),
-      join(ws, "only/nested/deep.md"),
-      join(ws, "only/nested/other.md"),
-    ]);
-    expect(conditional).toEqual([join(ws, "zdir/decide.md")]);
-  });
-});
+      const { tags, conditional } = tagsOf(placement);
+      expect(tags).toEqual([
+        join(ws, "AGENTS.md"),
+        join(ws, ".agents/AGENTS.md"),
+        join(ws, "cfile.md"),
+        join(ws, "adir/one.md"),
+        join(ws, "bdir/a.md"),
+        join(ws, "edir/e.md"),
+        join(ws, "only/keep.md"),
+        join(ws, "tdir/t.md"),
+        join(ws, "zdir/0.md"),
+        join(ws, "zdir/AGENTS.md"),
+        join(ws, ".agents/rules/f1.md"),
+        join(ws, ".agents/rules/f2.md"),
+        join(ws, "only/nested/deep.md"),
+        join(ws, "only/nested/other.md"),
+      ]);
+      expect(conditional).toEqual([join(ws, "zdir/decide.md")]);
+    });
+  },
+);
 
 // Measured on 1.6.7: a relative entry stands beside the folder's directory, else from the repository root; an
 // absolute path inside the repository is read, one outside it or under `~` adds nothing; a folder the root's and
@@ -658,194 +676,213 @@ test("a rules manifest's paths resolve beside the folder's directory, else from 
 // resolves to a directory, whatever it names, a dangling link or a `stable` file changing nothing and a `stable`
 // directory listing nothing, while a versioned package no manifest names lists nothing; a skills manifest
 // inheriting another refuses the skills alone.
-test("a skills manifest's entries follow the directory's skill folders in the order of their paths: a skill folder itself, a folder of skills as its names keep them, a nested item, a named package at its highest version or, beside a stable link, its first by name; a versioned package unnamed lists nothing", async () => {
-  await withScratch((dir) => {
-    const ws = join(dir, "ws");
-    const home = join(dir, "home");
-    layUnder(dir, {
-      "ws/.agents/skills.json": manifest(
-        [
-          { path: "zvendor" },
-          { path: "z-single" },
-          { path: "avendor", exclude: ["ex"] },
-          {
-            path: ".agents/skills",
-            include_only: [
-              "nested/deep",
-              "nested/gone/",
-              "nested/gone2",
-              "nested/wide",
-              "nested/npkg",
-              "pkg",
-              "linked",
-              "dangle",
-              "filed",
-              "../../../escape",
-              "..",
-              "../",
-              ".",
-              "./",
-            ],
-            exclude: ["nested/gone", "gone2"],
-          },
-          { path: "single-skill" },
-          { path: "dropped-single", exclude: ["dropped-single"] },
-          { path: "evendor", include_only: [] },
-          { path: "tvendor/" },
-          { path: ".", include_only: ["..", "."] },
-          { path: "dpkg" },
-          { path: "dpkg2", include_only: ["1.0.0", "dpkg2"] },
-          { path: "~/home-skills" },
-        ],
-        { exclude: ["hidden", "hidden2", "nested/wide"] },
-      ),
-      "ws/zvendor/shared/SKILL.md": skill("shared", "Zvendor."),
-      "ws/zvendor/unnamed-pkg/1.0.0/SKILL.md": skill(
-        "unnamed-pkg",
-        "Never, a package no manifest names.",
-      ),
-      "ws/z-single/SKILL.md": skill("shared", "A single skill entry, sorted by its own path."),
-      "ws/avendor/shared/SKILL.md": skill("shared", "Avendor, first by path."),
-      "ws/avendor/ex/SKILL.md": skill("ex", "Excluded."),
-      "ws/avendor/vs/SKILL.md": skill("vs", "Vendor skill."),
-      "ws/avendor/noname/SKILL.md": "---\ndescription: Named by its folder.\n---\nBody.\n",
-      "ws/.agent/skills/dup2/SKILL.md": skill("dup2", "Legacy folder."),
-      "ws/avendor/dup2/SKILL.md": skill("dup2", "Avendor."),
-      "ws/.agents/skills/nested/deep/SKILL.md": skill("deep", "Nested deep."),
-      "ws/.agents/skills/nested/shallow/SKILL.md": skill("shallow", "Never, not named."),
-      "ws/.agents/skills/nested/gone/SKILL.md": skill("gone", "Never, excluded by relative path."),
-      "ws/.agents/skills/nested/gone2/SKILL.md": skill("gone2", "Never, excluded by name."),
-      "ws/.agents/skills/nested/wide/SKILL.md": skill("wide", "Never, hidden by relative path."),
-      "ws/.agents/skills/nested/npkg/1.0.0/SKILL.md": skill("npkg", "Nested package, version one."),
-      "ws/.agents/skills/nested/npkg/2.0.0/SKILL.md": skill("npkg", "Nested package, version two."),
-      "ws/.agents/skills/pkg/1.0.0/SKILL.md": skill("pkg", "Version one."),
-      "ws/.agents/skills/pkg/2.0.0/SKILL.md": skill("pkg", "Version two."),
-      "ws/.agents/skills/pkg/v0.9.0/SKILL.md": skill("pkg", "Version zero nine."),
-      "ws/.agents/skills/pkg/v3.0.0/SKILL.md": skill(
-        "pkg",
-        "Version three, v-prefixed, the highest.",
-      ),
-      "ws/.agents/skills/linked/10.0.0/SKILL.md": skill("linked", "Version ten, first by name."),
-      "ws/.agents/skills/linked/2.0.0/SKILL.md": skill(
-        "linked",
-        "Version two, the lowest, linked.",
-      ),
-      "ws/.agents/skills/linked/20.0.0/SKILL.md": skill("linked", "Version twenty, the highest."),
-      "ws/.agents/skills/linked/0first/SKILL.md": skill("linked", "Never, no version."),
-      "ws/.agents/skills/dangle/1.0.0/SKILL.md": skill("dangle", "Version one."),
-      "ws/.agents/skills/dangle/2.0.0/SKILL.md": skill("dangle", "Version two, the highest."),
-      "ws/.agents/skills/filed/1.0.0/SKILL.md": skill("filed", "Version one."),
-      "ws/.agents/skills/filed/2.0.0/SKILL.md": skill(
-        "filed",
-        "Version two, beside a stable file.",
-      ),
-      "ws/.agents/skills/filed/stable": "a regular file, no link\n",
-      "ws/dpkg/1.0.0/SKILL.md": skill("dpkg", "A package as the entry, version one."),
-      "ws/dpkg/2.0.0/SKILL.md": skill("dpkg", "A package as the entry, version two."),
-      "ws/dpkg2/1.0.0/SKILL.md": skill(
-        "dpkg2",
-        "A package as the entry, the version include_only names.",
-      ),
-      "ws/dpkg2/2.0.0/SKILL.md": skill("dpkg2", "Never, the highest, unnamed."),
-      "ws/.agents/skills/other/1.2.0/SKILL.md": skill("other", "Never, unnamed package."),
-      "ws/.agents/SKILL.md": skill("up", "Never, a dot-dot item."),
-      "ws/evendor/ev/SKILL.md": skill("ev", "An empty include_only keeps everything."),
-      "ws/tvendor/tskill/SKILL.md": skill("tskill", "Under a trailing separator, cleaned."),
-      "ws/SKILL.md": skill("ws-self", "Never, a dot item."),
-      "ws/.agents/skills/hidden2/SKILL.md": skill("hidden2", "Never, hidden everywhere."),
-      "ws/single-skill/SKILL.md": skill("single", "A skill folder as the entry."),
-      "ws/dropped-single/SKILL.md": skill("dropped", "Never, excluded by its own name."),
-      "home/home-skills/hs/SKILL.md": skill("hs", "Never, under the home."),
-      "home/.gemini/antigravity-cli/skills/hidden/SKILL.md": skill("hidden", "CLI root, exempt."),
-      "escape/SKILL.md": skill("escape", "Never, above the repository."),
-    });
-    symlinkSync("2.0.0", join(ws, ".agents/skills/linked/stable"));
-    symlinkSync("9.9.9", join(ws, ".agents/skills/dangle/stable"));
-    const placement: Placement = { home, userHome: home, workspace: ws, tree: ws };
+test(
+  [
+    "a skills manifest's entries follow the directory's skill folders in the order of their paths: a",
+    "skill folder itself, a folder of skills as its names keep them, a nested item, a named package",
+    "at its highest version or, beside a stable link, its first by name; a versioned package unnamed",
+    "lists nothing",
+  ].join(" "),
+  async () => {
+    await withScratch((dir) => {
+      const ws = join(dir, "ws");
+      const home = join(dir, "home");
+      layUnder(dir, {
+        "ws/.agents/skills.json": manifest(
+          [
+            { path: "zvendor" },
+            { path: "z-single" },
+            { path: "avendor", exclude: ["ex"] },
+            {
+              path: ".agents/skills",
+              include_only: [
+                "nested/deep",
+                "nested/gone/",
+                "nested/gone2",
+                "nested/wide",
+                "nested/npkg",
+                "pkg",
+                "linked",
+                "dangle",
+                "filed",
+                "../../../escape",
+                "..",
+                "../",
+                ".",
+                "./",
+              ],
+              exclude: ["nested/gone", "gone2"],
+            },
+            { path: "single-skill" },
+            { path: "dropped-single", exclude: ["dropped-single"] },
+            { path: "evendor", include_only: [] },
+            { path: "tvendor/" },
+            { path: ".", include_only: ["..", "."] },
+            { path: "dpkg" },
+            { path: "dpkg2", include_only: ["1.0.0", "dpkg2"] },
+            { path: "~/home-skills" },
+          ],
+          { exclude: ["hidden", "hidden2", "nested/wide"] },
+        ),
+        "ws/zvendor/shared/SKILL.md": skill("shared", "Zvendor."),
+        "ws/zvendor/unnamed-pkg/1.0.0/SKILL.md": skill(
+          "unnamed-pkg",
+          "Never, a package no manifest names.",
+        ),
+        "ws/z-single/SKILL.md": skill("shared", "A single skill entry, sorted by its own path."),
+        "ws/avendor/shared/SKILL.md": skill("shared", "Avendor, first by path."),
+        "ws/avendor/ex/SKILL.md": skill("ex", "Excluded."),
+        "ws/avendor/vs/SKILL.md": skill("vs", "Vendor skill."),
+        "ws/avendor/noname/SKILL.md": "---\ndescription: Named by its folder.\n---\nBody.\n",
+        "ws/.agent/skills/dup2/SKILL.md": skill("dup2", "Legacy folder."),
+        "ws/avendor/dup2/SKILL.md": skill("dup2", "Avendor."),
+        "ws/.agents/skills/nested/deep/SKILL.md": skill("deep", "Nested deep."),
+        "ws/.agents/skills/nested/shallow/SKILL.md": skill("shallow", "Never, not named."),
+        "ws/.agents/skills/nested/gone/SKILL.md": skill(
+          "gone",
+          "Never, excluded by relative path.",
+        ),
+        "ws/.agents/skills/nested/gone2/SKILL.md": skill("gone2", "Never, excluded by name."),
+        "ws/.agents/skills/nested/wide/SKILL.md": skill("wide", "Never, hidden by relative path."),
+        "ws/.agents/skills/nested/npkg/1.0.0/SKILL.md": skill(
+          "npkg",
+          "Nested package, version one.",
+        ),
+        "ws/.agents/skills/nested/npkg/2.0.0/SKILL.md": skill(
+          "npkg",
+          "Nested package, version two.",
+        ),
+        "ws/.agents/skills/pkg/1.0.0/SKILL.md": skill("pkg", "Version one."),
+        "ws/.agents/skills/pkg/2.0.0/SKILL.md": skill("pkg", "Version two."),
+        "ws/.agents/skills/pkg/v0.9.0/SKILL.md": skill("pkg", "Version zero nine."),
+        "ws/.agents/skills/pkg/v3.0.0/SKILL.md": skill(
+          "pkg",
+          "Version three, v-prefixed, the highest.",
+        ),
+        "ws/.agents/skills/linked/10.0.0/SKILL.md": skill("linked", "Version ten, first by name."),
+        "ws/.agents/skills/linked/2.0.0/SKILL.md": skill(
+          "linked",
+          "Version two, the lowest, linked.",
+        ),
+        "ws/.agents/skills/linked/20.0.0/SKILL.md": skill("linked", "Version twenty, the highest."),
+        "ws/.agents/skills/linked/0first/SKILL.md": skill("linked", "Never, no version."),
+        "ws/.agents/skills/dangle/1.0.0/SKILL.md": skill("dangle", "Version one."),
+        "ws/.agents/skills/dangle/2.0.0/SKILL.md": skill("dangle", "Version two, the highest."),
+        "ws/.agents/skills/filed/1.0.0/SKILL.md": skill("filed", "Version one."),
+        "ws/.agents/skills/filed/2.0.0/SKILL.md": skill(
+          "filed",
+          "Version two, beside a stable file.",
+        ),
+        "ws/.agents/skills/filed/stable": "a regular file, no link\n",
+        "ws/dpkg/1.0.0/SKILL.md": skill("dpkg", "A package as the entry, version one."),
+        "ws/dpkg/2.0.0/SKILL.md": skill("dpkg", "A package as the entry, version two."),
+        "ws/dpkg2/1.0.0/SKILL.md": skill(
+          "dpkg2",
+          "A package as the entry, the version include_only names.",
+        ),
+        "ws/dpkg2/2.0.0/SKILL.md": skill("dpkg2", "Never, the highest, unnamed."),
+        "ws/.agents/skills/other/1.2.0/SKILL.md": skill("other", "Never, unnamed package."),
+        "ws/.agents/SKILL.md": skill("up", "Never, a dot-dot item."),
+        "ws/evendor/ev/SKILL.md": skill("ev", "An empty include_only keeps everything."),
+        "ws/tvendor/tskill/SKILL.md": skill("tskill", "Under a trailing separator, cleaned."),
+        "ws/SKILL.md": skill("ws-self", "Never, a dot item."),
+        "ws/.agents/skills/hidden2/SKILL.md": skill("hidden2", "Never, hidden everywhere."),
+        "ws/single-skill/SKILL.md": skill("single", "A skill folder as the entry."),
+        "ws/dropped-single/SKILL.md": skill("dropped", "Never, excluded by its own name."),
+        "home/home-skills/hs/SKILL.md": skill("hs", "Never, under the home."),
+        "home/.gemini/antigravity-cli/skills/hidden/SKILL.md": skill("hidden", "CLI root, exempt."),
+        "escape/SKILL.md": skill("escape", "Never, above the repository."),
+      });
+      symlinkSync("2.0.0", join(ws, ".agents/skills/linked/stable"));
+      symlinkSync("9.9.9", join(ws, ".agents/skills/dangle/stable"));
+      const placement: Placement = { home, userHome: home, workspace: ws, tree: ws };
 
-    const skills = skillsOf(placement);
-    expect([...skills.entries()].map(([name, entry]) => [name, entry.description]).sort()).toEqual([
-      ["dangle", "Version two, the highest."],
-      ["deep", "Nested deep."],
-      ["dpkg", "A package as the entry, version two."],
-      ["dpkg2", "A package as the entry, the version include_only names."],
-      ["dup2", "Legacy folder."],
-      ["ev", "An empty include_only keeps everything."],
-      ["filed", "Version two, beside a stable file."],
-      ["hidden", "CLI root, exempt."],
-      ["linked", "Version ten, first by name."],
-      ["noname", "Named by its folder."],
-      ["npkg", "Nested package, version two."],
-      ["pkg", "Version three, v-prefixed, the highest."],
-      ["shared", "Avendor, first by path."],
-      ["single", "A skill folder as the entry."],
-      ["tskill", "Under a trailing separator, cleaned."],
-      ["vs", "Vendor skill."],
-    ]);
-    expect(skills.get("pkg")?.path).toBe(join(ws, ".agents/skills/pkg/v3.0.0/SKILL.md"));
-    expect(skills.get("linked")?.path).toBe(join(ws, ".agents/skills/linked/10.0.0/SKILL.md"));
-    expect(skills.get("tskill")?.path).toBe(join(ws, "tvendor/tskill/SKILL.md"));
-    // A `.` or `..` item selects no root at all, so the splice is handed nothing above the tree or the home; the
-    // standard roots, whose lines the probe's prompt carries, are the home's and the workspace's folders alone.
-    const roots = skillRoots(placement);
-    expect(roots.every((root) => within(ws, root.named) || within(home, root.named))).toBe(true);
-    expect(
-      roots.flatMap((root) => (root.kind === "folder" && root.standard ? [root.named] : [])),
-    ).toEqual([
-      join(home, ".gemini/antigravity-cli/skills"),
-      join(home, ".gemini/skills"),
-      join(ws, ".agent/skills"),
-      join(ws, ".agents/skills"),
-      join(home, ".gemini/config/skills"),
-      join(home, ".agents/skills"),
-    ]);
-    expect(skills.get("single")?.path).toBe(join(ws, "single-skill/SKILL.md"));
-    expect(skills.get("deep")?.path).toBe(join(ws, ".agents/skills/nested/deep/SKILL.md"));
-    expect(skills.get("npkg")?.path).toBe(join(ws, ".agents/skills/nested/npkg/2.0.0/SKILL.md"));
+      const skills = skillsOf(placement);
+      expect(
+        [...skills.entries()].map(([name, entry]) => [name, entry.description]).sort(),
+      ).toEqual([
+        ["dangle", "Version two, the highest."],
+        ["deep", "Nested deep."],
+        ["dpkg", "A package as the entry, version two."],
+        ["dpkg2", "A package as the entry, the version include_only names."],
+        ["dup2", "Legacy folder."],
+        ["ev", "An empty include_only keeps everything."],
+        ["filed", "Version two, beside a stable file."],
+        ["hidden", "CLI root, exempt."],
+        ["linked", "Version ten, first by name."],
+        ["noname", "Named by its folder."],
+        ["npkg", "Nested package, version two."],
+        ["pkg", "Version three, v-prefixed, the highest."],
+        ["shared", "Avendor, first by path."],
+        ["single", "A skill folder as the entry."],
+        ["tskill", "Under a trailing separator, cleaned."],
+        ["vs", "Vendor skill."],
+      ]);
+      expect(skills.get("pkg")?.path).toBe(join(ws, ".agents/skills/pkg/v3.0.0/SKILL.md"));
+      expect(skills.get("linked")?.path).toBe(join(ws, ".agents/skills/linked/10.0.0/SKILL.md"));
+      expect(skills.get("tskill")?.path).toBe(join(ws, "tvendor/tskill/SKILL.md"));
+      // A `.` or `..` item selects no root at all, so the splice is handed nothing above the tree or the home; the
+      // standard roots, whose lines the probe's prompt carries, are the home's and the workspace's folders alone.
+      const roots = skillRoots(placement);
+      expect(roots.every((root) => within(ws, root.named) || within(home, root.named))).toBe(true);
+      expect(
+        roots.flatMap((root) => (root.kind === "folder" && root.standard ? [root.named] : [])),
+      ).toEqual([
+        join(home, ".gemini/antigravity-cli/skills"),
+        join(home, ".gemini/skills"),
+        join(ws, ".agent/skills"),
+        join(ws, ".agents/skills"),
+        join(home, ".gemini/config/skills"),
+        join(home, ".agents/skills"),
+      ]);
+      expect(skills.get("single")?.path).toBe(join(ws, "single-skill/SKILL.md"));
+      expect(skills.get("deep")?.path).toBe(join(ws, ".agents/skills/nested/deep/SKILL.md"));
+      expect(skills.get("npkg")?.path).toBe(join(ws, ".agents/skills/nested/npkg/2.0.0/SKILL.md"));
 
-    // A `stable` link to a file is unmeasured and refuses by name.
-    unlinkSync(join(ws, ".agents/skills/linked/stable"));
-    symlinkSync("10.0.0/SKILL.md", join(ws, ".agents/skills/linked/stable"));
-    expect(() => skillsOf(placement)).toThrow(
-      `${join(ws, ".agents/skills/linked/stable")} is neither a directory, a file, nor a link to a directory, and which version agy then lists is unmeasured; run with --live`,
-    );
-    // A `stable` directory lists nothing of its package (measured: neither the highest version nor the folder).
-    unlinkSync(join(ws, ".agents/skills/linked/stable"));
-    mkdirSync(join(ws, ".agents/skills/linked/stable"));
-    expect(skillsOf(placement).has("linked")).toBe(false);
+      // A `stable` link to a file is unmeasured and refuses by name.
+      unlinkSync(join(ws, ".agents/skills/linked/stable"));
+      symlinkSync("10.0.0/SKILL.md", join(ws, ".agents/skills/linked/stable"));
+      expect(() => skillsOf(placement)).toThrow(
+        `${join(ws, ".agents/skills/linked/stable")} is neither a directory, a file, nor a link to a directory, and which version agy then lists is unmeasured; run with --live`,
+      );
+      // A `stable` directory lists nothing of its package (measured: neither the highest version nor the folder).
+      unlinkSync(join(ws, ".agents/skills/linked/stable"));
+      mkdirSync(join(ws, ".agents/skills/linked/stable"));
+      expect(skillsOf(placement).has("linked")).toBe(false);
 
-    // An entry at a folder holding version folders beside other skill folders is a folder of skills (measured:
-    // both listed, the version folder by its frontmatter name); a nameless package version is named by its package.
-    layUnder(ws, {
-      ".agents/skills.json": manifest([{ path: "mixed" }, { path: "noname" }]),
-      "mixed/1.0.0/SKILL.md": skill("mixed", "A version folder."),
-      "mixed/tool/SKILL.md": skill("tool", "A skill folder beside it."),
-      "noname/2.0.0/SKILL.md": "---\ndescription: Named by the package.\n---\nBody.\n",
-    });
-    const mixed = skillsOf(placement);
-    expect(mixed.get("mixed")).toEqual({
-      description: "A version folder.",
-      path: join(ws, "mixed/1.0.0/SKILL.md"),
-    });
-    expect(mixed.get("tool")).toEqual({
-      description: "A skill folder beside it.",
-      path: join(ws, "mixed/tool/SKILL.md"),
-    });
-    expect(mixed.get("noname")).toEqual({
-      description: "Named by the package.",
-      path: join(ws, "noname/2.0.0/SKILL.md"),
-    });
+      // An entry at a folder holding version folders beside other skill folders is a folder of skills (measured:
+      // both listed, the version folder by its frontmatter name); a nameless package version is named by its package.
+      layUnder(ws, {
+        ".agents/skills.json": manifest([{ path: "mixed" }, { path: "noname" }]),
+        "mixed/1.0.0/SKILL.md": skill("mixed", "A version folder."),
+        "mixed/tool/SKILL.md": skill("tool", "A skill folder beside it."),
+        "noname/2.0.0/SKILL.md": "---\ndescription: Named by the package.\n---\nBody.\n",
+      });
+      const mixed = skillsOf(placement);
+      expect(mixed.get("mixed")).toEqual({
+        description: "A version folder.",
+        path: join(ws, "mixed/1.0.0/SKILL.md"),
+      });
+      expect(mixed.get("tool")).toEqual({
+        description: "A skill folder beside it.",
+        path: join(ws, "mixed/tool/SKILL.md"),
+      });
+      expect(mixed.get("noname")).toEqual({
+        description: "Named by the package.",
+        path: join(ws, "noname/2.0.0/SKILL.md"),
+      });
 
-    // A skills manifest inheriting another refuses the skills, and the rules read nothing of it.
-    layUnder(ws, {
-      ".agents/skills.json": manifest([], { inherits: [{ path: "shared/.agents/skills.json" }] }),
+      // A skills manifest inheriting another refuses the skills, and the rules read nothing of it.
+      layUnder(ws, {
+        ".agents/skills.json": manifest([], { inherits: [{ path: "shared/.agents/skills.json" }] }),
+      });
+      expect(() => skillsOf(placement)).toThrow(
+        `${join(ws, ".agents/skills.json")} inherits another manifest, which the derive does not follow; run with --live`,
+      );
+      expect(rulesBlock(placement)).toBeUndefined();
     });
-    expect(() => skillsOf(placement)).toThrow(
-      `${join(ws, ".agents/skills.json")} inherits another manifest, which the derive does not follow; run with --live`,
-    );
-    expect(rulesBlock(placement)).toBeUndefined();
-  });
-});
+  },
+);
 
 // agy resolves an absolute entry in its own workspace, so one is read where the laid tree stands only when it lies
 // inside the repository as agy sees it; the laid tree's own host path is a spelling agy never sees (measured on

@@ -217,115 +217,122 @@ test("an mcp_config.json names each server under mcpServers but a disabled one, 
   });
 });
 
-test("a plug-in is named by its manifest, the nested one over the root one, under each folder's plugins directory, through a linked folder, and through a plugins.json entry's folder, single plug-in, names, and a home path outside the repository adding nothing", async () => {
-  await withScratch((dir) => {
-    const placement = placementIn(dir);
-    const plugins = join(placement.workspace, ".agents", "plugins");
-    layUnder(placement.workspace, {
-      ".agents/plugins/alpha/plugin.json": MANIFEST,
-      ".agents/plugins/alpha/.antigravity-plugin/plugin.json": MANIFEST,
-      ".agents/plugins/beta/.gemini-plugin/plugin.json": MANIFEST,
-      ".agents/plugins/gamma/README.md": "# no manifest\n",
-      "_agents/plugins/delta/plugin.json": MANIFEST,
-    });
-    layUnder(dir, { "outside/linked/plugin.json": MANIFEST });
-    symlinkSync(join(dir, "outside", "linked"), join(plugins, "linked"));
+test(
+  [
+    "a plug-in is named by its manifest, the nested one over the root one, under each folder's",
+    "plugins directory, through a linked folder, and through a plugins.json entry's folder, single",
+    "plug-in, names, and a home path outside the repository adding nothing",
+  ].join(" "),
+  async () => {
+    await withScratch((dir) => {
+      const placement = placementIn(dir);
+      const plugins = join(placement.workspace, ".agents", "plugins");
+      layUnder(placement.workspace, {
+        ".agents/plugins/alpha/plugin.json": MANIFEST,
+        ".agents/plugins/alpha/.antigravity-plugin/plugin.json": MANIFEST,
+        ".agents/plugins/beta/.gemini-plugin/plugin.json": MANIFEST,
+        ".agents/plugins/gamma/README.md": "# no manifest\n",
+        "_agents/plugins/delta/plugin.json": MANIFEST,
+      });
+      layUnder(dir, { "outside/linked/plugin.json": MANIFEST });
+      symlinkSync(join(dir, "outside", "linked"), join(plugins, "linked"));
 
-    expect(filesOf(externalRuns(placement))).toEqual([
-      join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
-      join(plugins, "beta", ".gemini-plugin", "plugin.json"),
-      join(plugins, "linked", "plugin.json"),
-      join(placement.workspace, "_agents", "plugins", "delta", "plugin.json"),
-    ]);
-    const [first] = externalRuns(placement);
-    expect(first).toMatchObject({ kind: "plug-in", row: "external-runs" });
-    expect(first?.key).toBeUndefined();
+      expect(filesOf(externalRuns(placement))).toEqual([
+        join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
+        join(plugins, "beta", ".gemini-plugin", "plugin.json"),
+        join(plugins, "linked", "plugin.json"),
+        join(placement.workspace, "_agents", "plugins", "delta", "plugin.json"),
+      ]);
+      const [first] = externalRuns(placement);
+      expect(first).toMatchObject({ kind: "plug-in", row: "external-runs" });
+      expect(first?.key).toBeUndefined();
 
-    // A manifest's entries: a folder read under its include names alone, a nested name compared whole, a name in
-    // both lists kept; a folder scanned one level deep under its exclude names; a single plug-in folder; a
-    // home-relative path outside the repository, which adds nothing (measured on 1.6.7, as for an absolute one); a
-    // relative path falling back to the repository root; a missing path; the manifest's own exclude hides a name
-    // in every location.
-    layUnder(placement.workspace, {
-      "tools/plugins/kept/plugin.json": MANIFEST,
-      "tools/plugins/both/plugin.json": MANIFEST,
-      "tools/plugins/other/plugin.json": MANIFEST,
-      "tools/plugins/team/nested/plugin.json": MANIFEST,
-      "more/dropped/plugin.json": MANIFEST,
-      "more/other/plugin.json": MANIFEST,
-      "single/plugin.json": MANIFEST,
-      ".agent/plugins.json": JSON.stringify({
-        entries: [
-          {
-            path: "tools/plugins",
-            include_only: ["kept", "both", "team/nested/"],
-            exclude: ["both"],
-          },
-          { path: "more", exclude: ["dropped"] },
-          { path: "single" },
-          { path: "~/shared" },
-          { path: "missing" },
+      // A manifest's entries: a folder read under its include names alone, a nested name compared whole, a name in
+      // both lists kept; a folder scanned one level deep under its exclude names; a single plug-in folder; a
+      // home-relative path outside the repository, which adds nothing (measured on 1.6.7, as for an absolute one); a
+      // relative path falling back to the repository root; a missing path; the manifest's own exclude hides a name
+      // in every location.
+      layUnder(placement.workspace, {
+        "tools/plugins/kept/plugin.json": MANIFEST,
+        "tools/plugins/both/plugin.json": MANIFEST,
+        "tools/plugins/other/plugin.json": MANIFEST,
+        "tools/plugins/team/nested/plugin.json": MANIFEST,
+        "more/dropped/plugin.json": MANIFEST,
+        "more/other/plugin.json": MANIFEST,
+        "single/plugin.json": MANIFEST,
+        ".agent/plugins.json": JSON.stringify({
+          entries: [
+            {
+              path: "tools/plugins",
+              include_only: ["kept", "both", "team/nested/"],
+              exclude: ["both"],
+            },
+            { path: "more", exclude: ["dropped"] },
+            { path: "single" },
+            { path: "~/shared" },
+            { path: "missing" },
+          ],
+          exclude: ["beta"],
+        }),
+      });
+      layUnder(placement.home, { "shared/plugin.json": MANIFEST });
+      expect(filesOf(externalRuns(placement))).toEqual([
+        join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
+        join(plugins, "linked", "plugin.json"),
+        join(placement.workspace, "tools", "plugins", "kept", "plugin.json"),
+        join(placement.workspace, "tools", "plugins", "both", "plugin.json"),
+        join(placement.workspace, "tools", "plugins", "team", "nested", "plugin.json"),
+        join(placement.workspace, "more", "other", "plugin.json"),
+        join(placement.workspace, "single", "plugin.json"),
+        join(placement.workspace, "_agents", "plugins", "delta", "plugin.json"),
+      ]);
+
+      // A manifest inheriting another refuses by the manifest and the key, after the plug-ins found.
+      layUnder(placement.workspace, {
+        "_agent/plugins.json": JSON.stringify({
+          inherits: [{ path: "~/.gemini/config/plugins.json" }],
+        }),
+      });
+      expect(externalRuns(placement).at(-1)).toEqual({
+        kind: "plug-in",
+        file: join(placement.workspace, "_agent", "plugins.json"),
+        key: "inherits",
+        effect: expect.stringContaining("inheriting another"),
+        row: "external-runs",
+      });
+
+      // A manifest field of another shape than the discovery page's refuses by the manifest and the field, the
+      // inherited manifests' paths checked as the entries' are; a single plug-in folder is kept past an empty name.
+      const manifest = join(placement.workspace, "_agent", "plugins.json");
+      const malformed: [unknown, string][] = [
+        [{ entries: [{ nope: true }] }, "leaves entries[0].path unset"],
+        [
+          { entries: [{ path: "tools", include_only: "kept" }] },
+          "sets entries[0].include_only to no list",
         ],
-        exclude: ["beta"],
-      }),
+        [{ entries: [{ path: "tools", exclude: [1] }] }, "sets entries[0].exclude[0] to no string"],
+        [{ entries: [{ path: "tools" }, "tools"] }, "sets entries[1] to no object"],
+        [{ entries: { path: "tools" } }, "sets entries to no list"],
+        [{ exclude: "beta" }, "sets exclude to no list"],
+        [{ inherits: "~/plugins.json" }, "sets inherits to no list"],
+        [{ inherits: [123] }, "sets inherits[0] to no object"],
+        [{ inherits: [{}] }, "leaves inherits[0].path unset"],
+        [{ inherits: [{ path: 42 }] }, "sets inherits[0].path to no string"],
+      ];
+      for (const [body, said] of malformed) {
+        layUnder(placement.workspace, { "_agent/plugins.json": JSON.stringify(body) });
+        expect(() => externalRuns(placement), said).toThrow(`${manifest} ${said}`);
+      }
+      layUnder(placement.workspace, {
+        "solo/plugin.json": MANIFEST,
+        "_agent/plugins.json": JSON.stringify({ entries: [{ path: "solo", exclude: [""] }] }),
+      });
+      expect(filesOf(externalRuns(placement))).toContain(
+        join(placement.workspace, "solo", "plugin.json"),
+      );
     });
-    layUnder(placement.home, { "shared/plugin.json": MANIFEST });
-    expect(filesOf(externalRuns(placement))).toEqual([
-      join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
-      join(plugins, "linked", "plugin.json"),
-      join(placement.workspace, "tools", "plugins", "kept", "plugin.json"),
-      join(placement.workspace, "tools", "plugins", "both", "plugin.json"),
-      join(placement.workspace, "tools", "plugins", "team", "nested", "plugin.json"),
-      join(placement.workspace, "more", "other", "plugin.json"),
-      join(placement.workspace, "single", "plugin.json"),
-      join(placement.workspace, "_agents", "plugins", "delta", "plugin.json"),
-    ]);
-
-    // A manifest inheriting another refuses by the manifest and the key, after the plug-ins found.
-    layUnder(placement.workspace, {
-      "_agent/plugins.json": JSON.stringify({
-        inherits: [{ path: "~/.gemini/config/plugins.json" }],
-      }),
-    });
-    expect(externalRuns(placement).at(-1)).toEqual({
-      kind: "plug-in",
-      file: join(placement.workspace, "_agent", "plugins.json"),
-      key: "inherits",
-      effect: expect.stringContaining("inheriting another"),
-      row: "external-runs",
-    });
-
-    // A manifest field of another shape than the discovery page's refuses by the manifest and the field, the
-    // inherited manifests' paths checked as the entries' are; a single plug-in folder is kept past an empty name.
-    const manifest = join(placement.workspace, "_agent", "plugins.json");
-    const malformed: [unknown, string][] = [
-      [{ entries: [{ nope: true }] }, "leaves entries[0].path unset"],
-      [
-        { entries: [{ path: "tools", include_only: "kept" }] },
-        "sets entries[0].include_only to no list",
-      ],
-      [{ entries: [{ path: "tools", exclude: [1] }] }, "sets entries[0].exclude[0] to no string"],
-      [{ entries: [{ path: "tools" }, "tools"] }, "sets entries[1] to no object"],
-      [{ entries: { path: "tools" } }, "sets entries to no list"],
-      [{ exclude: "beta" }, "sets exclude to no list"],
-      [{ inherits: "~/plugins.json" }, "sets inherits to no list"],
-      [{ inherits: [123] }, "sets inherits[0] to no object"],
-      [{ inherits: [{}] }, "leaves inherits[0].path unset"],
-      [{ inherits: [{ path: 42 }] }, "sets inherits[0].path to no string"],
-    ];
-    for (const [body, said] of malformed) {
-      layUnder(placement.workspace, { "_agent/plugins.json": JSON.stringify(body) });
-      expect(() => externalRuns(placement), said).toThrow(`${manifest} ${said}`);
-    }
-    layUnder(placement.workspace, {
-      "solo/plugin.json": MANIFEST,
-      "_agent/plugins.json": JSON.stringify({ entries: [{ path: "solo", exclude: [""] }] }),
-    });
-    expect(filesOf(externalRuns(placement))).toContain(
-      join(placement.workspace, "solo", "plugin.json"),
-    );
-  });
-});
+  },
+);
 
 // The repository root is the nearest ancestor holding a marker (`REPOSITORY_MARKERS`), a .jj directory here, walked
 // on this host for a claimless workspace, which the fence shows as it stands.

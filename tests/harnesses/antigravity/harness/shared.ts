@@ -1,11 +1,10 @@
-// Shared by the antigravity tests: the fixture paths, a scratch directory removed on every path, the fixture
-// database built into it, a hand-authored ATIF fixture parsed, the profile and the values as the derive is handed
-// them, the record extensions stripped from a document so the ATIF fields can be compared on their own, and a
-// document with its steps replaced.
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+// Shared by the antigravity tests: the fixtures as the derive is handed them (the database built into a scratch
+// directory removed on every path, the profile with its values, the placement, the document) and the rewrites a
+// test makes to one detail of them before deriving.
+import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setInUnsafe, updateIn } from "@thi.ng/paths";
+import { setInUnsafe, updateIn, updateInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
 import { modelOf } from "../../../../src/atif/document/model.ts";
@@ -34,8 +33,9 @@ import type {
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
@@ -46,6 +46,18 @@ export const EXPECTED_ATIF = join(FIXTURES, "expected.atif.json");
 
 /** The turn most request tests take. */
 export const SAY_HELLO = { type: "user", text: "Say hello." } as const;
+
+/** The rule file the placement lays, when it lays one. */
+const RULES = "# AGENTS.md\n\nAnswer in one short line.\n";
+
+/** The skills the placement lays, name and description, one per line ending. */
+const SKILLS: readonly (readonly [string, string])[] = [
+  ["probe-skill", "A probe skill that says hello."],
+  ["zeta-skill", "The last skill by name."],
+];
+
+/** Both line endings a SKILL.md may come with. */
+const LINE_ENDS = ["\n", "\r\n"];
 
 /** Run `body` with a scratch directory, removed afterwards whatever happens. */
 export async function withScratch<T>(body: (dir: string) => Promise<T> | T): Promise<T> {
@@ -449,4 +461,67 @@ export function withBodiedCompact(
       { ...checkpoint, payload: body === undefined ? payload : { ...payload, checkpoint: body } },
     ],
   };
+}
+
+/** The placement the request fixture was built against: a home and a workspace laid apart, the workspace holding the profile's two skills (one per line ending) and, when asked, its rule file. */
+export function placementIn(dir: string, withRules: boolean): Placement {
+  const home = join(dir, "home");
+  const workspace = join(dir, "workspace");
+  mkdirSync(home, { recursive: true });
+  for (const [index, [name, description]] of SKILLS.entries()) {
+    const skill = join(workspace, ".agents", "skills", name);
+    const eol = LINE_ENDS[index % LINE_ENDS.length] as string;
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(
+      join(skill, "SKILL.md"),
+      ["---", `name: "${name}"`, `description: ${description}`, "---", "", "Body.", ""].join(eol),
+    );
+  }
+  if (withRules) writeFileSync(join(workspace, "AGENTS.md"), RULES);
+
+  return placedAt(home, workspace);
+}
+
+// agy measures its context by the usage it recorded itself (the last gen_metadata row's), never by a written step's
+// metrics: a seeded document with 50,000 written tokens moved nothing live, a live reply reporting 50,000 trimmed.
+// The measure is the reply's prompt and completion together, the prompt as the gateway counted it, cache reads
+// included (measured on 1.6.5 and 1.6.6: 27,090 kept, 27,091 dropped; the fixture's rows report 40 output tokens).
+export function withLastUsage(
+  fixture: Conversation,
+  inputTokens: number,
+  beside: Readonly<Record<string, string>> = {},
+): Conversation {
+  const rows = fixture.tables.gen_metadata;
+  if (rows.at(-1)?.data === undefined) throw new Error("the fixture has no generator row");
+
+  return updateInUnsafe(
+    fixture,
+    ["tables", "gen_metadata", rows.length - 1],
+    (last: Conversation["tables"]["gen_metadata"][number]) => {
+      const decoded = GENERATOR_METADATA.decode(Buffer.from(last.data as string, "base64"));
+      const usage = {
+        ...(decoded.chat_model?.usage ?? {}),
+        input_tokens: String(inputTokens),
+        ...beside,
+      };
+      const bytes = GENERATOR_METADATA.encode(setInUnsafe(decoded, ["chat_model", "usage"], usage));
+
+      return { ...last, data: blobToBase64(bytes), size: bytes.length };
+    },
+  ) as Conversation;
+}
+
+/** The profile with its compaction body's wire messages rewritten; the rest of the fixture stands. */
+export function withCompactionMessages(
+  profile: Profile,
+  rewrite: (messages: JsonValue[]) => JsonValue[],
+): Profile {
+  if (profile.request.compact === null)
+    throw new Error("the fixture profile has no compaction body");
+
+  return updateInUnsafe(
+    profile,
+    ["request", "compact", "body", "messages"],
+    (messages: JsonValue[]) => rewrite(messages),
+  ) as Profile;
 }
