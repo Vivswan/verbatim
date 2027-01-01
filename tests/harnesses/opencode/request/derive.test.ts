@@ -114,6 +114,7 @@ import {
   shapes,
   stored,
   USER_STEP,
+  unfinished,
   wire,
   withSteps,
 } from "./helpers.ts";
@@ -1013,6 +1014,22 @@ test("the checkpoint's recent context shows each kept step as the harness serial
     "<recent-context>\n[User]: What is in this picture?\n[Attached image/png: dot.png]\n\n[Assistant]: A single dark pixel.\n</recent-context>",
   );
 
+  // The kept steps precede the settlement's reach (history.ts incompleteAssistants), so an unfinished call in a step
+  // the checkpoint keeps serializes as read, with no abort line.
+  const [firstCall] = agent.actions ?? [];
+  if (firstCall === undefined) throw new Error("the fixture's response has no call");
+  const open: Step = {
+    ...unfinished(agent, {
+      [firstCall.action_id]: { state: { status: "running", input: {}, metadata: {} }, ran: true },
+    }),
+    end_time: undefined,
+  };
+  const keptOpen = recent([first, open, second, keeping(first)]);
+  expect(keptOpen).toContain(
+    '[Assistant tool call]: read({"path":"/home/example/project/notes.txt"})\n\n[Assistant tool call]: edit(',
+  );
+  expect(keptOpen).not.toContain("Tool execution interrupted");
+
   // An attachment is named by the record it takes (attachmentPlacements, the writer's resolution), never by its
   // position: a nameless twin deleted between two survivors leaves the third its own uri, not the twin's source.
   const twinBytes = new Uint8Array(Buffer.from(PIXEL, "base64"));
@@ -1522,6 +1539,59 @@ test.each<RulesCase>([
     `${"A namespace is not a tool. Call `search({ namespace })` to find its tools."}\n${expected}`,
   );
   expect(long.split(BROWSER_NAMESPACE_LINE).length - 1).toBe(namespace ? 1 : 0);
+});
+
+test("a new compaction sizes its kept tail by the settled text of an incomplete response, as the harness settles before it compacts (runner/llm.ts drain), so the tail's start moves with the abort's line", async () => {
+  using place = await scratch();
+  const claude = { name: "example-model", provider: "anthropic" };
+  // The running call's entry counts 12 tokens as written and 23 settled, with its abort line; the long turn before
+  // it counts 14983, so within the budget of 15000 the tail keeps both as written and the call alone once settled,
+  // and the turn goes into the history sent only then. The complete control's response carries no count, so the
+  // fit is judged by the response before it either way.
+  const long = "x".repeat(59920);
+  const reading = (complete: boolean): Step =>
+    unfinished(
+      response(3, [{ call: "call_run", path: "/r", name: "read" }], {
+        model: claude,
+        metrics: undefined,
+        start_time: iso(ROW_TIME - 30),
+        end_time: complete ? iso(ROW_TIME - 20) : undefined,
+      }),
+      {
+        call_run: { state: { status: "running", input: { path: "/r" }, metadata: {} }, ran: true },
+      },
+    );
+  const history = (complete: boolean): Step[] => [
+    USER_STEP,
+    response(1, [{ text: "Done." }], {
+      model: claude,
+      metrics: { input_tokens: 95854, output_tokens: 10 },
+    }),
+    { source: "user", start_time: iso(ROW_TIME - 40), content: [{ type: "text", text: long }] },
+    reading(complete),
+  ];
+  const sent = (complete: boolean) =>
+    JSON.stringify(
+      wire(withSteps(place.document, history(complete)), { type: "compact" }, place).messages,
+    );
+
+  expect(sent(true)).not.toContain(long);
+  expect(sent(false)).toContain(long);
+});
+
+test("a response at the ceiling with no completion time is settled on resume and stands for no measured prompt, so its turn stays plain where a complete one compacts", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  const history = root.steps.slice(0, 6);
+  const last = history.findLastIndex((step) => step.source === "agent");
+  const incomplete = updateInUnsafe(history, [last], (step: Step) =>
+    omit(step, ["end_time"]),
+  ) as Step[];
+  const turn = { type: "user", text: "And now?" } as const;
+  expect(wire(counted(place.document, history, 83988), turn, place).max_tokens).toBe(3000);
+  expect(wire(counted(place.document, incomplete, 83988), turn, place).max_tokens).toBe(4000);
 });
 
 test("a permission column that is no JSON list of rules is refused by its path, as the harness decodes one", async () => {

@@ -61,7 +61,7 @@ import {
   type SlotValues,
   slotValues,
 } from "../../profile/measure/slots.ts";
-import { runTurn, SUMMARY_TURN } from "../../profile/probe/runner/run.ts";
+import { liveTurns, runTurn } from "../../profile/probe/runner/run.ts";
 import { openUnder, type Profile } from "../../profile/store/records.ts";
 import { DIALECTS, reparsed } from "../../request/dialects.ts";
 import {
@@ -943,7 +943,13 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   );
   const { dropped } = reduced;
   const outcome = await afterDrop(dropped, () =>
-    runTurn(sandbox, settings.turn, written.sessionId, [SUMMARY_TURN], "the live request"),
+    runTurn(
+      sandbox,
+      settings.turn,
+      written.sessionId,
+      liveTurns(plugin, settings.model),
+      "the live request",
+    ),
   );
   const first = outcome.scriptedCalls[0];
   if (first === undefined) {

@@ -35,6 +35,7 @@ import { estimate as estimateTokens } from "@opencode/core/util/token";
 import type { ContentPart, Step } from "../../../atif/document/records.ts";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { ABORTED_TYPE, interruptedError } from "../harness/records.ts";
 import type {
   AdmittedAgentStep,
   AdmittedCall,
@@ -43,6 +44,7 @@ import type {
   AdmittedReasoning,
   AdmittedText,
   AdmittedUserStep,
+  CallOutcome,
 } from "../session/admitted.ts";
 import { callExecuted, partAsRead, callInput as rowInput } from "../session/write.ts";
 
@@ -88,8 +90,6 @@ const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult";
 
 // A cut response keeps a call whose error names its input, and loses nothing after an abort (runner/to-llm-message.ts).
 const INPUT_ERROR_PREFIX = "tool.input";
-
-const ABORTED = "aborted";
 
 /** A canonical message, as `Message.make` builds one. */
 export type Canonical = ReturnType<typeof Message.make>;
@@ -551,18 +551,19 @@ function replayedOnCut(call: AdmittedCall): boolean {
 /**
  * The parts a response replays (runner/to-llm-message.ts assistant). One that ended early (`cut`): a call it
  * holds that never ran goes, unless its error is the call's input; after an error that is no abort, everything
- * past the last local call that ran goes too.
+ * past the last local call that ran goes too. A response settled on resume carries the settlement's abort whatever
+ * error it held, so nothing past a call goes.
  */
 function replayedParts(
   step: AdmittedAgentStep,
-  cut: boolean,
+  replay: Replay,
   executed: ReadonlyMap<string, boolean | undefined>,
 ): readonly AdmittedPart[] {
   const { parts } = step;
-  if (!cut) return parts;
+  if (!replay.cut) return parts;
 
   let kept = parts;
-  if (step.error !== undefined && step.error.type !== ABORTED) {
+  if (!replay.settled && step.error !== undefined && step.error.type !== ABORTED_TYPE) {
     const last = parts.findLastIndex(
       (part) =>
         part.kind === "call" &&
@@ -579,24 +580,38 @@ function replayedParts(
  * What a response replays of its parts' native data (to-llm-message.ts assistant): `model` says the producing
  * model is the request's, so item ids, encrypted reasoning and signatures follow (canReplay, the credential taken
  * as the run's own); `provider` says the producing provider entry is, so a provider-run call's result data follows;
- * `cut` says the response ended early (an error, or no finish word), and `tail` is its last part, whose native data
- * a cut response withholds where it is a text.
+ * `settled` says the response is settled on resume, under the harness's own abort; `cut` says it ended early (an
+ * error, no finish word, or settled), and `tail` is its last part, whose native data a cut response withholds where
+ * it is a text.
  */
 export interface Replay {
   readonly model: boolean;
   readonly provider: boolean;
   readonly cut: boolean;
+  readonly settled: boolean;
   readonly tail: ContentPart | undefined;
 }
 
-export function replayOf(step: AdmittedAgentStep, model: string, defaults: RowDefaults): Replay {
+/**
+ * What a response replays of its native data and how (`Replay`): `settled` says the caller found the response
+ * settled on resume (the derive's settledAt: no completion time, at or after the latest completed compaction), its
+ * unanswered calls answering as the harness's abort.
+ */
+export function replayOf(
+  step: AdmittedAgentStep,
+  model: string,
+  defaults: RowDefaults,
+  settled: boolean,
+): Replay {
   const provider = step.model.providerID === defaults.pinned;
-  const cut = step.error !== undefined || step.spelledFinish === undefined;
+  // A settled response carries the abort the settlement gave it, so it is cut too.
+  const cut = settled || step.error !== undefined || step.spelledFinish === undefined;
 
   return {
     model: provider && step.model.id === model,
     provider,
     cut,
+    settled,
     tail: cut ? step.parts.at(-1)?.part : undefined,
   };
 }
@@ -655,31 +670,53 @@ function reasoningPart(
   return value === "" ? undefined : { type: "reasoning", text: value };
 }
 
+// An unanswered call's result in a settled response (runner/llm.ts settleStaleToolCalls): the abort naming the
+// tool, no content, over a running call's metadata as read (an edited call's is written empty). Measured at 2.7.0.
+function interruptedResult(marker: AdmittedMarker, asRead: boolean): ToolResultPart["result"] {
+  const { action, outcome } = marker.call;
+  const state = isJsonObject(marker.identity.state) ? marker.identity.state : {};
+  const running = outcome.kind === "unanswered" && outcome.status === "running";
+
+  return {
+    type: "error",
+    value: {
+      error: interruptedError(action.name, asRead && running ? state.metadata : undefined),
+      content: [],
+    },
+  };
+}
+
+// A failed call's result: its stored error whole while the call is as read, else the error in the store's form
+// as the walk admitted it, with the texts it produced.
+function failedResult(
+  outcome: Extract<CallOutcome, { kind: "failed" }>,
+  marker: AdmittedMarker,
+  asRead: boolean,
+): ToolResultPart["result"] {
+  const content = (outcome.output ?? []).map((part) => ({
+    type: "text" as const,
+    text: part.text,
+  }));
+  const { state } = marker.identity;
+  const stored =
+    asRead && isJsonObject(state) && isJsonObject(state.error) ? state.error : undefined;
+
+  return { type: "error", value: { error: stored ?? outcome.error, content } };
+}
+
 // A call's result as the harness carries it (to-llm-message.ts toolResult, completedResult): one text as text, or
 // as the JSON it encodes where the provider ran the call and marked the result so, several texts as content
-// items, a failure as its stored error whole (the row's own object while the call is as read, else the error in
-// the store's form, as the walk admitted it) with the texts it produced; nothing for a call without a result.
+// items, a failure as its stored error (failedResult); nothing for a call without a result, unless its response is
+// settled on resume (interruptedResult).
 function toolResult(
   marker: AdmittedMarker,
   jsonResult: boolean,
   asRead: boolean,
+  settled: boolean,
 ): ToolResultPart["result"] | undefined {
   const { outcome } = marker.call;
-  if (outcome.kind === "unanswered") return undefined;
-  if (outcome.kind === "failed") {
-    const content = (outcome.output ?? []).map((part) => ({
-      type: "text" as const,
-      text: part.text,
-    }));
-    const { state } = marker.identity;
-    const stored =
-      asRead && isJsonObject(state) && isJsonObject(state.error) ? state.error : undefined;
-
-    return {
-      type: "error",
-      value: { error: stored ?? outcome.error, content },
-    };
-  }
+  if (outcome.kind === "unanswered") return settled ? interruptedResult(marker, asRead) : undefined;
+  if (outcome.kind === "failed") return failedResult(outcome, marker, asRead);
 
   const [only, ...more] = outcome.output;
   if (only !== undefined && more.length === 0) {
@@ -706,6 +743,39 @@ function hostedJson(marker: AdmittedMarker, executed: boolean): boolean {
   return executed && isJsonObject(native) && native[HOSTED_JSON_RESULT_KEY] === true;
 }
 
+// A call's input as the harness sends it (to-llm-message.ts toolInput): the input its row writes, and where the
+// row's state is streaming, the text received so far decoded as JSON, or kept as the text where it is none.
+function callInput(marker: AdmittedMarker): unknown {
+  const { status, input } = rowInput(marker);
+  if (status !== "streaming" || typeof input !== "string") return input;
+  try {
+    return JSON.parse(input) as unknown;
+  } catch {
+    return input;
+  }
+}
+
+// A call's input in a settled response: a streaming call's becomes the empty object the settlement writes
+// (message-updater.ts tool.failed); any other call's is the row's (callInput).
+function settledInput(marker: AdmittedMarker, replay: Replay): unknown {
+  const { outcome } = marker.call;
+  if (replay.settled && outcome.kind === "unanswered" && outcome.status === "streaming") return {};
+
+  return callInput(marker);
+}
+
+// The executed flag of a call in a settled response: an unanswered call's becomes false where it was none, as the
+// settlement writes it; any other call's stays as read.
+function settledFlag(
+  marker: AdmittedMarker,
+  flag: boolean | undefined,
+  replay: Replay,
+): boolean | undefined {
+  if (!replay.settled || marker.call.outcome.kind !== "unanswered") return flag;
+
+  return flag === true;
+}
+
 // A call and, where the provider ran it, its result, as the response's own content (to-llm-message.ts): the row's
 // executed flag on each as the row carries it, the call's native data from the producing model, a provider-run
 // result's from the producing provider.
@@ -724,13 +794,13 @@ function callParts(
     type: "tool-call",
     id: action.action_id,
     name: action.name,
-    input: callInput(marker),
+    input: settledInput(marker, replay),
     ...flag,
     ...native(replay.model),
   };
   if (executed !== true) return [callPart];
 
-  const result = toolResult(marker, hostedJson(marker, true), asRead);
+  const result = toolResult(marker, hostedJson(marker, true), asRead, replay.settled);
   if (result === undefined) return [callPart];
 
   return [
@@ -746,18 +816,6 @@ function callParts(
   ];
 }
 
-// A call's input as the harness sends it (to-llm-message.ts toolInput): the input its row writes, and where the
-// row's state is streaming, the text received so far decoded as JSON, or kept as the text where it is none.
-function callInput(marker: AdmittedMarker): unknown {
-  const { status, input } = rowInput(marker);
-  if (status !== "streaming" || typeof input !== "string") return input;
-  try {
-    return JSON.parse(input) as unknown;
-  } catch {
-    return input;
-  }
-}
-
 /** A response as the harness builds it: its own message, where it keeps a meaningful part, and one tool message per result of a call it ran locally. */
 export interface AgentBuilt {
   readonly assistant: Built | undefined;
@@ -771,15 +829,21 @@ export function agentBuilt(
   key: string,
   exemplar: JsonObject,
 ): AgentBuilt {
-  // The executed flag as the row carries it, resolved once with the writer (callExecuted).
+  // The executed flag as the row carries it, resolved once with the writer (callExecuted); the settlement writes
+  // an unanswered call's flag as false where it was none (message-updater.ts tool.failed).
   const executed = new Map(
     step.parts.flatMap((part) =>
       part.kind === "call"
-        ? [[part.call.action.action_id, callExecuted(part, exemplar)] as const]
+        ? [
+            [
+              part.call.action.action_id,
+              settledFlag(part, callExecuted(part, exemplar), replay),
+            ] as const,
+          ]
         : [],
     ),
   );
-  const kept = replayedParts(step, replay.cut, executed);
+  const kept = replayedParts(step, replay, executed);
   const content = kept.flatMap((part, index): AssistantPart[] => {
     switch (part.kind) {
       case "text": {
@@ -805,7 +869,7 @@ export function agentBuilt(
     if (executed.get(action.action_id) === true) return [];
 
     const asRead = partAsRead(part);
-    const result = toolResult(part, false, asRead);
+    const result = toolResult(part, false, asRead, replay.settled);
     if (result === undefined) return [];
 
     const flag = executed.get(action.action_id);

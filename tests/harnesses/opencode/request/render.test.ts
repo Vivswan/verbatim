@@ -44,6 +44,7 @@ import {
   shapes,
   stored,
   USER_STEP,
+  unfinished,
   wire,
   withSteps,
 } from "./helpers.ts";
@@ -82,7 +83,9 @@ test("a response with no finish word or with an error is replayed cut: a call th
       { type: "text", text: "After." },
     ],
     actions: [action],
-    ...(stop === undefined ? {} : { stop_reason: stop }),
+    // A completed response carries a stop word and a completion time, each read from its own column, so the fixture
+    // gives both together; without them the response is settled on resume, cut with the harness's own abort.
+    ...(stop === undefined ? {} : { stop_reason: stop, end_time: "2026-01-02T10:00:02.000Z" }),
     ...(error === undefined ? {} : { error }),
   });
   const shape = (step: Step): string[] => {
@@ -134,6 +137,18 @@ test("a response with no finish word or with an error is replayed cut: a call th
     message: "stopped",
   });
   expect(shape(aborted)).toEqual([
+    "user:text",
+    "assistant:text+tool_use+text",
+    "user:tool_result",
+    "user:text",
+  ]);
+  // With no completion time the response is settled on resume, its error the abort whatever it held, so the
+  // text after the call stays.
+  const settledOverloaded = reply(undefined, failed(enoent, "2026-01-02T10:00:01.000Z"), {
+    code: "provider.overloaded",
+    message: "busy",
+  });
+  expect(shape(settledOverloaded)).toEqual([
     "user:text",
     "assistant:text+tool_use+text",
     "user:tool_result",
@@ -1264,30 +1279,6 @@ test(
     if (firstStep === undefined) throw new Error("the fixture is short");
     const header = verbatimExtension("step", firstStep)?.record;
     if (!isJsonObject(header)) throw new Error("the fixture's first step keeps no record");
-    const unfinished = (
-      step: Step,
-      states: Record<string, { readonly state: JsonObject; readonly ran: boolean }>,
-    ): Step => ({
-      ...step,
-      actions: (step.actions ?? []).map((action) => {
-        const unfinishedState = states[action.action_id];
-        if (unfinishedState === undefined) return action;
-        const record = verbatimExtension("action", action)?.record as JsonObject;
-        const created = Number((record.time as JsonObject).created);
-        const rest = omit(action, ["output", "arguments", "start_time", "end_time"]);
-
-        return {
-          ...rest,
-          ...(unfinishedState.state.status === "streaming" ? {} : { arguments: action.arguments }),
-          ...(unfinishedState.ran ? { start_time: iso(created + 1) } : {}),
-          extensions: recorded({
-            ...record,
-            state: unfinishedState.state,
-            time: { created, ...(unfinishedState.ran ? { ran: created + 1 } : {}) },
-          }),
-        };
-      }),
-    });
     const pending = (more: Partial<Step>) =>
       unfinished(
         response(
@@ -1394,6 +1385,21 @@ test(
         name: "pending calls beside a completed one, cut",
         document: withSteps(place.document, [USER_STEP, pending({ stop_reason: undefined })]),
         model: "example-responses-model",
+      },
+      {
+        name: "pending calls beside a completed one, in a response with no completion, settled on resume",
+        document: withSteps(place.document, [USER_STEP, pending({ end_time: undefined })]),
+        model: "gpt-6.3-astra",
+      },
+      {
+        name: "a streaming call that ran, settled on resume: its input the empty object the settlement writes",
+        document: withSteps(place.document, [
+          USER_STEP,
+          unfinished(response(2, [{ call: "call_wait", path: "/w" }], { end_time: undefined }), {
+            call_wait: { state: { status: "streaming", input: '{"path":"/w"}' }, ran: true },
+          }),
+        ]),
+        model: "gpt-6.3-astra",
       },
       {
         name: "reasoning rows under Messages: signed, bare, redacted, interleaved",
@@ -1543,3 +1549,45 @@ test(
   },
   ORACLE_CAP,
 );
+
+test("a call the store read as running is answered on resume by the harness's aborted error naming the tool, a subagent's naming its child session (runner/llm.ts settleStaleToolCalls)", async () => {
+  using place = await scratch();
+  const claude = { name: "example-model", provider: "anthropic" };
+  const running = (name: string, metadata: JsonObject, edited?: JsonObject): Step =>
+    unfinished(
+      response(
+        2,
+        [{ call: "call_run", path: "/r", name, ...(edited === undefined ? {} : { edited }) }],
+        { stop_reason: undefined, end_time: undefined, model: claude },
+      ),
+      { call_run: { state: { status: "running", input: { path: "/r" }, metadata }, ran: true } },
+    );
+  const resultOf = (step: Step): JsonObject | undefined => {
+    const request = derive(
+      stored(withSteps(place.document, [USER_STEP, step])),
+      { type: "user", text: "More." },
+      place,
+    );
+
+    return blocks(anthropic.render(request).messages as JsonObject[], 2)[0];
+  };
+
+  expect(resultOf(running("read", {}))).toEqual({
+    type: "tool_result",
+    tool_use_id: "call_run",
+    content:
+      '{"error":{"type":"aborted","message":"Tool execution interrupted: read"},"content":[]}',
+    is_error: true,
+  });
+  expect(resultOf(running("subagent", { sessionID: "ses_child" }))).toMatchObject({
+    content:
+      '{"error":{"type":"aborted","message":"Tool execution interrupted: subagent (sessionID: ses_child)"},"content":[]}',
+  });
+  // An edited call is written with empty metadata, so the harness names no child for it.
+  expect(
+    resultOf(running("subagent", { sessionID: "ses_child" }, { path: "/other" })),
+  ).toMatchObject({
+    content:
+      '{"error":{"type":"aborted","message":"Tool execution interrupted: subagent"},"content":[]}',
+  });
+});

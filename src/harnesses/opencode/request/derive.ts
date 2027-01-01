@@ -60,9 +60,11 @@ import {
 import {
   CONTEXT_LIMIT,
   HARNESS_NAME,
+  incompleteResponse,
   type MessageModel,
   OUTPUT_LIMIT,
   refusal,
+  settledToolState,
   tokensOf,
 } from "../harness/records.ts";
 import { probe } from "../launch/probe.ts";
@@ -442,6 +444,12 @@ function sessionRules(trajectory: Trajectory): readonly Permission.Rule[] {
   return rules.value;
 }
 
+// Whether a tool stays in the request under the session's rules (tool.ts snapshot): the skill tool goes under a
+// universal skill deny.
+function keptTool(name: string, policy: PermissionPolicy.Policy): boolean {
+  return name !== SKILL_TOOL || !PermissionPolicy.isActionDenied(policy, SKILL_ACTION);
+}
+
 function probeSkillIds(placement: Placement, model: string): Set<string> {
   const ids = new Set<string>();
   for (const suite of probe(model)) {
@@ -587,10 +595,45 @@ function summaryRoomOf(window: number, cap: number): number {
   return Math.max(0, window - Math.min(RESERVE_MIN, output));
 }
 
-/** The steps a history is read from, as the walk admitted them, with the profile the writer's rows take. */
+/**
+ * The steps a history is read from, as the walk admitted them, with the profile the writer's rows take and the index
+ * the resume settlement reaches from (`settledFromOf`).
+ */
 interface StepRows {
   readonly steps: readonly AdmittedStep[];
   readonly profile: Profile;
+  readonly settledFrom: number;
+}
+
+/**
+ * The index the harness settles incomplete responses from on resume (history.ts incompleteAssistants: the rows at
+ * or after the latest completed compaction, rendered or not), -1 with no completed compaction.
+ */
+function settledFromOf(steps: readonly AdmittedStep[]): number {
+  return steps.findLastIndex((step) => step.kind === "compaction" && step.outcome === "completed");
+}
+
+// Whether the response at `index` is settled on resume: incomplete, and within the settlement's reach.
+function settledAt(rows: Pick<StepRows, "steps" | "settledFrom">, index: number): boolean {
+  const step = rows.steps[index];
+
+  return step !== undefined && index >= rows.settledFrom && incompleteResponse(step.step);
+}
+
+// A response's row as the settlement leaves it before the recent part reads it (runner/llm.ts drain settles the
+// calls first): each unfinished call's state the settled one. A stored compaction's kept steps precede the
+// settlement's reach; a new compaction's tail, sized by this text, does not.
+function settledRecentRow(row: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(row.content)) return row;
+
+  const content = row.content.map((part: unknown) => {
+    if (!isJsonObject(part) || part.type !== "tool" || !isJsonObject(part.state)) return part;
+    const settled = settledToolState(String(part.name), part.state);
+
+    return settled === undefined ? part : { ...part, state: settled };
+  });
+
+  return { ...row, content };
 }
 
 /** The latest completed compaction whose checkpoint rendered, the one a read starts from (history.ts), and whether it is a replayed window. */
@@ -610,8 +653,9 @@ function recentText(rows: StepRows, index: number): string {
   if (step === undefined) return "";
 
   const row = recentRow(step, rows.profile);
+  const settled = settledAt(rows, index) ? settledRecentRow(row) : row;
 
-  return messageToText(row as RecentMessage);
+  return messageToText(settled as RecentMessage);
 }
 
 /**
@@ -648,6 +692,7 @@ interface CompactionEntries {
 // are the writer's own rule, so an edited summary replays no window.
 function compactionEntries(
   input: HistoryInput,
+  rows: StepRows,
   step: AdmittedCompactionStep,
   index: number,
   stepId: number,
@@ -656,7 +701,7 @@ function compactionEntries(
 
   const checkpoint = checkpointOf({
     summary: step.summary,
-    recent: keptText(rowsOf(input), index),
+    recent: keptText(rows, index),
     record: compactionRetained(step.step, step.record),
     stepId,
     model: input.model,
@@ -671,10 +716,12 @@ function compactionEntries(
 }
 
 function rowsOf(input: HistoryInput): StepRows {
-  return { steps: input.root.steps, profile: input.profile };
+  const { steps } = input.root;
+
+  return { steps, profile: input.profile, settledFrom: settledFromOf(steps) };
 }
 
-/** What the history is built from: the root session as the walk admitted it, the request's model and its protocol's native key, the row defaults, and the profile whose exemplars the rows take. */
+/** What the history is built from: the root session as the walk admitted it, the request's model and its protocol's native key, the row defaults, the profile whose exemplars the rows take. */
 interface HistoryInput {
   readonly root: AdmittedSession;
   readonly model: string;
@@ -710,6 +757,7 @@ function switchedNotes(
 /** The messages as the harness builds them: a completed compaction that renders folds everything before it into its checkpoint and is the boundary; one that is skipped is no boundary and leaves the earlier messages. */
 export function renderHistory(input: HistoryInput): History {
   const { root, model, key, defaults, profile } = input;
+  const rows = rowsOf(input);
   const exemplar = exemplarOf(profile, "part.tool");
   const header = verbatimExtension("trajectory", root.entry.trajectory)?.record;
   // The rows replay in the store's order (history.ts): the header's leading switch rows before every step, a
@@ -726,7 +774,7 @@ export function renderHistory(input: HistoryInput): History {
     const notes = switchedNotes(step.record.idle, input, index, { from: "step", step: stepId });
     switch (step.kind) {
       case "compaction": {
-        const checkpoint = compactionEntries(input, step, index, stepId);
+        const checkpoint = compactionEntries(input, rows, step, index, stepId);
         if (checkpoint !== undefined) {
           rendered = checkpoint.entries;
           boundary = { index, native: checkpoint.native };
@@ -743,7 +791,7 @@ export function renderHistory(input: HistoryInput): History {
         return;
       }
       case "agent": {
-        const replay = replayOf(step, model, defaults);
+        const replay = replayOf(step, model, defaults, settledAt(rows, index));
         const { assistant, results } = agentBuilt(step, stepId, replay, key, exemplar);
         if (assistant !== undefined) {
           rendered.push({ step: index, built: assistant, kind: "reply" });
@@ -762,11 +810,16 @@ export function renderHistory(input: HistoryInput): History {
 }
 
 // The prompt's size by a response the provider counted (compaction.ts hasMeasuredPrompt, estimatePrompt): one the
-// writer files under the pinned entry (the row's model, as the walk admitted it), without an error, with prompt
-// tokens (promptTokens: the input and both cache counts), measured as the row's five counts added (token-usage.ts
-// total); nothing for any other response.
-function measuredOf(step: AdmittedAgentStep, defaults: RowDefaults): number | undefined {
-  if (step.error !== undefined || step.step.metrics === undefined) return undefined;
+// writer files under the pinned entry (the row's model, as the walk admitted it), without an error, the abort a
+// settled response gets on resume included (settledAt; measured: such a response at the ceiling drew a plain
+// turn), with prompt tokens (promptTokens: the input and both cache counts), measured as the row's five counts
+// added (token-usage.ts total); nothing for any other response.
+function measuredOf(
+  step: AdmittedAgentStep,
+  defaults: RowDefaults,
+  settled: boolean,
+): number | undefined {
+  if (settled || step.error !== undefined || step.step.metrics === undefined) return undefined;
 
   const { input, output, reasoning, cache } = tokensOf(step.step);
   const prompt = input + cache.read + cache.write;
@@ -794,11 +847,12 @@ function anchorOf(
   model: string,
   defaults: RowDefaults,
 ): Anchor | undefined {
+  const rows = { steps, settledFrom: settledFromOf(steps) };
   for (let index = steps.length - 1; index > from; index -= 1) {
     const step = steps[index];
     if (step === undefined || step.kind !== "agent") continue;
 
-    const measured = measuredOf(step, defaults);
+    const measured = measuredOf(step, defaults, settledAt(rows, index));
     if (measured === undefined) continue;
 
     return { index, measured, matching: isMatching(step, model, defaults) };
@@ -1077,12 +1131,6 @@ function cloneLive(
   };
 }
 
-// Whether a tool stays in the request under the session's rules (tool.ts snapshot): the skill tool goes under a
-// universal skill deny.
-function keptTool(name: string, policy: PermissionPolicy.Policy): boolean {
-  return name !== SKILL_TOOL || !PermissionPolicy.isActionDenied(policy, SKILL_ACTION);
-}
-
 // The prompt's texts and the live body's tools, what the harness's estimate counts beyond the messages.
 function frameOf(live: Cloned): Frame {
   return {
@@ -1253,7 +1301,7 @@ export function deriveRequest(
   const live = cloneLive(profiles, turn.type, site, harness);
   const { chosen, history, maxTokens } = turnHistory({
     rendered,
-    rows: { steps, profile: filled },
+    rows: { steps, profile: filled, settledFrom: settledFromOf(steps) },
     boundary,
     takes,
     turn,

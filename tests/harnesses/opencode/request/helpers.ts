@@ -6,11 +6,13 @@ import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { estimatePart } from "@opencode/core/session/compaction";
+import { update as applyEvent } from "@opencode/core/session/message-updater";
 import {
   boundMedia as coreBoundMedia,
   unsupportedParts,
 } from "@opencode/core/session/model-request";
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message";
+import { Effect } from "effect";
 import { omit } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { modelOf } from "../../../../src/atif/document/model.ts";
@@ -19,6 +21,7 @@ import {
   type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type {
@@ -30,6 +33,7 @@ import {
   OWN_PROVIDER,
   providerEntryOf,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
+import { unfinishedAs } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { deriveRequest, renderHistory } from "../../../../src/harnesses/opencode/request/derive.ts";
 import { prepared } from "../../../../src/harnesses/opencode/request/render.ts";
 import { languageModelOf } from "../../../../src/harnesses/opencode/request/wire.ts";
@@ -39,7 +43,7 @@ import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts"
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
@@ -280,7 +284,7 @@ function callItem(
   };
 }
 
-/** A response of the store's own rows: each item a part row as the reader keeps it, the calls completed with their results, the finish word the store's. */
+/** A response of the store's own rows: each item a part row as the reader keeps it, the calls completed with their results, the finish word the store's, complete unless `more` takes its end time. */
 export function response(stepId: number, items: readonly Item[], more: Partial<Step> = {}): Step {
   const content: ContentPart[] = [];
   const actions: Action[] = [];
@@ -316,12 +320,41 @@ export function response(stepId: number, items: readonly Item[], more: Partial<S
   return {
     source: "agent",
     start_time: iso(ROW_TIME - 100 + stepId),
+    end_time: iso(ROW_TIME - 50 + stepId),
     model: RESPONSES_MODEL,
     stop_reason: actions.length === 0 ? "completed" : "tools",
     metrics: { input_tokens: 100, output_tokens: 10 },
     content,
     ...(actions.length === 0 ? {} : { actions }),
     ...more,
+  };
+}
+
+/** A step's named calls left unfinished: each loses its output and times, keeps its arguments unless streaming, and carries the given stored state, its ran time set where it ran. */
+export function unfinished(
+  step: Step,
+  states: Record<string, { readonly state: JsonObject; readonly ran: boolean }>,
+): Step {
+  return {
+    ...step,
+    actions: (step.actions ?? []).map((action) => {
+      const unfinishedState = states[action.action_id];
+      if (unfinishedState === undefined) return action;
+      const record = verbatimExtension("action", action)?.record as JsonObject;
+      const created = Number((record.time as JsonObject).created);
+      const rest = omit(action, ["output", "arguments", "start_time", "end_time"]);
+
+      return {
+        ...rest,
+        ...(unfinishedState.state.status === "streaming" ? {} : { arguments: action.arguments }),
+        ...(unfinishedState.ran ? { start_time: iso(created + 1) } : {}),
+        extensions: recorded({
+          ...record,
+          state: unfinishedState.state,
+          time: { created, ...(unfinishedState.ran ? { ran: created + 1 } : {}) },
+        }),
+      };
+    }),
   };
 }
 
@@ -427,6 +460,82 @@ function normalized(messages: readonly { readonly id?: string }[]): unknown {
   return JSON.parse(JSON.stringify(messages.map((message) => omit(message, ["id"]))));
 }
 
+// The runner's tool failure for an unfinished part (runner/llm.ts settleStaleToolCalls): the abort naming the tool,
+// a subagent's its child where a running state's metadata names one, the metadata kept where it holds any.
+function toolFailure(row: JsonObject, part: JsonObject, state: JsonObject): JsonObject {
+  const metadata = state.status === "running" && isJsonObject(state.metadata) ? state.metadata : {};
+  const child =
+    part.name === "subagent" && typeof metadata.sessionID === "string" && metadata.sessionID !== ""
+      ? ` (sessionID: ${metadata.sessionID})`
+      : "";
+
+  return {
+    type: "session.tool.failed",
+    data: {
+      assistantMessageID: String(row.id),
+      id: String(part.id),
+      error: {
+        type: "aborted",
+        message: `Tool execution interrupted: ${String(part.name)}${child}`,
+      },
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+      executed: part.executed === true,
+    },
+  };
+}
+
+// The runner's two events for an incomplete assistant row on resume (runner/llm.ts drain: settleStaleToolCalls, then
+// settleAssistant), applied through the package's own reducer (session/message-updater.ts) over an adapter holding
+// that row and its parts, so the oracle builds over the rows the harness replays and not the rows as written.
+async function settled(
+  row: JsonObject,
+  parts: readonly JsonObject[],
+): Promise<{ readonly row: JsonObject; readonly parts: JsonObject[] }> {
+  const time = isJsonObject(row.time) ? row.time : {};
+  if (time.completed !== undefined) return { row, parts: [...parts] };
+
+  // A row holding its parts inline carries them into part rows before the failure lands (session/projector.ts).
+  const inline =
+    parts.length === 0 && Array.isArray(row.content) ? (row.content as JsonObject[]) : [];
+  let assistant = structuredClone(row);
+  const own = structuredClone([...parts, ...inline]);
+  const adapter = {
+    getAssistant: () => Effect.succeed(assistant),
+    updateAssistant: (next: JsonObject) =>
+      Effect.sync(() => {
+        assistant = next;
+      }),
+    updateAssistantPart: (
+      _message: string,
+      ref: { readonly callID: string },
+      recipe: (part: JsonObject) => void,
+    ) =>
+      Effect.sync(() => {
+        const part = own.find(
+          (candidate) => candidate.type === "tool" && candidate.id === ref.callID,
+        );
+        if (part !== undefined) recipe(part);
+      }),
+  };
+  const apply = (event: JsonObject) =>
+    Effect.runPromise(applyEvent(adapter as never, { created: ROW_TIME, ...event } as never));
+  for (const part of own) {
+    const state = part.state;
+    if (part.type === "tool" && isJsonObject(state) && unfinishedAs(state) !== undefined) {
+      await apply(toolFailure(row, part, state));
+    }
+  }
+  await apply({
+    type: "session.step.failed",
+    data: {
+      assistantMessageID: String(row.id),
+      error: { type: "aborted", message: "Step interrupted" },
+    },
+  });
+
+  return { row: assistant, parts: own };
+}
+
 async function oracleRows(
   document: SessionDocument,
   workspace: string,
@@ -437,23 +546,33 @@ async function oracleRows(
   const database = files.paths[0] ?? "";
   const messages = tableRows(database, "session_message", "seq");
   const parts = tableRows(database, "session_part", "message_id, ordinal");
-  const rows = messages.flatMap((row): JsonObject[] => {
-    const data = JSON.parse(String(row.data)) as JsonObject;
-    if (row.type === "compaction") return [];
-    const content = parts
+  // The settlement reaches the rows at or after the latest completed compaction (history.ts incompleteAssistants).
+  const settledFrom = messages.findLastIndex(
+    (row) =>
+      row.type === "compaction" &&
+      (JSON.parse(String(row.data)) as JsonObject).status === "completed",
+  );
+  const rows: JsonObject[] = [];
+  for (const [index, row] of messages.entries()) {
+    const written: JsonObject = {
+      ...(JSON.parse(String(row.data)) as JsonObject),
+      id: String(row.id),
+    };
+    if (row.type === "compaction") continue;
+    const ownParts = parts
       .filter((part) => part.message_id === row.id)
       .map((part) => JSON.parse(String(part.data)) as JsonObject);
+    const { row: data, parts: content } =
+      row.type === "assistant" && index >= settledFrom
+        ? await settled(written, ownParts)
+        : { row: written, parts: ownParts };
     const inline = Array.isArray(data.content) ? (data.content as JsonObject[]) : [];
-
-    return [
-      {
-        ...data,
-        id: String(row.id),
-        type: String(row.type),
-        ...(row.type === "assistant" ? { content: content.length > 0 ? content : inline } : {}),
-      },
-    ];
-  });
+    rows.push({
+      ...data,
+      type: String(row.type),
+      ...(row.type === "assistant" ? { content: content.length > 0 ? content : inline } : {}),
+    });
+  }
   const back = await readStore(home.path, files.sessionId);
 
   return { rows, back };

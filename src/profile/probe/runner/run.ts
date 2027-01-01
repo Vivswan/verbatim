@@ -63,6 +63,22 @@ export const SUMMARY_TURN: ScriptedTurn = {
   usage: BASE_USAGE,
 };
 
+/**
+ * What the recorder answers a live turn outside a suite with, in order. First the generic text: an ordinary turn
+ * takes it as before, and a harness that judges a summary by its template refuses it and asks again with its
+ * nudge. Then the reply the plug-in's own probe scripts after its first compact step under `model`, which that
+ * template accepts, where the probe holds one. A due turn's first request is the compaction's either way.
+ */
+export function liveTurns(plugin: Pick<Plugin, "probe">, model: string): ScriptedTurn[] {
+  for (const suite of plugin.probe(model)) {
+    const at = suite.steps.findIndex((step) => step.type === "compact");
+    const reply = at === -1 ? undefined : suite.steps[at + 1];
+    if (reply?.type === "model") return [SUMMARY_TURN, { ...SUMMARY_TURN, text: reply.text }];
+  }
+
+  return [SUMMARY_TURN];
+}
+
 /** What a probe runs with; `provider` is the harness's provider identity the runs go under, the launcher's own when absent. */
 export interface ProbeOptions {
   readonly plugin: Plugin;
