@@ -454,7 +454,6 @@ const ESCAPES: readonly [
     },
     "a/b/out/dangling",
   ],
-  ["a name longer than the kernel opens", () => {}, "x".repeat(300)],
 ];
 
 test.each(ESCAPES)(

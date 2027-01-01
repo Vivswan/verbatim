@@ -21,10 +21,17 @@ import type { SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { compact, keyBy, mapValues, memoize, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
-import { fencedView, type Placed, resolvePath, walkedPath, within } from "../../../shared/fs.ts";
-import { childrenOf, fieldPath, isJsonObject, jsonFileOf, spelledField } from "../../../shared/json.ts";
+import { within } from "../../../shared/fs.ts";
+import {
+  childrenOf,
+  fieldPath,
+  isJsonObject,
+  jsonFileOf,
+  spelledField,
+} from "../../../shared/json.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
-import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
+import { claimedHostPath, type Placement } from "../../contract/records/records.ts";
+import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { errorFault, faultText } from "../store/schema.ts";
 
@@ -833,7 +840,7 @@ export function underAutomount(path: string): boolean {
 // directory as the entry, a path missing anywhere nothing. The configured path and every name the walk reads are
 // held off the automount root, each link read before it is followed; what no capture measured refuses by name: a
 // network path, a dangling link (its target missing or under a file), a file at the path, or a path no walk opens
-// (a loop of links, a name or path too long, a link text outside UTF-8).
+// (a loop of links, an empty spelling, a NUL byte).
 function printedDirectory(
   setting: DirectoriesSetting,
   placement: Placement,
@@ -860,9 +867,7 @@ function printedDirectory(
     case "file":
       throw refused("a file where a directory was named");
     case "unopenable":
-      throw refused(
-        "a path no walk opens (a loop of links, a name or path too long, a link text outside UTF-8)",
-      );
+      throw refused("a path no walk opens (a loop of links, an empty spelling, a NUL byte)");
   }
 }
 

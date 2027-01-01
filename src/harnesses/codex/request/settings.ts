@@ -8,10 +8,11 @@ import { stringify as losslessStringify } from "lossless-json";
 import { parse as parseToml, TomlError } from "smol-toml";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { fencedView, isDirectorySync, resolvePath } from "../../../shared/fs.ts";
+import { isDirectorySync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import type { HomePath, HomeRoot, Placement, Roots, Turn } from "../../contract/records/records.ts";
+import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
 import { fileText, strictText } from "../harness/files.ts";
 import {

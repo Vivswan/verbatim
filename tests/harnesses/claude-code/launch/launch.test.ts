@@ -352,16 +352,14 @@ async function withStubOnPath<T>(script: string, body: () => Promise<T>): Promis
 
 // The fence shows the launch's configured paths to the live run (`permissions.additionalDirectories`, which the
 // harness lists in its environment block and the derive reads on this host; a fenced check of 2.1.358 read a
-// remainder there before). The launcher reads the user file's one field, no schema over the rest of the file, so a
-// key the derive refuses by name still leaves the live run its directories, and skips a file that is not a JSON
-// object as the harness's own `-p` run does (the settings page). Each entry is bound from the real place the
-// kernel walks to at its normalized spelling: a `..` is collapsed before a link beside it is followed, so
-// `link/../x` is the sibling of the link, not of its target (the gaps row holds the harness's own order
-// unverified); a link to a directory keeps its spelling; a trailing separator goes; a relative entry, a
-// non-string, a missing path, a file at the path (which the derive refuses by name), and a path under a file are
-// none. An entry under the workspace is the laid tree's and is never looked up on this host, where a claim's parent
-// may be closed to this user; one this host's links carry into the workspace is bound from the laid tree's copy,
-// which the fence shows there, and is none where the tree lacks it.
+// remainder there before). The launcher reads the user file's one field, no schema over the rest, so a key the
+// derive refuses by name still leaves the live run its directories, and skips a file that is not a JSON object as
+// the harness's own `-p` run does. Each entry is bound from the real place the kernel walks to at its normalized
+// spelling (a `..` collapsed before a link beside it is followed, the gaps row holding the harness's own order
+// unverified); a link to a directory keeps its spelling; a trailing separator goes; a relative entry, a non-string,
+// a missing path, a file (which the derive refuses by name) and a path under a file are none. An entry under the
+// workspace is the laid tree's, never looked up on this host, where a claim's parent may be closed to this user;
+// one this host's links carry into the workspace is bound from the laid tree's copy, none where the tree lacks it.
 test("configuredPaths binds absolute additional directories at their spelling, a link into the workspace from the tree's copy; a relative entry, a non-string, a file, a missing path, one under the workspace, or a skipped file is none", async () => {
   await withScratch(async (dir) => {
     const home = join(dir, "home");

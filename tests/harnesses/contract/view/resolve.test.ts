@@ -1,0 +1,703 @@
+// The kernel is the oracle for where a path lands: over a corpus of links, dots, and slashes, realInside must agree
+// with realpath or a create, and be nothing where the kernel refuses a name; resolvePath over the host view must
+// answer as realpath does, and over a fenced view as the fence's kernel would, each geometry a row with its control.
+import { expect, setDefaultTimeout, test } from "bun:test";
+import {
+  chmodSync,
+  closeSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  openSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, sep } from "node:path";
+import { boundContexts } from "@zenfs/core/context.js";
+import { caches } from "@zenfs/core/vfs/vcache.js";
+import {
+  fencedView,
+  HOST_VIEW,
+  isStanding,
+  linkHolders,
+  realInside,
+  resolvePath,
+} from "../../../../src/harnesses/contract/view/resolve.ts";
+import { within } from "../../../../src/shared/fs.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
+
+// A halt that refuses the root stops the walk before any name, at the root, which zenfs meets as it binds the
+// context; and a resolution, ended or halted there, leaves nothing of zenfs's behind: no bound context, no cache
+// of a backend.
+test("a halt at the root halts before any name, and a resolution leaves no context or cache behind", () => {
+  const before = [boundContexts.size, caches.size];
+
+  expect(resolvePath("/tmp", HOST_VIEW, () => true)).toMatchObject({
+    kind: "halted",
+    path: "/",
+    rest: ["tmp"],
+  });
+  expect(resolvePath("/tmp", HOST_VIEW)).toMatchObject({ kind: "directory", path: "/tmp" });
+  expect([boundContexts.size, caches.size]).toEqual(before);
+  // zenfs's entry's own global was never hung on globalThis: the module imports zenfs by its modules' paths.
+  expect(Object.hasOwn(globalThis, "__zenfs__")).toBe(false);
+});
+
+// A `..` departs from every link that landed the walk in the directory it leaves, whenever it landed there: after
+// a `.`, after a detour into a child and back, and from a link whose text ended in another link, which landed
+// wherever that one led.
+test("a dot-dot departs from each link that landed the walk in the directory it leaves, after a dot or a detour", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
+  const real = realpathSync(scratch.path);
+  const target = join(real, "deep", "target");
+  mkdirSync(join(target, "child"), { recursive: true });
+  writeFileSync(join(real, "deep", "marker"), "");
+  symlinkSync(target, join(real, "mid"));
+  const departedOf = (spelled: string): string[] => {
+    const placed = resolvePath(spelled, HOST_VIEW);
+    expect(placed).toMatchObject({ kind: "file", path: join(real, "deep", "marker") });
+    expect(realpathSync.native(spelled)).toBe(join(real, "deep", "marker"));
+
+    return placed.departed.map((link) => link.path);
+  };
+
+  expect(departedOf(`${real}/mid/../marker`)).toEqual([join(real, "mid")]);
+  expect(departedOf(`${real}/mid/./../marker`)).toEqual([join(real, "mid")]);
+  expect(departedOf(`${real}/mid/child/../../marker`)).toEqual([join(real, "mid")]);
+  // A climb on the path's own names before the link is followed departs from nothing.
+  expect(
+    resolvePath(`${real}/deep/target/../../mid/child`, HOST_VIEW).departed.map((link) => link.path),
+  ).toEqual([]);
+});
+
+// `{root}` and `{ws}` stand for the corpus root and the workspace, so absolute paths can be asked too.
+const ASKED: readonly string[] = [
+  "regular.txt",
+  "./regular.txt",
+  "dir",
+  "dir/",
+  "dir/inner.txt",
+  "dir/./inner.txt",
+  "dir//inner.txt",
+  "dir/..",
+  "regular.txt/",
+  "regular.txt/../regular.txt",
+  "regular.txt/missing.txt",
+  "missing.txt",
+  "missing/",
+  "missing/../regular.txt",
+  "dir/missing.txt",
+  "sub/dirlink/../secret.txt",
+  "sub/dirlink/../missing-outside.txt",
+  "sub/dirlink/../back/inner.txt",
+  "sub/via-target",
+  "sub/back-link",
+  "sub/secret.txt",
+  "tolink/../regular.txt",
+  "tolink/inner.txt",
+  "link-out",
+  "loop1",
+  "loop1/missing.txt",
+  "dangling-in",
+  "dangling-out",
+  "abs-root/outside/secret.txt",
+  "abs-root/ws/regular.txt",
+  "../outside/secret.txt",
+  "{root}/outside/secret.txt",
+  "{ws}/regular.txt",
+  "{ws}",
+  ".",
+  "..",
+  "/../../{ws}/regular.txt",
+  "filelink/",
+  "tolink/",
+  "rel-to-abs/ws/regular.txt",
+  "bad\0name.txt",
+];
+
+// The corpus: a workspace with a decoy, a sibling directory outside it, and every kind of link between them.
+function corpus(root: string): string {
+  const ws = join(root, "ws");
+  const outside = join(root, "outside");
+  for (const dir of [ws, join(ws, "dir"), join(ws, "sub"), outside, join(outside, "inner")]) {
+    mkdirSync(dir);
+  }
+  writeFileSync(join(ws, "regular.txt"), "regular\n");
+  writeFileSync(join(ws, "dir", "inner.txt"), "inner\n");
+  writeFileSync(join(ws, "sub", "secret.txt"), "decoy\n");
+  writeFileSync(join(outside, "secret.txt"), "secret\n");
+  symlinkSync("../../outside/inner", join(ws, "sub", "dirlink"));
+  symlinkSync("dirlink/../secret.txt", join(ws, "sub", "via-target"));
+  symlinkSync("dirlink/../../ws/regular.txt", join(ws, "sub", "back-link"));
+  symlinkSync("../ws/dir", join(outside, "back"));
+  symlinkSync("dir", join(ws, "tolink"));
+  symlinkSync(join(outside, "secret.txt"), join(ws, "link-out"));
+  symlinkSync("loop2", join(ws, "loop1"));
+  symlinkSync("loop1", join(ws, "loop2"));
+  symlinkSync("missing-in.txt", join(ws, "dangling-in"));
+  symlinkSync(join(root, "missing-out.txt"), join(ws, "dangling-out"));
+  symlinkSync(root, join(ws, "abs-root"));
+  symlinkSync(ws, join(root, "wslink"));
+  symlinkSync("regular.txt", join(ws, "filelink"));
+  symlinkSync("abs-root", join(ws, "rel-to-abs"));
+
+  return ws;
+}
+
+// Where the kernel places `text`: the real path when it resolves; else where a create through it lands, undone at
+// once; else nothing. The text is never normalized here, so the kernel sees the dots and slashes as asked.
+function kernelPlaces(text: string): string | undefined {
+  try {
+    return realpathSync.native(text);
+  } catch {
+    // Not a path that resolves as it is; the create below asks where it would land.
+  }
+
+  try {
+    closeSync(openSync(text, "w"));
+  } catch {
+    return undefined;
+  }
+
+  const created = realpathSync.native(text);
+  unlinkSync(created);
+
+  return created;
+}
+
+for (const via of ["ws", "wslink"] as const) {
+  test.each(ASKED)(
+    `asked %j under the ${via} root, realInside places it as the kernel does`,
+    (asked) => {
+      using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
+      const ws = corpus(scratch.path);
+      const root = via === "ws" ? ws : join(scratch.path, "wslink");
+      const realWs = realpathSync.native(ws);
+      const path = asked.replace("{root}", scratch.path).replace("{ws}", ws);
+      const text = isAbsolute(path) ? path : `${root}${sep}${path}`;
+
+      const kernel = kernelPlaces(text);
+      const expected =
+        kernel !== undefined && kernel !== realWs && within(realWs, kernel) ? kernel : undefined;
+
+      expect(realInside(root, path)).toBe(expected);
+    },
+  );
+}
+
+// An absolute spelling outside a root whose link leads into it is placed by realInside as the kernel places it.
+// The kernel refuses a `..` out of a directory this user cannot search before it reads anything after it:
+// `closed1/../closed2/x` is EACCES at `closed1`, with or without a halt under `closed2`; a name under a closed
+// directory is refused with this host's own error, its words and syscall kept where zenfs rewrites them.
+test("a link into the root from outside, and a dot-dot out of a closed directory answer as the kernel does", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
+  const real = realpathSync(scratch.path);
+  const ws = join(real, "ws");
+  mkdirSync(ws);
+  writeFileSync(join(ws, "regular.txt"), "");
+  symlinkSync(join(ws, "regular.txt"), join(real, "outer-link"));
+  expect(realInside(ws, join(real, "outer-link"))).toBe(join(ws, "regular.txt"));
+
+  const closed1 = join(real, "closed1");
+  const closed2 = join(real, "closed2");
+  mkdirSync(closed1);
+  mkdirSync(join(closed2, "x"), { recursive: true });
+  chmodSync(closed1, 0o000);
+  chmodSync(closed2, 0o000);
+  try {
+    let denied = false;
+    try {
+      statSync(join(closed2, "x"));
+    } catch (error) {
+      denied = (error as NodeJS.ErrnoException).code === "EACCES";
+    }
+    if (denied) {
+      // The kernel's error names the spelling whole; the walk's names the directory it refused.
+      const refusedAtFirst = expect.objectContaining({ code: "EACCES", path: closed1 });
+      expect(() => realpathSync.native(`${closed1}/../closed2/x`)).toThrow(
+        expect.objectContaining({ code: "EACCES" }),
+      );
+      expect(() => resolvePath(`${closed1}/../closed2/x`, HOST_VIEW)).toThrow(refusedAtFirst);
+      expect(() =>
+        resolvePath(`${closed1}/../closed2/x`, HOST_VIEW, (path) => within(closed2, path)),
+      ).toThrow(refusedAtFirst);
+      expect(() => resolvePath(join(closed2, "x"), HOST_VIEW)).toThrow(
+        expect.objectContaining({ code: "EACCES", syscall: "lstat", path: join(closed2, "x") }),
+      );
+    } else {
+      console.log("skip: this process reads through a mode-000 directory, so no walk is refused");
+    }
+  } finally {
+    chmodSync(closed1, 0o700);
+    chmodSync(closed2, 0o700);
+  }
+});
+
+// The kernel is the oracle for the host view too: resolvePath lands where realpath lands and stops with the code
+// realpath fails with, over every row of the corpus (node refuses a NUL byte before the kernel sees it, EINVAL here).
+test.each(ASKED)(
+  "asked %j under the ws root, resolvePath over the host view answers as the kernel does",
+  (asked) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
+    const ws = corpus(scratch.path);
+    const path = asked.replace("{root}", scratch.path).replace("{ws}", ws);
+    const text = isAbsolute(path) ? path : `${ws}${sep}${path}`;
+    let kernel = "";
+    try {
+      kernel = realpathSync.native(text);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      kernel = code === "ERR_INVALID_ARG_VALUE" ? "EINVAL" : (code ?? "");
+    }
+
+    const placed = resolvePath(text, HOST_VIEW);
+    const answer = isStanding(placed) ? placed.path : placed.kind;
+    expect("code" in placed ? placed.code : answer).toBe(kernel);
+  },
+);
+
+// The directories a lookup passes through links in are what a fresh entry must keep for the lookup to resolve: a
+// link's target is walked before a `..` after it, as the kernel walks it, where a lexical join would name a
+// directory that does not exist.
+test("linkHolders names the real directory holding each link a lookup passes, walking a link's target before a dot-dot after it", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-util-test-"));
+  const root = realpathSync(scratch.path);
+  const bin = join(root, "bin");
+  const deep = join(root, "deep", "dir");
+  const real = join(root, "deep", "real", "node");
+  mkdirSync(bin);
+  mkdirSync(deep, { recursive: true });
+  mkdirSync(dirname(real), { recursive: true });
+  writeFileSync(real, "");
+  symlinkSync(join("deep", "dir"), join(root, "lnk"));
+  // The link's text is kept apart from `join`, which would collapse the `lnk/..` the walk must pass through.
+  symlinkSync("../lnk/../real/node", join(bin, "node"));
+
+  expect(linkHolders(join(bin, "node"))).toEqual([bin, root]);
+  expect(linkHolders(real)).toEqual([]);
+  expect(linkHolders(join(root, "missing", "node"))).toEqual([]);
+});
+
+// The resolver's table, one row per geometry of a lookup across this host, the fence's fresh directories and the
+// laid tree: where the fenced harness's lookup lands, and what stands there, each link read before it is followed
+// and the walk ended at the first name it cannot take. The scratch trees are hand-laid; the claims sit under the
+// scratch, their parent a directory, a link, nothing, or a directory closed to this user.
+test("resolvePath places each geometry of a fenced lookup: the laid tree under the workspace, fresh directories at its ancestors, this host elsewhere, and a halt before a refused name", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
+  const real = realpathSync(scratch.path);
+  const work = join(real, "work");
+  const tree = join(real, "tree");
+  const home = join(real, "home");
+  const closed = join(real, "closed");
+  const beside = join(real, "beside");
+  const view = fencedView(work, tree);
+  for (const directory of [
+    join(work, "docs"),
+    join(tree, "docs"),
+    join(tree, ".cfg", "docs"),
+    join(tree, "a"),
+    join(tree, "b"),
+    home,
+    join(closed, "sub"),
+    beside,
+    join(real, "actual", "project"),
+    join(real, "actual", "other"),
+  ]) {
+    mkdirSync(directory, { recursive: true });
+  }
+  writeFileSync(join(work, "docs", "prompt.md"), "host");
+  writeFileSync(join(tree, "docs", "prompt.md"), "laid");
+  writeFileSync(join(tree, "f"), "");
+  writeFileSync(join(tree, "x"), "laid");
+  writeFileSync(join(real, "own.md"), "");
+  writeFileSync(join(real, "actual", "project", "x"), "host");
+  // A link's text is spelled literally, never joined: a join would collapse the dots before the kernel sees them.
+  const link = (at: string, target: string): string => {
+    symlinkSync(target, at);
+    return at;
+  };
+  const hostLink = (name: string, target: string) => ({
+    path: join(real, name),
+    layer: "host" as const,
+    hostPath: join(real, name),
+    target,
+  });
+  const laid = (under: string) => ({ layer: "laid" as const, hostPath: join(tree, under) });
+  // The host directories a walk from the root enters down to `directory`, the root left out.
+  const hostTrailOf = (directory: string) =>
+    directory
+      .split(sep)
+      .slice(1)
+      .map((_, index, names) => {
+        const path = `${sep}${names.slice(0, index + 1).join(sep)}`;
+        return { path, layer: "host" as const, hostPath: path };
+      });
+
+  // Spelled under the workspace: the laid tree's at the same place, a nested home's path included; a name the tree
+  // lacks before a `..` ends the walk there, as the kernel's would.
+  expect(resolvePath(join(work, "docs"), view)).toEqual({
+    path: join(work, "docs"),
+    ...laid("docs"),
+    kind: "directory",
+    links: [],
+    passed: [
+      ...hostTrailOf(real),
+      { path: work, layer: "laid", hostPath: tree },
+      { path: join(work, "docs"), ...laid("docs") },
+    ],
+    departed: [],
+    rest: [],
+  });
+  expect(resolvePath(join(work, ".cfg", "docs"), view)).toMatchObject({
+    kind: "directory",
+    ...laid(join(".cfg", "docs")),
+  });
+  expect(resolvePath(`${work}/gone/../docs`, view)).toMatchObject({
+    kind: "missing",
+    code: "ENOENT",
+    path: join(work, "gone"),
+    ...laid("gone"),
+    rest: ["..", "docs"],
+  });
+  // Outside the workspace, reaching nothing of it: this host's, as it stands.
+  expect(resolvePath(join(real, "elsewhere"), view)).toMatchObject({
+    kind: "missing",
+    layer: "host",
+    hostPath: join(real, "elsewhere"),
+  });
+  expect(resolvePath(link(join(real, "aside"), join(real, "own.md")), view)).toMatchObject({
+    path: join(real, "own.md"),
+    layer: "host",
+    hostPath: join(real, "own.md"),
+    kind: "file",
+    links: [hostLink("aside", join(real, "own.md"))],
+    rest: [],
+  });
+  // A host link into the workspace, absolute or relative to the link's directory: the laid tree's at the place the
+  // rest of the lookup names, the same with the claim gone from this host; the link's own target missing in the
+  // tree dangles, where a child missing after a target the tree holds is a missing path.
+  const into = link(join(real, "into"), join(work, "docs", "prompt.md"));
+  expect(resolvePath(into, view)).toMatchObject({
+    path: join(work, "docs", "prompt.md"),
+    ...laid(join("docs", "prompt.md")),
+    kind: "file",
+    links: [hostLink("into", join(work, "docs", "prompt.md"))],
+    rest: [],
+  });
+  expect(resolvePath(link(join(real, "rel"), join("work", "docs")), view)).toMatchObject({
+    kind: "directory",
+    ...laid("docs"),
+  });
+  const docsLink = link(join(real, "docs-link"), join(work, "docs"));
+  expect(resolvePath(join(docsLink, "missing"), view)).toMatchObject({
+    kind: "missing",
+    code: "ENOENT",
+    path: join(work, "docs", "missing"),
+    ...laid(join("docs", "missing")),
+  });
+  const goneLink = link(join(real, "gone-link"), join(work, "gone"));
+  expect(resolvePath(goneLink, view)).toMatchObject({
+    kind: "dangling",
+    code: "ENOENT",
+    path: join(work, "gone"),
+    ...laid("gone"),
+    link: hostLink("gone-link", join(work, "gone")),
+  });
+  rmSync(work, { recursive: true });
+  expect(resolvePath(into, view)).toMatchObject({
+    kind: "file",
+    ...laid(join("docs", "prompt.md")),
+  });
+  // A link reaching the tree through another link, whose own target the tree lacks: the outer link dangles, its
+  // frame still open when the name is missing, where the same missing name on the path's own names is a missing
+  // path; made in the tree, both stand.
+  const mid = link(join(home, "mid"), join(work, "docs"));
+  const outer = link(join(home, "outer"), join(mid, "gone"));
+  const midLink = { path: mid, layer: "host" as const, hostPath: mid, target: join(work, "docs") };
+  const outerLink = {
+    path: outer,
+    layer: "host" as const,
+    hostPath: outer,
+    target: join(mid, "gone"),
+  };
+  expect(resolvePath(outer, view)).toMatchObject({
+    path: join(work, "docs", "gone"),
+    ...laid(join("docs", "gone")),
+    kind: "dangling",
+    code: "ENOENT",
+    link: outerLink,
+    links: [outerLink, midLink],
+    rest: [],
+  });
+  expect(resolvePath(join(mid, "gone"), view)).toMatchObject({
+    kind: "missing",
+    code: "ENOENT",
+    path: join(work, "docs", "gone"),
+    links: [midLink],
+  });
+  mkdirSync(join(tree, "docs", "gone"));
+  expect(resolvePath(outer, view)).toMatchObject({
+    kind: "directory",
+    ...laid(join("docs", "gone")),
+  });
+  expect(resolvePath(join(mid, "gone"), view)).toMatchObject({ kind: "directory" });
+  // A name missing before a `..` on a link's way ends the walk there, the link dangling, the `..` never taken;
+  // with the directory made, the same link reaches the tree.
+  const ref = link(join(home, "ref"), `${home}/missing/../../work/docs`);
+  expect(resolvePath(ref, view)).toMatchObject({
+    kind: "dangling",
+    code: "ENOENT",
+    path: join(home, "missing"),
+    layer: "host",
+    rest: ["..", "..", "work", "docs"],
+  });
+  mkdirSync(join(home, "missing"));
+  expect(resolvePath(ref, view)).toMatchObject({ kind: "directory", ...laid("docs") });
+  // A `.` or `..` after a link enters the workspace is walked in the tree, in view coordinates: `..` above the
+  // workspace is its parent on this host; a name the tree lacks before a `..` ends the walk there.
+  for (const [name, target] of [
+    ["dot", `${work}/./docs`],
+    ["dotdot", `${work}/../work/docs`],
+    ["after", `${work}/docs/.`],
+  ] as const) {
+    expect(resolvePath(link(join(real, name), target), view)).toMatchObject({
+      kind: "directory",
+      ...laid("docs"),
+    });
+  }
+  const missingDotdot = link(join(real, "missing-dotdot"), `${work}/missing/../docs`);
+  expect(resolvePath(missingDotdot, view)).toMatchObject({
+    kind: "dangling",
+    code: "ENOENT",
+    path: join(work, "missing"),
+    ...laid("missing"),
+    rest: ["..", "docs"],
+  });
+  mkdirSync(join(tree, "missing"));
+  expect(resolvePath(missingDotdot, view)).toMatchObject({ kind: "directory", ...laid("docs") });
+  const climbing = link(join(real, "climbing"), `${work}/docs/../../beside`);
+  expect(resolvePath(climbing, view)).toMatchObject({
+    kind: "directory",
+    path: beside,
+    layer: "host",
+    hostPath: beside,
+  });
+  // A link inside the laid tree is read as the placement lays it, its target walked on this host from the link's
+  // own directory: one reaching into the tree is the same link, spelled to its target's place in the view; one
+  // reaching outside, by an absolute text or by climbing out of the workspace, is the copy of what it reaches, a
+  // file or a directory laid at the link's place (its parent the link's directory, in the view); one reaching
+  // nothing is nothing laid, where this host has a dangling link.
+  link(join(tree, "a", "l"), join("..", "b"));
+  link(join(tree, "abs"), join(real, "own.md"));
+  link(join(tree, "up"), join("..", "beside"));
+  link(join(tree, "nowhere"), "missing-target");
+  const viaLink = resolvePath(join(work, "a", "l"), view);
+  expect(viaLink).toMatchObject({
+    path: join(work, "b"),
+    ...laid("b"),
+    kind: "directory",
+    links: [{ path: join(work, "a", "l"), ...laid(join("a", "l")), target: join("..", "b") }],
+    rest: [],
+  });
+  // The directories entered, in order: down to the link's directory, then, the link's text being relative as the
+  // placement spells it, its target from there.
+  const down = [...hostTrailOf(real).map((place) => place.path), work];
+  expect(viaLink.passed.map((place) => place.path)).toEqual([
+    ...down,
+    join(work, "a"),
+    join(work, "b"),
+  ]);
+  expect(resolvePath(join(work, "abs"), view)).toMatchObject({
+    kind: "file",
+    path: join(work, "abs"),
+    layer: "laid",
+    hostPath: join(real, "own.md"),
+  });
+  expect(resolvePath(join(work, "up"), view)).toMatchObject({
+    kind: "directory",
+    path: join(work, "up"),
+    layer: "laid",
+    hostPath: beside,
+  });
+  // Spelled literally: a join would collapse the `..` before the walk sees it.
+  // The copy is no link: a `..` out of it departs from no link; one out of a host link's target departs from it.
+  expect(resolvePath(`${work}/up/..`, view)).toMatchObject({
+    kind: "directory",
+    path: work,
+    departed: [],
+  });
+  link(join(real, "to-beside"), beside);
+  expect(resolvePath(`${real}/to-beside/..`, view)).toMatchObject({
+    kind: "directory",
+    path: real,
+    departed: [{ path: join(real, "to-beside"), target: beside }],
+  });
+  expect(resolvePath(join(work, "nowhere"), view)).toMatchObject({
+    kind: "missing",
+    code: "ENOENT",
+    path: join(work, "nowhere"),
+    ...laid("nowhere"),
+  });
+  expect(() => realpathSync.native(join(tree, "nowhere"))).toThrow(
+    expect.objectContaining({ code: "ENOENT" }),
+  );
+  rmSync(beside, { recursive: true });
+  expect(resolvePath(climbing, view)).toMatchObject({
+    kind: "dangling",
+    path: beside,
+    layer: "host",
+  });
+  expect(resolvePath(join(work, "up"), view)).toMatchObject({ kind: "missing", layer: "laid" });
+  // The placement's walk of a link in the tree lays nothing for one reaching what is never laid (a fifo).
+  // A trailing separator asks a directory of what stands before it, in the walk itself: over a file in the tree it
+  // is the kernel's ENOTDIR (a link dangling, a path missing); over a directory it is that directory.
+  expect(resolvePath(link(join(real, "file-slash"), `${join(work, "f")}/`), view)).toMatchObject({
+    kind: "dangling",
+    code: "ENOTDIR",
+    path: join(work, "f"),
+    ...laid("f"),
+    rest: [""],
+  });
+  expect(resolvePath(`${join(work, "f")}/`, view)).toMatchObject({
+    kind: "missing",
+    code: "ENOTDIR",
+    path: join(work, "f"),
+  });
+  expect(resolvePath(link(join(real, "dir-slash"), `${join(work, "docs")}/`), view)).toMatchObject({
+    kind: "directory",
+    ...laid("docs"),
+  });
+  // The caller's halt ends the walk before the name under a refused path is read, wherever the walk meets it: on
+  // the path's own names, or on the target of a link in the tree reached through a trailing separator; the closed
+  // directory stands in for a tree the reader must never look up, the unhalted walk meeting its refusal.
+  expect(
+    resolvePath(link(join(real, "net-link"), "/net/srv"), view, (path) => within("/net", path)),
+  ).toMatchObject({
+    path: "/net",
+    kind: "halted",
+    links: [hostLink("net-link", "/net/srv")],
+    rest: ["srv"],
+  });
+  link(join(tree, "link"), join(closed, "sub"));
+  const slashed = link(join(real, "slashed"), `${join(work, "link")}/`);
+  const underClosed = (path: string): boolean => within(closed, path);
+  chmodSync(closed, 0o000);
+  try {
+    expect(resolvePath(slashed, view, underClosed)).toMatchObject({
+      kind: "halted",
+      path: closed,
+      rest: ["sub", ""],
+    });
+    let denied = false;
+    try {
+      resolvePath(slashed, view);
+    } catch (error) {
+      denied = (error as NodeJS.ErrnoException).code === "EACCES";
+    }
+    if (!denied)
+      console.log("skip: this process reads through a mode-000 directory, so no walk is refused");
+    // The claim's parent closed to this user: the fence makes a fresh directory there, so the claim is the laid
+    // tree's, never looked up on this host, a link into it is read from the tree, and a sibling under the closed
+    // directory is missing in the fresh one, where this host refuses the lookup; a user the mode does not stop has
+    // the host's directory there, its siblings the host's.
+    const shut = fencedView(join(closed, "work"), tree);
+    const intoClosed = link(join(real, "into-closed"), join(closed, "work", "docs", "prompt.md"));
+    expect(resolvePath(intoClosed, shut)).toMatchObject({
+      kind: "file",
+      path: join(closed, "work", "docs", "prompt.md"),
+      ...laid(join("docs", "prompt.md")),
+    });
+    expect(resolvePath(join(closed, "work"), shut)).toMatchObject({
+      kind: "directory",
+      layer: "laid",
+      hostPath: tree,
+    });
+    expect(resolvePath(closed, shut)).toMatchObject({
+      kind: "directory",
+      layer: denied ? "fresh" : "host",
+    });
+    expect(resolvePath(join(closed, "other"), shut)).toMatchObject({
+      kind: "missing",
+      path: join(closed, "other"),
+      layer: denied ? "fresh" : "host",
+    });
+    // A `.` or `..` is a lookup in the directory it follows, which the kernel refuses where this user may not
+    // search it, on the path's own names and in a link's text alike; a trailing separator alone asks a directory
+    // of it and is refused by nothing. Spelled literally: a join would collapse the dots before the walk sees them.
+    const dotted = link(join(real, "closed-dotted"), `${closed}/../sub-of-real`);
+    if (denied) {
+      for (const text of [`${closed}/.`, `${closed}/..`, dotted]) {
+        expect(() => realpathSync.native(text)).toThrow(
+          expect.objectContaining({ code: "EACCES" }),
+        );
+        expect(() => resolvePath(text, HOST_VIEW)).toThrow(
+          expect.objectContaining({ code: "EACCES" }),
+        );
+      }
+    }
+    expect(resolvePath(`${closed}/`, HOST_VIEW)).toMatchObject({ kind: "directory", path: closed });
+  } finally {
+    chmodSync(closed, 0o700);
+  }
+  expect(resolvePath(`${closed}/..`, HOST_VIEW)).toMatchObject({ kind: "directory", path: real });
+  expect(resolvePath(slashed, view)).toMatchObject({
+    kind: "directory",
+    path: join(work, "link"),
+    layer: "laid",
+    hostPath: join(closed, "sub"),
+  });
+  // A host link at an ancestor of the claim (a session directory linked to its real place): inside the fence a
+  // fresh directory stands there, holding the claim's next name alone, so a lookup through it reaches the laid
+  // tree, never the host's place behind the link, and a sibling under it is missing in the fresh directory, where
+  // this host would find it behind the link.
+  const session = link(join(real, "session"), join(real, "actual"));
+  const above = fencedView(join(session, "project"), tree);
+  expect(
+    resolvePath(link(join(real, "via-session"), join(session, "project", "x")), above),
+  ).toMatchObject({
+    kind: "file",
+    path: join(session, "project", "x"),
+    ...laid("x"),
+  });
+  expect(resolvePath(session, above)).toMatchObject({
+    path: session,
+    layer: "fresh",
+    kind: "directory",
+    links: [],
+    rest: [],
+  });
+  expect(resolvePath(join(session, "other", "missing"), above)).toMatchObject({
+    path: join(session, "other"),
+    layer: "fresh",
+    kind: "missing",
+    code: "ENOENT",
+    links: [],
+    rest: ["missing"],
+  });
+  expect(realpathSync.native(join(session, "other"))).toBe(join(real, "actual", "other"));
+  expect(resolvePath(join(real, "actual", "project", "x"), above)).toMatchObject({
+    kind: "file",
+    layer: "host",
+    hostPath: join(real, "actual", "project", "x"),
+  });
+  // The claim's ancestor absent from this host: a fresh directory stands there too, the claim the laid tree's.
+  const unplaced = fencedView(join(real, "gone-parent", "project"), tree);
+  expect(
+    resolvePath(link(join(real, "into-gone"), join(real, "gone-parent", "project", "x")), unplaced),
+  ).toMatchObject({ kind: "file", ...laid("x") });
+  expect(resolvePath(join(real, "gone-parent"), unplaced)).toMatchObject({
+    kind: "directory",
+    layer: "fresh",
+  });
+  expect(resolvePath(join(real, "gone-parent", "project"), unplaced)).toMatchObject({
+    kind: "directory",
+    layer: "laid",
+    hostPath: tree,
+  });
+});

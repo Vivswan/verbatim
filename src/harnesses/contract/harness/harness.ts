@@ -255,11 +255,9 @@ export interface Launch {
    * The absolute paths the home's configuration names outside the workspace (an additional working directory, a
    * compaction prompt file), each from the real place the kernel walks to and at its spelling, or from the laid
    * tree's copy where this host's links carry it into the workspace: the one field read, no schema over the rest
-   * of the file, and nothing where nothing stands. A fence shows each to the live run
-   * read-only at that spelling wherever its own fresh tree would hide it (the container's root everywhere, the
-   * claim's top-level entry under bwrap and unshare, and bwrap's fresh /dev; elsewhere the host's tree shows it as
-   * it is). A path named
-   * relative to a home is the plug-in's `placementPaths` to lay, not this.
+   * of the file, nothing where nothing stands. A fence shows each to the live run read-only at that spelling
+   * wherever its own fresh tree would hide it (the container's root everywhere, the claim's top-level entry under
+   * bwrap and unshare, bwrap's fresh /dev). A path named relative to a home is `placementPaths` to lay, not this.
    *
    * @throws {Error} the configuration file cannot be read as the harness reads it, where the harness itself stops
    */

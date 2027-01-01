@@ -347,186 +347,192 @@ The built programs and library inline every runtime dependency, so a copy of thi
 
 <!-- BEGIN GENERATED: scripts/third_party_notices.ts writes this region from the installed packages, and `bun run notices` rewrites it -->
 
-| Package                                             | Version            | License        |
-| --------------------------------------------------- | ------------------ | -------------- |
-| `@discoveryjs/json-ext`                             | 1.1.0              | MIT            |
-| `@effect/platform-node`                             | 4.1.0              | MIT            |
-| `@effect/platform-node-shared`                      | 4.1.0              | MIT            |
-| `@effect/sql-sqlite-node`                           | 4.1.0              | MIT            |
-| `@nodable/entities`                                 | 3.1.0              | MIT            |
-| `@opencode/ai`                                      | 2.7.0              | MIT            |
-| `@opencode/core`                                    | 2.7.0              | MIT            |
-| `@opencode/schema`                                  | 2.7.0              | MIT            |
-| `@opencode/util`                                    | 2.7.0              | MIT            |
-| `@sec-ant/readable-stream`                          | 0.4.1              | MIT            |
-| `@silvia-odwyer/photon-node`                        | 0.3.4              | Apache-2.0     |
-| `@sindresorhus/is`                                  | 4.6.0              | MIT            |
-| `@sindresorhus/merge-streams`                       | 4.0.0              | MIT            |
-| `@thi.ng/api`                                       | 8.12.29            | Apache-2.0     |
-| `@thi.ng/checks`                                    | 3.11.4             | Apache-2.0     |
-| `@thi.ng/compose`                                   | 3.0.68             | Apache-2.0     |
-| `@thi.ng/errors`                                    | 2.6.20             | Apache-2.0     |
-| `@thi.ng/paths`                                     | 5.2.52             | Apache-2.0     |
-| `@thi.ng/transducers`                               | 9.7.4              | Apache-2.0     |
-| `@thi.ng/transducers-async`                         | 0.5.16             | Apache-2.0     |
-| `ajv`                                               | 8.21.0             | MIT            |
-| `ajv-formats`                                       | 3.0.1              | MIT            |
-| `anynum`                                            | 1.0.1              | MIT            |
-| `ascii-json`                                        | 0.2.0              | BSD            |
-| `async-function`                                    | 1.0.0              | MIT            |
-| `async-generator-function`                          | 1.0.0              | MIT            |
-| `async-lock`                                        | 1.6.0              | MIT            |
-| `balanced-match`                                    | 4.0.4              | MIT            |
-| `brace-expansion`                                   | 5.1.6              | MIT            |
-| `call-bind`                                         | 1.0.9              | MIT            |
-| `call-bind-apply-helpers`                           | 1.0.2              | MIT            |
-| `call-bound`                                        | 1.0.4              | MIT            |
-| `cc-session-io`                                     | 0.4.2              | MIT            |
-| `character-entities`                                | 2.0.2              | MIT            |
-| `clean-git-ref`                                     | 2.0.1              | Apache-2.0     |
-| `commander`                                         | 15.1.0             | MIT            |
-| `crc-32`                                            | 1.2.2              | Apache-2.0     |
-| `cross-spawn`                                       | 7.1.2              | MIT            |
-| `csv-parse`                                         | 7.0.3              | MIT            |
-| `csv-stringify`                                     | 6.9.0              | MIT            |
-| `date-fns`                                          | 4.4.0              | MIT            |
-| `decode-named-character-reference`                  | 1.3.0              | MIT            |
-| `define-data-property`                              | 1.1.4              | MIT            |
-| `detect-libc`                                       | 2.1.2              | Apache-2.0     |
-| `diff`                                              | 10.0.1             | BSD-3-Clause   |
-| `diff`                                              | 8.0.4              | BSD-3-Clause   |
-| `diff3`                                             | 0.0.3              | MIT            |
-| `drizzle-orm`                                       | 1.0.0-rc.5-169397b | Apache-2.0     |
-| `dunder-proto`                                      | 1.0.1              | MIT            |
-| `effect`                                            | 4.1.0              | MIT            |
-| `empathic`                                          | 2.1.0              | MIT            |
-| `es-define-property`                                | 1.0.1              | MIT            |
-| `es-errors`                                         | 1.3.0              | MIT            |
-| `es-object-atoms`                                   | 1.1.2              | MIT            |
-| `es-toolkit`                                        | 1.54.0             | MIT            |
-| `execa`                                             | 10.2.1             | MIT            |
-| `extend-shallow`                                    | 2.0.1              | MIT            |
-| `fast-deep-equal`                                   | 3.1.5              | MIT            |
-| `fast-uri`                                          | 3.1.9              | BSD-3-Clause   |
-| `fast-xml-parser`                                   | 5.12.2             | MIT            |
-| `figures`                                           | 6.1.0              | MIT            |
-| `find-up-simple`                                    | 1.0.1              | MIT            |
-| `foreach`                                           | 2.0.6              | MIT            |
-| `fs-extra`                                          | 11.4.1             | MIT            |
-| `function-bind`                                     | 1.1.2              | MIT            |
-| `generator-function`                                | 2.0.1              | MIT            |
-| `get-intrinsic`                                     | 1.3.2              | MIT            |
-| `get-proto`                                         | 1.0.1              | MIT            |
-| `get-stream`                                        | 9.0.1              | MIT            |
-| `glob`                                              | 13.0.5             | BlueOak-1.0.0  |
-| `gopd`                                              | 1.2.0              | MIT            |
-| `graceful-fs`                                       | 4.2.12             | BlueOak-1.0.0  |
-| `gray-matter`                                       | 4.0.3              | MIT            |
-| `has-property-descriptors`                          | 1.0.2              | MIT            |
-| `has-symbols`                                       | 1.1.0              | MIT            |
-| `hasown`                                            | 2.0.4              | MIT            |
-| `html-entities`                                     | 2.6.3              | MIT            |
-| `human-signals`                                     | 8.0.1              | Apache-2.0     |
-| `ignore`                                            | 5.3.2              | MIT            |
-| `ignore`                                            | 7.0.19             | MIT            |
-| `is-extendable`                                     | 0.1.1              | MIT            |
-| `is-network-error`                                  | 1.3.2              | MIT            |
-| `is-plain-obj`                                      | 4.1.0              | MIT            |
-| `is-stream`                                         | 4.0.1              | MIT            |
-| `is-unicode-supported`                              | 2.1.0              | MIT            |
-| `is-unsafe`                                         | 2.0.4              | MIT            |
-| `isarray`                                           | 2.0.5              | MIT            |
-| `isexe`                                             | 2.0.0              | ISC            |
-| `isexe`                                             | 4.0.0              | BlueOak-1.0.0  |
-| `isomorphic-git`                                    | 1.47.3             | MIT            |
-| `js-jsonl`                                          | 1.1.1              | MIT            |
-| `js-yaml`                                           | 3.15.3             | MIT            |
-| `json-merge-patch`                                  | 1.0.2              | MIT            |
-| `json-pointer`                                      | 0.6.2              | MIT            |
-| `json-schema-traverse`                              | 1.0.0              | MIT            |
-| `json-stable-stringify`                             | 1.3.0              | MIT            |
-| `jsonc-parser`                                      | 3.3.1              | MIT            |
-| `jsonfile`                                          | 6.2.1              | MIT            |
-| `jsonify`                                           | 0.0.1              | Public Domain  |
-| `kind-of`                                           | 6.0.3              | MIT            |
-| `long`                                              | 5.3.2              | Apache-2.0     |
-| `lossless-json`                                     | 4.3.4              | MIT            |
-| `math-intrinsics`                                   | 1.1.0              | MIT            |
-| `mdast-util-from-markdown`                          | 2.1.0              | MIT            |
-| `mdast-util-to-string`                              | 4.0.0              | MIT            |
-| `micromark`                                         | 4.0.3              | MIT            |
-| `micromark-core-commonmark`                         | 2.0.4              | MIT            |
-| `micromark-factory-destination`                     | 2.0.1              | MIT            |
-| `micromark-factory-label`                           | 2.0.1              | MIT            |
-| `micromark-factory-space`                           | 2.1.0              | MIT            |
-| `micromark-factory-title`                           | 2.0.1              | MIT            |
-| `micromark-factory-whitespace`                      | 2.0.1              | MIT            |
-| `micromark-util-character`                          | 2.1.1              | MIT            |
-| `micromark-util-chunked`                            | 2.0.1              | MIT            |
-| `micromark-util-classify-character`                 | 2.0.1              | MIT            |
-| `micromark-util-combine-extensions`                 | 2.0.1              | MIT            |
-| `micromark-util-decode-numeric-character-reference` | 2.0.2              | MIT            |
-| `micromark-util-decode-string`                      | 2.0.1              | MIT            |
-| `micromark-util-edit-map`                           | 1.0.0              | MIT            |
-| `micromark-util-html-tag-name`                      | 2.0.1              | MIT            |
-| `micromark-util-normalize-identifier`               | 2.0.1              | MIT            |
-| `micromark-util-resolve-all`                        | 2.0.1              | MIT            |
-| `micromark-util-subtokenize`                        | 2.1.0              | MIT            |
-| `mime-db`                                           | 1.54.0             | MIT            |
-| `mime-types`                                        | 3.0.2              | MIT            |
-| `mimic-function`                                    | 5.0.1              | MIT            |
-| `minimatch`                                         | 10.2.5             | BlueOak-1.0.0  |
-| `mnemonist`                                         | 0.40.8             | MIT            |
-| `munkres`                                           | 2.1.1              | MIT            |
-| `neotraverse`                                       | 1.0.2              | MIT            |
-| `npm-run-path`                                      | 6.0.0              | MIT            |
-| `object-keys`                                       | 1.1.1              | MIT            |
-| `obliterator`                                       | 2.0.5              | MIT            |
-| `p-memoize`                                         | 9.0.0              | MIT            |
-| `p-retry`                                           | 9.0.0              | MIT            |
-| `package-directory`                                 | 8.2.0              | MIT            |
-| `pako`                                              | 1.0.11             | (MIT AND Zlib) |
-| `parse-ms`                                          | 4.0.0              | MIT            |
-| `path-expression-matcher`                           | 1.6.2              | MIT            |
-| `path-key`                                          | 3.1.1              | MIT            |
-| `path-key`                                          | 4.0.0              | MIT            |
-| `pify`                                              | 4.0.1              | MIT            |
-| `pretty-ms`                                         | 9.3.1              | MIT            |
-| `proper-lockfile`                                   | 4.1.2              | MIT            |
-| `protobufjs`                                        | 8.8.1              | BSD-3-Clause   |
-| `retry`                                             | 0.12.0             | MIT            |
-| `rfc4648`                                           | 1.5.4              | MIT            |
-| `saxes`                                             | 6.0.0              | ISC            |
-| `section-matter`                                    | 1.0.0              | MIT            |
-| `semver`                                            | 7.8.6              | ISC            |
-| `set-function-length`                               | 1.2.2              | MIT            |
-| `shebang-command`                                   | 2.0.0              | MIT            |
-| `shebang-regex`                                     | 3.0.0              | MIT            |
-| `shlex`                                             | 3.0.1              | MIT            |
-| `signal-exit`                                       | 3.0.7              | ISC            |
-| `signal-exit`                                       | 4.1.0              | ISC            |
-| `smol-toml`                                         | 1.9.1              | BSD-3-Clause   |
-| `sort-keys`                                         | 6.0.1              | MIT            |
-| `strip-bom`                                         | 5.0.0              | MIT            |
-| `strip-bom-string`                                  | 1.0.0              | MIT            |
-| `strip-final-newline`                               | 4.0.0              | MIT            |
-| `strnum`                                            | 2.5.1              | MIT            |
-| `tar`                                               | 8.2.2              | BlueOak-1.0.0  |
-| `tree-visit`                                        | 0.6.0              | MIT            |
-| `unicorn-magic`                                     | 0.3.0              | MIT            |
-| `unist-util-stringify-position`                     | 4.0.0              | MIT            |
-| `universalify`                                      | 2.0.1              | MIT            |
-| `uuid`                                              | 14.0.3             | MIT            |
-| `uuidv7`                                            | 1.2.1              | Apache-2.0     |
-| `which`                                             | 2.0.2              | ISC            |
-| `which`                                             | 6.0.1              | ISC            |
-| `which`                                             | 7.0.0              | ISC            |
-| `which-command`                                     | 0.1.0              | MIT            |
-| `write-file-atomic`                                 | 8.0.0              | ISC            |
-| `xml-naming`                                        | 0.3.1              | MIT            |
-| `xmlchars`                                          | 2.2.0              | MIT            |
-| `yaml`                                              | 2.9.1              | ISC            |
-| `yoctocolors`                                       | 2.2.0              | MIT            |
+| Package                                             | Version            | License           |
+| --------------------------------------------------- | ------------------ | ----------------- |
+| `@discoveryjs/json-ext`                             | 1.1.0              | MIT               |
+| `@effect/platform-node`                             | 4.1.0              | MIT               |
+| `@effect/platform-node-shared`                      | 4.1.0              | MIT               |
+| `@effect/sql-sqlite-node`                           | 4.1.0              | MIT               |
+| `@nodable/entities`                                 | 3.1.0              | MIT               |
+| `@opencode/ai`                                      | 2.7.0              | MIT               |
+| `@opencode/core`                                    | 2.7.0              | MIT               |
+| `@opencode/schema`                                  | 2.7.0              | MIT               |
+| `@opencode/util`                                    | 2.7.0              | MIT               |
+| `@sec-ant/readable-stream`                          | 0.4.1              | MIT               |
+| `@silvia-odwyer/photon-node`                        | 0.3.4              | Apache-2.0        |
+| `@sindresorhus/is`                                  | 4.6.0              | MIT               |
+| `@sindresorhus/merge-streams`                       | 4.0.0              | MIT               |
+| `@thi.ng/api`                                       | 8.12.29            | Apache-2.0        |
+| `@thi.ng/checks`                                    | 3.11.4             | Apache-2.0        |
+| `@thi.ng/compose`                                   | 3.0.68             | Apache-2.0        |
+| `@thi.ng/errors`                                    | 2.6.20             | Apache-2.0        |
+| `@thi.ng/paths`                                     | 5.2.52             | Apache-2.0        |
+| `@thi.ng/transducers`                               | 9.7.4              | Apache-2.0        |
+| `@thi.ng/transducers-async`                         | 0.5.16             | Apache-2.0        |
+| `@zenfs/core`                                       | 3.1.3              | LGPL-3.0-or-later |
+| `@zenfs/streams`                                    | 1.0.4              | LGPL-3.0-or-later |
+| `ajv`                                               | 8.21.0             | MIT               |
+| `ajv-formats`                                       | 3.0.1              | MIT               |
+| `anynum`                                            | 1.0.1              | MIT               |
+| `ascii-json`                                        | 0.2.0              | BSD               |
+| `async-function`                                    | 1.0.0              | MIT               |
+| `async-generator-function`                          | 1.0.0              | MIT               |
+| `async-lock`                                        | 1.6.0              | MIT               |
+| `balanced-match`                                    | 4.0.4              | MIT               |
+| `brace-expansion`                                   | 5.1.6              | MIT               |
+| `call-bind`                                         | 1.0.9              | MIT               |
+| `call-bind-apply-helpers`                           | 1.0.2              | MIT               |
+| `call-bound`                                        | 1.0.4              | MIT               |
+| `cc-session-io`                                     | 0.4.2              | MIT               |
+| `character-entities`                                | 2.0.2              | MIT               |
+| `clean-git-ref`                                     | 2.0.1              | Apache-2.0        |
+| `commander`                                         | 15.1.0             | MIT               |
+| `crc-32`                                            | 1.2.2              | Apache-2.0        |
+| `cross-spawn`                                       | 7.1.2              | MIT               |
+| `csv-parse`                                         | 7.0.3              | MIT               |
+| `csv-stringify`                                     | 6.9.0              | MIT               |
+| `date-fns`                                          | 4.4.0              | MIT               |
+| `decode-named-character-reference`                  | 1.3.0              | MIT               |
+| `define-data-property`                              | 1.1.4              | MIT               |
+| `detect-libc`                                       | 2.1.2              | Apache-2.0        |
+| `diff`                                              | 10.0.1             | BSD-3-Clause      |
+| `diff`                                              | 8.0.4              | BSD-3-Clause      |
+| `diff3`                                             | 0.0.3              | MIT               |
+| `drizzle-orm`                                       | 1.0.0-rc.5-169397b | Apache-2.0        |
+| `dunder-proto`                                      | 1.0.1              | MIT               |
+| `effect`                                            | 4.1.0              | MIT               |
+| `empathic`                                          | 2.1.0              | MIT               |
+| `es-define-property`                                | 1.0.1              | MIT               |
+| `es-errors`                                         | 1.3.0              | MIT               |
+| `es-object-atoms`                                   | 1.1.2              | MIT               |
+| `es-toolkit`                                        | 1.54.0             | MIT               |
+| `eventemitter3`                                     | 5.0.4              | MIT               |
+| `execa`                                             | 10.2.1             | MIT               |
+| `extend-shallow`                                    | 2.0.1              | MIT               |
+| `fast-deep-equal`                                   | 3.1.5              | MIT               |
+| `fast-uri`                                          | 3.1.9              | BSD-3-Clause      |
+| `fast-xml-parser`                                   | 5.12.2             | MIT               |
+| `figures`                                           | 6.1.0              | MIT               |
+| `find-up-simple`                                    | 1.0.1              | MIT               |
+| `foreach`                                           | 2.0.6              | MIT               |
+| `fs-extra`                                          | 11.4.1             | MIT               |
+| `function-bind`                                     | 1.1.2              | MIT               |
+| `generator-function`                                | 2.0.1              | MIT               |
+| `get-intrinsic`                                     | 1.3.2              | MIT               |
+| `get-proto`                                         | 1.0.1              | MIT               |
+| `get-stream`                                        | 9.0.1              | MIT               |
+| `glob`                                              | 13.0.5             | BlueOak-1.0.0     |
+| `gopd`                                              | 1.2.0              | MIT               |
+| `graceful-fs`                                       | 4.2.12             | BlueOak-1.0.0     |
+| `gray-matter`                                       | 4.0.3              | MIT               |
+| `has-property-descriptors`                          | 1.0.2              | MIT               |
+| `has-symbols`                                       | 1.1.0              | MIT               |
+| `hasown`                                            | 2.0.4              | MIT               |
+| `html-entities`                                     | 2.6.3              | MIT               |
+| `human-signals`                                     | 8.0.1              | Apache-2.0        |
+| `ignore`                                            | 5.3.2              | MIT               |
+| `ignore`                                            | 7.0.19             | MIT               |
+| `is-extendable`                                     | 0.1.1              | MIT               |
+| `is-network-error`                                  | 1.3.2              | MIT               |
+| `is-plain-obj`                                      | 4.1.0              | MIT               |
+| `is-stream`                                         | 4.0.1              | MIT               |
+| `is-unicode-supported`                              | 2.1.0              | MIT               |
+| `is-unsafe`                                         | 2.0.4              | MIT               |
+| `isarray`                                           | 2.0.5              | MIT               |
+| `isexe`                                             | 2.0.0              | ISC               |
+| `isexe`                                             | 4.0.0              | BlueOak-1.0.0     |
+| `isomorphic-git`                                    | 1.47.3             | MIT               |
+| `js-jsonl`                                          | 1.1.1              | MIT               |
+| `js-yaml`                                           | 3.15.3             | MIT               |
+| `json-merge-patch`                                  | 1.0.2              | MIT               |
+| `json-pointer`                                      | 0.6.2              | MIT               |
+| `json-schema-traverse`                              | 1.1.0              | MIT               |
+| `json-stable-stringify`                             | 1.3.0              | MIT               |
+| `jsonc-parser`                                      | 3.3.1              | MIT               |
+| `jsonfile`                                          | 6.2.1              | MIT               |
+| `jsonify`                                           | 0.0.1              | Public Domain     |
+| `kerium`                                            | 1.5.0              | MIT               |
+| `kind-of`                                           | 6.0.3              | MIT               |
+| `long`                                              | 5.3.2              | Apache-2.0        |
+| `lossless-json`                                     | 4.3.4              | MIT               |
+| `math-intrinsics`                                   | 1.1.0              | MIT               |
+| `mdast-util-from-markdown`                          | 2.1.0              | MIT               |
+| `mdast-util-to-string`                              | 4.0.0              | MIT               |
+| `memium`                                            | 1.2.0              | LGPL-3.0-or-later |
+| `micromark`                                         | 4.0.3              | MIT               |
+| `micromark-core-commonmark`                         | 2.0.4              | MIT               |
+| `micromark-factory-destination`                     | 2.0.1              | MIT               |
+| `micromark-factory-label`                           | 2.0.1              | MIT               |
+| `micromark-factory-space`                           | 2.1.0              | MIT               |
+| `micromark-factory-title`                           | 2.0.1              | MIT               |
+| `micromark-factory-whitespace`                      | 2.0.1              | MIT               |
+| `micromark-util-character`                          | 2.1.1              | MIT               |
+| `micromark-util-chunked`                            | 2.0.1              | MIT               |
+| `micromark-util-classify-character`                 | 2.0.1              | MIT               |
+| `micromark-util-combine-extensions`                 | 2.0.1              | MIT               |
+| `micromark-util-decode-numeric-character-reference` | 2.0.2              | MIT               |
+| `micromark-util-decode-string`                      | 2.0.1              | MIT               |
+| `micromark-util-edit-map`                           | 1.0.0              | MIT               |
+| `micromark-util-html-tag-name`                      | 2.0.1              | MIT               |
+| `micromark-util-normalize-identifier`               | 2.0.1              | MIT               |
+| `micromark-util-resolve-all`                        | 2.0.1              | MIT               |
+| `micromark-util-subtokenize`                        | 2.1.0              | MIT               |
+| `mime-db`                                           | 1.54.0             | MIT               |
+| `mime-types`                                        | 3.0.2              | MIT               |
+| `mimic-function`                                    | 5.0.1              | MIT               |
+| `minimatch`                                         | 10.2.5             | BlueOak-1.0.0     |
+| `mnemonist`                                         | 0.40.8             | MIT               |
+| `munkres`                                           | 2.1.1              | MIT               |
+| `neotraverse`                                       | 1.0.2              | MIT               |
+| `npm-run-path`                                      | 6.0.0              | MIT               |
+| `object-keys`                                       | 1.1.1              | MIT               |
+| `obliterator`                                       | 2.0.5              | MIT               |
+| `p-memoize`                                         | 9.0.0              | MIT               |
+| `p-retry`                                           | 9.0.0              | MIT               |
+| `package-directory`                                 | 8.2.0              | MIT               |
+| `pako`                                              | 1.0.11             | (MIT AND Zlib)    |
+| `parse-ms`                                          | 4.0.0              | MIT               |
+| `path-expression-matcher`                           | 1.6.2              | MIT               |
+| `path-key`                                          | 3.1.1              | MIT               |
+| `path-key`                                          | 4.0.0              | MIT               |
+| `pify`                                              | 4.0.1              | MIT               |
+| `pretty-ms`                                         | 9.3.1              | MIT               |
+| `proper-lockfile`                                   | 4.1.2              | MIT               |
+| `protobufjs`                                        | 8.8.1              | BSD-3-Clause      |
+| `retry`                                             | 0.12.0             | MIT               |
+| `rfc4648`                                           | 1.5.4              | MIT               |
+| `saxes`                                             | 6.0.0              | ISC               |
+| `section-matter`                                    | 1.0.0              | MIT               |
+| `semver`                                            | 7.8.6              | ISC               |
+| `set-function-length`                               | 1.2.2              | MIT               |
+| `shebang-command`                                   | 2.0.0              | MIT               |
+| `shebang-regex`                                     | 3.0.0              | MIT               |
+| `shlex`                                             | 3.0.1              | MIT               |
+| `signal-exit`                                       | 3.0.7              | ISC               |
+| `signal-exit`                                       | 4.1.0              | ISC               |
+| `smol-toml`                                         | 1.9.1              | BSD-3-Clause      |
+| `sort-keys`                                         | 6.0.1              | MIT               |
+| `strip-bom`                                         | 5.0.0              | MIT               |
+| `strip-bom-string`                                  | 1.0.0              | MIT               |
+| `strip-final-newline`                               | 4.0.0              | MIT               |
+| `strnum`                                            | 2.5.1              | MIT               |
+| `tar`                                               | 8.2.2              | BlueOak-1.0.0     |
+| `tree-visit`                                        | 0.6.0              | MIT               |
+| `unicorn-magic`                                     | 0.3.0              | MIT               |
+| `unist-util-stringify-position`                     | 4.0.0              | MIT               |
+| `universalify`                                      | 2.0.1              | MIT               |
+| `utilium`                                           | 3.17.0             | LGPL-3.0-or-later |
+| `uuid`                                              | 14.0.3             | MIT               |
+| `uuidv7`                                            | 1.2.1              | Apache-2.0        |
+| `which`                                             | 2.0.2              | ISC               |
+| `which`                                             | 6.0.1              | ISC               |
+| `which`                                             | 7.0.0              | ISC               |
+| `which-command`                                     | 0.1.0              | MIT               |
+| `write-file-atomic`                                 | 8.0.0              | ISC               |
+| `xml-naming`                                        | 0.3.1              | MIT               |
+| `xmlchars`                                          | 2.2.0              | MIT               |
+| `yaml`                                              | 2.9.1              | ISC               |
+| `yoctocolors`                                       | 2.2.0              | MIT               |
 
 ### @discoveryjs/json-ext 1.1.0
 
@@ -2384,6 +2390,390 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
    limitations under the License.
 ```
 
+### @zenfs/core 3.1.3
+
+`COPYING.md`:
+
+```text
+_This document is supplemental to the license._
+
+Feel free to reach out if you have any concerns regarding licensing. You can create a new discussion [here](https://github.com/orgs/zen-fs/discussions/new?category=q-a).
+
+Regarding section 4(b) of version 3 of the LGPL, you are permitted to link to a copy of the LGPL and this document rather than including the full text of both.
+
+#### Exception for web applications
+
+You are permitted to convey the Combined Work without meeting the requirements of section 4(d) of version 3 of the LGPL if
+
+- a) the Combined Work is only accessed by users from other computers over a network (i.e. a web application or website), and
+- b) you also provide the [Corresponding Source](https://www.gnu.org/licenses/gpl-3.0.html#:~:text=“Corresponding%20Source”) of The Library or an offer thereof.
+
+This exception does not excuse or waive any other requirement of the LGPL.
+
+The practical goal of this exception is to allow ZenFS to be used in modern web apps. For the avoidance of doubt, you are permitted to bundle and minify ZenFS in a web application. Linking to ZenFS' GitHub or npm page is sufficient to satisfy the above section (b) provided you do not modify ZenFS.
+
+For example, in a list of libraries you could have:
+
+> - [ZenFS](https://github.com/zen-fs/core), Licensed under the [LGPL 3.0 or later](https://www.gnu.org/licenses/lgpl-3.0.html) and [COPYING.md](https://github.com/zen-fs/core/blob/main/COPYING.md), Copyright © James Prevett and other ZenFS contributors
+
+**This is a very easy requirement, please respect it.**
+
+Before v2.4.0, ZenFS was licensed under the MIT. This still means you need to include the copyright notice and license.
+```
+
+`LICENSE.md`:
+
+```text
+# GNU LESSER GENERAL PUBLIC LICENSE
+
+Version 3, 29 June 2007
+
+Copyright (C) 2007 Free Software Foundation, Inc.
+<https://fsf.org/>
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+This version of the GNU Lesser General Public License incorporates the
+terms and conditions of version 3 of the GNU General Public License,
+supplemented by the additional permissions listed below.
+
+## 0. Additional Definitions.
+
+As used herein, "this License" refers to version 3 of the GNU Lesser
+General Public License, and the "GNU GPL" refers to version 3 of the
+GNU General Public License.
+
+"The Library" refers to a covered work governed by this License, other
+than an Application or a Combined Work as defined below.
+
+An "Application" is any work that makes use of an interface provided
+by the Library, but which is not otherwise based on the Library.
+Defining a subclass of a class defined by the Library is deemed a mode
+of using an interface provided by the Library.
+
+A "Combined Work" is a work produced by combining or linking an
+Application with the Library. The particular version of the Library
+with which the Combined Work was made is also called the "Linked
+Version".
+
+The "Minimal Corresponding Source" for a Combined Work means the
+Corresponding Source for the Combined Work, excluding any source code
+for portions of the Combined Work that, considered in isolation, are
+based on the Application, and not on the Linked Version.
+
+The "Corresponding Application Code" for a Combined Work means the
+object code and/or source code for the Application, including any data
+and utility programs needed for reproducing the Combined Work from the
+Application, but excluding the System Libraries of the Combined Work.
+
+## 1. Exception to Section 3 of the GNU GPL.
+
+You may convey a covered work under sections 3 and 4 of this License
+without being bound by section 3 of the GNU GPL.
+
+## 2. Conveying Modified Versions.
+
+If you modify a copy of the Library, and, in your modifications, a
+facility refers to a function or data to be supplied by an Application
+that uses the facility (other than as an argument passed when the
+facility is invoked), then you may convey a copy of the modified
+version:
+
+-   a) under this License, provided that you make a good faith effort
+    to ensure that, in the event an Application does not supply the
+    function or data, the facility still operates, and performs
+    whatever part of its purpose remains meaningful, or
+-   b) under the GNU GPL, with none of the additional permissions of
+    this License applicable to that copy.
+
+## 3. Object Code Incorporating Material from Library Header Files.
+
+The object code form of an Application may incorporate material from a
+header file that is part of the Library. You may convey such object
+code under terms of your choice, provided that, if the incorporated
+material is not limited to numerical parameters, data structure
+layouts and accessors, or small macros, inline functions and templates
+(ten or fewer lines in length), you do both of the following:
+
+-   a) Give prominent notice with each copy of the object code that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the object code with a copy of the GNU GPL and this
+    license document.
+
+## 4. Combined Works.
+
+You may convey a Combined Work under terms of your choice that, taken
+together, effectively do not restrict modification of the portions of
+the Library contained in the Combined Work and reverse engineering for
+debugging such modifications, if you also do each of the following:
+
+-   a) Give prominent notice with each copy of the Combined Work that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the Combined Work with a copy of the GNU GPL and this
+    license document.
+-   c) For a Combined Work that displays copyright notices during
+    execution, include the copyright notice for the Library among
+    these notices, as well as a reference directing the user to the
+    copies of the GNU GPL and this license document.
+-   d) Do one of the following:
+    -   0) Convey the Minimal Corresponding Source under the terms of
+        this License, and the Corresponding Application Code in a form
+        suitable for, and under terms that permit, the user to
+        recombine or relink the Application with a modified version of
+        the Linked Version to produce a modified Combined Work, in the
+        manner specified by section 6 of the GNU GPL for conveying
+        Corresponding Source.
+    -   1) Use a suitable shared library mechanism for linking with
+        the Library. A suitable mechanism is one that (a) uses at run
+        time a copy of the Library already present on the user's
+        computer system, and (b) will operate properly with a modified
+        version of the Library that is interface-compatible with the
+        Linked Version.
+-   e) Provide Installation Information, but only if you would
+    otherwise be required to provide such information under section 6
+    of the GNU GPL, and only to the extent that such information is
+    necessary to install and execute a modified version of the
+    Combined Work produced by recombining or relinking the Application
+    with a modified version of the Linked Version. (If you use option
+    4d0, the Installation Information must accompany the Minimal
+    Corresponding Source and Corresponding Application Code. If you
+    use option 4d1, you must provide the Installation Information in
+    the manner specified by section 6 of the GNU GPL for conveying
+    Corresponding Source.)
+
+## 5. Combined Libraries.
+
+You may place library facilities that are a work based on the Library
+side by side in a single library together with other library
+facilities that are not Applications and are not covered by this
+License, and convey such a combined library under terms of your
+choice, if you do both of the following:
+
+-   a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities, conveyed under the terms of this License.
+-   b) Give prominent notice with the combined library that part of it
+    is a work based on the Library, and explaining where to find the
+    accompanying uncombined form of the same work.
+
+## 6. Revised Versions of the GNU Lesser General Public License.
+
+The Free Software Foundation may publish revised and/or new versions
+of the GNU Lesser General Public License from time to time. Such new
+versions will be similar in spirit to the present version, but may
+differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number. If the Library
+as you received it specifies that a certain numbered version of the
+GNU Lesser General Public License "or any later version" applies to
+it, you have the option of following the terms and conditions either
+of that published version or of any later version published by the
+Free Software Foundation. If the Library as you received it does not
+specify a version number of the GNU Lesser General Public License, you
+may choose any version of the GNU Lesser General Public License ever
+published by the Free Software Foundation.
+
+If the Library as you received it specifies that a proxy can decide
+whether future versions of the GNU Lesser General Public License shall
+apply, that proxy's public statement of acceptance of any version is
+permanent authorization for you to choose that version for the
+Library.
+```
+
+### @zenfs/streams 1.0.4
+
+`COPYING.md`:
+
+```text
+_This document is supplemental to the license._
+
+Feel free to reach out if you have any concerns regarding licensing. You can create a new discussion [here](https://github.com/orgs/zen-fs/discussions/new?category=q-a).
+
+Regarding section 4(b) of version 3 of the LGPL, you are permitted to link to a copy of the LGPL and this document rather than including the full text of both.
+
+#### Exception for web applications
+
+You are permitted to convey the Combined Work without meeting the requirements of section 4(d) of version 3 of the LGPL if
+
+- a) the Combined Work is only accessed by users from other computers over a network (i.e. a web application or website), and
+- b) you also provide the [Corresponding Source](https://www.gnu.org/licenses/gpl-3.0.html#:~:text=“Corresponding%20Source”) of The Library or an offer thereof.
+
+This exception does not excuse or waive any other requirement of the LGPL.
+
+The practical goal of this exception is to allow ZenFS to be used in modern web apps. For the avoidance of doubt, you are permitted to bundle and minify ZenFS in a web application. Linking to ZenFS' GitHub or npm page is sufficient to satisfy the above section (b) provided you do not modify ZenFS.
+
+For example, in a list of libraries you could have:
+
+> - [@zenfs/streams](https://github.com/zen-fs/streams), Licensed under the [LGPL 3.0 or later](https://www.gnu.org/licenses/lgpl-3.0.html) and [COPYING.md](https://github.com/zen-fs/streams/blob/main/COPYING.md), Copyright © James Prevett and other ZenFS contributors
+
+**This is a very easy requirement, please respect it.**
+```
+
+`LICENSE.md`:
+
+```text
+# GNU LESSER GENERAL PUBLIC LICENSE
+
+Version 3, 29 June 2007
+
+Copyright (C) 2007 Free Software Foundation, Inc.
+<https://fsf.org/>
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+This version of the GNU Lesser General Public License incorporates the
+terms and conditions of version 3 of the GNU General Public License,
+supplemented by the additional permissions listed below.
+
+## 0. Additional Definitions.
+
+As used herein, "this License" refers to version 3 of the GNU Lesser
+General Public License, and the "GNU GPL" refers to version 3 of the
+GNU General Public License.
+
+"The Library" refers to a covered work governed by this License, other
+than an Application or a Combined Work as defined below.
+
+An "Application" is any work that makes use of an interface provided
+by the Library, but which is not otherwise based on the Library.
+Defining a subclass of a class defined by the Library is deemed a mode
+of using an interface provided by the Library.
+
+A "Combined Work" is a work produced by combining or linking an
+Application with the Library. The particular version of the Library
+with which the Combined Work was made is also called the "Linked
+Version".
+
+The "Minimal Corresponding Source" for a Combined Work means the
+Corresponding Source for the Combined Work, excluding any source code
+for portions of the Combined Work that, considered in isolation, are
+based on the Application, and not on the Linked Version.
+
+The "Corresponding Application Code" for a Combined Work means the
+object code and/or source code for the Application, including any data
+and utility programs needed for reproducing the Combined Work from the
+Application, but excluding the System Libraries of the Combined Work.
+
+## 1. Exception to Section 3 of the GNU GPL.
+
+You may convey a covered work under sections 3 and 4 of this License
+without being bound by section 3 of the GNU GPL.
+
+## 2. Conveying Modified Versions.
+
+If you modify a copy of the Library, and, in your modifications, a
+facility refers to a function or data to be supplied by an Application
+that uses the facility (other than as an argument passed when the
+facility is invoked), then you may convey a copy of the modified
+version:
+
+-   a) under this License, provided that you make a good faith effort
+    to ensure that, in the event an Application does not supply the
+    function or data, the facility still operates, and performs
+    whatever part of its purpose remains meaningful, or
+-   b) under the GNU GPL, with none of the additional permissions of
+    this License applicable to that copy.
+
+## 3. Object Code Incorporating Material from Library Header Files.
+
+The object code form of an Application may incorporate material from a
+header file that is part of the Library. You may convey such object
+code under terms of your choice, provided that, if the incorporated
+material is not limited to numerical parameters, data structure
+layouts and accessors, or small macros, inline functions and templates
+(ten or fewer lines in length), you do both of the following:
+
+-   a) Give prominent notice with each copy of the object code that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the object code with a copy of the GNU GPL and this
+    license document.
+
+## 4. Combined Works.
+
+You may convey a Combined Work under terms of your choice that, taken
+together, effectively do not restrict modification of the portions of
+the Library contained in the Combined Work and reverse engineering for
+debugging such modifications, if you also do each of the following:
+
+-   a) Give prominent notice with each copy of the Combined Work that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the Combined Work with a copy of the GNU GPL and this
+    license document.
+-   c) For a Combined Work that displays copyright notices during
+    execution, include the copyright notice for the Library among
+    these notices, as well as a reference directing the user to the
+    copies of the GNU GPL and this license document.
+-   d) Do one of the following:
+    -   0) Convey the Minimal Corresponding Source under the terms of
+        this License, and the Corresponding Application Code in a form
+        suitable for, and under terms that permit, the user to
+        recombine or relink the Application with a modified version of
+        the Linked Version to produce a modified Combined Work, in the
+        manner specified by section 6 of the GNU GPL for conveying
+        Corresponding Source.
+    -   1) Use a suitable shared library mechanism for linking with
+        the Library. A suitable mechanism is one that (a) uses at run
+        time a copy of the Library already present on the user's
+        computer system, and (b) will operate properly with a modified
+        version of the Library that is interface-compatible with the
+        Linked Version.
+-   e) Provide Installation Information, but only if you would
+    otherwise be required to provide such information under section 6
+    of the GNU GPL, and only to the extent that such information is
+    necessary to install and execute a modified version of the
+    Combined Work produced by recombining or relinking the Application
+    with a modified version of the Linked Version. (If you use option
+    4d0, the Installation Information must accompany the Minimal
+    Corresponding Source and Corresponding Application Code. If you
+    use option 4d1, you must provide the Installation Information in
+    the manner specified by section 6 of the GNU GPL for conveying
+    Corresponding Source.)
+
+## 5. Combined Libraries.
+
+You may place library facilities that are a work based on the Library
+side by side in a single library together with other library
+facilities that are not Applications and are not covered by this
+License, and convey such a combined library under terms of your
+choice, if you do both of the following:
+
+-   a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities, conveyed under the terms of this License.
+-   b) Give prominent notice with the combined library that part of it
+    is a work based on the Library, and explaining where to find the
+    accompanying uncombined form of the same work.
+
+## 6. Revised Versions of the GNU Lesser General Public License.
+
+The Free Software Foundation may publish revised and/or new versions
+of the GNU Lesser General Public License from time to time. Such new
+versions will be similar in spirit to the present version, but may
+differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number. If the Library
+as you received it specifies that a certain numbered version of the
+GNU Lesser General Public License "or any later version" applies to
+it, you have the option of following the terms and conditions either
+of that published version or of any later version published by the
+Free Software Foundation. If the Library as you received it does not
+specify a version number of the GNU Lesser General Public License, you
+may choose any version of the GNU Lesser General Public License ever
+published by the Free Software Foundation.
+
+If the Library as you received it specifies that a proxy can decide
+whether future versions of the GNU Lesser General Public License shall
+apply, that proxy's public statement of acceptance of any version is
+permanent authorization for you to choose that version for the
+Library.
+```
+
 ### ajv 8.21.0
 
 `LICENSE`:
@@ -3683,6 +4073,34 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### eventemitter3 5.0.4
+
+`LICENSE`:
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2014 Arnout Kazemier
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### execa 10.2.1
 
 `license`:
@@ -4977,7 +5395,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### json-schema-traverse 1.0.0
+### json-schema-traverse 1.1.0
 
 `LICENSE`:
 
@@ -5086,6 +5504,10 @@ OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHE
 ### jsonify 0.0.1
 
 The package ships no license file; its `package.json` names the license Public Domain, and the package is published at https://www.npmjs.com/package/jsonify/v/0.0.1.
+
+### kerium 1.5.0
+
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/kerium/v/1.5.0.
 
 ### kind-of 6.0.3
 
@@ -5423,6 +5845,170 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
 CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### memium 1.2.0
+
+`LICENSE.md`:
+
+```text
+# GNU LESSER GENERAL PUBLIC LICENSE
+
+Version 3, 29 June 2007
+
+Copyright (C) 2007 Free Software Foundation, Inc.
+<https://fsf.org/>
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+This version of the GNU Lesser General Public License incorporates the
+terms and conditions of version 3 of the GNU General Public License,
+supplemented by the additional permissions listed below.
+
+## 0. Additional Definitions.
+
+As used herein, "this License" refers to version 3 of the GNU Lesser
+General Public License, and the "GNU GPL" refers to version 3 of the
+GNU General Public License.
+
+"The Library" refers to a covered work governed by this License, other
+than an Application or a Combined Work as defined below.
+
+An "Application" is any work that makes use of an interface provided
+by the Library, but which is not otherwise based on the Library.
+Defining a subclass of a class defined by the Library is deemed a mode
+of using an interface provided by the Library.
+
+A "Combined Work" is a work produced by combining or linking an
+Application with the Library. The particular version of the Library
+with which the Combined Work was made is also called the "Linked
+Version".
+
+The "Minimal Corresponding Source" for a Combined Work means the
+Corresponding Source for the Combined Work, excluding any source code
+for portions of the Combined Work that, considered in isolation, are
+based on the Application, and not on the Linked Version.
+
+The "Corresponding Application Code" for a Combined Work means the
+object code and/or source code for the Application, including any data
+and utility programs needed for reproducing the Combined Work from the
+Application, but excluding the System Libraries of the Combined Work.
+
+## 1. Exception to Section 3 of the GNU GPL.
+
+You may convey a covered work under sections 3 and 4 of this License
+without being bound by section 3 of the GNU GPL.
+
+## 2. Conveying Modified Versions.
+
+If you modify a copy of the Library, and, in your modifications, a
+facility refers to a function or data to be supplied by an Application
+that uses the facility (other than as an argument passed when the
+facility is invoked), then you may convey a copy of the modified
+version:
+
+-   a) under this License, provided that you make a good faith effort
+    to ensure that, in the event an Application does not supply the
+    function or data, the facility still operates, and performs
+    whatever part of its purpose remains meaningful, or
+-   b) under the GNU GPL, with none of the additional permissions of
+    this License applicable to that copy.
+
+## 3. Object Code Incorporating Material from Library Header Files.
+
+The object code form of an Application may incorporate material from a
+header file that is part of the Library. You may convey such object
+code under terms of your choice, provided that, if the incorporated
+material is not limited to numerical parameters, data structure
+layouts and accessors, or small macros, inline functions and templates
+(ten or fewer lines in length), you do both of the following:
+
+-   a) Give prominent notice with each copy of the object code that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the object code with a copy of the GNU GPL and this
+    license document.
+
+## 4. Combined Works.
+
+You may convey a Combined Work under terms of your choice that, taken
+together, effectively do not restrict modification of the portions of
+the Library contained in the Combined Work and reverse engineering for
+debugging such modifications, if you also do each of the following:
+
+-   a) Give prominent notice with each copy of the Combined Work that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the Combined Work with a copy of the GNU GPL and this
+    license document.
+-   c) For a Combined Work that displays copyright notices during
+    execution, include the copyright notice for the Library among
+    these notices, as well as a reference directing the user to the
+    copies of the GNU GPL and this license document.
+-   d) Do one of the following:
+    -   0) Convey the Minimal Corresponding Source under the terms of
+        this License, and the Corresponding Application Code in a form
+        suitable for, and under terms that permit, the user to
+        recombine or relink the Application with a modified version of
+        the Linked Version to produce a modified Combined Work, in the
+        manner specified by section 6 of the GNU GPL for conveying
+        Corresponding Source.
+    -   1) Use a suitable shared library mechanism for linking with
+        the Library. A suitable mechanism is one that (a) uses at run
+        time a copy of the Library already present on the user's
+        computer system, and (b) will operate properly with a modified
+        version of the Library that is interface-compatible with the
+        Linked Version.
+-   e) Provide Installation Information, but only if you would
+    otherwise be required to provide such information under section 6
+    of the GNU GPL, and only to the extent that such information is
+    necessary to install and execute a modified version of the
+    Combined Work produced by recombining or relinking the Application
+    with a modified version of the Linked Version. (If you use option
+    4d0, the Installation Information must accompany the Minimal
+    Corresponding Source and Corresponding Application Code. If you
+    use option 4d1, you must provide the Installation Information in
+    the manner specified by section 6 of the GNU GPL for conveying
+    Corresponding Source.)
+
+## 5. Combined Libraries.
+
+You may place library facilities that are a work based on the Library
+side by side in a single library together with other library
+facilities that are not Applications and are not covered by this
+License, and convey such a combined library under terms of your
+choice, if you do both of the following:
+
+-   a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities, conveyed under the terms of this License.
+-   b) Give prominent notice with the combined library that part of it
+    is a work based on the Library, and explaining where to find the
+    accompanying uncombined form of the same work.
+
+## 6. Revised Versions of the GNU Lesser General Public License.
+
+The Free Software Foundation may publish revised and/or new versions
+of the GNU Lesser General Public License from time to time. Such new
+versions will be similar in spirit to the present version, but may
+differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number. If the Library
+as you received it specifies that a certain numbered version of the
+GNU Lesser General Public License "or any later version" applies to
+it, you have the option of following the terms and conditions either
+of that published version or of any later version published by the
+Free Software Foundation. If the Library as you received it does not
+specify a version number of the GNU Lesser General Public License, you
+may choose any version of the GNU Lesser General Public License ever
+published by the Free Software Foundation.
+
+If the Library as you received it specifies that a proxy can decide
+whether future versions of the GNU Lesser General Public License shall
+apply, that proxy's public statement of acceptance of any version is
+permanent authorization for you to choose that version for the
+Library.
 ```
 
 ### micromark 4.0.3
@@ -7090,6 +7676,170 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### utilium 3.17.0
+
+`LICENSE.md`:
+
+```text
+# GNU LESSER GENERAL PUBLIC LICENSE
+
+Version 3, 29 June 2007
+
+Copyright (C) 2007 Free Software Foundation, Inc.
+<https://fsf.org/>
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+This version of the GNU Lesser General Public License incorporates the
+terms and conditions of version 3 of the GNU General Public License,
+supplemented by the additional permissions listed below.
+
+## 0. Additional Definitions.
+
+As used herein, "this License" refers to version 3 of the GNU Lesser
+General Public License, and the "GNU GPL" refers to version 3 of the
+GNU General Public License.
+
+"The Library" refers to a covered work governed by this License, other
+than an Application or a Combined Work as defined below.
+
+An "Application" is any work that makes use of an interface provided
+by the Library, but which is not otherwise based on the Library.
+Defining a subclass of a class defined by the Library is deemed a mode
+of using an interface provided by the Library.
+
+A "Combined Work" is a work produced by combining or linking an
+Application with the Library. The particular version of the Library
+with which the Combined Work was made is also called the "Linked
+Version".
+
+The "Minimal Corresponding Source" for a Combined Work means the
+Corresponding Source for the Combined Work, excluding any source code
+for portions of the Combined Work that, considered in isolation, are
+based on the Application, and not on the Linked Version.
+
+The "Corresponding Application Code" for a Combined Work means the
+object code and/or source code for the Application, including any data
+and utility programs needed for reproducing the Combined Work from the
+Application, but excluding the System Libraries of the Combined Work.
+
+## 1. Exception to Section 3 of the GNU GPL.
+
+You may convey a covered work under sections 3 and 4 of this License
+without being bound by section 3 of the GNU GPL.
+
+## 2. Conveying Modified Versions.
+
+If you modify a copy of the Library, and, in your modifications, a
+facility refers to a function or data to be supplied by an Application
+that uses the facility (other than as an argument passed when the
+facility is invoked), then you may convey a copy of the modified
+version:
+
+-   a) under this License, provided that you make a good faith effort
+    to ensure that, in the event an Application does not supply the
+    function or data, the facility still operates, and performs
+    whatever part of its purpose remains meaningful, or
+-   b) under the GNU GPL, with none of the additional permissions of
+    this License applicable to that copy.
+
+## 3. Object Code Incorporating Material from Library Header Files.
+
+The object code form of an Application may incorporate material from a
+header file that is part of the Library. You may convey such object
+code under terms of your choice, provided that, if the incorporated
+material is not limited to numerical parameters, data structure
+layouts and accessors, or small macros, inline functions and templates
+(ten or fewer lines in length), you do both of the following:
+
+-   a) Give prominent notice with each copy of the object code that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the object code with a copy of the GNU GPL and this
+    license document.
+
+## 4. Combined Works.
+
+You may convey a Combined Work under terms of your choice that, taken
+together, effectively do not restrict modification of the portions of
+the Library contained in the Combined Work and reverse engineering for
+debugging such modifications, if you also do each of the following:
+
+-   a) Give prominent notice with each copy of the Combined Work that
+    the Library is used in it and that the Library and its use are
+    covered by this License.
+-   b) Accompany the Combined Work with a copy of the GNU GPL and this
+    license document.
+-   c) For a Combined Work that displays copyright notices during
+    execution, include the copyright notice for the Library among
+    these notices, as well as a reference directing the user to the
+    copies of the GNU GPL and this license document.
+-   d) Do one of the following:
+    -   0) Convey the Minimal Corresponding Source under the terms of
+        this License, and the Corresponding Application Code in a form
+        suitable for, and under terms that permit, the user to
+        recombine or relink the Application with a modified version of
+        the Linked Version to produce a modified Combined Work, in the
+        manner specified by section 6 of the GNU GPL for conveying
+        Corresponding Source.
+    -   1) Use a suitable shared library mechanism for linking with
+        the Library. A suitable mechanism is one that (a) uses at run
+        time a copy of the Library already present on the user's
+        computer system, and (b) will operate properly with a modified
+        version of the Library that is interface-compatible with the
+        Linked Version.
+-   e) Provide Installation Information, but only if you would
+    otherwise be required to provide such information under section 6
+    of the GNU GPL, and only to the extent that such information is
+    necessary to install and execute a modified version of the
+    Combined Work produced by recombining or relinking the Application
+    with a modified version of the Linked Version. (If you use option
+    4d0, the Installation Information must accompany the Minimal
+    Corresponding Source and Corresponding Application Code. If you
+    use option 4d1, you must provide the Installation Information in
+    the manner specified by section 6 of the GNU GPL for conveying
+    Corresponding Source.)
+
+## 5. Combined Libraries.
+
+You may place library facilities that are a work based on the Library
+side by side in a single library together with other library
+facilities that are not Applications and are not covered by this
+License, and convey such a combined library under terms of your
+choice, if you do both of the following:
+
+-   a) Accompany the combined library with a copy of the same work
+    based on the Library, uncombined with any other library
+    facilities, conveyed under the terms of this License.
+-   b) Give prominent notice with the combined library that part of it
+    is a work based on the Library, and explaining where to find the
+    accompanying uncombined form of the same work.
+
+## 6. Revised Versions of the GNU Lesser General Public License.
+
+The Free Software Foundation may publish revised and/or new versions
+of the GNU Lesser General Public License from time to time. Such new
+versions will be similar in spirit to the present version, but may
+differ in detail to address new problems or concerns.
+
+Each version is given a distinguishing version number. If the Library
+as you received it specifies that a certain numbered version of the
+GNU Lesser General Public License "or any later version" applies to
+it, you have the option of following the terms and conditions either
+of that published version or of any later version published by the
+Free Software Foundation. If the Library as you received it does not
+specify a version number of the GNU Lesser General Public License, you
+may choose any version of the GNU Lesser General Public License ever
+published by the Free Software Foundation.
+
+If the Library as you received it specifies that a proxy can decide
+whether future versions of the GNU Lesser General Public License shall
+apply, that proxy's public statement of acceptance of any version is
+permanent authorization for you to choose that version for the
+Library.
 ```
 
 ### uuid 14.0.3

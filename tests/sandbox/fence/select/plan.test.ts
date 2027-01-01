@@ -494,6 +494,37 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({ ...input, configured: configured("climbing", join(real, "deep", "marker")) }),
     ).toEqual({ refused: `${join(real, "mid")} ${LINK_OUTSIDE}` });
+    // A `..` taken before the link is followed leaves no target of it: the way climbs out of `deep/target` on
+    // this host's own names, then descends into the target again, which the fence resolves through the bind.
+    symlinkSync("../deep/target/../target/inner", join(carrier, "climbing-before"));
+    // A link beside its target: the `..` after it reaches the same parent inside and on this host, so the plan
+    // binds the target at the link's path and refuses nothing.
+    mkdirSync(join(real, "sibling"));
+    symlinkSync("sibling", join(real, "beside-link"));
+    writeFileSync(join(real, "marker"), "");
+    symlinkSync("../beside-link/../marker", join(carrier, "beside"));
+    expect(realpathSync.native(join(carrier, "beside"))).toBe(join(real, "marker"));
+    expect(
+      plan({ ...input, configured: configured("beside", join(real, "marker")) }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: carrier, at: carrier, readOnly: true },
+        { from: join(real, "marker"), at: join(real, "marker"), readOnly: true },
+        { from: join(real, "sibling"), at: join(real, "beside-link"), readOnly: true },
+        { from: join(real, "sibling"), at: join(real, "sibling"), readOnly: true },
+      ],
+    });
+    expect(realpathSync.native(join(carrier, "climbing-before"))).toBe(join(target, "inner"));
+    expect(
+      plan({ ...input, configured: configured("climbing-before", join(target, "inner")) }),
+    ).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: carrier, at: carrier, readOnly: true },
+        { from: join(target, "inner"), at: join(target, "inner"), readOnly: true },
+      ],
+    });
     expect(
       plan({ ...input, configured: configured("descending", join(target, "inner")) }),
     ).toMatchObject({
@@ -544,6 +575,15 @@ test.skipIf(!CLAIMABLE)(
         plan({ ...input, configured: [{ from: join(tree, "docs"), at: join(carrier, name) }] }),
       ).toMatchObject(expected);
     }
+    // An image binding makes the whole root fresh: the runtime's own /dev is no hop there either, and a configured
+    // path at it is the same refusal the mount table gives.
+    const image = { ...input, fresh: "root" as const };
+    expect(
+      plan({ ...image, configured: [{ from: join(tree, "docs"), at: join(carrier, "via-dev") }] }),
+    ).toMatchObject({ rebind: expected.rebind.map((mount) => ({ at: mount.at })) });
+    expect(plan({ ...image, configured: [{ from: "/dev", at: "/dev" }] })).toEqual({
+      refused: `/dev ${AT_FRESH_ROOT}`,
+    });
   },
 );
 

@@ -36,11 +36,12 @@ import {
 import { lastLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { isPresent, realInside } from "../../../shared/fs.ts";
+import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { lines } from "../../../shared/lines.ts";
 import type { Turn } from "../../contract/records/records.ts";
+import { realInside } from "../../contract/view/resolve.ts";
 import {
   ENDPOINT_VAR,
   EXAMPLE_COMPACTION_PROMPT,

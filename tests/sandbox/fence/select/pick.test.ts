@@ -365,24 +365,25 @@ test("a backend whose network control reads an outbound route fails its probe as
   expect(log).toEqual(["leaky:network"]);
 });
 
-// A backend's own table may refuse a configured path (bwrap's fresh /dev under a run with no claim, the container's
-// runtime entries): the refusal is the probe's, with the plan's own words, and `auto` passes on to the next backend
-// rather than throwing it at the run; a claimed run's placement control reads the same refusal.
+// A backend's own wrap may refuse a configured path the plan passed (a tree its image holds already): the refusal
+// is the probe's, in the wrap's own words, and `auto` passes on to the next backend rather than throwing it at the
+// run; a claimed run's placement control reads the same refusal.
 test("a backend whose program refuses the configured paths fails its probe with the plan's reason as no-plan, and the next is taken, with and without a claim", async () => {
   const log: string[] = [];
+  const shown = "/usr";
   const refusing = (tool: string): FenceBackend => {
     const inner = scripted(tool, log, { places: true });
     return {
       ...inner,
       wrap: (program) => {
         if (program.mounts.configured.length > 0)
-          throw new Error("/dev is the root of an entry the fence makes fresh");
+          throw new Error(`${shown} is a tree the image holds already`);
         return inner.wrap(program);
       },
     };
   };
   const second = scripted("second", log, { places: true });
-  const configured = [{ from: "/dev", at: "/dev" }];
+  const configured = [{ from: shown, at: shown }];
   const mounts = (root: string) => ({
     writable: [root],
     readOnly: [],
@@ -414,7 +415,7 @@ test("a backend whose program refuses the configured paths fails its probe with 
     tool: "first",
     works: false,
     kind: "no-plan",
-    reason: "/dev is the root of an entry the fence makes fresh",
+    reason: `${shown} is a tree the image holds already`,
   });
 
   const claimed = await firstWorking([refusing("third"), second], {
