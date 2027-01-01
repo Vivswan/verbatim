@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { Array as Arr } from "effect";
 import { uniq } from "es-toolkit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import type {
@@ -61,8 +62,7 @@ import { databasePath, openStoreCopy } from "./util.ts";
 // The rows of one open store, by the key each is looked up by; blobFile is the file the store keeps a blob's
 // bytes in, by the hex hash a media reference names.
 interface StoreReader {
-  readonly session: (id: string) => SessionRow | undefined;
-  readonly children: (id: string) => SessionRow[];
+  readonly tree: (id: string) => SessionRow[];
   readonly project: (id: string) => ProjectRow | undefined;
   readonly sequence: (id: string) => EventSequenceRow | undefined;
   readonly messages: (sessionId: string) => MessageRow[];
@@ -79,10 +79,18 @@ function isoTime(ms: number): Timestamp {
 }
 
 function reader(db: DatabaseSync, dataDir: string): StoreReader {
-  const session = db.prepare("SELECT * FROM session_v2 WHERE id = ?");
-  const children = db.prepare(
-    "SELECT * FROM session_v2 WHERE parent_id = ? ORDER BY time_created, id",
-  );
+  // The session and every session under it in one query, the root first and then each depth's rows by creation.
+  // The outer ORDER BY carries the order: the order a recursive table's rows come out in is undefined without one
+  // (https://www.sqlite.org/lang_with.html#recursive_common_table_expressions).
+  const tree = db.prepare(`
+    WITH RECURSIVE tree(id, depth) AS (
+      SELECT id, 0 FROM session_v2 WHERE id = ?
+      UNION ALL
+      SELECT child.id, tree.depth + 1 FROM session_v2 AS child JOIN tree ON child.parent_id = tree.id
+    )
+    SELECT session_v2.* FROM tree JOIN session_v2 USING (id)
+    ORDER BY tree.depth, session_v2.time_created, session_v2.id
+  `);
   const project = db.prepare("SELECT * FROM project WHERE id = ?");
   const sequence = db.prepare("SELECT * FROM event_sequence WHERE aggregate_id = ?");
   const messages = db.prepare("SELECT * FROM session_message WHERE session_id = ? ORDER BY seq");
@@ -91,8 +99,7 @@ function reader(db: DatabaseSync, dataDir: string): StoreReader {
     statement.all(key) as unknown as T[];
 
   return {
-    session: (id) => rows<SessionRow>(session, id)[0],
-    children: (id) => rows<SessionRow>(children, id),
+    tree: (id) => rows<SessionRow>(tree, id),
     project: (id) => rows<ProjectRow>(project, id)[0],
     sequence: (id) => rows<EventSequenceRow>(sequence, id)[0],
     messages: (sessionId) => rows<MessageRow>(messages, sessionId),
@@ -506,16 +513,6 @@ function trajectoryOf(
   return trajectory;
 }
 
-function descendants(store: StoreReader, root: SessionRow): SessionRow[] {
-  const rows = [root];
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    if (row !== undefined) rows.push(...store.children(row.id));
-  }
-
-  return rows;
-}
-
 // A session's rows out of shape refuse at its conversion, the version its row says and the verified one named.
 function convertedTrajectory(
   rows: StoreReader,
@@ -532,10 +529,13 @@ function convertedTrajectory(
   }
 }
 
-// The root session and every session under it, as one document, off one open store.
-function documentOf(rows: StoreReader, root: SessionRow): SessionDocument {
+// The root session and every session under it, the root first, as one document off one open store.
+function documentOf(
+  rows: StoreReader,
+  sessions: Arr.NonEmptyReadonlyArray<SessionRow>,
+): SessionDocument {
+  const [root] = sessions;
   const blobs = new Map<Sha256Urn, Uint8Array>();
-  const sessions = descendants(rows, root);
   const trajectories = sessions.map((row) => convertedTrajectory(rows, row, root.id, blobs));
   const writtenBy = uniq(sessions.map((row) => row.version));
   const trajectory = {
@@ -567,7 +567,7 @@ export async function readSession(home: string, id: string): Promise<SessionDocu
 
   using store = openStoreCopy(database);
   const rows = reader(store.db, dirname(database));
-  const root = rows.session(id);
+  const sessions = rows.tree(id);
 
-  return root === undefined ? undefined : documentOf(rows, root);
+  return Arr.isArrayNonEmpty(sessions) ? documentOf(rows, sessions) : undefined;
 }

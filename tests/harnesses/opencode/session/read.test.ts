@@ -23,6 +23,7 @@ import {
   A1,
   buildStore,
   fixture,
+  fixtureDocument,
   type RowsFixture,
   readStore,
   type SchemaFixture,
@@ -33,6 +34,10 @@ setDefaultTimeout(STORE_CAP);
 
 const ROOT = "ses_example000000000000000000root";
 const CHILD = "ses_example00000000000000000child";
+const SIBLING = "ses_example00000000000000000above";
+const NIECE = "ses_example00000000000000000niece";
+const TWIN_A = "ses_example00000000000000000twina";
+const TWIN_B = "ses_example00000000000000000twinb";
 
 async function readFixture(): Promise<{ document: AtifTrajectory; blobs: Blobs; home: string }> {
   const scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-"));
@@ -85,6 +90,48 @@ test("the document validates and carries the root and the child as sibling traje
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+// The sessions under a root come out of one recursive query as the root, then each depth in (time_created, id)
+// order, whatever order the rows were inserted in: a grandchild created before an aunt still follows every child,
+// and cousins take their places by creation, not by their parents' places.
+test("a three-level tree reads as the root, then each depth by creation with the id as the tie-break, whatever the rows' insertion order", async () => {
+  const rows = fixture<RowsFixture>("session.json");
+  const [rootRow, childRow] = rows.session_v2 ?? [];
+  if (rootRow === undefined || childRow === undefined) {
+    throw new Error("the fixture has no child session");
+  }
+  const session = (id: string, parent_id: string, time_created: number) => ({
+    ...childRow,
+    id,
+    parent_id,
+    time_created,
+    time_updated: time_created,
+  });
+  // The first child's sibling sorts before it by id and after it by creation, and the niece under that sibling is
+  // created before either; the twins under the first child share an instant and are inserted against their id order.
+  const sibling = session(SIBLING, ROOT, 1736935213000);
+  const niece = session(NIECE, SIBLING, 1736935211000);
+  const twinA = session(TWIN_A, CHILD, 1736935214000);
+  const twinB = session(TWIN_B, CHILD, 1736935214000);
+  const { trajectory } = await fixtureDocument({
+    ...rows,
+    session_v2: [rootRow, childRow, twinB, sibling, niece, twinA],
+  });
+
+  expect(
+    trajectory.trajectories.map((entry) => [
+      entry.trajectory_id,
+      entry.trajectory.parent_trajectory_id,
+    ]),
+  ).toEqual([
+    [ROOT, undefined],
+    [CHILD, ROOT],
+    [SIBLING, ROOT],
+    [NIECE, SIBLING],
+    [TWIN_A, CHILD],
+    [TWIN_B, CHILD],
+  ]);
 });
 
 // 2.7.0 stores an agent-switched row on a resume under another agent (`--agent`), before the turn's prompt, and
