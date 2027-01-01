@@ -406,16 +406,16 @@ function byListedName(a: NamedTool, b: NamedTool): number {
   return compareListedNames(a.name, b.name);
 }
 
-// `tools` grouped under the own tool each follows in its list, that own tool leading its group; those before any
-// own tool under none.
-function groupedAfterOwn(
+// `tools` grouped under the placed tool each follows in its list (an own tool, or a loaded one standing among the
+// own), that tool leading its group; those before any placed tool under none.
+function groupedAfter(
   tools: readonly NamedTool[],
-  ownSet: ReadonlySet<string>,
+  placed: ReadonlySet<string>,
 ): Map<string | undefined, NamedTool[]> {
   let preceding: string | undefined;
 
   return Map.groupBy(tools, (tool) => {
-    if (ownSet.has(tool.name)) preceding = tool.name;
+    if (placed.has(tool.name)) preceding = tool.name;
 
     return preceding;
   });
@@ -439,24 +439,25 @@ function ownGroupOf(
   if (named.has(name)) return [...followers];
   if (loaded.has(name)) return [];
 
-  return [{ [DEFER_LOADING]: true, ...recorded(name) }, ...followers];
+  return [{ ...recorded(name), [DEFER_LOADING]: true }, ...followers];
 }
 
-/** The tools that follow an own tool (`key`; none for those before every own tool): the row's, and the shape row's beyond them. */
+/** The tools that follow a placed tool (`key`; none for those before every placed tool): the row's, and the shape row's beyond them. */
 interface Followers {
   readonly row: (key: string | undefined) => NamedTool[];
   readonly beyond: (key: string | undefined) => NamedTool[];
 }
 
-// The row's tools and the shape row's beyond them (`beyond`) under the own tool each follows in its list.
+// The row's tools and the shape row's beyond them (`beyond`) under the placed tool each follows in its list: an
+// own tool, or a loaded one standing among the own, so a declared tool after a loaded one follows it as declared.
 function followersOf(
   named: ReadonlyMap<string, NamedTool>,
   declared: readonly NamedTool[],
   beyond: readonly NamedTool[],
-  ownSet: ReadonlySet<string>,
+  placed: ReadonlySet<string>,
 ): Followers {
-  const rowGroups = groupedAfterOwn([...named.values()], ownSet);
-  const declaredGroups = groupedAfterOwn(declared, ownSet);
+  const rowGroups = groupedAfter([...named.values()], placed);
+  const declaredGroups = groupedAfter(declared, placed);
   const beyondNames = new Set(beyond.map((tool) => tool.name));
 
   return {
@@ -522,7 +523,7 @@ function resumeMcpTools(
  * derive's rule). A row's tool the session also loaded through ToolSearch goes as the row has it, an MCP tool
  * included. A tool the shape row declares beyond the row's, the own and the loaded (a session of one prompt,
  * whose snapshot row carries no tools, declaring an orchestrator's MCP tools) rides as the shape row defines it:
- * an MCP one among the MCP tools, another after the own tool it followed there (GAPS `declared-tools`).
+ * an MCP one among the MCP tools, another after the own or loaded tool it followed there (GAPS `declared-tools`).
  */
 function resumeTools(
   tools: JsonValue | undefined,
@@ -579,13 +580,12 @@ function resumeTools(
   const ownNames = own.flatMap((tool) =>
     tool.name === DEFERRED_TOOL_PLACEHOLDER ? [] : [tool.name],
   );
-  const ownSet = new Set(ownNames);
   const loadedNames = new Set(loaded.all.map((tool) => tool.name));
   const added = difference(ownNames, [...named.keys(), ...loadedNames]);
 
-  // An own tool the row lacks leads its group as its deferred self, or rides as a loaded tool where the session
-  // loaded it through ToolSearch, the record's definition being the session's own, its followers with it.
-  const followers = followersOf(named, declared, beyond.other, ownSet);
+  // The tools that lead a group: the own, and the loaded ones standing among them.
+  const placed = new Set([...ownNames, ...extra.map((tool) => tool.name)]);
+  const followers = followersOf(named, declared, beyond.other, placed);
   const definitions = (key: string | undefined): NamedTool[] => [
     ...followers.row(key),
     ...followers.beyond(key),

@@ -474,6 +474,15 @@ function withStepBeforeLast(document: SessionDocument, step: Step): SessionDocum
   return withSteps(document, steps.toSpliced(-1, 0, step));
 }
 
+// `document` with `names` loaded through ToolSearch before its last step: a result referencing each, then a record
+// defining each.
+function loadedThrough(document: SessionDocument, names: readonly string[]): SessionDocument {
+  return withStepBeforeLast(
+    withStepBeforeLast(document, agentStep("Loading.", [toolSearchAction("s1", names, 1)])),
+    recordStep("00000000-0000-4000-8000-0000000000c2", names),
+  );
+}
+
 /** The fixture session before its compaction, read back under `home`, with its latest snapshot row's tools replaced per call and its shape row declaring them. */
 interface SnapshotRowFixture {
   readonly read: SessionDocument;
@@ -562,11 +571,11 @@ test(
       const turn = { type: "user", text: "And now?" } as const;
       const ownTools = ["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool);
       const own = ownProfileOf(ownTools);
-      const sent = (names: readonly string[]): string[] =>
+      const sent = (names: readonly string[], profile = own): string[] =>
         toolLines(
           deriveRequest(
             rowOf(names),
-            ownProfile(own),
+            ownProfile(profile),
             turn,
             placement,
             fixtureValues(placement, { model: SESSION_MODEL }),
@@ -667,6 +676,17 @@ test(
           "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
           "Write: Write (own) (deferred)",
         ],
+      ]);
+      // The deferred flag is the derive's, whatever the string's own definition says of it: an own tool the row lacks
+      // rides deferred under a definition carrying `defer_loading` false too (GAPS deferred-own-framing).
+      const inlineBash = ownProfileOf(
+        ownTools.map((tool) => (tool.name === "Bash" ? { ...tool, defer_loading: false } : tool)),
+      );
+      expect(sent(["Write", "Agent"], inlineBash)).toEqual([
+        "Agent: Agent, as the row says.",
+        "Bash: Bash (own) (deferred)",
+        "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+        "Write: Write, as the row says.",
       ]);
       // Under a model switch with a budget, the announcement stands after the model piece and the deferred listing
       // and before the budget, as the fenced resumes placed it (after the model piece under sonnet-5-5, before the
@@ -1188,16 +1208,11 @@ test(
 
       // A row's tool the session also loaded through ToolSearch (a result referencing it, a record defining it) goes
       // as the row has it, its server named or not.
-      const loadedThrough = (names: readonly string[]): SessionDocument =>
-        withStepBeforeLast(
-          withStepBeforeLast(read, agentStep("Loading.", [toolSearchAction("s1", names, 1)])),
-          recordStep("00000000-0000-4000-8000-0000000000c2", names),
-        );
-      const loaded = loadedThrough([alpha]);
+      const loaded = loadedThrough(read, [alpha]);
       configureMcpServers(placement, "example");
       // The row's served tool counts as a loaded tool of a named server, so a gone server's loaded tool joins
       // it among the MCP tools instead of standing before the placeholder.
-      expect(sent([...controlRow, alpha], own, turn, loadedThrough([alpha, delta]))).toEqual([
+      expect(sent([...controlRow, alpha], own, turn, loadedThrough(read, [alpha, delta]))).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
         rowLine(alpha),
@@ -1227,7 +1242,7 @@ test(
         ["Agent", "Bash", "Read", "DeferredToolPlaceholder", "Write"].map(ownTool),
       );
       const loadedRead = declaring(
-        rowOf(controlRow, loadedThrough(["Read"])),
+        rowOf(controlRow, loadedThrough(read, ["Read"])),
         rowWires(
           ["Agent", "Bash", "Read", "Extra", "Write"].map((name) =>
             snapshotTool(name, `${name}, as the shape row says.`),
@@ -1256,7 +1271,7 @@ test(
       // A row's MCP tool beside a tool ToolSearch loaded outside the string's deferred listing (Grep, the listing being
       // WebFetch alone): no capture shows the order, and the derive keeps the loaded tool before the placeholder, as
       // with no MCP tool (GAPS mcp-row-tool).
-      const loadedGrep = loadedThrough(["Grep"]);
+      const loadedGrep = loadedThrough(read, ["Grep"]);
       configureMcpServers(placement, "example");
       expect(sent([...controlRow, alpha], own, turn, loadedGrep)).toEqual([
         ...control.slice(0, 2),
@@ -1272,14 +1287,14 @@ test(
       configureMcpServers(placement);
       const inlineRow = ["Write", "WebFetch", "Agent", "Bash"];
       const inlineLines = ["Agent", "Bash", "WebFetch", "Write"].map(rowLine);
-      expect(sent(inlineRow, searchOn, turn, loadedThrough([alpha]))).toEqual(inlineLines);
+      expect(sent(inlineRow, searchOn, turn, loadedThrough(read, [alpha]))).toEqual(inlineLines);
       expect(
         sent(
           inlineRow,
           searchOn,
           turn,
           withStepBeforeLast(
-            loadedThrough([alpha]),
+            loadedThrough(read, [alpha]),
             attachmentStep("00000000-0000-4000-8000-0000000000c3", {
               type: "deferred_tools_delta",
               addedNames: ["WebFetch"],
@@ -1848,6 +1863,40 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
       recordLine(upper),
       ownLine("DeferredToolPlaceholder"),
       rowLine(delta),
+    ]);
+  });
+});
+
+// A tool the shape row declares beyond the own, the row's and the loaded follows the tool it followed in the
+// declaration, a loaded one as an own one: declared Agent, WebFetch, Custom, Write with WebFetch loaded through
+// ToolSearch puts Custom after WebFetch, never after Agent (GAPS declared-tools); the order is the bytes a check
+// compares, and nothing but this test holds the derive to it.
+test("a tool the shape row declares after a ToolSearch-loaded one follows it in the derived list, as one after an own tool does", async () => {
+  await withScratch(async (home) => {
+    const { placement, rowOf } = await snapshotRowFixture(home);
+    const own = ownProfileOf(["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool));
+    const shapeTool = (name: string): JsonObject => ({
+      ...ownTool(name),
+      description: `${name}, as the shape row says.`,
+    });
+    const loading = loadedThrough(rowOf(["Agent", "Bash", "Write"]), ["WebFetch"]);
+    const document = declaring(loading, ["Agent", "WebFetch", "Custom", "Write"].map(shapeTool));
+
+    const request = deriveRequest(
+      document,
+      ownProfile(own),
+      { type: "user", text: "And now?" },
+      placement,
+      fixtureValues(placement, { model: SESSION_MODEL }),
+    );
+
+    expect(toolLines(request)).toEqual([
+      "Agent: Agent, as the row says.",
+      "Bash: Bash, as the row says.",
+      "WebFetch: WebFetch, as the record says. (deferred)",
+      "Custom: Custom, as the shape row says.",
+      "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
+      "Write: Write, as the row says.",
     ]);
   });
 });
