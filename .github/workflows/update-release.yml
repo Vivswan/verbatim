@@ -15,20 +15,32 @@ on:
         type: string
 
 jobs:
-  update-release:
+  # One single executable per platform, built and smoked on its own runner at the tag (executables.yml).
+  executables:
+    uses: ./.github/workflows/executables.yml
+    with:
+      ref: ${{ inputs.tag }}
+
+  # One writer on the draft: the five files and their checksums uploaded together, so a re-run of a failed leg lands
+  # cleanly; the publish attests every asset on the draft.
+  upload:
+    needs: [executables]
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
-      contents: write # also what makes the draft visible to gh
+      contents: write # uploads to the draft; also what makes the draft visible to gh
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          ref: ${{ inputs.tag }}
-      - name: Update the draft release
+          pattern: verbatim-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/assets
+      - name: Upload the executables and their checksums to the draft release
+        working-directory: ${{ runner.temp }}/assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-        # Repository-specific release preparation goes here, e.g.:
-        #   ./build.sh
-        #   gh release upload "$RELEASE_TAG" ./artifact --clobber
-        run: echo "nothing to add to $RELEASE_TAG yet"
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          sha256sum verbatim-* > checksums.txt
+          gh release upload "$RELEASE_TAG" verbatim-* checksums.txt --repo "$REPOSITORY" --clobber

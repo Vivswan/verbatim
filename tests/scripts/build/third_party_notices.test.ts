@@ -138,7 +138,10 @@ function planted(
   const root = join(scratch, "my_node_modules");
   layUnder(root, PLANTED);
 
-  return [root, [{ entrypoints: [join(root, "src", entry)], files: {}, banner: undefined }]];
+  return [
+    root,
+    [{ entrypoints: [join(root, "src", entry)], files: {}, banner: undefined, format: "esm" }],
+  ];
 }
 
 test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed packages", async () => {

@@ -1,0 +1,92 @@
+# Builds this repository's single executable on each release platform, one job per platform on that platform's own
+# runner (scripts/build_executable.ts: the node the job sets up, the engines floor, is the runtime inside), and
+# smokes the built file as a user runs it: the version, and the example session fixture read back as its file
+# spells it. Each file is the job's artifact. release-gate.yml calls it on the release PR and on a dispatch, so a
+# build that cannot be made is red before the tag exists; update-release.yml calls it between the cut and the
+# publish and attaches the five files with their checksums to the draft, which the publish attests.
+#
+# This file is repo-owned.
+
+name: Executables
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit or tag to build; empty builds the calling event's checkout.
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
+            asset: verbatim-x86_64-unknown-linux-gnu
+          - runs-on: ubuntu-24.04-arm
+            asset: verbatim-aarch64-unknown-linux-gnu
+          - runs-on: macos-15-intel
+            asset: verbatim-x86_64-apple-darwin
+          - runs-on: macos-latest
+            asset: verbatim-aarch64-apple-darwin
+          - runs-on: windows-latest
+            asset: verbatim-x86_64-pc-windows-msvc.exe
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    env:
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      # The node the build copies and injects into is the runtime the executable carries, so it is the engines floor.
+      - name: The node the executable carries
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.asset != 'verbatim-x86_64-apple-darwin'
+        with:
+          node-version: 24
+      # The same floor for the macOS x64 leg, at the one patch that runs: the 24.24.0 darwin-x64 binary ships too
+      # little Mach-O header room for postject's segment (128 bytes where it needs 152), so the injected file misplaces
+      # __thread_bss and dyld refuses it, where 24.23.0 ships 2112 bytes and runs (nodejs/node#68460). The pin moves
+      # by hand once a 24.x release links the darwin-x64 binary with header room.
+      - name: The node the macOS x64 executable carries
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.asset == 'verbatim-x86_64-apple-darwin'
+        with:
+          node-version: 24.23.0
+      - run: bun install --frozen-lockfile
+      # The name is read off the path by either separator, since the Windows runner prints it with backslashes.
+      - name: Build
+        id: build
+        shell: bash
+        run: |
+          FILE=$(bun run --silent build:executable "$RUNNER_TEMP/executable")
+          test "${FILE##*[\\/]}" = "$ASSET"
+          echo "file=$FILE" >> "$GITHUB_OUTPUT"
+      # As a user runs the file: the version package.json carries (the release's, on its tag), and the example
+      # session fixture read back as its file spells it, the cache under the runner's temp. The expected texts come
+      # through node, which writes them as they are on every runner, where a native jq under Git Bash writes CRLF.
+      - name: Smoke
+        shell: bash
+        env:
+          FILE: ${{ steps.build.outputs.file }}
+          XDG_CACHE_HOME: ${{ runner.temp }}/cache
+        run: |
+          test "$("$FILE" --version)" = "verbatim $(node -p "require('./package.json').version")"
+          "$FILE" from example --home tests/fixtures/sessions/example/home > "$RUNNER_TEMP/say-hello.atif.jsonl"
+          node -e "process.stdout.write(require('./tests/fixtures/sessions/example/home/.example/sessions/say-hello.json').atif)" | cmp - "$RUNNER_TEMP/say-hello.atif.jsonl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ steps.build.outputs.file }}
+          if-no-files-found: error
+          retention-days: 1

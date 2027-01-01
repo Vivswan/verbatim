@@ -1,0 +1,99 @@
+// Each release attaches one single executable per platform, built by scripts/build_executable.ts from the node on
+// PATH: Node 24 with the package inside it, laid out under the cache on the first run and imported from there, and
+// running a program in node's place when a fence or the example's launcher spawns it. What each release leg smokes
+// on its own platform (the version, a session read) runs here on the unit tier's; a profile built for a version the
+// example fetches proves the lay-out serves the fences, and the fetched launcher, script.mjs, run through the
+// executable by its path proves the dispatch, which a .js-only rule once sent into the cli.
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import manifest from "../../../package.json" with { type: "json" };
+import { executableName } from "../../../scripts/build_executable.ts";
+import { PROGRAMS } from "../../../scripts/bundle_entries.ts";
+import {
+  LAYOUT_DIR,
+  MANIFEST_ASSET,
+  NOTICES_ASSET,
+  PROGRAMS_DIR,
+} from "../../../src/executable/layout.ts";
+import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
+import { scaled } from "../../helpers/host/constants.ts";
+import { PACKAGE_BUILD_MS } from "../../helpers/repo/build.ts";
+
+// The build, then the example's profile built through the executable: two package builds' worth, far over either.
+setDefaultTimeout(scaled(2 * PACKAGE_BUILD_MS));
+
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
+const SCRIPT = join(REPO_ROOT, "scripts", "build_executable.ts");
+const FIXTURE_HOME = join(REPO_ROOT, "tests", "fixtures", "sessions", "example", "home");
+const SAY_HELLO = join(REPO_ROOT, "tests", "fixtures", "atif", "say-hello.atif.jsonl");
+const SESSION = join(FIXTURE_HOME, ".example", "sessions", "say-hello.json");
+// A version the shipped script does not report, so the example fetches it (tests/cli/profile/build.test.ts).
+const FETCHED_VERSION = "2.0.0";
+const FETCHED = `example@${FETCHED_VERSION}`;
+// The model the say-hello trajectory names, whose profile `to` reads.
+const MODEL = "example-model";
+const LAID_OUT = [
+  MANIFEST_ASSET,
+  NOTICES_ASSET,
+  ...PROGRAMS.map((name) => `${PROGRAMS_DIR}/${name}.js`),
+].sort();
+
+async function build(out: string): Promise<string> {
+  const built = await runCollected([process.execPath, SCRIPT, out], {
+    cwd: REPO_ROOT,
+    env: process.env,
+  });
+  if (built.code !== 0) throw new Error(`build exited ${built.code}: ${built.stderr}`);
+
+  return built.stdout.trim();
+}
+
+function run(file: string, args: readonly string[], cache: string): Promise<Collected> {
+  return runCollected([file, ...args], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, XDG_CACHE_HOME: cache },
+  });
+}
+
+test("the executable lays the package out once, announces the version, reads the example session, runs the example's fetched launcher, and writes a session under the profile built through it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-executable-"));
+  const file = await build(join(scratch.path, "out"));
+  const cache = join(scratch.path, "cache");
+  const layouts = join(cache, "verbatim", LAYOUT_DIR);
+  // The session as the writer spells it, which the fixture holds and a read gives back.
+  const expected: string = JSON.parse(readFileSync(SESSION, "utf8")).atif;
+
+  expect(basename(file)).toBe(executableName(process.platform, process.arch) ?? "");
+
+  const version = await run(file, ["--version"], cache);
+  expect(version).toMatchObject({ code: 0, stdout: `verbatim ${manifest.version}\n`, stderr: "" });
+  const [laid, ...more] = readdirSync(layouts);
+  if (laid === undefined) throw new Error(`nothing was laid out under ${layouts}`);
+  expect(more).toEqual([]);
+  expect(pathsUnder(join(layouts, laid), (entry) => entry.isFile())).toEqual(LAID_OUT);
+
+  const read = await run(file, ["from", "example", "--home", FIXTURE_HOME], cache);
+  expect({ code: read.code, stdout: read.stdout }).toEqual({ code: 0, stdout: expected });
+
+  // A version other than the shipped script's is fetched: its launcher, script.mjs under the cache, runs through
+  // the executable, first for the profile build and then by its path as a fence spawns it.
+  const fetched = join(cache, "verbatim", "binaries", FETCHED);
+  const built = await run(file, ["profile", "build", FETCHED, "--model", MODEL], cache);
+  expect({ code: built.code, notice: built.stderr.split("\n")[0] }).toEqual({
+    code: 0,
+    notice: `verbatim: fetching ${FETCHED} into ${fetched}`,
+  });
+  const launcher = await run(file, [join(fetched, "script.mjs"), "--version"], cache);
+  expect(launcher).toMatchObject({ code: 0, stdout: `${FETCHED_VERSION}\n` });
+
+  const home = join(scratch.path, "example-home");
+  const written = await run(file, ["to", FETCHED, "--atif", SAY_HELLO, "--home", home], cache);
+  expect({ code: written.code, stderr: written.stderr }).toMatchObject({ code: 0 });
+
+  const back = await run(file, ["from", "example", "--home", home], cache);
+  expect({ code: back.code, stdout: back.stdout }).toEqual({ code: 0, stdout: expected });
+  expect(readdirSync(layouts)).toEqual([laid]);
+});

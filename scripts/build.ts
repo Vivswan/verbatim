@@ -99,12 +99,16 @@ export function dependencyDrift(declared: readonly string[], imports: readonly s
   ];
 }
 
-/** Writes the bundle under `outdir` and returns each output's path. */
-async function bundle(outdir: string, { entrypoints, files, banner }: Bundle): Promise<string[]> {
+/** Writes the bundle under `outdir` and returns each output's path; a failed build ends the process with its logs. */
+export async function bundle(
+  outdir: string,
+  { entrypoints, files, banner, format }: Bundle,
+): Promise<string[]> {
   const result = await Bun.build({
     entrypoints: [...entrypoints],
     files,
     ...BUNDLE_TARGET,
+    format,
     root: SRC,
     outdir,
     ...(banner === undefined ? {} : { banner }),

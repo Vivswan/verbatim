@@ -42,7 +42,10 @@ function ownedSources(): readonly { readonly file: string; readonly text: string
     .filter(({ text }) => !text.includes(MANAGED));
 }
 
-/** The major each setup-node step pins, keyed by its file and, in a workflow, its job; no entry without the step. */
+/**
+ * The major each setup-node step pins, keyed by its file, in a workflow its job, and the step's place in the job,
+ * since a job may pin one leg apart (executables.yml's macOS x64 leg); no entry without a step.
+ */
 function ciNodeMajors(): Readonly<Record<string, number | undefined>> {
   const groups = ownedSources().flatMap(({ file, text }) => {
     const document: Document = parseYaml(text);
@@ -54,12 +57,13 @@ function ciNodeMajors(): Readonly<Record<string, number | undefined>> {
   });
 
   return Object.fromEntries(
-    groups.flatMap(([name, { steps }]) => {
-      const setup = steps?.find((step) => step.uses?.startsWith(SETUP_NODE));
-      if (setup === undefined) return [];
+    groups.flatMap(([name, { steps }]) =>
+      (steps ?? []).flatMap((step, index) => {
+        if (!step.uses?.startsWith(SETUP_NODE)) return [];
 
-      return [[name, coerce(String(setup.with?.["node-version"]))?.major]];
-    }),
+        return [[`${name} step ${index + 1}`, coerce(String(step.with?.["node-version"]))?.major]];
+      }),
+    ),
   );
 }
 

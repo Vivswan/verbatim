@@ -81,6 +81,10 @@ The key is a value on the command line, read from no file and no variable, and r
 
 `checks.yml` has a third job, `build`: the bundle, then each built program once under Node 24.
 
+`bun run build:executable <dir>` builds this host's single executable from the node on PATH, Node 24, the runtime inside it: the package (`package.json` and `dist/`) rides in it as assets, laid out under the cache on the first run, where every run imports the cli from, and it runs a shipped script in node's place when a fence spawns one.
+
+`.github/workflows/executables.yml` builds and smokes the executable on each release platform, for the release gate and for the release's assets; `tests/scripts/build/single_executable.test.ts` builds and runs it in the unit tier.
+
 The bundles inline every package they import, so `package.json`'s `dependencies` lists only what they leave to run time, nothing today, and every package the code imports is a devDependency. `scripts/build.ts` reads the import records each output keeps and refuses a build whose two lists differ.
 
 `THIRD_PARTY_NOTICES.md` lists each package the bundles inline with its license: `bun run notices` rewrites that list from the installed packages, and `tests/scripts/build/third_party_notices.test.ts` fails until a dependency bump has run it.

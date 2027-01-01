@@ -28,6 +28,8 @@ export const LIBRARY = "index";
 const CLI_ENTRY = join(SRC, `${CLI}.ts`);
 const LIBRARY_ENTRY = join(SRC, `${LIBRARY}.ts`);
 const RULES_MODULE = join(SRC, "harnesses", "contract", "harness", "rules.ts");
+const EXECUTABLE_ENTRY = join(SRC, "executable", "main.ts");
+const STAMP_MODULE = join(SRC, "executable", "stamp.ts");
 
 /** What resolves into a bundle, node's target and the esm format: the build and the notices' inventory share it. */
 export const BUNDLE_TARGET: Pick<BuildConfig, "target" | "format"> = {
@@ -35,11 +37,12 @@ export const BUNDLE_TARGET: Pick<BuildConfig, "target" | "format"> = {
   format: "esm",
 };
 
-/** One bundle: its entries, the sources of those that exist in memory alone, and the banner each output opens with. */
+/** One bundle: its entries, the sources of those that exist in memory alone, the banner each output opens with, and its module format. */
 export interface Bundle {
   readonly entrypoints: readonly string[];
   readonly files: Readonly<Record<string, string>>;
   readonly banner: string | undefined;
+  readonly format: "esm" | "cjs";
 }
 
 // The rules module as the bundle carries it: each shipped plug-in's derive digest, computed from this checkout,
@@ -76,11 +79,29 @@ export async function bundles(): Promise<readonly Bundle[]> {
       entrypoints: PROGRAMS.map((name) => join(SRC, `${name}.ts`)),
       files: { [CLI_ENTRY]: 'import "./cli/app/main.ts";\n', ...rules },
       banner: "#!/usr/bin/env node",
+      format: "esm",
     },
     {
       entrypoints: [LIBRARY_ENTRY],
       files: { [LIBRARY_ENTRY]: 'export * from "./api/entry/index.ts";\n', ...rules },
       banner: undefined,
+      format: "esm",
     },
   ];
+}
+
+/** The single executable's main (src/executable/main.ts) in CommonJS, as Node 24's injected script must be, with the programs' asset `keys` and their `digest`, the name of their laid-out copy, stamped in. */
+export function executableBundle(digest: string, keys: readonly string[]): Bundle {
+  const stamp = [
+    `export const PROGRAMS_DIGEST = ${JSON.stringify(digest)};`,
+    `export const PROGRAM_ASSETS = ${JSON.stringify(keys)};`,
+    "",
+  ].join("\n");
+
+  return {
+    entrypoints: [EXECUTABLE_ENTRY],
+    files: { [STAMP_MODULE]: stamp },
+    banner: undefined,
+    format: "cjs",
+  };
 }

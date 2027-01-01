@@ -8,6 +8,7 @@
     "src/sandbox/fence/control/check.ts",
     "src/sandbox/fence/control/place.ts",
     "src/git/worker.ts",
+    "src/executable/main.ts",
     "src/harnesses/example/launch/script.ts",
     "tests/profile/build/minting_example.ts",
     "tests/profile/build/day_example.ts",

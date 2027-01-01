@@ -12,6 +12,10 @@ ATIF file + next turn   --request-->  the request the harness sends to the model
 npx -y @vivswan/verbatim --help
 ```
 
+Each GitHub release also carries one single executable per platform with Node 24 inside, `verbatim-x86_64-unknown-linux-gnu`, `verbatim-aarch64-unknown-linux-gnu`, `verbatim-x86_64-apple-darwin`, `verbatim-aarch64-apple-darwin` and `verbatim-x86_64-pc-windows-msvc.exe`, with their digests in `checksums.txt`.
+
+The executable runs every command as the npm package does and bundles no harness: each harness arrives by the first-run fetch of its verified version into the cache, exactly as under npm. The macOS files carry an ad hoc signature and the Windows file none, so a browser download meets the system's first-run warning.
+
 ```ts
 import { request, resolveHarness } from "@vivswan/verbatim";
 

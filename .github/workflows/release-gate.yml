@@ -35,6 +35,13 @@ on:
         default: true
 
 jobs:
+  # The five single executables, built and smoked on their own runners (executables.yml), so a build that cannot be
+  # made is red on the release PR and on a dispatch, before the tag exists; the nightly and post-green's catalog
+  # run judge the harnesses at the pins, not the build, and skip it.
+  executables:
+    if: ${{ !inputs.catalog && !inputs.latest }}
+    uses: ./.github/workflows/executables.yml
+
   # The matrix is the pins file read by the script both tiers' reader backs, so a new string is one line there and
   # nothing here; a pins file off its grammar fails this job by name before any runner starts.
   matrix:
