@@ -10,7 +10,7 @@
       "format": {
         "type": "grammar",
         "syntax": "lark",
-        "definition": "start: \"*** Begin Patch\" LF line+ \"*** End Patch\"\nline: /[^\\n]*/ LF\nLF: \"\\n\""
+        "definition": "start: \"*** Begin Patch\" LF line+ \"*** End Patch\"\nline: /[^\\n]+/? LF\nLF: \"\\n\""
       }
     }
   ],
