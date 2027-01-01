@@ -14,10 +14,15 @@ import { parsedConfig } from "../../../../src/harnesses/codex/request/settings.t
 import {
   homeDifference,
   laidTable,
+  type RestoredRuntime,
   refuseHomeDifference,
+  refuseRestoredRuntime,
   refuseRestoredTools,
   restoredDynamicTools,
+  restoredRuntime,
 } from "../../../../src/harnesses/codex/resumed/home.ts";
+import type { PlacedLine } from "../../../../src/harnesses/codex/store/ordinals.ts";
+import type { PlannedLine } from "../../../../src/harnesses/codex/store/plan.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { PROFILE_LITE } from "../request/helpers.ts";
@@ -315,4 +320,100 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
     tools: [spec],
   });
   expect(restored([checkpoint(thread, []), unsnapshotted], kept([spec]))).toBeUndefined();
+});
+
+// `multi_agent_version_from_items` (history/src/lib.rs): the header's runtime first, else the newest loaded turn
+// context's or compaction checkpoint's, a fresh line the writer's exemplar's, else v1 for the resumed thread every
+// written file is (`resolve_multi_agent_version`, session/mod.rs); a value outside Codex's closed set names none.
+// A profile whose turn context exemplar names no runtime compares nothing.
+test("the restored runtime is the header's, else the newest turn context's or checkpoint's among the loaded lines, a fresh line the exemplar's, else v1; a value outside the closed set names none, and a profile naming no runtime compares nothing", () => {
+  const placed = (order: number): PlacedLine => ({ key: { major: order, minor: 0 }, order });
+  const context = (order: number, version?: "v1" | "v2"): PlannedLine => ({
+    ...placed(order),
+    kind: "context",
+    index: order,
+    line: {
+      timestamp: "2026-03-04T16:00:00.000Z",
+      ordinal: order,
+      type: "turn_context",
+      payload: {
+        turn_id: "t",
+        root_turn_id: "t",
+        cwd: "/home/example/project",
+        model: "m",
+        approval_policy: "never",
+        sandbox_policy: {},
+        permission_profile: {},
+        summary: "none",
+        ...(version === undefined ? {} : { multi_agent_version: version }),
+      },
+    },
+  });
+  const freshContext = (order: number): PlannedLine => ({
+    ...placed(order),
+    kind: "turn_context",
+    step: 0,
+  });
+  const checkpointLine = (order: number, step: number): PlannedLine => ({
+    ...placed(order),
+    kind: "compacted",
+    step,
+  });
+  const usage = (order: number): PlannedLine => ({ ...placed(order), kind: "usage", step: 0 });
+  const checkpointOf = (resume: JsonValue): Step => ({
+    source: "system",
+    compaction: { summary: "s" },
+    extensions: {
+      [VERBATIM_EXTENSION_NAMESPACE]: { compacted: { payload: { resume_metadata: resume } } },
+    },
+  });
+  const steps: Step[] = [
+    checkpointOf({ multi_agent_version: "v2" }),
+    { source: "system", compaction: { summary: "s" } },
+    checkpointOf(null),
+  ];
+  const restored = (lines: PlannedLine[], header: JsonObject = {}) =>
+    restoredRuntime(header, lines, steps, PROFILE_LITE);
+  const byContext: RestoredRuntime = {
+    source: "the kept turn context's multi_agent_version",
+    version: "v2",
+  };
+
+  expect(restored([context(0, "v1")], { multi_agent_version: "v2" })).toEqual({
+    source: "session_meta.multi_agent_version",
+    version: "v2",
+  });
+  expect(restored([context(0, "v2")], { multi_agent_version: "v9" })).toEqual(byContext);
+  expect(restored([context(0, "v1"), context(1, "v2")])).toEqual(byContext);
+  // A line naming none is passed over, a null resume metadata among them.
+  expect(restored([context(0, "v2"), context(1), usage(2)])).toEqual(byContext);
+  expect(restored([context(0, "v2"), checkpointLine(1, 2)])).toEqual(byContext);
+  expect(restored([checkpointLine(0, 0), context(1, "v1")])?.version).toBe("v1");
+  expect(restored([context(0, "v1"), checkpointLine(1, 0), usage(2)])).toEqual({
+    source: "the kept compaction checkpoint's resume_metadata.multi_agent_version",
+    version: "v2",
+  });
+  // A fresh line carries what the writer lays from the exemplar, the probe's own runtime.
+  expect(restored([context(0, "v2"), checkpointLine(1, 1)])).toEqual({
+    source: "the fresh compaction's exemplar",
+    version: "v1",
+  });
+  expect(restored([context(0, "v2"), freshContext(1)])).toEqual({
+    source: "the fresh turn context's, the writer's exemplar",
+    version: "v1",
+  });
+  const byDefault: RestoredRuntime = {
+    source: "a thread naming no runtime, which Codex resumes under v1",
+    version: "v1",
+  };
+  expect(restored([context(0)])).toEqual(byDefault);
+  expect(restored([])).toEqual(byDefault);
+  // A missing exemplar payload is tolerated (request/derive.test.ts derives a kept thread under one), so a profile
+  // naming no runtime compares nothing.
+  const unnamed = setInUnsafe(PROFILE_LITE, ["exemplars", "turn_context"], {});
+  const other: RestoredRuntime = { source: "s", version: "v2" };
+  expect(() => refuseRestoredRuntime(other, unnamed)).not.toThrow();
+  expect(() => refuseRestoredRuntime(other, PROFILE_LITE)).toThrow(
+    "the thread resumes under the v2 multi-agent runtime (s) where the profile's probe threads ran under v1",
+  );
 });

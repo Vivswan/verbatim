@@ -1000,6 +1000,75 @@ test("a session_meta naming selected capability roots refuses by name; an empty 
   await expect(derive(legacyOf(cleared))).resolves.toBeDefined();
 });
 
+// The runtime a resumed thread runs under is its rollout's (`multi_agent_version_from_items`, history/src/lib.rs):
+// the newest loaded turn context's or compaction checkpoint's `multi_agent_version`, never the writer's version,
+// which a resume copies into its thread metadata alone. Under another runtime than the probe's the world differs from the profile's
+// (measured on 0.180.0 on a v2 thread: the usage hint and the mode re-sent, the collaboration namespace kept, no
+// multi_agent_v1 listed); a compaction runs before the world is diffed and derived exact on such a thread.
+test("a kept thread resuming under another multi-agent runtime than the profile's probe threads refuses a user turn by name, whatever version wrote it, and compacts as today; the newest turn context or checkpoint decides, and a rollout naming none resumes under v1", async () => {
+  const lite = await readFixtureDocument("lite.jsonl");
+  const runtimeAt = (
+    document: SessionDocument,
+    type: string,
+    last = false,
+  ): (string | number)[] => {
+    const { path, lines } = keptRollout(document);
+    const matches = (line: { type: string }) => line.type === type;
+    const index = last ? lines.findLastIndex(matches) : lines.findIndex(matches);
+
+    return [...path, "lines", index, "payload", "multi_agent_version"];
+  };
+  const derive = (
+    document: SessionDocument,
+    turn: Turn,
+    profile = PROFILE_LITE,
+    home = PLACEMENT.home,
+  ) => requestFor(document, profile, turn, { ...PLACEMENT, home }, RECORDED);
+  const user: Turn = { type: "user", text: "x" };
+  const refused = (source: string) =>
+    `the thread resumes under the v2 multi-agent runtime (${source}) where the profile's probe threads ran under v1`;
+  const v2 = planted(lite, runtimeAt(lite, "turn_context"), "v2");
+  const versionPath = [...keptRollout(lite).path, "meta", "payload", "cli_version"];
+  const byContext = refused("the kept turn context's multi_agent_version");
+
+  await expect(derive(v2, user)).rejects.toThrow(byContext);
+  await expect(derive(planted(v2, versionPath, "0.179.0"), user)).rejects.toThrow(byContext);
+  expect(inputOf(await derive(without(lite, runtimeAt(lite, "turn_context")), user))).toHaveLength(
+    7,
+  );
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 128\n" },
+    async (laid) => {
+      const compaction = await derive(v2, { type: "compact" }, PROFILE_LITE, laid.home);
+
+      expect(firstText(inputOf(compaction).at(-1))).toBe(PROFILE_LITE.wrapping.compaction_prompt);
+    },
+  );
+  const compacted = await readFixtureDocument("compaction.jsonl");
+  const checkpoint = compacted.trajectory.trajectories[0]?.steps.findIndex(
+    (step) => step.compaction !== undefined,
+  );
+  const resumePath = [
+    "trajectories",
+    0,
+    "steps",
+    checkpoint ?? -1,
+    "extensions",
+    VERBATIM_EXTENSION_NAMESPACE,
+    "compacted",
+    "payload",
+    "resume_metadata",
+  ];
+  const checkpointed = planted(compacted, resumePath, { multi_agent_version: "v2" });
+
+  expect(firstText(inputOf(await derive(checkpointed, user, PROFILE)).at(-1))).toBe("x");
+  await expect(
+    derive(without(checkpointed, runtimeAt(checkpointed, "turn_context", true)), user, PROFILE),
+  ).rejects.toThrow(
+    refused("the kept compaction checkpoint's resume_metadata.multi_agent_version"),
+  );
+});
+
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const derive = (placement: Placement, profile: Profile = PROFILE) =>
@@ -3390,9 +3459,9 @@ test("a resumed thread's thread_source, fork and parent follow its session_meta 
 // context from the turn_context exemplar; each refuses an exemplar without a payload object (exemplarPayload).
 //
 // The derivation reads the same headers, so it refuses the same way instead of deriving a request for a session
-// the writer cannot produce, and no earlier: a stepless thread lays no turn context, so neither side reads that
-// exemplar.
-test("a fresh thread, or a kept header without base instructions under a base text, refuses as the writer does under a profile whose session_meta or turn_context exemplar has no payload; a stepless thread reads no turn context exemplar", async () => {
+// the writer cannot produce, and no earlier: a stepless thread lays no turn context, and the runtime comparison
+// (resumed/home.ts refuseRestoredRuntime) tolerates a turn context exemplar without a payload, comparing nothing.
+test("a fresh thread, or a kept header without base instructions under a base text, refuses as the writer does under a profile whose session_meta or turn_context exemplar has no payload; a stepless thread and a kept context derive under a turn context exemplar without one", async () => {
   const withoutPayload = (profile: Profile, key: string): Profile =>
     setInUnsafe(profile, ["exemplars", key], {});
   const stepped = withSteps(fresh(), () => [
@@ -3432,8 +3501,8 @@ test("a fresh thread, or a kept header without base instructions under a base te
   expect(bodyOf(await derive(stepless, withoutPayload(PROFILE_OPENAI, "turn_context"))).model).toBe(
     "m",
   );
-  // A kept turn context is copied, never laid from the exemplar, and Codex compares the compaction hashes only
-  // where both stand (turn.rs), so a thread whose kept context names none reads no turn context exemplar either.
+  // A kept turn context is copied, never laid from the exemplar, Codex compares the compaction hashes only where
+  // both stand (turn.rs), and the runtime comparison tolerates the missing payload, so the kept thread derives.
   const kept = await read(join(FIXTURES, "text-turn.jsonl"));
   expect(inputOf(await derive(kept, withoutPayload(PROFILE, "turn_context")))).toHaveLength(6);
 });

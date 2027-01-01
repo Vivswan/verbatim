@@ -150,6 +150,8 @@ const CONTENT_FIELDS: readonly string[] = [
   "session_meta.parent_thread_id",
   "session_meta.model_provider",
   "session_meta.account_scoped",
+  "session_meta.multi_agent_version",
+  "compacted.resume_metadata.multi_agent_version",
   "turn_context.cwd",
   "turn_context.approval_policy",
   "turn_context.approval_policy.granular",

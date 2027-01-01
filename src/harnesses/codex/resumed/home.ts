@@ -5,16 +5,23 @@
 // the keys that reach no request stay behind (GAPS `request-settings`). And the dynamic tools a thread restores
 // (`latest_dynamic_tools`), a catalog of the client's that the profile never declared, and the capability roots
 // it restores, which can change the skills catalog Codex renders where the derivation renders a notice. Each is
-// named for the refusal, on every turn.
+// named for the refusal, on every turn. The multi-agent runtime the thread resumes under is the rollout's own
+// (`multi_agent_version_from_items`), and one the profile's probe threads did not run under renders a world the
+// profile never measured, named for the refusal on a user turn.
 import { isPlainObject, pick } from "es-toolkit";
 import { equal, transform } from "neotraverse/safe";
 import { stringify as stringifyToml } from "smol-toml";
 import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue, ownValue } from "../../../shared/json.ts";
-import type { CompactionExtension } from "../harness/records.ts";
+import {
+  type CompactionExtension,
+  MULTI_AGENT_RUNTIMES,
+  type MultiAgentRuntime,
+} from "../harness/records.ts";
 import { laidConfig } from "../launch/launch.ts";
 import { FORWARDED_KEYS, type homeConfig, parsedConfig } from "../request/settings.ts";
+import type { PlannedLine } from "../store/plan.ts";
 import { extensionOf, threadIdOf, uuidSpelled } from "../store/util.ts";
 import { exemplarResume } from "./laid.ts";
 
@@ -49,6 +56,12 @@ export interface HomeDifference {
 export interface RestoredTools {
   readonly source: string;
   readonly tools: readonly JsonValue[];
+}
+
+/** The multi-agent runtime a thread resumes under, with the record it comes from. */
+export interface RestoredRuntime {
+  readonly source: string;
+  readonly version: MultiAgentRuntime;
 }
 
 type HomeConfig = ReturnType<typeof homeConfig>;
@@ -192,27 +205,39 @@ function decodedSnapshot(value: JsonValue | undefined, whose: string): Snapshot 
   return { owner, tools: value.tools };
 }
 
-// A kept checkpoint's snapshot, where the line keeps one.
-function keptSnapshot(step: Step): Snapshot | undefined {
-  const kept = extensionOf<CompactionExtension>(step)?.compacted?.payload as JsonObject | undefined;
-  const value =
-    kept !== undefined && isJsonObject(kept.resume_metadata)
-      ? kept.resume_metadata.dynamic_tools
-      : undefined;
-
-  return decodedSnapshot(value, "a kept compaction checkpoint's");
+/** A compaction step's resume metadata as the checkpoint carries it, and whether the checkpoint is a kept line. */
+interface CheckpointResume {
+  readonly kept: boolean;
+  readonly resume: JsonValue | undefined;
 }
 
-// A compaction step's own snapshot: the kept checkpoint's, or for a fresh compaction the exemplar's as the writer
-// stamps it (`resumeMetadata` in write.ts: an object takes the written thread's id, anything else is written as
-// it is), decoded the same way.
-function compactionSnapshot(step: Step, profile: Profile, threadId: string): Snapshot | undefined {
-  if (extensionOf<CompactionExtension>(step)?.compacted !== undefined) return keptSnapshot(step);
+// A kept checkpoint's `resume_metadata` as read (null where Codex wrote none); a fresh compaction's is the
+// writer's exemplar's (write.ts resumeMetadata).
+function checkpointResume(step: Step, profile: Profile): CheckpointResume {
+  const kept = extensionOf<CompactionExtension>(step)?.compacted?.payload as JsonObject | undefined;
 
-  const exemplar = exemplarResume(profile).dynamic_tools;
-  const stamped = isJsonObject(exemplar) ? { ...exemplar, thread_id: threadId } : exemplar;
+  return kept === undefined
+    ? { kept: false, resume: exemplarResume(profile) }
+    : { kept: true, resume: kept.resume_metadata };
+}
 
-  return decodedSnapshot(stamped, "the fresh compaction's exemplar");
+// A compaction step's own snapshot, decoded the same way for both: the kept checkpoint's, or the exemplar's as the
+// writer stamps it (`resumeMetadata` in write.ts: an object takes the written thread's id, anything else is written
+// as it is).
+function compactionSnapshot(
+  step: Step,
+  profile: Profile,
+  threadId: string,
+): CheckpointResume & { readonly snapshot: Snapshot | undefined } {
+  const checkpoint = checkpointResume(step, profile);
+  const tools = isJsonObject(checkpoint.resume) ? checkpoint.resume.dynamic_tools : undefined;
+  if (checkpoint.kept) {
+    return { ...checkpoint, snapshot: decodedSnapshot(tools, "a kept compaction checkpoint's") };
+  }
+
+  const stamped = isJsonObject(tools) ? { ...tools, thread_id: threadId } : tools;
+
+  return { ...checkpoint, snapshot: decodedSnapshot(stamped, "the fresh compaction's exemplar") };
 }
 
 /**
@@ -249,10 +274,7 @@ export function restoredDynamicTools(
     }),
   );
   const owned = checkpoints
-    .map((step) => ({
-      fresh: extensionOf<CompactionExtension>(step)?.compacted === undefined,
-      snapshot: compactionSnapshot(step, profile, threadId),
-    }))
+    .map((step) => compactionSnapshot(step, profile, threadId))
     .findLast(({ snapshot }) => snapshot !== undefined && owners.has(snapshot.owner));
   const found =
     owned === undefined
@@ -261,9 +283,9 @@ export function restoredDynamicTools(
           tools: ownValue(header, "dynamic_tools"),
         }
       : {
-          source: owned.fresh
-            ? "the fresh compaction's own checkpoint, the writer's exemplar"
-            : "the kept compaction checkpoint's resume_metadata.dynamic_tools",
+          source: owned.kept
+            ? "the kept compaction checkpoint's resume_metadata.dynamic_tools"
+            : "the fresh compaction's own checkpoint, the writer's exemplar",
           tools: owned.snapshot?.tools,
         };
 
@@ -282,6 +304,100 @@ export function refuseRestoredTools(restored: RestoredTools | undefined): void {
 
   throw new Error(
     `the thread restores ${restored.tools.length} dynamic tool(s) from ${restored.source} (\`latest_dynamic_tools\`), which the profile's catalog never declared, so the derivation cannot tell what Codex declares, defers or withdraws; use --live`,
+  );
+}
+
+// A value as Codex's closed set reads it; any other value is one its decoder rejects, none to the reading here.
+function runtimeOf(value: JsonValue | undefined): MultiAgentRuntime | undefined {
+  return MULTI_AGENT_RUNTIMES.find((runtime) => runtime === value);
+}
+
+// The runtime the profile's probe threads ran under, the turn context exemplar's; none where the exemplar names
+// none, when nothing is compared: a missing exemplar payload is tolerated on a kept thread
+// (request/derive.test.ts derives one under a profile whose turn context exemplar has no payload).
+function exemplarRuntime(profile: Profile): MultiAgentRuntime | undefined {
+  const payload = profile.exemplars.turn_context?.payload;
+
+  return isJsonObject(payload) ? runtimeOf(payload.multi_agent_version) : undefined;
+}
+
+// The runtime one loaded line names (`resume_multi_agent_version`): a turn context's own, a compaction
+// checkpoint's resume metadata's, a fresh line's the writer's exemplar's; any other line names none.
+function lineRuntime(
+  line: PlannedLine,
+  steps: readonly Step[],
+  profile: Profile,
+): RestoredRuntime | undefined {
+  const named = (source: string, value: JsonValue | undefined): RestoredRuntime | undefined => {
+    const version = runtimeOf(value);
+
+    return version === undefined ? undefined : { source, version };
+  };
+  if (line.kind === "context" && line.line.type === "turn_context") {
+    return named(
+      "the kept turn context's multi_agent_version",
+      line.line.payload.multi_agent_version,
+    );
+  }
+  if (line.kind === "turn_context") {
+    return named("the fresh turn context's, the writer's exemplar", exemplarRuntime(profile));
+  }
+  if (line.kind !== "compacted") return undefined;
+
+  const checkpoint = checkpointResume(steps[line.step] as Step, profile);
+
+  return named(
+    checkpoint.kept
+      ? "the kept compaction checkpoint's resume_metadata.multi_agent_version"
+      : "the fresh compaction's exemplar",
+    isJsonObject(checkpoint.resume) ? checkpoint.resume.multi_agent_version : undefined,
+  );
+}
+
+/**
+ * The multi-agent runtime a thread resumes under (`multi_agent_version_from_items` in `history/src/lib.rs`,
+ * `resolve_multi_agent_version` in `session/mod.rs`): the laid header's `multi_agent_version`, else the newest
+ * loaded turn context's or compaction checkpoint's, else `v1`, since every thread the launcher drives is resumed
+ * from the written file (`exec resume`, `InitialHistory::Resumed`), the probe's own seeded thread included. The
+ * laid config never lowers it (`multi_agent_version_override`: the v2 feature off and agents enabled hand it
+ * through).
+ *
+ * @param header - the header the writer lays for the thread (write.ts laidHeader)
+ * @param loaded - the lines Codex loads on resume, oldest first (request/derive.ts replayed)
+ * @param steps - the trajectory's steps, where a compaction line's checkpoint sits
+ * @param profile - the profile whose exemplars a fresh line takes its runtime from, as the writer lays it
+ */
+export function restoredRuntime(
+  header: JsonObject,
+  loaded: readonly PlannedLine[],
+  steps: readonly Step[],
+  profile: Profile,
+): RestoredRuntime {
+  const own = runtimeOf(ownValue(header, "multi_agent_version"));
+  if (own !== undefined) return { source: "session_meta.multi_agent_version", version: own };
+
+  for (const line of loaded.toReversed()) {
+    const named = lineRuntime(line, steps, profile);
+    if (named !== undefined) return named;
+  }
+
+  return { source: "a thread naming no runtime, which Codex resumes under v1", version: "v1" };
+}
+
+/**
+ * Stops a turn whose thread resumes under another multi-agent runtime than the profile's probe threads ran under
+ * (the turn context exemplar's): Codex renders the usage hint, the mode, the tool catalog and the deferred
+ * namespaces for the thread's runtime, which no fenced run under the profile measured.
+ *
+ * @throws {Error} naming the thread's runtime with its source and the profile's
+ */
+export function refuseRestoredRuntime(restored: RestoredRuntime, profile: Profile): void {
+  const probe = exemplarRuntime(profile);
+  if (probe === undefined || restored.version === probe) return;
+
+  throw new Error(
+    `the thread resumes under the ${restored.version} multi-agent runtime (${restored.source}) where the profile's probe threads ran under ${probe}; ` +
+      "Codex renders the usage hint, the mode, the tool catalog and the deferred namespaces for the thread's runtime, which no fenced run measured, so use --live",
   );
 }
 

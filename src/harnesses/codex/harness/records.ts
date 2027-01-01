@@ -19,6 +19,13 @@ export const CODEX_VERSION = verified.version;
 
 /** The provider name the launcher writes into config.toml and the writer into a fresh session_meta. */
 export const MODEL_PROVIDER = "verbatim";
+
+/** The multi-agent runtimes Codex reads (`MultiAgentVersion`, protocol.rs), a closed set on the header, a turn context and a compaction checkpoint alike. */
+export const MULTI_AGENT_RUNTIMES = ["disabled", "v1", "v2", "v3"] as const;
+
+/** One of the multi-agent runtimes, as a header, a turn context or a compaction checkpoint names it. */
+export type MultiAgentRuntime = (typeof MULTI_AGENT_RUNTIMES)[number];
+
 /** Codex's built-in provider id, which keeps its own request shape (`is_openai` in `client.rs`). */
 export const OPENAI_PROVIDER = "openai";
 
@@ -114,6 +121,7 @@ interface SessionMeta {
   readonly session_id: string;
   readonly forked_from_id?: string;
   readonly forked_from_ordinal_exclusive?: number;
+  readonly multi_agent_version?: MultiAgentRuntime | null;
   readonly parent_thread_id?: string;
   readonly timestamp: string;
   readonly cwd: string;
@@ -158,6 +166,9 @@ interface TurnContext {
 
   /** The collaboration mode the turn ran in, absent on the local CLI's own turns; a resume reads one as an active mode (`active_collaboration_mode`, step_settings.rs). */
   readonly collaboration_mode?: JsonValue;
+
+  /** The multi-agent runtime the turn ran under, which a resume restores (`resume_multi_agent_version`); absent or null where the writer recorded none. */
+  readonly multi_agent_version?: MultiAgentRuntime | null;
 }
 
 /** The key of the metadata Codex attaches to a message item it stored, describing the content as it was. */

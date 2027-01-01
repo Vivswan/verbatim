@@ -66,6 +66,9 @@
             "id": {
               "$ref": "#/$defs/uuid"
             },
+            "multi_agent_version": {
+              "$ref": "#/$defs/multiAgentRuntime"
+            },
             "forked_from_id": {
               "$ref": "#/$defs/uuid"
             },
@@ -330,7 +333,7 @@
               "type": "array"
             },
             "multi_agent_version": {
-              "type": "string"
+              "$ref": "#/$defs/multiAgentRuntime"
             },
             "realtime_active": {
               "type": "boolean"
@@ -738,7 +741,12 @@
               "type": ["object", "null"]
             },
             "resume_metadata": {
-              "type": ["object", "null"]
+              "type": ["object", "null"],
+              "properties": {
+                "multi_agent_version": {
+                  "$ref": "#/$defs/multiAgentRuntime"
+                }
+              }
             }
           }
         },
@@ -819,6 +827,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "multiAgentRuntime": {
+      "type": ["string", "null"],
+      "enum": ["disabled", "v1", "v2", "v3", null]
     },
     "uuid": {
       "type": "string",

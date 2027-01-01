@@ -92,9 +92,11 @@ import {
   laidTable,
   refuseHomeDifference,
   refuseNonRootSource,
+  refuseRestoredRuntime,
   refuseRestoredTools,
   refuseSelectedRoots,
   restoredDynamicTools,
+  restoredRuntime,
 } from "../resumed/home.ts";
 import { exemplarCompHash, type Laid, laidPaginated, replayOf } from "../resumed/laid.ts";
 import { type Reconstruction, unreportedItems } from "../resumed/replay.ts";
@@ -1506,6 +1508,11 @@ function composeRequest(thread: RestoredThread, under: Composed): Request {
     thread;
   const { profiles, asked, model } = under;
   const { filled } = profiles;
+  // A compaction runs before the world state is diffed (`run_pre_sampling_compact`), so the thread's runtime
+  // reaches nothing of its request (measured: a thread under another runtime compacted exact).
+  if (asked.type !== "compact") {
+    refuseRestoredRuntime(restoredRuntime(header, thread.loaded, trajectory.steps, filled), filled);
+  }
   const { live, liveInput, settled } = under.live;
   // The turn's id and its creation time are minted once: the metadata and every fresh item's passthrough carry them.
   const minted: Minted = { shape: settled.shape, turnId: v7(), createTime: Date.now() / 1000 };
