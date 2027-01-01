@@ -7,7 +7,7 @@ import { posix } from "node:path";
 import { Volume } from "memfs";
 import { isUnreached } from "../../shared/fs.ts";
 import { byUtf8Bytes } from "../../shared/json.ts";
-import type { Laid } from "./records.ts";
+import type { Laid } from "../process/records.ts";
 
 // Where a view mounts its laid tree inside its volume: a directory of its own, so a listed path that is a file has a
 // place, and a link's `..` past the tree reaches the volume's empty root and nothing.

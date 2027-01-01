@@ -46,7 +46,7 @@ import {
   viewOf,
   viewRemove,
   viewWrite,
-} from "../../../sandbox/process/view.ts";
+} from "../../../sandbox/view/view.ts";
 import { within } from "../../../shared/fs.ts";
 import {
   byUtf8Bytes,
