@@ -172,7 +172,7 @@ Removing a line:
 
 Adding a line, the pin bump:
 
-1. Measure the new line in the fence, `verbatim prefetch <name>@<version>` and its probe.
+1. Measure the new line in the fence, `verbatim profile build <name>@<version> --keep --rebuild`, and read the probe's evidence it keeps.
 2. Each reader decision the line moved becomes a new rule in its behavior file, its range opening at the new line and the previous rule's closing there; a new decision is a new behavior file.
 3. `bun run pins:bump <artifact directory> <repository root>` moves `current` with the pin and changes the version field of the authored fixture profiles; the writer and the derive follow it.
 
