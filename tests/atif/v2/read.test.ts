@@ -916,6 +916,31 @@ test.each(CROSS_LINE_RULES)("$rule: $name", (row) => {
   expect(parseAtifV2(edited(row.fixture, row.control)).warnings).toEqual([]);
 });
 
+// The conformance suite's parent-trajectory cycle case is checked by its rule alone; the closed path the refusal
+// names, from the id the chain re-enters, and that id's record line are this reader's own.
+test("a lineage cycle is refused naming the closed path from the re-entered id at that id's record; a root hung under a trajectory outside the file reads", () => {
+  const hung =
+    (parent: string): Edit =>
+    (records) => {
+      Object.assign(records[2].trajectory, {
+        parent_trajectory_id: parent,
+        ancestor_trajectory_ids: [parent],
+        trajectory_depth: 1,
+      });
+    };
+
+  const error = refusal(() =>
+    parseAtifV2(edited("subagent-trajectory.atif.jsonl", hung("worker"))),
+  );
+
+  expect([error.rule, error.line, error.detail]).toEqual([
+    "lineage-cycle",
+    3,
+    "parent_trajectory_id cycles through root -> worker -> root",
+  ]);
+  expect(parseAtifV2(edited("subagent-trajectory.atif.jsonl", hung("outer"))).warnings).toEqual([]);
+});
+
 // The reader walks a file line by line, so its memory follows the records, not the file: a 50 MB file of records
 // padded with whitespace outside their strings peaks a process below the file, where the whole-file read (the
 // control) peaks at the file or more. Each read runs in its own process, so the measure is the read's and not this

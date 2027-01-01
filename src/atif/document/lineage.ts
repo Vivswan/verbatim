@@ -4,20 +4,29 @@
 // inherits included), computed as the spec's reference implementation computes them, with one difference: an id
 // declared both in the inherited prefix and in the child's own steps resolves to the earliest step here, where the
 // reference keeps the child's own, so a grandchild cutting the prefix shorter still finds the prefix's.
+//
+// The cycle the reader names is this reader's own: the first in file order, as the closed path from the id the
+// chain re-enters.
 
+import type * as Arr from "effect/Array";
+// The module path, not the package root, for the reason src/atif/document/util.ts gives at its imports.
+import * as Graph from "effect/Graph";
 import { stepIdAt } from "./model.ts";
 import type { Step, TrajectoryWithSteps } from "./records.ts";
+import { cyclePath, type IdGraph, idGraph } from "./util.ts";
 
 /**
- * The trajectory graph of a document: entries by id, file order, children, the ids whose parent chain cycles,
- * `[root, ..., parent]` per trajectory where the chain anchors in the file, the hydrated copies as they are
- * produced, so a child reads the derived fields of its parent, and each copy's step index once folded.
+ * The trajectory graph of a document: entries by id, file order, children, the ids whose parent chain cycles, the
+ * first such cycle in file order as its closed path, `[root, ..., parent]` per trajectory where the chain anchors
+ * in the file, the hydrated copies as they are produced, so a child reads the derived fields of its parent, and
+ * each copy's step index once folded.
  */
 export interface Lineage {
   readonly byId: ReadonlyMap<string, TrajectoryWithSteps>;
   readonly order: ReadonlyMap<string, number>;
   readonly children: ReadonlyMap<string, readonly TrajectoryWithSteps[]>;
   readonly cyclic: ReadonlySet<string>;
+  readonly cycle: Arr.NonEmptyReadonlyArray<string> | undefined;
   readonly ancestors: () => ReadonlyMap<string, readonly string[]>;
   readonly hydrated: Map<string, TrajectoryWithSteps>;
   readonly indices: Map<TrajectoryWithSteps, StepIndex>;
@@ -37,30 +46,24 @@ export interface StepIndex {
   readonly actions: Map<string, number>;
 }
 
-// No graph library here: graphlib's findCycles yields strongly connected components, not the ordered edge path
-// and the record line the reader's refusal names from this walk.
-function cyclicIds(byId: ReadonlyMap<string, TrajectoryWithSteps>): Set<string> {
-  const cyclic = new Set<string>();
-  const settled = new Set<string>();
+/** The parent graph of the file's trajectories: a node per id in file order, an edge from each to its in-file parent. */
+function parentGraph(byId: ReadonlyMap<string, TrajectoryWithSteps>): IdGraph {
+  const edges = [...byId].flatMap(([id, entry]) => {
+    const parent = entry.trajectory.parent_trajectory_id;
 
-  for (const start of byId.keys()) {
-    const path: string[] = [];
-    let current: string | undefined = start;
+    return parent !== undefined && byId.has(parent) ? [[id, parent] as const] : [];
+  });
 
-    while (current !== undefined && !settled.has(current) && !path.includes(current)) {
-      path.push(current);
-      const parent: string | undefined = byId.get(current)?.trajectory.parent_trajectory_id;
-      current = parent !== undefined && byId.has(parent) ? parent : undefined;
-    }
+  return idGraph(byId.keys(), edges);
+}
 
-    const inCycle = current !== undefined && (path.includes(current) || cyclic.has(current));
-    for (const id of path) {
-      settled.add(id);
-      if (inCycle) cyclic.add(id);
-    }
-  }
+// A parent chain ends at a node with no parent edge (a root, or the child of a parent outside the file), so the ids
+// whose chain cycles are the ones no walk back from such an end reaches.
+function cyclicIds(parents: IdGraph): ReadonlySet<string> {
+  const ends = [...Graph.indices(Graph.externals(parents, { direction: "outgoing" }))];
+  const ending = Graph.values(Graph.bfs(parents, { start: ends, direction: "incoming" }));
 
-  return cyclic;
+  return new Set(Graph.values(Graph.nodes(parents))).difference(new Set(ending));
 }
 
 /** Where a climb from one id stops: the ids passed, and the chain the top one hangs from, or none to hang from. */
@@ -132,7 +135,8 @@ export function buildLineage(trajectories: readonly TrajectoryWithSteps[]): Line
     children.set(parent, siblings);
   }
 
-  const cyclic = cyclicIds(byId);
+  const parents = parentGraph(byId);
+  const cyclic = cyclicIds(parents);
   // The chains are hydration's alone, and a deep tree's are large, so they are built on the first ask.
   let chains: Map<string, readonly string[]> | undefined;
 
@@ -141,6 +145,7 @@ export function buildLineage(trajectories: readonly TrajectoryWithSteps[]): Line
     order,
     children,
     cyclic,
+    cycle: cyclePath(parents),
     ancestors: () => (chains ??= ancestorChains(byId, cyclic)),
     hydrated: new Map(),
     indices: new Map(),

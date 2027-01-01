@@ -7,6 +7,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { buffer } from "node:stream/consumers";
+// The module paths, not the package root, for the reason src/atif/document/util.ts gives at its imports.
+import * as Arr from "effect/Array";
+import * as Graph from "effect/Graph";
+import * as Option from "effect/Option";
 import { pick } from "es-toolkit";
 import pointer from "json-pointer";
 import { beside } from "../../shared/fs.ts";
@@ -50,7 +54,15 @@ import {
   type TrajectoryRecord,
   type TrajectoryWithSteps,
 } from "../document/records.ts";
-import { compareTimestamps, floatLiteral, parseJson, shown, stripBom } from "../document/util.ts";
+import {
+  compareTimestamps,
+  cyclePath,
+  floatLiteral,
+  idGraph,
+  parseJson,
+  shown,
+  stripBom,
+} from "../document/util.ts";
 import { DOCUMENT, type Placed, TRAJECTORY_RECORD, typedAt } from "../schema/position.ts";
 import { validateRecord } from "../schema/validate.ts";
 import { parseAtifV1 } from "../v1/read.ts";
@@ -553,24 +565,15 @@ function builtTrajectories(state: ReaderState): TrajectoryWithSteps[] {
   });
 }
 
-// The cycle a cyclic id's parent chain runs into, in edge order, named at the record opening it.
+// The cycle a parent chain runs into, in edge order, named at the record opening it.
 function refuseCycle(state: ReaderState, lineage: Lineage): void {
-  const [start] = lineage.cyclic;
-  if (start === undefined) return;
+  const cycle = lineage.cycle;
+  if (cycle === undefined) return;
 
-  const path: string[] = [];
-  let current: string | undefined = start;
-  while (current !== undefined && !path.includes(current)) {
-    path.push(current);
-    current = lineage.byId.get(current)?.trajectory.parent_trajectory_id;
-  }
-  if (current === undefined) return;
-
-  const cycle = [...path.slice(path.indexOf(current)), current];
   throw new AtifError(
     "lineage-cycle",
     `parent_trajectory_id cycles through ${cycle.join(" -> ")}`,
-    state.trajectories.get(current)?.line,
+    state.trajectories.get(cycle[0])?.line,
   );
 }
 
@@ -597,52 +600,39 @@ function checkDeltaPrefix(entry: TrajectoryWithSteps, line: number, lineage: Lin
 
 // parent_action_id names an enclosing action of the same trajectory, one its steps or its inherited prefix
 // declare, and the enclosing chain ends: an action under itself, or two under each other, encloses nothing.
-// Each action is walked up once: a chain that reaches a settled action is settled with it.
 function checkNestedActions(
   entry: TrajectoryWithSteps,
   held: TrajectoryState,
   index: StepIndex,
 ): void {
-  const parents = new Map<string, string>();
+  const parents: (readonly [string, string])[] = [];
   const lines = new Map<string, number>();
   entry.steps.forEach((step, position) => {
     for (const action of step.actions ?? []) {
-      if (action.parent_action_id === undefined) continue;
-      parents.set(action.action_id, action.parent_action_id);
-      lines.set(action.action_id, held.stepLines[position] as number);
+      const parent = action.parent_action_id;
+      if (parent === undefined) continue;
+
+      const line = held.stepLines[position] as number;
+      if (!index.actions.has(parent)) {
+        throw new AtifError(
+          "unresolved-parent-action",
+          `action "${action.action_id}" names parent_action_id "${parent}", which no action of trajectory "${entry.trajectory_id}" declares`,
+          line,
+        );
+      }
+      parents.push([action.action_id, parent]);
+      lines.set(action.action_id, line);
     }
   });
 
-  const settled = new Set<string>();
-  for (const start of parents.keys()) {
-    const path: string[] = [];
-    const placed = new Map<string, number>();
-    let current: string | undefined = start;
-    while (current !== undefined && !settled.has(current)) {
-      const seen = placed.get(current);
-      if (seen !== undefined) {
-        throw new AtifError(
-          "unresolved-parent-action",
-          `actions enclose one another through parent_action_id: ${[...path.slice(seen), current].join(" -> ")}`,
-          lines.get(current),
-        );
-      }
+  const cycle = cyclePath(idGraph(lines.keys(), parents));
+  if (cycle === undefined) return;
 
-      placed.set(current, path.length);
-      path.push(current);
-      const parent: string | undefined = parents.get(current);
-      if (parent !== undefined && !index.actions.has(parent)) {
-        throw new AtifError(
-          "unresolved-parent-action",
-          `action "${current}" names parent_action_id "${parent}", which no action of trajectory "${entry.trajectory_id}" declares`,
-          lines.get(current),
-        );
-      }
-      current = parent;
-    }
-
-    for (const id of path) settled.add(id);
-  }
+  throw new AtifError(
+    "unresolved-parent-action",
+    `actions enclose one another through parent_action_id: ${cycle.join(" -> ")}`,
+    lines.get(cycle[0]),
+  );
 }
 
 // A range bound as hydrate fills it: the step the event id resolves to where the file resolves it, else the id
@@ -659,31 +649,18 @@ function rangeBound(
     : { step: resolved, event: eventId };
 }
 
-/** The events the step's lists put after `event`, one list at a time. */
-function following(event: string, lists: EventLists): string[] {
-  return lists.flatMap((list) => {
-    const at = list.indexOf(event);
-
-    return at === -1 ? [] : list.slice(at + 1);
-  });
-}
-
 // Whether the step's lists put `first` before `second`: each list (the step's own event_ids, each action's) is in
 // encounter order, and an event two lists share chains them, so a result follows the declaring event the step and
 // its action both carry, while two parallel actions' results stay unordered.
 function precedes(first: string, second: string, lists: EventLists): boolean {
-  const seen = new Set([first]);
-  const queue = [first];
-  for (const event of queue) {
-    for (const later of following(event, lists)) {
-      if (later === second) return true;
-      if (seen.has(later)) continue;
-      seen.add(later);
-      queue.push(later);
-    }
-  }
+  const order = idGraph(
+    lists.flat(),
+    lists.flatMap((list) => Arr.window(list, 2)),
+  );
+  const node = (event: string): Graph.NodeIndex =>
+    Option.getOrThrow(Graph.findNode(order, (id) => id === event));
 
-  return false;
+  return Graph.hasPath(order, node(first), node(second));
 }
 
 // Two bounds in one step run backwards only where the step's lists put the end before the start; a range of one

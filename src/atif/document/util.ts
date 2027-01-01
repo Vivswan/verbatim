@@ -1,5 +1,12 @@
 // Small helpers the ATIF stages share: BOM stripping, the text as bytes, exact JSON parsing, number predicates, the
-// RFC 3339 clock, and the text of a step's content joined.
+// RFC 3339 clock, the text of a step's content joined, and the graph over ids the cycle and order searches run on.
+
+// The module paths, not the package root: with the root index in the reader's import graph, the memory probe of
+// tests/atif/v2/read.test.ts grew by the file's size; by path it stays at a few megabytes, as before these imports.
+import * as Arr from "effect/Array";
+import * as Graph from "effect/Graph";
+import * as Option from "effect/Option";
+import { memoize } from "es-toolkit";
 import { isInteger } from "lossless-json";
 import { messageOf } from "../../shared/error.ts";
 import { AtifError, type ContentPart, type RuleSlug } from "./records.ts";
@@ -40,6 +47,9 @@ interface ParseOrigin {
   readonly line?: number;
   readonly label?: string;
 }
+
+/** A directed graph whose nodes are ids, for the cycle and order searches. */
+export type IdGraph = Graph.DirectedGraph<string, undefined>;
 
 /** A value as a refusal spells it: its JSON, or `absent` for undefined. */
 export function shown(value: unknown): string {
@@ -287,4 +297,30 @@ export function textOf(content: readonly ContentPart[] | undefined): string {
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("");
+}
+
+/**
+ * A directed graph with a node per distinct id and an edge per pair: `ids` in their order, then each edge end not
+ * among them as met, so a search over it starts from the ids in the order given.
+ */
+export function idGraph(
+  ids: Iterable<string>,
+  edges: Iterable<readonly [string, string]>,
+): IdGraph {
+  return Graph.directed<string, undefined>((mutable) => {
+    const nodeOf = memoize((id: string) => Graph.addNode(mutable, id));
+    for (const id of ids) nodeOf(id);
+    for (const [from, to] of edges) Graph.addEdge(mutable, nodeOf(from), nodeOf(to), undefined);
+  });
+}
+
+/** One cycle of the graph as the ids of its closed path, the first repeated at the end; none when it has no cycle. */
+export function cyclePath(graph: IdGraph): Arr.NonEmptyReadonlyArray<string> | undefined {
+  const cycle = Option.getOrUndefined(Graph.findCycle(graph));
+  if (cycle === undefined) return undefined;
+
+  // The path repeats its first node at the end, so it is never empty.
+  const path = cycle.path as Arr.NonEmptyArray<Graph.NodeIndex>;
+
+  return Arr.map(path, (index) => Option.getOrThrow(Graph.getNode(graph, index)));
 }
