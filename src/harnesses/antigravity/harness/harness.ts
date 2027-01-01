@@ -2,7 +2,7 @@
 
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
-import { launch } from "../launch/launch.ts";
+import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
 import { REPOSITORY_MARKERS } from "../request/discovery.ts";
@@ -42,12 +42,9 @@ export const harness: Harness = {
   owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],
   slotSite,
   unstableSpan,
-  // A resumed turn carries the server-restart notice and the resume's framing of the first turn; what one process
-  // from the first step sends is unmeasured against the probe's turn-N captures (GAPS `continuous-history`).
-  continuousHistory: {
-    derived: false,
-    why: "no build has driven one continuous process of this harness, so what its later turns carry is unmeasured; a resumed turn carries the server-restart notice and the resume's framing of the first turn (GAPS continuous-history)",
-  },
+  // One process fed every turn through stream-json sends each later turn without the server-restart notice a resume
+  // adds, the rest alike (GAPS `continuous-history`); the store records no history, so the asked one stands.
+  continuousHistory: { derived: true, run: continuous, history: (_document, asked) => asked },
   namedModels: () => [],
   deriveRequest,
 };

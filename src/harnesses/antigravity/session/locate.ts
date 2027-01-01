@@ -6,7 +6,13 @@
 import { readdirSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import { copySqlite, isDirectorySync, isMissing, isPresent } from "../../../shared/fs.ts";
+import {
+  copySqlite,
+  isDirectorySync,
+  isMissing,
+  isPresent,
+  SQLITE_SIDECARS,
+} from "../../../shared/fs.ts";
 import { CONVERSATION_ID_GRAMMAR, STORE_DIR } from "../harness/records.ts";
 
 const CONVERSATIONS_DIR = "conversations";
@@ -70,14 +76,17 @@ export function locate(home: string, id?: string): string {
 }
 
 /**
- * The conversation's database, when it is written; none otherwise.
+ * The conversation's database, when it is written, with the WAL sidecars beside it while a process holds them: one
+ * process fed every turn keeps its rows in the sidecars until it exits (measured on 1.6.7 between the turns of a
+ * stream-json process), so a copy taken between turns reads as the store stands. None when nothing is written.
  *
  * @throws {Error} the id is not one plain path segment
  */
 export function files(home: string, id: string): readonly string[] {
   const path = locate(home, id);
+  if (!isPresent(path)) return [];
 
-  return isPresent(path) ? [path] : [];
+  return [path, ...SQLITE_SIDECARS.map((suffix) => path + suffix).filter(isPresent)];
 }
 
 // The mirror a drop carries for `id`: `brain/<id>/` beside the database, or, for a database still in its store's

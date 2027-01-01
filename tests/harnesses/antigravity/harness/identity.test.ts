@@ -45,6 +45,11 @@ test("an unwritten conversation beside another reads as none yet with no files; 
     expect(files(home, OTHER)).toEqual([]);
     expect((await readSession(home, ID))?.trajectory.trajectories).toHaveLength(1);
     expect(files(home, ID)).toEqual([path]);
+
+    // The WAL sidecars a running process holds its rows in come with the database while they stand.
+    writeFileSync(`${path}-wal`, "");
+    writeFileSync(`${path}-shm`, "");
+    expect(files(home, ID)).toEqual([path, `${path}-wal`, `${path}-shm`]);
   });
 });
 

@@ -14,13 +14,15 @@ import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { extract } from "tar";
 import which from "which";
-import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
+import { driveLines, firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
 import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
-import { isJsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { tempRootUnder } from "../../../shared/temp.ts";
 import type {
   CompactInput,
+  ContinuousInput,
+  ContinuousProcess,
   EnvInput,
   Launch,
   ResumeInput,
@@ -55,6 +57,18 @@ const GATEWAY_ROUTE = "/chat/completions";
 const GATEWAY_BASE_SUFFIX = "/v1";
 const GATEWAY_HEADERS_VARIABLE = "AGY_LLM_GATEWAY_HEADERS";
 const PRINT_ARGS = ["--output-format", "json", "--dangerously-skip-permissions"];
+// One process fed every turn as a stream-json event on stdin, a result event closing each (the headless page).
+const STREAM_ARGS = [
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--dangerously-skip-permissions",
+];
+const CONVERSATION_FLAG = "--conversation";
+const USER_EVENT = "user";
+const RESULT_EVENT = "result";
+const SUCCESS_STATUS = "SUCCESS";
 const TOKENS_BEFORE_COMPACT = unlimited(PROBE_INPUT_TOKENS);
 
 interface Manifest {
@@ -282,6 +296,72 @@ async function resume(input: ResumeInput): Promise<void> {
 // agy compacts a conversation when told `/compact` as a turn, headless included.
 async function compact(input: CompactInput): Promise<void> {
   await printTurn(input.binary, homeOf(input), input.workspace, input.sessionId, COMPACT_TURN);
+}
+
+/** The arguments of the one process that takes every turn of the conversation `sessionId`: the stream switches and the id. */
+export function continuousArgs(sessionId: string): string[] {
+  return [...STREAM_ARGS, CONVERSATION_FLAG, sessionId];
+}
+
+// The result event a stdout line carries, closing a turn, or nothing for any other line.
+function resultEventOf(line: string): JsonObject | undefined {
+  let event: unknown;
+  try {
+    event = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isJsonObject(event) || event.event !== RESULT_EVENT || !isJsonObject(event.result)) {
+    return undefined;
+  }
+
+  return event.result;
+}
+
+// A result's error as the refusal quotes it: a string as it is, any other value as JSON, nothing for none.
+function detailOf(error: unknown): string {
+  if (error === undefined || error === "") return "";
+
+  return `: ${typeof error === "string" ? error : JSON.stringify(error)}`;
+}
+
+/**
+ * One headless process on the conversation `sessionId`, started empty where the home lacks it, fed every user turn
+ * as a stream-json event as a person types them (the headless page): the process the continuous history is measured
+ * on (GAPS `continuous-history`, measured on 1.6.7 inside the fence). A turn whose result is not a success is
+ * reported before the next is typed.
+ */
+export async function continuous(input: ContinuousInput): Promise<ContinuousProcess> {
+  const home = homeOf(input);
+  if (!existsSync(locate(home, input.sessionId))) {
+    startConversation(input.sessionId, {
+      home,
+      userHome: input.userHome,
+      workspace: input.workspace,
+    });
+  }
+
+  const child = driveLines([input.binary.path, ...continuousArgs(input.sessionId)], {
+    cwd: input.workspace,
+    env: { ...process.env, HOME: home },
+  });
+
+  return {
+    async turn(text) {
+      const line = await child.ask(
+        JSON.stringify({ event: USER_EVENT, message: { content: text } }),
+        (candidate) => resultEventOf(candidate) !== undefined,
+      );
+      const result = resultEventOf(line);
+      if (result?.status !== SUCCESS_STATUS) {
+        throw new Error(
+          `agy --conversation ${input.sessionId} ended a turn with status ${String(result?.status ?? "none")}${detailOf(result?.error)}`,
+        );
+      }
+    },
+    close: () => child.close(),
+    kill: () => child.kill(),
+  };
 }
 
 /** The launch half of the plug-in. */

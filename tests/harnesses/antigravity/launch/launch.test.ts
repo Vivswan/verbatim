@@ -15,14 +15,18 @@ import {
 } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
+import { escapeRegExp } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import {
   binaryOn,
+  continuous,
+  continuousArgs,
   fetchRelease,
   latestRelease,
   launch,
   QUIET_VARIABLES,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
+import { locate } from "../../../../src/harnesses/antigravity/session/locate.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf } from "../../../helpers/host/npm.ts";
@@ -241,5 +245,85 @@ test("agy output that is not one JSON result refuses by name without echoing it,
     ).rejects.toThrow(
       /^agy --conversation e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0 exited 3: gateway down$/,
     );
+  });
+});
+
+// The continuous run is one process on the conversation, started where the home lacks it, fed each turn as a
+// stream-json user event and answered by a result event, the other events passing (measured on 1.6.7 inside the
+// fence); its input's end lets it exit; a result that is no success ends the run by name before the next turn.
+test("continuous starts the conversation where the home lacks it, drives one stream-json process with a user event per turn past the other events, closes on the input's end, and refuses a turn whose result is not a success", async () => {
+  await withScratch(async (dir) => {
+    const fake = join(dir, "agy");
+    const log = join(dir, "log.txt");
+    // A stand-in agy: its arguments on the log's first line, each stdin line after; an assistant event, then a
+    // result event per line, the one naming `fail` an error object.
+    writeFileSync(
+      fake,
+      [
+        "#!/bin/sh",
+        `printf '%s\\n' "$*" > ${JSON.stringify(log)}`,
+        "while IFS= read -r line; do",
+        `  printf '%s\\n' "$line" >> ${JSON.stringify(log)}`,
+        '  echo \'{"event":"assistant","message":{"content":"Hello back."}}\'',
+        '  case "$line" in',
+        '    *object*) echo \'{"event":"result","result":{"status":"ERROR","error":{"code":42}}}\';;',
+        '    *string*) echo \'{"event":"result","result":{"status":"ERROR","error":"gateway down"}}\';;',
+        '    *silent*) echo \'{"event":"result","result":{"status":"ERROR"}}\';;',
+        '    *) echo \'{"event":"result","result":{"status":"SUCCESS"}}\';;',
+        "  esac",
+        "done",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const home = join(dir, "home");
+    const workspace = join(dir, "workspace");
+    mkdirSync(workspace);
+    const sessionId = "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0";
+    const input = {
+      binary: { path: fake, version: "0.0.0" },
+      home,
+      userHome: home,
+      workspace,
+      sessionId,
+    };
+
+    const driven = await continuous(input);
+    try {
+      expect(existsSync(locate(home, sessionId))).toBe(true);
+      await driven.turn("Hello.");
+      await driven.turn("Again.");
+      await driven.close();
+    } finally {
+      await driven.kill();
+    }
+    // The measured argument sequence, spelled out: both stream switches, the permission switch, the conversation.
+    const args = `--input-format stream-json --output-format stream-json --dangerously-skip-permissions --conversation ${sessionId}`;
+    expect(continuousArgs(sessionId).join(" ")).toBe(args);
+    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+      args,
+      ...["Hello.", "Again."].map((content) =>
+        JSON.stringify({ event: "user", message: { content } }),
+      ),
+    ]);
+
+    // A failed turn names the status and the error as agy gave it: a string as it is, any other value as JSON,
+    // none at all where agy gave none.
+    for (const [turn, detail] of [
+      ["fail as object", ': {"code":42}'],
+      ["fail as string", ": gateway down"],
+      ["fail silent", ""],
+    ] as const) {
+      const failing = await continuous(input);
+      try {
+        await expect(failing.turn(turn), turn).rejects.toThrow(
+          new RegExp(
+            `${escapeRegExp(`agy --conversation ${sessionId} ended a turn with status ERROR${detail}`)}$`,
+          ),
+        );
+      } finally {
+        await failing.kill();
+      }
+    }
   });
 });

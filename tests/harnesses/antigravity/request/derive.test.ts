@@ -1187,6 +1187,98 @@ test("a placement skill named like a built-in one replaces the built-in's line",
   );
 });
 
+// Measured on 1.6.7 inside the fence: one process fed every turn through stream-json sends a later turn without
+// the server-restart notice a resume adds, the rest alike; no process was driven through a compaction, so the
+// continuous history refuses one by name.
+test("under the continuous history a later turn carries no restart notice, a resumed one does, and a compaction refuses by name", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, true);
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(profileFixture(), document, placement);
+    const kinds = (history: "resumed" | "continuous"): unknown[] =>
+      (
+        deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values, history)
+          .messages ?? []
+      ).map((message) => message.origin);
+
+    const resumed = kinds("resumed");
+    const continuous = kinds("continuous");
+    expect(resumed.at(-1)).toEqual({ from: "injected", kind: "resume-notice" });
+    expect(continuous).toEqual(resumed.slice(0, -1));
+    expect(() =>
+      deriveRequest(
+        document,
+        ownProfile(profile),
+        { type: "compact" },
+        placement,
+        values,
+        "continuous",
+      ),
+    ).toThrow(
+      "the continuous history is measured on one process fed plain turns, never a compaction, so run under --history resumed or with --live",
+    );
+
+    const fixture = readFixture(CONVERSATION);
+    // The command typed as a user turn compacts too, and refuses the same way.
+    expect(() =>
+      deriveRequest(
+        document,
+        ownProfile(profile),
+        { type: "user", text: "/compact" },
+        placement,
+        values,
+        "continuous",
+      ),
+    ).toThrow("never a compaction");
+    // A conversation agy generated no step in compacts nothing, so its /compact goes as a plain turn under either
+    // history, without the notice under the continuous one.
+    const ungenerated = join(dir, "ungenerated.db");
+    writeConversation(ungenerated, { ...fixture, tables: { ...fixture.tables, gen_metadata: [] } });
+    const quiet = await readTrajectory(ungenerated);
+    const quietFill = filledFor(profileFixture(), quiet, placement);
+    const plain = deriveRequest(
+      quiet,
+      ownProfile(quietFill.profile),
+      { type: "compact" },
+      placement,
+      quietFill.values,
+      "continuous",
+    );
+    expect((plain.messages ?? []).map((message) => message.origin)).not.toContainEqual(
+      expect.objectContaining({ kind: "resume-notice" }),
+    );
+    expect(JSON.stringify(plain.messages?.at(-1))).toContain("/compact");
+
+    // A compaction reached past the bound, and a trajectory holding one already, refuse the same way, where the
+    // resumed history derives both (the control).
+    const cases = [
+      ["past-bound", withLastUsage(fixture, 27_051), "fed plain turns, never a compaction"],
+      [
+        "stored-compact",
+        withStoredCompact(fixture),
+        "before any compaction, so a trajectory holding one",
+      ],
+    ] as const;
+    for (const [name, conversation, refusal] of cases) {
+      const path = join(dir, `${name}.db`);
+      writeConversation(path, conversation);
+      const written = await readTrajectory(path);
+      const fill = filledFor(profileFixture(), written, placement);
+      const under = (history: "resumed" | "continuous") =>
+        deriveRequest(
+          written,
+          ownProfile(fill.profile),
+          SAY_HELLO,
+          placement,
+          fill.values,
+          history,
+        );
+      expect(() => under("continuous"), name).toThrow(refusal);
+      expect((under("resumed").messages ?? []).length, name).toBeGreaterThan(1);
+    }
+  });
+});
+
 // The prompt's own skill lines are the probe placement's, under its standard folders, and those alone go before
 // the placement's skills take their place: a manifest root at the workspace, above a home laid inside it, removes
 // none of the built-in lines under that home.

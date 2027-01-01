@@ -19,6 +19,7 @@ import {
 } from "../../../profile/measure/slots.ts";
 import type { Profile, SlotName, SlotSites, SlotValues } from "../../../profile/store/records.ts";
 import { openaiChat } from "../../../request/openai-chat.ts";
+import type { History as TurnHistory } from "../../../request/records.ts";
 import {
   type Extras,
   type Message,
@@ -487,6 +488,34 @@ function pastBound(bodies: ParsedRequests, reported: Reported, model: string): b
   );
 }
 
+// The restart notice agy injects into a resumed turn: a conversation agy starts on this turn gets none, and one
+// process fed every turn adds none to a later turn (measured on 1.6.7 through stream-json, `continuous-history`).
+function noticeFor(steps: number, asked: TurnHistory, now: Date): Message[] {
+  if (steps === 0 || asked === "continuous") return [];
+
+  return [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
+}
+
+// The process the continuous history is measured on was fed plain turns before any compaction, so that history
+// refuses a compaction, asked as the turn or reached past the bound, and a trajectory already holding one, by name.
+function refuseContinuousCompaction(
+  asked: TurnHistory,
+  compacting: boolean,
+  steps: readonly { readonly step: { readonly compaction?: unknown } }[],
+): void {
+  if (asked !== "continuous") return;
+  if (compacting) {
+    throw new Error(
+      "the continuous history is measured on one process fed plain turns, never a compaction, so run under --history resumed or with --live",
+    );
+  }
+  if (steps.some((entry) => entry.step.compaction !== undefined)) {
+    throw new Error(
+      "the continuous history is measured on one process before any compaction, so a trajectory holding one runs under --history resumed or with --live",
+    );
+  }
+}
+
 /** What a turn is to agy: its compact command (a compaction turn, or a user turn that is the command trimmed or with trailing text) with the text it then prints, or a plain turn. */
 type TurnKind =
   | { readonly kind: "command"; readonly text: string }
@@ -535,7 +564,8 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  * @throws {Error} the harness home is not the user home, no model is named by the slots or the trajectory, the date
  *   slot is not a calendar date, a year outside 0000 to 9999 renders in local or UTC time, the profile holds no
  *   compaction request for a compaction turn, the last reply reported more input tokens than measured under a model
- *   whose context bound is unmeasured, or a background task was canceled, whose queued message the store does not carry
+ *   whose context bound is unmeasured, a background task was canceled, whose queued message the store does not carry,
+ *   or the continuous history is asked for a compaction, which no process was driven through
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -543,6 +573,7 @@ export function deriveRequest(
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
+  asked: TurnHistory = "resumed",
 ): Request {
   // The walk admits the document first, as the writer does: the history is built from the trajectory as admitted.
   const trajectory = admitted(document);
@@ -557,11 +588,7 @@ export function deriveRequest(
   const now = turnTime(slots.date ?? localDate());
   const { steps } = trajectory;
   const kind = kindOf(turn);
-  // The notice says the server restarted; a conversation agy starts on this turn gets none.
-  const notice =
-    steps.length === 0
-      ? []
-      : [text(systemMessage(resumeNotice(now)), { from: "injected", kind: RESUME_NOTICE_KIND })];
+  const notice = noticeFor(steps.length, asked, now);
   // The profile is filled once for everything cloned from it; the marked bodies serve the cuts alone.
   const filled = fillProfile(profile, slots, slotSite);
   const bodies = parsedRequests(filled);
@@ -583,6 +610,7 @@ export function deriveRequest(
     generations.calls.length > 0 &&
     pastBound(bodies, lastReported(generations, history.written), model);
   const compacting = generations.calls.length > 0 && (kind.kind === "command" || over);
+  refuseContinuousCompaction(asked, compacting, steps);
   const turnText = compacting ? kind.text : plainText(turn);
   const cloned: Turn = compacting ? { type: "compact" } : turn;
   const base = baseOf(bodies, cloned);
