@@ -19,6 +19,11 @@
 // host's divided by the test runs the machine runs at once, VERBATIM_TEST_LANES in the launcher's own environment,
 // one lane when unset.
 //
+// The test process runs at most that many of a file's concurrent tests at once (bun's --max-concurrency, 20 unset),
+// and never more than the ceiling a fence's pool has by default: a concurrent build test fills the pool by itself,
+// so one admitted past the pool's permits only waits on them while its own clock runs, and a file's whole block of
+// them would read as the block's wall time on each.
+//
 // A build asking no concurrency sizes its sandbox pool from it, one pool per fence in each process that builds (the
 // test process, each worker of --parallel, and by default each CLI or release binary a test spawns, which a test may
 // clear it for), so each such process holds, per fence, the run's share of the host.
@@ -47,7 +52,7 @@ import { lockSync } from "proper-lockfile";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/harness/registry.ts";
 import { socketPathLength } from "../src/harnesses/opencode/launch/launch.ts";
-import { THREADS_VARIABLE } from "../src/profile/build/build.ts";
+import { MOST_SANDBOXES, THREADS_VARIABLE } from "../src/profile/build/build.ts";
 import { RUNTIME_PREFIX, runtimeParent } from "../src/sandbox/process/home.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { directoryStandsAt, errorCode, isMissing, resolvedDirectory } from "../src/shared/fs.ts";
@@ -60,6 +65,8 @@ const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
 // The test runs this machine runs at once, which share its threads; the lane shell that wraps every run sets it.
 const LANES_VARIABLE = "VERBATIM_TEST_LANES";
 const TIER_MARK = "VERBATIM_TEST_TIER";
+// bun's bound on the concurrent tests a file runs at once: the run's thread budget, at most a default pool's ceiling.
+const CONCURRENCY_FLAG = "--max-concurrency";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
 // The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
@@ -671,11 +678,15 @@ async function runTests(run: Run, threads: number): Promise<number> {
   process.on("SIGINT", forward);
   process.on("SIGTERM", forward);
   try {
-    child = Bun.spawn([...run.command, ...run.args, ...files], {
-      cwd: REPO_ROOT,
-      env: launcherEnv(home, runDir, run.tier, threads),
-      stdio: ["inherit", "inherit", "inherit"],
-    });
+    const concurrency = Math.min(threads, MOST_SANDBOXES);
+    child = Bun.spawn(
+      [...run.command, `${CONCURRENCY_FLAG}=${concurrency}`, ...run.args, ...files],
+      {
+        cwd: REPO_ROOT,
+        env: launcherEnv(home, runDir, run.tier, threads),
+        stdio: ["inherit", "inherit", "inherit"],
+      },
+    );
     return await child.exited;
   } finally {
     process.off("SIGINT", forward);

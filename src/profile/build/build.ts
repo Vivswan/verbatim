@@ -179,7 +179,8 @@ const THREADS_PER_SANDBOX: Readonly<Record<Fence, number>> = {
   unshare: 1,
   container: 2,
 };
-const MOST_SANDBOXES = 8;
+/** The ceiling of a pool sized by default: one permit per fence-weighted thread, never more than this; a build's own concurrency is taken as asked. */
+export const MOST_SANDBOXES = 8;
 
 /** The variable naming the host threads this process may run sandboxes on, a whole number of 1 or more; unset, the host's own. The test launcher hands a run its share of the host under it, and a child the run spawns inherits it. */
 export const THREADS_VARIABLE = "VERBATIM_THREADS";

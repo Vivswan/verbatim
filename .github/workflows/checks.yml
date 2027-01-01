@@ -48,7 +48,10 @@ jobs:
       matrix:
         group: [core, cli, profile, antigravity, claude-code, codex, opencode]
     runs-on: ${{ github.event.repository.private && vars.CI_RUNS_ON || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    # The longest groups (profile, cli, core) each run about twenty minutes of fenced example builds on the fastest
+    # runner class GitHub hands out, and the slowest seen runs the same work near twice as long, so a 30-minute
+    # limit falls inside a passing tier's run there.
+    timeout-minutes: 60
     env:
       GROUP: ${{ matrix.group }}
     steps:

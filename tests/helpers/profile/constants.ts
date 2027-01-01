@@ -1,8 +1,9 @@
 // The values the test files share. A full example profile build runs its fenced probes, the example spawned once
-// per turn, beside the sibling tests of its file, which run at once. Each test's timeout includes the wait for a
-// permit from the shared fence pool. The cap is a safety net at one and a half times the longest build the CI
-// runner has shown, 334 s on a green run, rounded down from 501 s to 500 s; it is never a fact a test pins, and it
-// moves for a measured ceiling, never for load.
+// per turn, beside the sibling tests of its file, of which the launcher admits at most the run's thread budget at
+// once and never more than a default fence pool's ceiling (scripts/run_tests.ts). So each test's timeout covers its own
+// build with at most that many siblings sharing the pool. The cap is a safety net over that: a build alone costs
+// under a minute on the slowest CI runner seen, and a test waits on a pool's worth of builds at most. It is never a
+// fact a test pins. It moves for a measured ceiling, never for load.
 import { scaled } from "../host/constants.ts";
 
 /** How long a test that runs one full example profile build may take, in milliseconds. */

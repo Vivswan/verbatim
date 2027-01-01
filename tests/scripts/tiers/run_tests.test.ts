@@ -65,6 +65,7 @@ import {
   sweepStaleHomes,
 } from "../../../scripts/run_tests.ts";
 import { socketPathLength } from "../../../src/harnesses/opencode/launch/launch.ts";
+import { MOST_SANDBOXES } from "../../../src/profile/build/build.ts";
 import { runtimeAbsent } from "../../../src/sandbox/fence/backends/container.ts";
 import { toolAbsent } from "../../../src/sandbox/fence/select/util.ts";
 import { RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
@@ -87,6 +88,10 @@ const E2E_REPORT = join("tests", "e2e", "report.test.ts");
 const FAILING_FILE = join("tests", "failing.test.ts");
 const SLOW_FILE = join("tests", "slow.test.ts");
 const HOLD_FILE = join("tests", "hold.test.ts");
+const CONCURRENT_FILE = join("tests", "concurrent.test.ts");
+// More concurrent tests than a default pool's ceiling, so a run with no lane set reads the ceiling on a wide host.
+const CONCURRENT_TESTS = MOST_SANDBOXES + 2;
+const PEAK_FILE = "peak.txt";
 // Where the launcher's XDG_DATA_HOME puts a rootless container store, and the entry a run leaves unremovable in it.
 const STORE_UNDER_HOME = join(".local", "share", "containers", "storage");
 const HELD_STORE_ENTRY = join(STORE_UNDER_HOME, "held");
@@ -254,12 +259,27 @@ const SCALE_RUNS = [
   ],
 ] as const;
 // The lanes' routes into the budget: the launcher hands down the host's threads divided by the lanes its own
-// environment names, one lane unset, never under 1; an empty count or one that is no whole number of 1 or more is
-// refused.
+// environment names, one lane unset, never under 1, and the test process runs at most that many of a file's
+// concurrent tests at once (a default pool's ceiling where the budget is over it); an empty count or one that is no
+// whole number of 1 or more is refused. No lane set gives the host's own threads, at most that ceiling; half the
+// host's threads in lanes gives a budget between one and the host's own on a host with four threads or more.
+const HALF_LANES = Math.max(1, Math.floor(availableParallelism() / 2));
+const HALF_THREADS = Math.floor(availableParallelism() / HALF_LANES);
 const LANE_RUNS = [
-  ["no variable", undefined, String(availableParallelism())],
-  ["as many lanes as the host has threads", String(availableParallelism()), "1"],
-  ["twice the host's threads in lanes", String(2 * availableParallelism()), "1"],
+  [
+    "no variable",
+    undefined,
+    String(availableParallelism()),
+    Math.min(availableParallelism(), MOST_SANDBOXES),
+  ],
+  [
+    "half the host's threads in lanes",
+    String(HALF_LANES),
+    String(HALF_THREADS),
+    Math.min(CONCURRENT_TESTS, HALF_THREADS),
+  ],
+  ["as many lanes as the host has threads", String(availableParallelism()), "1", 1],
+  ["twice the host's threads in lanes", String(2 * availableParallelism()), "1", 1],
 ] as const;
 const REFUSED_LANES = ["", "0", "abc", "1.5"];
 const FAILING_TEST = `import { test } from "bun:test";
@@ -288,6 +308,26 @@ test("hold", () => {
   mkdirSync(held, { recursive: true });
   writeFileSync(join(held, "layer"), "");
   chmodSync(held, 0o500);
+});
+`;
+
+// Concurrent tests that count how many of them are in flight at once, written where LAUNCHER_PEAK names once all
+// have run: they start together under bun's bound and each holds its place long enough for the rest to be admitted.
+const CONCURRENT_TEST = `import { afterAll, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+
+let running = 0;
+let peak = 0;
+
+afterAll(() => {
+  writeFileSync(process.env.LAUNCHER_PEAK ?? "", String(peak));
+});
+
+test.concurrent.each([${Array.from({ length: CONCURRENT_TESTS }, (_, i) => i + 1).join(", ")}])("in flight %d", async () => {
+  running += 1;
+  peak = Math.max(peak, running);
+  await Bun.sleep(200);
+  running -= 1;
 });
 `;
 
@@ -476,6 +516,7 @@ function scratchCheckout(root: string, podman = false): string {
     [FAILING_FILE, FAILING_TEST],
     [SLOW_FILE, SLOW_TEST],
     [HOLD_FILE, HOLD_TEST],
+    [CONCURRENT_FILE, CONCURRENT_TEST],
   ] as const) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     writeFileSync(join(root, file), content);
@@ -841,6 +882,7 @@ function launcherOptions(
       BUN_TMPDIR: join(root, "caller-bun-tmp"),
       XDG_RUNTIME_DIR: runtime,
       LAUNCHER_REPORT: report,
+      LAUNCHER_PEAK: join(root, PEAK_FILE),
       LAUNCHER_PODMAN: options.podman,
       LAUNCHER_HOLD: options.hold,
       VERBATIM_TEST_LAUNCHER: undefined,
@@ -1685,13 +1727,14 @@ test.each(SCALE_RUNS)(
 );
 
 test.each(LANE_RUNS)(
-  "%s: the report sees the host threads the run may use, the host's own divided by the lanes",
-  (_route, lanes, threads) => {
+  "%s: the report sees the host threads the run may use, the host's own divided by the lanes, and a file runs at most that many concurrent tests at once",
+  (_route, lanes, threads, peak) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
-    const run = launch(scratch.path, [`./${UNIT_REPORT}`], { lanes });
+    const run = launch(scratch.path, [`./${UNIT_REPORT}`, `./${CONCURRENT_FILE}`], { lanes });
 
     expect(run.code).toBe(0);
     expect(run.reports.map((entry) => entry.env.VERBATIM_THREADS)).toEqual([threads]);
+    expect(readFileSync(join(scratch.path, PEAK_FILE), "utf8")).toBe(String(peak));
     expect(run.left).toEqual(run.kept);
   },
 );
