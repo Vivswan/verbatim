@@ -8,9 +8,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
-import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import extension from "../../../../src/harnesses/codex/store/extension.schema.json" with {
@@ -29,7 +28,13 @@ import {
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { covered, objectPaths, RECORD_MUTATIONS, replacedAt } from "../../census/record-census.ts";
+import {
+  covered,
+  type ObjectEntry,
+  objectEntries,
+  RECORD_MUTATIONS,
+} from "../../census/record-census.ts";
+import { planted } from "../../census/record-contract.ts";
 import { schemaObjects, uncoveredObjects } from "../../census/schema-objects.ts";
 import {
   FIXTURES,
@@ -126,7 +131,7 @@ const SETTLED_LINE_KEYS = ["history_sequence", "sampled_through_sequence"];
 // A history entry's authorship is settled too: a rebuilt history takes the kept entry's flag, else false.
 const SETTLED_HISTORY_KEYS = [...SETTLED_LINE_KEYS, "client_authored"];
 
-// A value as the read back shows it, less the keys the writer settles there (numberHistory): an item line's and a
+// A value, read back or planted, less the keys the writer settles there (numberHistory): an item line's and a
 // history metadata entry's sequence numbers are the final pass's, and a history entry's authorship too.
 function unsettled(value: unknown, keys: readonly FieldKey[]): unknown {
   const history = keys.includes("replacement_history_metadata");
@@ -148,16 +153,13 @@ async function silentOne(
   holder: Holder,
   given: SessionDocument,
   home: string,
-  keys: readonly FieldKey[],
+  { keys, object }: ObjectEntry,
   attempt: number,
 ): Promise<string | undefined> {
   const [mutation, mutate] = RECORD_MUTATIONS[attempt] as (typeof RECORD_MUTATIONS)[number];
   const label = `${holder.label} ${fieldPath(...keys) || "(record)"}: ${mutation}`;
-  const value = replacedAt(holder.value, keys, mutate);
-  const document: SessionDocument = {
-    ...given,
-    trajectory: setInUnsafe(given.trajectory, holder.keys, value) as AtifTrajectory,
-  };
+  const mutated = mutate(object);
+  const document = planted(given, [...holder.keys, ...keys], mutated);
   const { paths } = expectOnePass(
     (reduced) => unsupportedFields(reduced, document.blobs),
     document.trajectory,
@@ -170,7 +172,8 @@ async function silentOne(
   // history the steps give without the writer's own build.
   if (mutation === EXTRA_KEY && keys.includes("replacement_history")) return undefined;
 
-  // Let stand, the value is the reader's to carry: it comes back where it was, as given.
+  // Let stand, the value is the reader's to carry: it comes back where it was, as planted, the keys the writer
+  // settles aside, so a key the fixture's object carries and the writer drops shows beside the planted one.
   const scratch = join(
     home,
     `${holder.label}-${fieldPath(...keys)}-${attempt}`.replaceAll(/\W/g, "_"),
@@ -178,10 +181,10 @@ async function silentOne(
   const written = await writeInto(scratch, document);
   const back = await read(written.path);
   const at = [...keysOnReadBack(holder, back), ...keys];
-  const carried =
-    mutation === EXTRA_KEY
-      ? getInUnsafe(back.trajectory, [...at, "extra"]) === 1
-      : isDeepStrictEqual(unsettled(getInUnsafe(back.trajectory, at), keys), mutate({}));
+  const carried = isDeepStrictEqual(
+    unsettled(getInUnsafe(back.trajectory, at), keys),
+    unsettled(mutated, keys),
+  );
 
   return carried ? undefined : `${label} (not as given on read back)`;
 }
@@ -189,9 +192,9 @@ async function silentOne(
 // The census of one holder: each object of its record under each mutation, the labels of the silent ones.
 async function silentAt(holder: Holder, given: SessionDocument, home: string): Promise<string[]> {
   const silent: string[] = [];
-  for (const keys of objectPaths(holder.value)) {
+  for (const entry of objectEntries(holder.value)) {
     for (const attempt of RECORD_MUTATIONS.keys()) {
-      const label = await silentOne(holder, given, home, keys, attempt);
+      const label = await silentOne(holder, given, home, entry, attempt);
       if (label !== undefined) silent.push(label);
     }
   }
@@ -490,18 +493,11 @@ test("a key planted on a kept reasoning element whose item renders anew is named
   );
   const step = ["trajectories", 0, "steps", response];
   const element = [...step, "extensions", NS, "items", 0, "item", "content", 0];
-  const planted = replacedAt(document.trajectory as unknown as JsonValue, element, (object) => ({
-    ...object,
-    extra: 1,
-  }));
-  const edited: SessionDocument = {
-    ...document,
-    trajectory: setInUnsafe(
-      planted,
-      [...step, "content", partAt, "reasoning", "text"],
-      "Edited.",
-    ) as AtifTrajectory,
-  };
+  const edited = planted(
+    planted(document, [...element, "extra"], 1),
+    [...step, "content", partAt, "reasoning", "text"],
+    "Edited.",
+  );
   const { paths } = expectOnePass(
     (reduced) => unsupportedFields(reduced, edited.blobs),
     edited.trajectory,

@@ -1,13 +1,29 @@
-// The census's coverage predicate, pinned where the four censuses only exercise it: a refusal at the object or
-// above covers any mutation; the planted key's own path covers the mutation that planted it alone, since the two
-// that replace the object leave no such key, so a refusal there is an unrelated descendant that covers nothing. A
-// namespace entry, a quoted key under an extensions map, is covered the same way once its path is read as keys.
+// The census's coverage predicate, pinned where the four censuses only exercise it. A refusal at the object or above
+// covers any mutation.
+//
+// The planted key's own path covers the mutation that planted it alone: the two that replace the object leave no
+// such key. A refusal there is an unrelated descendant that covers nothing. A namespace entry, a quoted key under
+// an extensions map, is covered the same way once its path is read as keys.
+//
+// The object walk's keys, pinned where the censuses only consume them. A mutation's label and its coverage read an
+// index as the number fieldKeys gives, and the controls follow the walk's pre-order. neotraverse's page promises no
+// order, and a findPaths tooltip there shows a string index where its filterPaths example shows a number.
 import { expect, test } from "bun:test";
 import { fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
-import { covered } from "./record-census.ts";
+import { covered, objectPaths } from "./record-census.ts";
 
 const OBJECT = ["steps", 0] as const;
 const ENTRY = 'steps[0].extensions["com.github.vivswan.verbatim"]';
+
+test("objectPaths lists every object in pre-order, the root first, an array index a number and a numeric-looking key a string", () => {
+  expect(objectPaths({ list: [{ c: 2 }, 3, [{ d: 4 }]], a: { b: 1 }, "7": { e: 5 } })).toEqual([
+    [],
+    ["7"],
+    ["list", 0],
+    ["list", 2, 0],
+    ["a"],
+  ]);
+});
 
 test("a refusal at the object or above covers every mutation, and the planted key's path covers the extra key alone", () => {
   expect(covered(["steps[0]"], OBJECT, undefined)).toBe(true);

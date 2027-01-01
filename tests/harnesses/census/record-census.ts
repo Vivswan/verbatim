@@ -5,6 +5,7 @@
 // a key the reader never emits would vanish on write. The enumeration is of the fixtures' objects, so each census
 // also holds its fixtures to the objects its schema declares (schema-objects.ts) and plants what they lack.
 import { updateInUnsafe } from "@thi.ng/paths";
+import { filterPaths } from "neotraverse";
 import { atOrUnder, type FieldKey, fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";
 
@@ -18,20 +19,23 @@ export const RECORD_MUTATIONS: readonly (readonly [
   ["a value of another type in place of the object", () => "bad"],
 ];
 
-/** The keys of every object inside `value`, the value itself first when it is one, lists walked by element. */
-export function objectPaths(
-  value: JsonValue,
-  under: readonly FieldKey[] = [],
-): (readonly FieldKey[])[] {
-  if (Array.isArray(value)) {
-    return value.flatMap((item, index) => objectPaths(item, [...under, index]));
-  }
-  if (!isJsonObject(value)) return [];
+/** An object inside a value: the keys from the value to it, and the object itself. */
+export interface ObjectEntry {
+  readonly keys: readonly FieldKey[];
+  readonly object: Record<string, JsonValue>;
+}
 
-  return [
-    under,
-    ...Object.entries(value).flatMap(([key, inner]) => objectPaths(inner, [...under, key])),
-  ];
+/** Every object inside `value` in walk order with its keys, the value itself first when it is one, lists walked by element. */
+export function objectEntries(value: JsonValue): ObjectEntry[] {
+  return filterPaths(value, (_, node) => isJsonObject(node)).map(({ path, node }) => ({
+    keys: path as FieldKey[],
+    object: node,
+  }));
+}
+
+/** The keys of every object inside `value`, as objectEntries lists them. */
+export function objectPaths(value: JsonValue): (readonly FieldKey[])[] {
+  return objectEntries(value).map((entry) => entry.keys);
 }
 
 /** `value` with the object at `keys` replaced by `replacement`, every container on the way copied (the path exists). */
