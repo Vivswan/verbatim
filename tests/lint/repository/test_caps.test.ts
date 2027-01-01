@@ -12,13 +12,14 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Node, SourceFile } from "typescript/ast";
+import type { Node, SourceFile, Statement } from "typescript/ast";
 import {
   isCallExpression,
   isExpressionStatement,
   isIdentifier,
   isPropertyAccessExpression,
   isTaggedTemplateExpression,
+  isVariableStatement,
 } from "typescript/ast/is";
 import { API } from "typescript/async";
 import { TEST_FILES } from "../../../scripts/run_tests.ts";
@@ -53,8 +54,13 @@ const REGISTRATIONS: ReadonlySet<string> = new Set([
 // The names a statement is read by: the registrations and the setter.
 const KNOWN = new Set([DECLARATION, ...REGISTRATIONS]);
 
-// Fixture members registering nothing at their own call, as biome/no_literal_timeout.ts reads them.
+// Fixture members registering nothing at their own call, as biome/no_literal_timeout.ts reads them. Each returns
+// the test (extend a new one, override and scoped the same one: bun-types' test.d.ts), which a top-level const may
+// bind under a name of its own (https://bun.com/docs/test/writing-tests, under Fixtures).
 const FIXTURES = new Set(["extend", "override", "scoped"]);
+
+/** The names a file's top level binds to a fixture's returned test, each to the registration it extends. */
+type Bound = ReadonlyMap<string, string>;
 
 /** Every test file under `root`'s tests folder as bun discovers it, relative to `root`, both tiers. */
 function testFiles(root: string): string[] {
@@ -63,26 +69,49 @@ function testFiles(root: string): string[] {
     .sort();
 }
 
-/** The known name a call's callee spells: bare, as a member (`bt.test`), or behind a modifier's call or a template tag (`test.each(rows)(...)`, `test.each\`...\`(...)`, `test.extend({})(...)`); nothing for a fixture call itself. */
-function knownName(callee: Node, atCall: boolean): string | undefined {
-  if (isIdentifier(callee)) return KNOWN.has(callee.text) ? callee.text : undefined;
-  if (isCallExpression(callee)) return knownName(callee.expression, false);
-  if (isTaggedTemplateExpression(callee)) return knownName(callee.tag, false);
+/** The known name a call's callee spells: bare, a name of `bound`, as a member (`bt.test`), or behind a modifier's call or a template tag (`test.each(rows)(...)`, `test.each\`...\`(...)`, `test.extend({})(...)`); nothing for a fixture call itself. */
+function knownName(callee: Node, atCall: boolean, bound: Bound): string | undefined {
+  if (isIdentifier(callee)) {
+    return bound.get(callee.text) ?? (KNOWN.has(callee.text) ? callee.text : undefined);
+  }
+  if (isCallExpression(callee)) return knownName(callee.expression, false, bound);
+  if (isTaggedTemplateExpression(callee)) return knownName(callee.tag, false, bound);
   if (!isPropertyAccessExpression(callee) || !isIdentifier(callee.name)) return undefined;
 
   const member = callee.name.text;
   if (KNOWN.has(member)) return member;
   if (atCall && FIXTURES.has(member)) return undefined;
 
-  return knownName(callee.expression, false);
+  return knownName(callee.expression, false, bound);
 }
 
-/** Whether the top level of `sourceFile` calls setDefaultTimeout before it registers a test, a describe block, or a hook. */
+/** Binds into `bound` each name `statement` declares to a fixture member's returned test (`test.extend(...)`, a bound name's `.override(...)`), with the registration it extends; a later declarator of the statement reads an earlier one. */
+function bindFixtures(statement: Statement, bound: Map<string, string>): void {
+  if (!isVariableStatement(statement)) return;
+
+  for (const { name, initializer } of statement.declarationList.declarations) {
+    if (!isIdentifier(name) || initializer === undefined) continue;
+    if (!isCallExpression(initializer)) continue;
+
+    const callee = initializer.expression;
+    if (!isPropertyAccessExpression(callee) || !isIdentifier(callee.name)) continue;
+    if (!FIXTURES.has(callee.name.text)) continue;
+
+    const registration = knownName(callee.expression, false, bound);
+    if (registration !== undefined && REGISTRATIONS.has(registration)) {
+      bound.set(name.text, registration);
+    }
+  }
+}
+
+/** Whether the top level of `sourceFile` calls setDefaultTimeout before it registers a test, a describe block, or a hook, through a name bound to a fixture's returned test too. */
 function declaresDefault(sourceFile: SourceFile): boolean {
+  const bound = new Map<string, string>();
   for (const statement of sourceFile.statements) {
+    bindFixtures(statement, bound);
     if (!isExpressionStatement(statement) || !isCallExpression(statement.expression)) continue;
 
-    const name = knownName(statement.expression.expression, true);
+    const name = knownName(statement.expression.expression, true, bound);
     if (name === DECLARATION) return true;
     if (name !== undefined) return false;
   }
@@ -106,7 +135,8 @@ test("every test file under tests/ sets its default cap at its top level, before
   expect(await undeclared(REPO_ROOT, testFiles(REPO_ROOT))).toEqual([]);
 });
 
-// Each passing and each named form under a scratch root, the release tier among the named.
+// Each passing and each named form under a scratch root, the release tier among the named, and a fixture's
+// returned test under a name of its own on both sides, a chained second declarator among the named.
 test("the control: a planted file is named when its top level sets no default before its first registration, in either tier", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-test-caps-"));
   const here = "tests/lint/repository";
@@ -130,6 +160,14 @@ test("the control: a planted file is named when its top level sets no default be
       "test.override({ attempts: 3 });",
       "setDefaultTimeout(STORE_CAP);",
       'test("capped behind the fixture", () => {});',
+    ].join("\n"),
+    [`${here}/bound.test.ts`]: [
+      'import { it, setDefaultTimeout } from "bun:test";',
+      'import { STORE_CAP } from "../../helpers/host/constants.ts";',
+      'const withUser = it.extend({ user: "sample" });',
+      'withUser.override({ user: "other" });',
+      "setDefaultTimeout(STORE_CAP);",
+      'withUser("capped through the bound fixture", ({ user }) => console.log(user));',
     ].join("\n"),
     [`${here}/none.test.ts`]: [
       'import { test } from "bun:test";',
@@ -155,6 +193,20 @@ test("the control: a planted file is named when its top level sets no default be
       'test.each([[1]])("registered under the default %d", () => {});',
       "setDefaultTimeout(STORE_CAP);",
     ].join("\n"),
+    [`${here}/after-bound.test.ts`]: [
+      'import { setDefaultTimeout, test } from "bun:test";',
+      'import { STORE_CAP } from "../../helpers/host/constants.ts";',
+      'const withUser = test.extend({ user: "sample" });',
+      'withUser("registered under the default", ({ user }) => console.log(user));',
+      "setDefaultTimeout(STORE_CAP);",
+    ].join("\n"),
+    [`${here}/after-chained.test.ts`]: [
+      'import { it, setDefaultTimeout } from "bun:test";',
+      'import { STORE_CAP } from "../../helpers/host/constants.ts";',
+      'const withUser = it.extend({ user: "sample" }), withOther = withUser.override({ user: "other" });',
+      'withOther("registered under the default", ({ user }) => console.log(user));',
+      "setDefaultTimeout(STORE_CAP);",
+    ].join("\n"),
     [`${here}/after-table.test.ts`]: [
       'import { setDefaultTimeout, test } from "bun:test";',
       'import { STORE_CAP } from "../../helpers/host/constants.ts";',
@@ -169,6 +221,8 @@ test("the control: a planted file is named when its top level sets no default be
 
   expect(await undeclared(scratch.path, testFiles(scratch.path))).toEqual([
     "tests/e2e/helpers/release.test.ts",
+    `${here}/after-bound.test.ts`,
+    `${here}/after-chained.test.ts`,
     `${here}/after-each.test.ts`,
     `${here}/after-table.test.ts`,
     `${here}/after.test.ts`,
