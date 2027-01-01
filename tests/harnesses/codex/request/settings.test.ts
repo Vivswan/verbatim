@@ -801,10 +801,9 @@ test("a home switch off its shape derives a trusted layer's boolean over it and 
 // the base developer item, measured), `ultra`, a level Codex accepts and resolves against the catalog the derive
 // lacks, the `priority` tier's, a `model` that is no string (the loader reads one before the launcher's flag masks
 // the key), the launcher's own `web_search` and `analytics` a layer can still reach, a forwarded key the fence
-// measured in the home alone, `developer_instructions`, measured and not modeled, and a key the home never
-// forwards, which reaches the fence in the layer's file as laid (`approval_policy = "untrusted"` stops 0.180.0 at
-// load).
-test("a trusted layer's refusals name its file: the instructions keys, ultra, a priority tier, a model that is no string, the launcher's web_search and analytics, an unmeasured forwarded key, developer_instructions and an unforwarded key", async () => {
+// measured in the home alone, and a key the home never forwards, which reaches the fence in the layer's file as
+// laid (`approval_policy = "untrusted"` stops 0.180.0 at load).
+test("a trusted layer's refusals name its file: the instructions keys, ultra, a priority tier, a model that is no string, the launcher's web_search and analytics, an unmeasured forwarded key and an unforwarded key", async () => {
   const lite = await readFixtureDocument("lite.jsonl");
   const refusal = (text: string, home = HOME) =>
     withPlacement({ "workspace/.codex/config.toml": text }, (laid) => {
@@ -864,9 +863,6 @@ test("a trusted layer's refusals name its file: the instructions keys, ultra, a 
   expect(await refusal("[skills]\nmax_context_tokens = 500\n")).toBe(
     "<layer> sets skills.max_context_tokens in a project layer, which no fenced run measured there (the home's config.toml alone was), so use --live",
   );
-  expect(await refusal('developer_instructions = "Note."\n')).toBe(
-    "<layer> sets developer_instructions in a project layer; on a thread opened anew its text became a developer item and the skills listing went (measured), which the derivation does not model; resumed, it moved nothing; use --live",
-  );
   expect(await refusal('approval_policy = "untrusted"\n')).toBe(
     "<layer> sets approval_policy in a project layer, which reaches the fence with the tree where the home's approval_policy is not forwarded, unmeasured, so use --live",
   );
@@ -905,16 +901,18 @@ test("a home config.toml that is a directory or not UTF-8 refuses by name as a l
 // The loader merges a layer's `[skills]` table over the home's key by key (`merge_toml_values`), so a trusted
 // layer's `include_instructions = false` hides the listing as the home's does (measured at 0.180.0, GAPS
 // project-layer) while the home's `max_context_tokens` beside it still reads; the same layer untrusted leaves the
-// switch on, so the listing itself goes where the workspace's differs from the stored one.
-test("a trusted layer's skills.include_instructions = false hides the listing over the home's skills table, and the same layer untrusted sends the listing", async () => {
+// switch on, so the listing itself goes where the workspace's differs from the stored one. A window opened anew
+// renders every section absent (`render_full`), so the switch leaves the listing's part out with nothing in its
+// place, where the untrusted control lists.
+test("a trusted layer's skills.include_instructions = false hides the listing over the home's skills table, on a window opened anew too, and the same layer untrusted sends the listing", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const skillsBlocks = (level: string) =>
+  const skillsBlocks = (level: string, started = document) =>
     withPlacement(
       { "workspace/.codex/config.toml": "[skills]\ninclude_instructions = false\n" },
       async (laid) => {
         trusting(laid, laid.workspace, level, "[skills]\nmax_context_tokens = 9000\n", "");
         const request = await requestFor(
-          document,
+          started,
           PROFILE,
           { type: "user", text: "Hi." },
           laid,
@@ -940,6 +938,8 @@ test("a trusted layer's skills.include_instructions = false hides the listing ov
     ["selected_skills", "## Skills update"],
   ]);
   expect(await skillsBlocks("untrusted")).toEqual([["skills_instructions", "## Skills"]]);
+  expect(await skillsBlocks("trusted", fresh())).toEqual([]);
+  expect(await skillsBlocks("untrusted", fresh())).toEqual([["skills_instructions", "## Skills"]]);
 });
 
 // Measured on 0.180.0 in a container fence, the trusted layer against the same layer untrusted (GAPS project-layer):
@@ -1769,8 +1769,12 @@ test("skills.include_instructions off sends the host notice in the listing's pla
   expect((await blocks(unstored)).filter(([kind]) => String(kind).includes("skills"))).toEqual([
     ["selected_skills", "## Skills update"],
   ]);
-  // A thread with no snapshot and no listing in its history: neither section sends anything.
-  expect((await blocks(fresh())).filter(([kind]) => String(kind).includes("skills"))).toEqual([]);
+  // A thread with no snapshot and no listing in its history: neither section sends anything, and nothing stands
+  // in the listing's place (measured on a window opened anew: the permissions block opens the developer item).
+  expect((await blocks(fresh())).map(([kind]) => kind)).toEqual([
+    "permissions_instructions",
+    "environment_context",
+  ]);
   // A window opened anew renders every section absent (`render_full`), so the listing its history retains draws
   // no notice.
   const opened = withSteps(lite, (steps) => steps.slice(0, 3));
@@ -1821,41 +1825,43 @@ test("a TOML date at a table key refuses as no table, at the top level and under
   );
 });
 
-// From the source (`assemble_initial_context` in `session/mod.rs`): a window opened anew takes the home's
-// `developer_instructions` as the first fragment of its developer bundle (`DeveloperInstructions`, the kind
-// `generic.developer_instructions`), before the skills, permissions and tools blocks; a resumed window renders the
-// world's difference and takes none (measured inert on a resumed thread, and on a written thread opened behind a
-// turn reference).
-test("developer_instructions opens the developer bundle of a window opened anew and nothing on a resumed one", async () => {
+// Measured on a window opened anew (`assemble_initial_context` in `session/mod.rs`): the home's
+// `developer_instructions` is the first fragment of its developer bundle (`DeveloperInstructions`, the kind
+// `generic.developer_instructions`), the skills listing and the permissions block behind it in the same developer
+// item, the environment in a user item of its own; a resumed window renders the world's difference and takes none
+// (measured on a resumed thread, a written one with no stored world, and one opened behind a turn reference).
+// Codex reads the key off the merged table (`cfg.developer_instructions`, core/src/config/mod.rs), so a trusted
+// layer's text opens the bundle as the home's does and over it, and the same layer untrusted leaves the home's.
+test("developer_instructions opens the developer bundle of a window opened anew with the listing behind it, a trusted layer's over the home's and an untrusted one's not, and nothing on a resumed one", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const kinds = (started: SessionDocument) =>
-    withPlacement({ "home/config.toml": 'developer_instructions = "Be brief."\n' }, async (laid) =>
-      (
-        (
-          await requestFor(
-            started,
-            PROFILE,
-            { type: "user", text: "Hi." },
-            { ...PLACEMENT, home: laid.home },
-            RECORDED,
-          )
-        ).messages ?? []
-      )
-        .filter((message) => message.origin?.from === "injected")
-        .flatMap((message) =>
-          message.parts.flatMap((part) =>
-            part.type === "text" && part.origin?.from === "injected"
-              ? [[part.origin.kind, part.text.slice(0, 20)]]
-              : [],
-          ),
-        ),
-    );
+  const layer = 'developer_instructions = "Layer text."\n';
+  const items = (
+    started: SessionDocument,
+    level?: string,
+    home = 'developer_instructions = "Be brief."\n',
+  ) =>
+    withPlacement(
+      level === undefined ? {} : { "workspace/.codex/config.toml": layer },
+      async (laid) => {
+        if (level === undefined) writeFileSync(join(laid.home, "config.toml"), home);
+        else trusting(laid, laid.workspace, level, "", home);
 
-  expect((await kinds(fresh())).slice(0, 2)).toEqual([
-    ["developer_instructions", "Be brief."],
-    ["skills_instructions", "<skills_instructions"],
-  ]);
-  expect((await kinds(document)).map(([kind]) => kind)).not.toContain("developer_instructions");
+        return inputOf(
+          await requestFor(started, PROFILE, { type: "user", text: "Hi." }, laid, RECORDED),
+        ).map((item) => [item.role, ...texts(item).map((text) => text.slice(0, 20))]);
+      },
+    );
+  const opened = (text: string) => [
+    ["developer", text, "<skills_instructions", "<permissions instruc"],
+    ["user", "<environment_context"],
+  ];
+
+  expect((await items(fresh())).slice(1, 3)).toEqual(opened("Be brief."));
+  expect((await items(fresh(), "trusted")).slice(1, 3)).toEqual(opened("Layer text."));
+  expect((await items(fresh(), "trusted", "")).slice(1, 3)).toEqual(opened("Layer text."));
+  expect((await items(fresh(), "untrusted")).slice(1, 3)).toEqual(opened("Be brief."));
+  expect((await items(document)).flat()).not.toContain("Be brief.");
+  expect((await items(document, "trusted")).flat()).not.toContain("Layer text.");
 });
 
 // Measured in the fence on 0.179.0 on a thread past its limit: the compaction request's prompt was config.toml's

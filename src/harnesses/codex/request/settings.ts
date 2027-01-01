@@ -700,7 +700,9 @@ export const FORWARDED_KEYS = [
 // layer; `personality` and the collaboration switch moved nothing at the measured inputs (`friendly`, the switch
 // off) from the layer or the home, so each flows to the home's own reader (`none` refuses there); `instructions`
 // in a layer became the base developer item, so it meets the home's refusal. By the source alone:
-// `model_instructions_file`, read before `instructions`, meets the same refusal.
+// `model_instructions_file`, read before `instructions`, meets the same refusal, and `developer_instructions` is
+// read off the merged table (`cfg.developer_instructions`, core/src/config/mod.rs), so a layer's opens the
+// developer bundle of a window opened anew as the home's does (measured in the home).
 const LAYER_KEYS: ReadonlySet<string> = new Set([
   EFFORT_KEY,
   SUMMARY_KEY,
@@ -715,6 +717,7 @@ const LAYER_KEYS: ReadonlySet<string> = new Set([
   COLLABORATION_KEY,
   INSTRUCTIONS_KEY,
   INSTRUCTIONS_FILE_KEY,
+  DEVELOPER_INSTRUCTIONS_KEY,
 ]);
 
 // The tables a trusted layer sets whose listed sub-keys the derive applies, each table merged key by key over the
@@ -850,7 +853,7 @@ export interface ConfiguredSettings extends HomeDiscovery {
   /** `model_context_window` as written, absent where the key is. */
   readonly window: bigint | undefined;
 
-  /** `developer_instructions` where set and not empty, the text Codex injects as the first developer fragment of a window opened anew (`assemble_initial_context`); nothing on a resumed window (measured). */
+  /** `developer_instructions` where set and not empty, the text Codex injects as the first developer fragment of a window opened anew (`assemble_initial_context`), the skills listing behind it in the same item; nothing on a resumed window (measured). */
   readonly developerInstructions: string | undefined;
 
   /** `include_environment_context`, on where the key is absent: off, no environment block is sent (measured). */
@@ -865,7 +868,7 @@ export interface ConfiguredSettings extends HomeDiscovery {
   /** `personality` as written with the file that set it, absent where the key is; a resume assigns the thread's own record over it. */
   readonly personality: PersonalitySetting | undefined;
 
-  /** `skills.include_instructions`, on where absent: off, a listing the model saw is followed by the hidden-listing notices alone (measured). */
+  /** `skills.include_instructions`, on where absent: off, no listing; one the stored world holds gives way to the hidden-listing notices, a window opened anew or a thread with no stored world sends nothing in its place (measured). */
   readonly skillsListing: boolean;
 
   /** `skills.max_context_tokens` capped at Codex's 10000, the listing's token budget in place of the window's two percent, absent where the key is (measured: a budget of 1 trims the listing, which refuses by name). */
@@ -1961,12 +1964,6 @@ function layerRefusal(key: string, value: unknown): LayerRefusal | undefined {
     return {
       at: [key],
       why: `in a project layer, over the launcher's own ${key}, which no fenced run measured, so use --live`,
-    };
-  }
-  if (key === DEVELOPER_INSTRUCTIONS_KEY) {
-    return {
-      at: [key],
-      why: "in a project layer; on a thread opened anew its text became a developer item and the skills listing went (measured), which the derivation does not model; resumed, it moved nothing; use --live",
     };
   }
   if (FORWARDED_KEYS.includes(key)) {
