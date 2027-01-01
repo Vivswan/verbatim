@@ -7,12 +7,12 @@
 // repository whose origin a user home's git configuration rewrites is the control for a placement that must carry
 // that configuration into the fence: git reads the origin under HOME on both sides.
 //
-// git runs with the test's own PATH and nothing else of its environment, as the slot rules run it; every value is
-// an example, hand-authored.
-import { execFileSync } from "node:child_process";
+// git runs with the test's own PATH and nothing else of its environment, as the slot rules run it, unless the
+// environment is the reading's point and the test gives its own; every value is an example, hand-authored.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { outputFileSync } from "fs-extra/esm";
+import { type Collected, runCollectedSync } from "../../../src/sandbox/process/util.ts";
 
 /** The rewrite as a user-level configuration file holds it: `example:` becomes `https://example.com/`. */
 export const REWRITE_CONFIGURATION = '[url "https://example.com/"]\n\tinsteadOf = example:\n';
@@ -37,6 +37,18 @@ const EXAMPLE_IDENTITY = {
 // The clock a test's commits are stamped with where the call names no other, for the same reason.
 const EXAMPLE_CLOCK = "2026-01-01T10:00:00Z";
 
+/** What one collected git command runs with beyond the defaults every test shares. */
+export interface GitRun {
+  /** The author's and committer's clock, the example clock unless given. */
+  readonly date?: string;
+
+  /** Configuration given on the command line, each `key=value` a `-c` pair before the arguments. */
+  readonly config?: readonly string[];
+
+  /** Milliseconds the command may run before it is killed, unbounded unless given. */
+  readonly timeout?: number;
+}
+
 /**
  * The trees laid under a scratch directory: a repository with one commit and a `sub`, its linked worktree with a
  * `sub`, a plain directory, and a directory holding no git; `git` runs under `gitEnv` with the scratch as the home,
@@ -57,6 +69,27 @@ export function gitEnv(userHome: string): Record<string, string> {
 }
 
 /**
+ * Run git at `cwd` under `env` whole, the example identity and `run.date` as the author's and committer's clock, and
+ * collect what it did: the exit code, stdout and stderr, a refusal among them, for a test whose reading is the
+ * command's verdict (a hook's). A command that cannot start throws.
+ */
+export function gitCollected(
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>>,
+  args: readonly string[],
+  run: GitRun = {},
+): Collected {
+  const date = run.date ?? EXAMPLE_CLOCK;
+  const config = (run.config ?? []).flatMap((pair) => ["-c", pair]);
+
+  return runCollectedSync(["git", ...config, ...args], {
+    cwd,
+    env: { ...env, ...EXAMPLE_IDENTITY, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    timeout: run.timeout,
+  });
+}
+
+/**
  * Run git at `cwd` under `userHome`'s environment (gitEnv), the example identity and `date` as the author's and
  * committer's clock; the trimmed stdout. A failing command throws with git's own stderr in the message.
  */
@@ -66,22 +99,22 @@ export function git(
   args: readonly string[],
   date = EXAMPLE_CLOCK,
 ): string {
-  return execFileSync("git", [...args], {
-    cwd,
-    env: {
-      ...gitEnv(userHome),
-      ...EXAMPLE_IDENTITY,
-      GIT_AUTHOR_DATE: date,
-      GIT_COMMITTER_DATE: date,
-    },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  }).trim();
+  const ran = gitCollected(cwd, gitEnv(userHome), args, { date });
+  if (ran.code !== 0) {
+    throw new Error(`git ${args.join(" ")} exited ${ran.code}: ${ran.stderr.trim()}`);
+  }
+
+  return ran.stdout.trim();
 }
 
-/** Make `tree` a repository on an unborn `main`, git making the directory and its missing parents, run under `userHome`. */
-export function initRepository(tree: string, userHome: string): void {
-  git(userHome, userHome, ["init", "-q", "-b", "main", tree]);
+/**
+ * Make `tree` a repository on an unborn `main`, git making the directory and its missing parents, run under
+ * `userHome`; `gitDir` puts its git directory there (`--separate-git-dir`), as a submodule's sits under the
+ * superproject's `.git/modules`.
+ */
+export function initRepository(tree: string, userHome: string, gitDir?: string): void {
+  const separate = gitDir === undefined ? [] : ["--separate-git-dir", gitDir];
+  git(userHome, userHome, ["init", "-q", "-b", "main", ...separate, tree]);
 }
 
 /** A repository of one commit on `main`, `74d0105 add notes` over `notes.txt`, made by git at `scratch/<name>` under `scratch` as the home. */

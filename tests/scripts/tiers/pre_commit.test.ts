@@ -11,8 +11,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type Collected, runCollectedSync } from "../../../src/sandbox/process/util.ts";
+import type { Collected } from "../../../src/sandbox/process/util.ts";
 import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
+import { git, gitCollected, initRepository } from "../../helpers/host/git.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
@@ -111,22 +112,18 @@ const CASES: readonly [name: string, line: string, clone: Clone, verdict: Verdic
   ],
 ];
 
-/** git in `repository`, with the checkout's hooks folder and an example identity given per command. */
-function git(
+/**
+ * git in `repository` under `env`, the process's own with the case's variables, since the hook's bun processes need
+ * it, with the checkout's hooks folder given per command; collected, since the hook's verdict is the exit code and
+ * what git relays on stderr.
+ */
+function hooked(
   repository: string,
   env: Record<string, string | undefined>,
   ...args: string[]
 ): Collected {
-  const config = [
-    `core.hooksPath=${HOOKS}`,
-    "user.name=example",
-    "user.email=example-user@example.com",
-    "init.defaultBranch=main",
-  ].flatMap((pair) => ["-c", pair]);
-
-  return runCollectedSync(["git", ...config, ...args], {
-    cwd: repository,
-    env,
+  return gitCollected(repository, env, args, {
+    config: [`core.hooksPath=${HOOKS}`],
     timeout: COMMIT_CAP,
   });
 }
@@ -152,12 +149,11 @@ function contents(directory: string): Record<string, string> {
   );
 }
 
-/** A scratch repository with `line` as its one source file staged, the three repository statics no-ops, and the dotenv sinks in its `.env`. */
+/** A scratch repository with `line` as its one source file staged, the three repository statics no-ops, and the dotenv sinks in its `.env`; no hook runs before the commit, so it is made under the scratch as the home. */
 function scratchRepository(
   scratch: string,
   line: string,
   dotenvSinks: Record<string, string>,
-  env: Record<string, string | undefined>,
 ): string {
   const repository = join(scratch, "repository");
   mkdirSync(repository);
@@ -173,13 +169,8 @@ function scratchRepository(
   writeFileSync(join(repository, "over.ts"), `${line}\n`);
   const dotenv = Object.entries(dotenvSinks).map(([variable, file]) => `${variable}=${file}`);
   writeFileSync(join(repository, ".env"), `${dotenv.join("\n")}\n`);
-  for (const args of [
-    ["init", "-q"],
-    ["add", "."],
-  ]) {
-    const ran = git(repository, env, ...args);
-    if (ran.code !== 0) throw new Error(`git ${args.join(" ")} exited ${ran.code}: ${ran.stderr}`);
-  }
+  initRepository(repository, scratch);
+  git(repository, scratch, ["add", "."]);
 
   return repository;
 }
@@ -222,10 +213,10 @@ for (const [name, line, clone, verdict] of CASES) {
         [CLONE_VARIABLE]: cloneOf(clone, scratch.path),
         ...plantSinks(sinks, "environment"),
       };
-      const repository = scratchRepository(scratch.path, line, plantSinks(sinks, "dotenv"), env);
+      const repository = scratchRepository(scratch.path, line, plantSinks(sinks, "dotenv"));
 
-      const commit = git(repository, env, "commit", "-q", "-m", "scratch");
-      const head = git(repository, env, "rev-parse", "--verify", "-q", "HEAD");
+      const commit = hooked(repository, env, "commit", "-q", "-m", "scratch");
+      const head = hooked(repository, env, "rev-parse", "--verify", "-q", "HEAD");
 
       expect(
         {

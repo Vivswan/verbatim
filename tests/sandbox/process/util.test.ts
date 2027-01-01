@@ -23,6 +23,7 @@ import {
 } from "../../../src/sandbox/process/util.ts";
 import { isRunning } from "../../../src/shared/temp.ts";
 import { CHILD_CAP, SANDBOX_CAP } from "../../helpers/host/constants.ts";
+import { initRepository } from "../../helpers/host/git.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
@@ -105,13 +106,15 @@ test.each(COLLECTORS)(
 // An external fact nothing else enforces: git reads GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM as its two configuration
 // files and GIT_CONFIG_NOSYSTEM as the switch, so under gitEnvironment an invalid global file in the home cannot fail
 // a reading, where under a bare home it fails every command (a review found the slot's and a reminder's readings apart).
+//
+// The two readings run git directly, so no runner of the tests' own sits between the environment and the verdict.
 test("a git reading under gitEnvironment ignores an invalid global configuration in the home; the control under the bare home fails on it", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-util-git-"));
   const home = join(scratch.path, "home");
   const repository = join(scratch.path, "repository");
   mkdirSync(home);
+  initRepository(repository, home);
   writeFileSync(join(home, ".gitconfig"), "[core\n");
-  execFileSync("git", ["init", "-q", repository], { env: gitEnvironment(process.env.PATH, home) });
   // The control's git prints its refusal on stderr, which is the reading, not noise for the run's log.
   const read = (env: Record<string, string>): string =>
     execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {

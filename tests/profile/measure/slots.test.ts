@@ -285,7 +285,7 @@ test("the project slot is the main checkout under its subdirectories and linked 
   // A submodule's shape without git-submodule's shell script: a `.git` file whose git directory, under the
   // superproject's `.git/modules`, is its own common directory.
   mkdirSync(join(repository, ".git", "modules"));
-  git("init", "-q", "--separate-git-dir", join(repository, ".git", "modules", "module"), module);
+  initRepository(module, scratch.path, join(repository, ".git", "modules", "module"));
   mkdirSync(join(repository, "sub", "two"));
   mkdirSync(join(module, "sub"));
   initRepository(spaced, scratch.path);
