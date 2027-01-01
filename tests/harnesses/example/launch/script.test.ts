@@ -4,9 +4,12 @@
 // filesystem cannot resolve crashing the script, a session touched after a refused
 // post, or an empty or conflicting flag let through to fail at the endpoint would each show up later as a probe that
 // disagreed with the derivation for no visible reason. The home's tools file is the one piece the derivation leaves
-// to the live side: a file not offered, or a malformed one posted, would hide the home's tools from a check.
+// to the live side: a file not offered, or a malformed one posted, would hide the home's tools from a check. The
+// home's hooks file is the one thing the script starts outside the process: a command not run, run elsewhere than
+// the workspace, or its output left out of the prompt would make --live agree with a derive that refuses it.
 import { expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
@@ -31,12 +34,19 @@ import { startRecorder } from "../../../../src/recorder/server.ts";
 import type { FunctionTool } from "../../../../src/request/records.ts";
 import {
   exampleProfile,
+  FAILING_COMMAND,
+  FAILING_TAIL,
   HOME_TOOL,
+  HOOK_MARKER,
+  hooksText,
+  MARKER_COMMAND,
   MODEL,
+  REFUSED_HOOKS_FILES,
   readFileTurn,
   scriptedRequests,
   sessionWith,
   textTurn,
+  writeHooksFile,
   writeToolsFile,
 } from "../harness/fixtures.ts";
 
@@ -195,6 +205,30 @@ test("a session laid into another home offers that home's tools file, not the on
   expect(first?.tools).toMatchObject([...EXAMPLE_TOOLS, HOME_TOOL]);
 });
 
+// The hook runs through the shell with the workspace as its directory (its marker lands there, and the file it
+// reads sits there alone) and what it prints ends the prompt, after the AGENTS.md text; the control home has no
+// hooks file.
+test("the hooks file's command runs through the shell in the workspace, where it leaves its marker, and its output ends the prompt after the AGENTS.md text; a home without one leaves the prompt as it was", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  writeHooksFile(
+    join(scratch.path, "home"),
+    hooksText(`${MARKER_COMMAND} && read -r line < notes.txt && echo "$line"`),
+  );
+  using bare = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+  const files = { "AGENTS.md": "Answer in one line.\n", "notes.txt": "Milk.\n" };
+
+  const { log } = await takeTurn(scratch.path, files, [textTurn("Hi.")]);
+  const { log: bareLog } = await takeTurn(bare.path, files, [textTurn("Hi.")]);
+
+  expect(existsSync(join(scratch.path, "workspace", HOOK_MARKER))).toBe(true);
+  const [first] = await scriptedRequests(log);
+  const [bareFirst] = await scriptedRequests(bareLog);
+  expect(first?.system).toEqual([
+    { text: `${EXAMPLE_PROMPT}\n\nAnswer in one line.\n\n\nMilk.\n` },
+  ]);
+  expect(bareFirst?.system).toEqual([{ text: `${EXAMPLE_PROMPT}\n\nAnswer in one line.\n` }]);
+});
+
 // Every refusal names the file; the structural ones name the fault's place in the list through the schema.
 const ACCEPTS = ": expected a JSON list of function tools the API accepts (";
 const REFUSED_TOOLS_FILES: readonly [name: string, text: string, tail: string][] = [
@@ -294,12 +328,40 @@ const REFUSED_TOOLS_FILES: readonly [name: string, text: string, tail: string][]
   ],
 ];
 
-test.each(REFUSED_TOOLS_FILES)(
-  "a tools file holding %s is refused naming the file before any post, the session left as it was",
-  async (_name, text, tail) => {
+/** A home file the script refuses by its path before any post: how it is planted under a home, and what follows the path in the refusal. */
+type RefusedHomeFile = readonly [name: string, plant: (home: string) => string, tail: string];
+
+// The two files the script reads under its home: the tools file through the script's own reader, the hooks file
+// through `hookOf`, which the derive shares; the hook that exits otherwise than 0 is the script's alone, since the
+// derive starts none.
+const REFUSED_HOME_FILES: readonly RefusedHomeFile[] = [
+  ...REFUSED_TOOLS_FILES.map(
+    ([name, text, tail]): RefusedHomeFile => [
+      `a tools file holding ${name}`,
+      (home) => writeToolsFile(home, text),
+      tail,
+    ],
+  ),
+  ...REFUSED_HOOKS_FILES.map(
+    ([name, text, tail]): RefusedHomeFile => [
+      `a hooks file holding ${name}`,
+      (home) => writeHooksFile(home, text),
+      tail,
+    ],
+  ),
+  [
+    "a hooks file whose command exits otherwise than 0",
+    (home) => writeHooksFile(home, hooksText(FAILING_COMMAND)),
+    FAILING_TAIL,
+  ],
+];
+
+test.each(REFUSED_HOME_FILES)(
+  "%s is refused naming the file before any post, the session left as it was",
+  async (_name, plant, tail) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
     const { home, workspace } = layout(scratch.path, {});
-    const file = writeToolsFile(home, text);
+    const file = plant(home);
     const written = await write(sessionWith([]), exampleProfile(), {
       home,
       userHome: home,

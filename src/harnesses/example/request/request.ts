@@ -5,7 +5,8 @@
 // type marker) and equals what the recorder keeps of the live call.
 
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
+import Ajv from "ajv/dist/jtd.js";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
   Action,
@@ -36,8 +37,12 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { isPresent } from "../../../shared/fs.ts";
-import type { JsonObject } from "../../../shared/json.ts";
-import type { RequestProfiles } from "../../contract/harness/harness.ts";
+import { type JsonObject, textFileOf } from "../../../shared/json.ts";
+import {
+  type ExternalRun,
+  ExternalRunError,
+  type RequestProfiles,
+} from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   AGENTS_FILE,
@@ -45,17 +50,76 @@ import {
   EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
   type Framing,
+  HOOK_EVENT,
+  HOOKS_FILE,
   LOCAL_COMMAND_PREFIX,
   TOOLS_FILE,
 } from "../harness/records.ts";
 
+// The hooks file's shape: one member, the event, naming a command line; parsed and held to it at once.
+const parseHooksFile = new Ajv().compileParser<Record<typeof HOOK_EVENT, string>>({
+  properties: { [HOOK_EVENT]: { type: "string" } },
+});
+
+// The GAPS row the hook's refusal cites.
+const HOOK_ROW = "external-runs";
+
+// What the hook contributes to the request, in the refusal's words.
+const HOOK_EFFECT = "whose command's output the script folds into its prompt";
+
+/** The hook a home's hooks file names: the file, and the command line under its one event. */
+export interface Hook {
+  readonly file: string;
+  readonly command: string;
+}
+
 /**
  * What the example reads under its home: the tools file, which a live run lays and the script offers beside its own
- * tool; the derive clones the profile's tools instead, so the file's are the home's own (`owned`). The prompt
- * takes the workspace's AGENTS.md alone.
+ * tool; the derive clones the profile's tools instead, so the file's are the home's own (`owned`). The hooks file,
+ * `.example/hooks.json`, whose command a live run's script starts, its output ending the live prompt, and the
+ * derive refuses by name, since no derived prompt carries it. The prompt takes the workspace's AGENTS.md alone.
  */
 export function placementPaths(): readonly HomePath[] {
-  return [{ root: "home", path: TOOLS_FILE }];
+  return [
+    { root: "home", path: TOOLS_FILE },
+    { root: "home", path: HOOKS_FILE },
+  ];
+}
+
+/**
+ * The hook the home's hooks file names, which the script starts through the shell at a live turn and the derive
+ * refuses; nothing where the home has no file.
+ *
+ * @throws {Error} the file cannot be read for a reason other than its absence, or is not a JSON object whose one
+ *   member, `SessionStart`, names a command line, by its path
+ */
+export function hookOf(home: string): Hook | undefined {
+  const file = join(home, HOOKS_FILE);
+  const text = textFileOf(file);
+  if (text === undefined) return undefined;
+
+  const parsed = parseHooksFile(text);
+  if (parsed === undefined) {
+    throw new Error(`${file} is not a hooks file: ${parseHooksFile.message}`);
+  }
+
+  const command = parsed[HOOK_EVENT];
+  if (command === "") throw new Error(`${file}: ${HOOK_EVENT} names no command`);
+
+  return { file, command };
+}
+
+/**
+ * What the placement names that the example would start outside the process, each as `ExternalRun`: the home's
+ * hook, one at most, under its event as the key.
+ *
+ * @throws as `hookOf`
+ */
+export function externalRuns(placement: Placement): ExternalRun[] {
+  const hook = hookOf(placement.home);
+  if (hook === undefined) return [];
+
+  return [{ kind: "hook", file: hook.file, key: HOOK_EVENT, effect: HOOK_EFFECT, row: HOOK_ROW }];
 }
 
 /** Where the example prints a slot: the model in the request body's `model` field alone, the day after its label on the dated prompt's last line, a path wherever it refers to it. */
@@ -233,8 +297,10 @@ export function requestOf(
  * messages recomputed, each naming the step it renders. The example's prompt carries no other slot, and its
  * document carries no media, so nothing else of `slots` or the blobs is read.
  *
- * @throws {Error} the trajectory has no trajectory record, no model is named by the slots or the trajectory, or the
- *   profile holds no compaction request to clone for a compaction turn
+ * @throws {ExternalRunError} the home's hooks file names a command, which the script would start outside the
+ *   process and the derive never does
+ * @throws {Error} the trajectory has no trajectory record, no model is named by the slots or the trajectory, the
+ *   profile holds no compaction request to clone for a compaction turn, or the hooks file is not one (`hookOf`)
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -249,6 +315,9 @@ export function deriveRequest(
       `the example answers ${JSON.stringify(turn.text)} itself and makes no model call, so there is no request to derive`,
     );
   }
+
+  const [run] = externalRuns(placement);
+  if (run !== undefined) throw new ExternalRunError(run);
 
   const model = slots.model ?? namedModel(document.trajectory);
   const filled = fillProfile(profile, { ...slots, model }, slotSite);

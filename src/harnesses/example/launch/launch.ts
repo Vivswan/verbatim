@@ -10,6 +10,7 @@ import { KEY_HEADERS } from "../../../request/records.ts";
 import {
   driveLines,
   findShippedScript,
+  lastLine,
   runCollected,
   shippedCopy,
 } from "../../../sandbox/process/util.ts";
@@ -50,9 +51,9 @@ const LAUNCHER = `${basename(EXAMPLE_SCRIPT)}.mjs`;
 const providerBase: Launch["providerBase"] = identity;
 
 function launcherFor(version: string): string {
-  const call = `main(process.argv.slice(2), process.env, process.cwd(), ${JSON.stringify(version)})`;
+  const call = `program(process.argv.slice(2), process.env, process.cwd(), ${JSON.stringify(version)})`;
 
-  return `import { main } from "./${PROGRAM_COPY}";\n\nawait ${call};\n`;
+  return `import { program } from "./${PROGRAM_COPY}";\n\nawait ${call};\n`;
 }
 
 // The script as a program of its own at `copy`: the package's bundle copied, a checkout's source bundled by bun,
@@ -131,7 +132,13 @@ async function runBinary(
   const result = await runCollected(argv, { cwd: workspace, env: process.env });
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
-  if (result.code !== 0) throw new Error(`the example script exited ${result.code}`);
+  if (result.code !== 0) {
+    // The script's last line is its reason, which a live turn's failure reports (`failureLine`).
+    const reason = lastLine(result.stderr);
+    throw new Error(
+      `the example script exited ${result.code}${reason === "" ? "" : `: ${reason}`}`,
+    );
+  }
 }
 
 async function resume(input: ResumeInput): Promise<void> {

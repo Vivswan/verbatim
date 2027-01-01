@@ -10,7 +10,7 @@ import { cpSync, existsSync, mkdtempDisposableSync } from "node:fs";
 import { mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { omit, uniq } from "es-toolkit";
+import { escapeRegExp, omit, uniq } from "es-toolkit";
 import { from, printHarnessRef, sessionDocumentOf } from "../../../src/api/entry/index.ts";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -21,6 +21,7 @@ import { harness as exampleHarness } from "../../../src/harnesses/example/harnes
 import {
   EXAMPLE_HEAD,
   EXAMPLE_MAX_TOKENS,
+  HOOKS_FILE,
   READ_FILE_TOOL,
   TURNS_MODE,
 } from "../../../src/harnesses/example/harness/records.ts";
@@ -44,6 +45,14 @@ import {
   FULL_TREE,
   SESSION_ID,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
+import {
+  FAILING_COMMAND,
+  FAILING_TAIL,
+  HOOK_COMMAND,
+  HOOK_OUTPUT,
+  hooksText,
+  writeHooksFile,
+} from "../../harnesses/example/harness/fixtures.ts";
 import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
@@ -804,6 +813,42 @@ test("a turn the harness answers with no model call: --live and --check refuse b
   );
   expect(derived.code).toBe(2);
   expect(derived.stderr).toContain('the example answers "/help" itself and makes no model call');
+});
+
+// The hooks file under --home names a command the script starts outside the process: the derive refuses by the
+// file with the one way out, --check refuses the same after its live run with the flag to leave behind, --live
+// runs the command inside the fence, the wire body's prompt ending with what it printed, and a command that fails
+// stops the live turn with the file and the exit reason behind the turn's exit.
+test("a hooks file under --home: the derive and --check refuse naming the file and SessionStart, --check's hint names the flag to leave behind, --live carries the hook's output, and a failing command's reason reaches --live's error", async () => {
+  const home = join(fx.work, "hooked-home");
+  writeHooksFile(home, hooksText(HOOK_COMMAND));
+  const file = join(await realpath(home), HOOKS_FILE);
+  const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--home", home];
+  const refusal = `verbatim request: ${file} sets SessionStart, whose command's output the script folds into its prompt; the derive starts no hook outside the process (GAPS external-runs); run with --live`;
+
+  const derived = await verbatim("request", "example", ...turn);
+  const check = await verbatim("request", "example", ...turn, "--check");
+  const live = await verbatim("request", "example", ...turn, "--as", "wire", "--live");
+
+  expect([derived.code, derived.stdout]).toEqual([2, ""]);
+  expect(derived.stderr).toEndWith(`${refusal}, which leaves it to the harness\n`);
+  expect([check.code, check.stdout]).toEqual([2, ""]);
+  expect(ownLines(check.stderr)).toEndWith(
+    `${refusal}, without --check, which leaves it to the harness\n`,
+  );
+  expect(live.code).toBe(0);
+  expect(JSON.parse(live.stdout).system).toEndWith(`\n\n${HOOK_OUTPUT}`);
+
+  writeHooksFile(home, hooksText(FAILING_COMMAND));
+  const failed = await verbatim("request", "example", ...turn, "--live");
+
+  expect([failed.code, failed.stdout]).toEqual([2, ""]);
+  expect(failed.stderr).toMatch(
+    new RegExp(
+      `^verbatim request: request --live: the user turn exited 1: the example script exited 1: .*${escapeRegExp(HOOKS_FILE)}${escapeRegExp(FAILING_TAIL)}$`,
+      "m",
+    ),
+  );
 });
 
 test("--check with a derive that disagrees prints the wire diff, the prompt named beside it, and exits 1", async () => {

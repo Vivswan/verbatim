@@ -437,8 +437,10 @@ export interface Harness {
    * and the CLI pass those directories. The derive starts nothing the placement configures: no hook, MCP server, or
    * plug-in it names runs, and where the request would depend on one's output the plug-in refuses with
    * `ExternalRunError`, naming the file and key, while the documents beside it stay read; `--live` leaves it to the
-   * harness; the one program a derive runs is the slot rules' `git rev-parse` over the tree, under no user
-   * configuration (`gitEnvironment`). `profiles.own` arrives as built, its slots marked: the plug-in fills what
+   * harness. The template plug-in's hooks file (gaps/example.md, its `external-runs` row) is the shape every
+   * plug-in follows: a census of what the placement names (`externalRuns`), its first entry refused, and the live
+   * run starting it under the fence selected (`none` included). The one program a derive runs is the slot rules'
+   * `git rev-parse` over the tree, under no user configuration (`gitEnvironment`). `profiles.own` arrives as built, its slots marked: the plug-in fills what
    * it clones (`fillProfile`, with its own `slotSite`) and cuts the structure it regenerates in the marked text,
    * where no value can spell a boundary, filling the pieces around it (`fillText`, `fillSpliced`); `profiles.named`
    * holds the profile under each other string `namedModels` gave, which a request composed under that string

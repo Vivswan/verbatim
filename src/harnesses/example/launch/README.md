@@ -5,5 +5,5 @@ How the harness's binary is found and run, and how the probe drives it.
 ```text
 launch.ts    binary, latest, fetch, homeUnder, seed, providerBase, env, resume, compact, tokensBeforeCompact, probeWindow, keyHeaders
 probe.ts     the probe suites, with this harness's own tool names and the files each lays
-script.ts    the example's binary, a script in the package; a real harness has none
+script.ts    the example's binary, a script in the package, which starts the command `.example/hooks.json` names as a harness starts its hooks, its output ending the live prompt; a real harness has none
 ```

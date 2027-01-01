@@ -2,8 +2,8 @@
 // the live bodies a probe of it would have kept; a document with one trajectory; the scripted turns the recorder
 // answers with.
 
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { outputFileSync } from "fs-extra/esm";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   ATIF_SCHEMA_VERSION,
@@ -20,6 +20,8 @@ import {
   EXAMPLE_PROMPT,
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
+  HOOK_EVENT,
+  HOOKS_FILE,
   TOOLS_FILE,
 } from "../../../../src/harnesses/example/harness/records.ts";
 import { probeDigest } from "../../../../src/profile/build/build.ts";
@@ -58,9 +60,54 @@ export const HOME_TOOL: FunctionTool = {
 
 /** Write `text` as the tools file under `home`, where the script and a live run's laying find it; the file's path. */
 export function writeToolsFile(home: string, text: string): string {
-  const file = join(home, TOOLS_FILE);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, text);
+  return writeHomeFile(home, TOOLS_FILE, text);
+}
+
+/** The command the hooks file of the tests names: it prints one line, which the live prompt ends with. */
+export const HOOK_COMMAND = "echo Hook says hello.";
+
+/** What `HOOK_COMMAND` writes, the line a prompt ends with once the script ran it. */
+export const HOOK_OUTPUT = "Hook says hello.\n";
+
+/** The file `MARKER_COMMAND` leaves in the directory it runs in: present once the script ran the hook there, absent after a derive. */
+export const HOOK_MARKER = "hook.ran";
+
+/** A command that leaves `HOOK_MARKER` where it runs. Every command the tests name is shell builtins alone: the unit tier's PATH is a scratch bin of a few tools (run_tests.ts's UNIT_TOOLS), cat not among them. */
+export const MARKER_COMMAND = `: > ${HOOK_MARKER}`;
+
+/** A command that writes two lines to stderr and exits 3: the hook the script refuses before any post, on one line carrying the last of the two. */
+export const FAILING_COMMAND = "echo warned >&2; echo failed >&2; exit 3";
+
+/** What follows the file's path in the script's refusal of `FAILING_COMMAND`, which a live turn's failure carries whole. */
+export const FAILING_TAIL = ": the SessionStart hook exited 3: failed";
+
+/** The hooks file's text naming `command` under the one event. */
+export function hooksText(command: string): string {
+  return JSON.stringify({ [HOOK_EVENT]: command });
+}
+
+/** Write `text` as the hooks file under `home`, where the script, the derive and a live run's laying find it; the file's path. */
+export function writeHooksFile(home: string, text: string): string {
+  return writeHomeFile(home, HOOKS_FILE, text);
+}
+
+/** The hooks file texts the one reader refuses, for the script and the derive alike, each with what follows the file's path in the refusal. */
+export const REFUSED_HOOKS_FILES: readonly [name: string, text: string, tail: string][] = [
+  ["text that is not JSON", "{", " is not a hooks file: "],
+  ["a JSON list", "[]", " is not a hooks file: "],
+  ["an object naming no SessionStart", "{}", " is not a hooks file: "],
+  [
+    "an object with a member beside SessionStart",
+    '{"SessionStart":"true","PreToolUse":"true"}',
+    " is not a hooks file: ",
+  ],
+  ["a SessionStart that is not a string", '{"SessionStart":["true"]}', " is not a hooks file: "],
+  ["an empty command", '{"SessionStart":""}', ": SessionStart names no command"],
+];
+
+function writeHomeFile(home: string, under: string, text: string): string {
+  const file = join(home, under);
+  outputFileSync(file, text);
 
   return file;
 }

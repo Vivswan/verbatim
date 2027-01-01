@@ -1,11 +1,11 @@
 // The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
-// The example harness's binary: a script that reads a session file, posts one Anthropic-dialect request per model
 // call to the endpoint its environment names, with the key under the header it names and the extra headers it
 // names, offering its own tool and the home's tools file's and running the one it can (read_file; any other call
 // comes back as an errored result), appends what happened to the session, and exits. It renders the same assembly
-// the derivation uses, so the two agree by construction, but for the tools file under its home, which the script
-// offers as a harness's plugins add tools and the derivation leaves to the live side (the harness record's `owned`,
-// under the home).
+// the derivation uses, so the two agree by construction, but for two things under its home: the tools file, which
+// the script offers as a harness's plugins add tools and the derivation leaves to the live side (the harness
+// record's `owned`, under the home), and the hooks file, whose command the script starts as a harness starts its
+// hooks and the derivation refuses by name.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
@@ -33,6 +33,7 @@ import {
   KEY_HEADERS,
   requestHeaders,
 } from "../../../request/records.ts";
+import { lastLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent, realInside } from "../../../shared/fs.ts";
@@ -51,6 +52,7 @@ import {
   EXAMPLE_VERSION,
   type Framing,
   HEADERS_VAR,
+  HOOK_EVENT,
   KEY_HEADER_VAR,
   KEY_VAR,
   LOCAL_COMMAND_PREFIX,
@@ -60,7 +62,7 @@ import {
   TOOLS_FILE,
   TURNS_MODE,
 } from "../harness/records.ts";
-import { promptFor, requestOf } from "../request/request.ts";
+import { hookOf, promptFor, requestOf } from "../request/request.ts";
 import { placedAs } from "../session/locate.ts";
 import { parseSessionFile } from "../session/read.ts";
 import { renderSessionFile } from "../session/write.ts";
@@ -69,6 +71,8 @@ const TOOL_USE_STOP = "tool_use";
 const COMPACTION_TRIGGER = "manual";
 const COMPACTION_BOUNDARY = "replace";
 const USAGE = `usage: ${EXAMPLE_SCRIPT} --session=<file> (--text=<text> | --compact | --turns), or --version`;
+// What the hook's command line runs under, as a harness runs its hooks.
+const SHELL = ["/bin/sh", "-c"];
 // The tools file's shape: the profile schema's own function tool, held to what the Anthropic API documents of a
 // custom tool (the name's pattern; the parameters a JSON Schema object with an object root, its input schema; the
 // description optional) and to the file's own place (no wire extras, which are the dialect's, so a conflicting
@@ -242,10 +246,38 @@ function homeTools(home: string): FunctionTool[] {
   return parsed;
 }
 
+// The hook's output, which the prompt ends with: the home's command run through the shell in the workspace under
+// the script's own environment, before any post; one that exits otherwise than 0 is refused by its file on one
+// line, with the last line of its stderr, where a tool puts its reason, so a launcher reading the refusal's last
+// line keeps the file and the code.
+function hookOutput(home: string, workspace: string): string | undefined {
+  const hook = hookOf(home);
+  if (hook === undefined) return undefined;
+
+  const ran = runCollectedSync([...SHELL, hook.command], { cwd: workspace, env: process.env });
+  if (ran.code !== 0) {
+    const stderr = lastLine(ran.stderr);
+    throw new Error(
+      `${hook.file}: the ${HOOK_EVENT} hook exited ${ran.code}${stderr === "" ? "" : `: ${stderr}`}`,
+    );
+  }
+
+  return ran.stdout;
+}
+
+// The prompt as the placement shapes it: the workspace's AGENTS.md folded in, then the hook's output, each after a
+// blank line.
+function promptOf(home: string, workspace: string): string {
+  const prompt = promptFor(EXAMPLE_PROMPT, workspace);
+  const hooked = hookOutput(home, workspace);
+
+  return hooked === undefined ? prompt : `${prompt}\n\n${hooked}`;
+}
+
 function framingOf(home: string, workspace: string, version: string): Framing {
   return {
     harness: { name: EXAMPLE_NAME, version },
-    prompt: promptFor(EXAMPLE_PROMPT, workspace),
+    prompt: promptOf(home, workspace),
     tools: [...EXAMPLE_TOOLS, ...homeTools(home)],
     compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
   };
@@ -603,6 +635,24 @@ export async function main(
   }
 }
 
+/**
+ * The program as a launcher runs it: `main`, a failure written as its one line on stderr with exit 1, as a harness
+ * reports its own refusal, so the launcher's error carries the reason in place of a runtime's trace.
+ */
+export async function program(
+  argv: readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+  cwd: string,
+  version?: string,
+): Promise<void> {
+  try {
+    await main(argv, env, cwd, version);
+  } catch (error) {
+    process.stderr.write(`${messageOf(error)}\n`);
+    process.exitCode = 1;
+  }
+}
+
 if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
-  await main(process.argv.slice(2), process.env, process.cwd());
+  await program(process.argv.slice(2), process.env, process.cwd());
 }

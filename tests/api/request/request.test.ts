@@ -13,11 +13,18 @@ import {
   test,
   vi,
 } from "bun:test";
-import { cpSync, existsSync, mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { deleteInUnsafe, setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { escapeRegExp, omit } from "es-toolkit";
 import { split } from "shlex";
 import {
   CalendarDayError,
@@ -65,7 +72,11 @@ import {
   withoutFields,
 } from "../../../src/harnesses/contract/walk/paths.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
-import { MODEL_VAR } from "../../../src/harnesses/example/harness/records.ts";
+import {
+  HOOK_EVENT,
+  HOOKS_FILE,
+  MODEL_VAR,
+} from "../../../src/harnesses/example/harness/records.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { localDate } from "../../../src/profile/measure/slots.ts";
 import {
@@ -99,7 +110,15 @@ import {
   FULL_TREE,
   SESSION_ID,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
-import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
+import {
+  FAILING_COMMAND,
+  FAILING_TAIL,
+  HOOK_COMMAND,
+  HOOK_OUTPUT,
+  hooksText,
+  withRecordedCwd,
+  writeHooksFile,
+} from "../../harnesses/example/harness/fixtures.ts";
 import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import {
   buildStore,
@@ -725,6 +744,84 @@ test(
   },
   BUILD_CAP,
 );
+// The home's hooks file names a command the harness starts outside the process, whose output the request depends
+// on: every derived path refuses it by the caller's file (the check's derive ran against the sandbox's copy) and
+// points at --live, under which the script starts it inside the fence and the recorder's request ends with what it
+// printed, and the live map falls back to the order mapping with the refusal as its notice; the same home without
+// the file is the control, whose check reads no remainder.
+test(
+  "a hooks file in the home: derive, map and check refuse as ExternalRunError by the caller's file, pointing at --live; live carries the hook's output; the live map falls back to order, the refusal its notice; without the file the check is exact",
+  async () => {
+    const home = join(fx.work, "hooked-home");
+    writeHooksFile(home, hooksText(HOOK_COMMAND));
+    const file = join(await realpath(home), HOOKS_FILE);
+    const inputs = { harness: example, atif: fx.atif("fresh"), turn: TURN, home };
+    const refusal = `${file} sets ${HOOK_EVENT}, whose command's output the script folds into its prompt; the derive starts no hook outside the process (GAPS external-runs); run with --live, which leaves it to the harness`;
+    for (const run of [
+      () => request(inputs),
+      () => requestMap(inputs),
+      () => requestCheck(inputs),
+    ]) {
+      const refused = run();
+      await expect(refused).rejects.toBeInstanceOf(ExternalRunError);
+      await expect(refused).rejects.toMatchObject({ run: { kind: "hook", file, key: HOOK_EVENT } });
+      await expect(refused).rejects.toThrow(refusal);
+    }
+
+    const live = await request({ ...inputs, live: true });
+    const notices: string[] = [];
+    const mapped = await requestMap({
+      ...inputs,
+      live: true,
+      notice: (line) => notices.push(line),
+    });
+    expect(systemText(live.request)).toEndWith(`\n\n${HOOK_OUTPUT}`);
+    expect(notices).toContain(
+      `the derived request could not be built, so the live one is mapped by its calls and its order: ${refusal}`,
+    );
+    // The fresh member's two steps by order, the turn and the prompt placed nowhere.
+    expect(mapped.alignment.messages).toEqual([
+      { from: "step", step: 1 },
+      { from: "step", step: 2 },
+      undefined,
+    ]);
+    expect(mapped.alignment.system).toEqual([undefined]);
+
+    rmSync(file);
+    expect((await requestCheck(inputs)).entries).toEqual([]);
+  },
+  BUILD_CAP,
+);
+
+// A hook the script refuses stops the live turn before any post, and the reason reaches the caller through the
+// turn's exit: the script writes its one line, the launcher carries it behind its own exit, and the live request's
+// error names the file and the exit reason, not a bare exit.
+test(
+  "a hooks file whose command fails refuses the live request as TurnExitError naming the file and the exit reason behind the turn's exit",
+  async () => {
+    const home = join(fx.work, "failing-hook-home");
+    writeHooksFile(home, hooksText(FAILING_COMMAND));
+
+    const live = request({
+      harness: example,
+      atif: fx.atif("fresh"),
+      turn: TURN,
+      home,
+      live: true,
+    });
+
+    await expect(live).rejects.toBeInstanceOf(TurnExitError);
+    await expect(live).rejects.toMatchObject({
+      detail: expect.stringMatching(
+        new RegExp(
+          `^the user turn exited 1: the example script exited 1: .*${escapeRegExp(HOOKS_FILE)}${escapeRegExp(FAILING_TAIL)}$`,
+        ),
+      ),
+    });
+  },
+  BUILD_CAP,
+);
+
 // The gate reads the open rows of the history that runs, which the plug-in settles before it: claude-code meets a
 // session it wrote itself by its own rows whatever the caller asked, so under a profile open under the continuous
 // history alone that session derives asked continuous, where the foreign document, opened afresh under the asked

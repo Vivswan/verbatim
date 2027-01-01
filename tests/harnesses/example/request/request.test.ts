@@ -6,13 +6,26 @@
 // pinned live, in the sandbox tests. Every message names the step it renders, the turn, or the call its result
 // answers, and the one system block the profile's prompt, which `request --map` and `--check` read.
 import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempDisposableSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Step } from "../../../../src/atif/document/records.ts";
+import { ExternalRunError } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { Placement, Turn } from "../../../../src/harnesses/contract/records/records.ts";
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
-import { exampleProfile, LIVE_REQUESTS, sessionWith } from "../harness/fixtures.ts";
+import {
+  exampleProfile,
+  HOOK_MARKER,
+  hooksText,
+  LIVE_REQUESTS,
+  MARKER_COMMAND,
+  REFUSED_HOOKS_FILES,
+  sessionWith,
+  writeHooksFile,
+} from "../harness/fixtures.ts";
 
 const PROFILE = exampleProfile();
 const THANKS: Turn = { type: "user", text: "Thanks." };
@@ -337,4 +350,31 @@ test("a child trajectory listed before the root lends neither its model nor its 
   );
   expect(texts).toContain("root message");
   expect(texts).not.toContain("child message");
+});
+
+// The home's hooks file names a command the script starts outside the process and folds the output of into its
+// prompt, which the derive never runs: the file refuses the derive by name with the flag that leaves it to the
+// harness and the command's marker stays absent from the workspace (script.test.ts sees the script leave it), a
+// file of another shape refuses by name as it would the script, and the same home without it derives.
+test("a home whose hooks file names a command refuses the derive as ExternalRunError naming the file and SessionStart and pointing at --live, the command not run; a malformed file refuses by name; the same home without it derives", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-example-hooks-"));
+  const home = join(scratch.path, "home");
+  const workspace = join(scratch.path, "workspace");
+  mkdirSync(workspace);
+  const placement: Placement = { home, userHome: home, workspace, tree: workspace };
+  const derive = () => deriveRequest(sessionWith([]), ownProfile(PROFILE), THANKS, placement, {});
+  const file = writeHooksFile(home, hooksText(MARKER_COMMAND));
+
+  expect(derive).toThrow(ExternalRunError);
+  expect(derive).toThrow(
+    `${file} sets SessionStart, whose command's output the script folds into its prompt; the derive starts no hook outside the process (GAPS external-runs); run with --live, which leaves it to the harness`,
+  );
+  expect(existsSync(join(workspace, HOOK_MARKER))).toBe(false);
+  for (const [name, text, tail] of REFUSED_HOOKS_FILES) {
+    writeHooksFile(home, text);
+    expect(derive, name).toThrow(`${file}${tail}`);
+  }
+
+  rmSync(file);
+  expect(derive().messages).toEqual([userMessage("Thanks.", TURN)]);
 });

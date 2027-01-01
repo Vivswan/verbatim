@@ -45,6 +45,12 @@ export const SESSION_ID_GRAMMAR = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** The file under a home whose function tools the script offers beside its own, as a harness's plugins add tools; none when absent. */
 export const TOOLS_FILE = join(".example", "tools.json");
 
+/** The file under a home naming the one command the script starts outside the process at a live turn, as a harness starts its hooks; none when absent. */
+export const HOOKS_FILE = join(".example", "hooks.json");
+
+/** The hooks file's one member, the event the command runs at: the start of a turn, before the first post; the key the derive's refusal names. */
+export const HOOK_EVENT = "SessionStart";
+
 /** What a user text the script answers itself opens with, as a harness answers its slash commands: no model call, the session untouched. */
 export const LOCAL_COMMAND_PREFIX = "/";
 
