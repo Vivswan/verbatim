@@ -1,4 +1,4 @@
-// The walk the opencode discovery reads the fence's view through (src/harnesses/opencode/discovery/walk.ts) places
+// The walk the opencode discovery reads the fence's view through (src/harnesses/contract/placement/walk.ts) places
 // every path as the kernel does: over a corpus of links, dots and slashes under a root reached plainly and through a
 // link, its answer is realpath's or the kernel's refusal; over a lookup of a caller's own, a bind's place answers
 // before the host is read, a link's target is walked name by name from its real holder, and a loop ends the walk
@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
-import { type StepEntry, walkPath } from "../../../../src/harnesses/opencode/discovery/walk.ts";
+import { type StepEntry, walkPath } from "../../../../src/harnesses/contract/placement/walk.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
 // The rows lay small trees and ask the kernel beside the walk.

@@ -1,7 +1,7 @@
-// The path walk the opencode discovery reads the fence's view through: path_resolution(7) over a step lookup, a
-// name's bytes carried whole, and a host directory's short spelling through /proc for a long path. This is the walk
-// src/shared/fs.ts carried before the contract's zenfs view (src/harnesses/contract/view/resolve.ts) replaced it;
-// it stays beside its one reader until that view's re-cut of the discovery's backing removes it.
+// The path walk the contract's placement view (./view.ts) reads the fence's table through: path_resolution(7) over
+// a step lookup, a name's bytes carried whole, and a host directory's short spelling through /proc for a long path.
+// This is the walk src/shared/fs.ts carried before the contract's zenfs view (../view/resolve.ts) replaced it; it
+// stays beside its one reader until that view's re-cut of the placement view's backing removes it.
 
 import { closeSync, constants, lstatSync, openSync, readlinkSync, type Stats } from "node:fs";
 import { sep } from "node:path";

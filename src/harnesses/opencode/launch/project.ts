@@ -8,12 +8,8 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import { cachedID } from "@opencode/core/project";
 import { FSUtil } from "@opencode/util/fs-util";
 import { any } from "empathic/find";
-import {
-  commandResult,
-  type HostCommand,
-  type ProjectRoot,
-  type ViewRoots,
-} from "../discovery/discovery.ts";
+import type { ViewRoots } from "../../contract/placement/view.ts";
+import { commandResult, type HostCommand, type ProjectRoot } from "../discovery/discovery.ts";
 import { printed, projectIdOf } from "../session/project.ts";
 
 const ID_FILE = "opencode";
