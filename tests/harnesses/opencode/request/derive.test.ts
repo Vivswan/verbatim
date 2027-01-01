@@ -2474,6 +2474,57 @@ test(
   },
 );
 
+// The openai plug-in's session hooks drop the output limit from every request under its entry (plugin/provider/
+// openai.ts omitOutputLimit), so the compaction's fit falls to the window less the reserve, 84000 (compaction.ts
+// summaryRoom's default), where a body carrying a limit fits 96000; the probe measured the tail cut under `openai`
+// and kept under `github-copilot` at one count.
+test("a compact body carrying no output limit fits the history to the window less the reserve: a counted usage kept whole under a limit is cut to the history before the kept tail without one", async () => {
+  using place = await scratch();
+  const compact = RESPONSES_PROFILE.request.compact;
+  if (compact === null) throw new Error("the fixture measured no compaction");
+  const unlimited: Profile = {
+    ...RESPONSES_PROFILE,
+    request: {
+      ...RESPONSES_PROFILE.request,
+      compact: { ...compact, body: omit(compact.body, ["max_output_tokens"]) },
+    },
+  };
+  const thanks: Step = {
+    ...USER_STEP,
+    start_time: iso(ROW_TIME - 97),
+    content: [{ type: "text", text: "Thanks." }],
+  };
+  // 90000 sits between the two fits, each less the prompt's 95 tokens and the nudge's 42.
+  const history = stored(
+    withSteps(place.document, [
+      USER_STEP,
+      response(2, [{ text: "Hi." }]),
+      thanks,
+      response(4, [{ text: "Bye." }], { metrics: { input_tokens: 90_000, output_tokens: 10 } }),
+    ]),
+  );
+  const originsOf = (profile: Profile) =>
+    (
+      derive(history, { type: "compact" }, place, { model: "example-responses-model" }, profile)
+        .messages ?? []
+    ).map((message) => message.origin);
+
+  expect(originsOf(RESPONSES_PROFILE)).toEqual([
+    { from: "injected", kind: "system-prompt" },
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "step", step: 3 },
+    { from: "step", step: 4 },
+    { from: "turn" },
+  ]);
+  expect(originsOf(unlimited)).toEqual([
+    { from: "injected", kind: "system-prompt" },
+    { from: "step", step: 1 },
+    { from: "step", step: 2 },
+    { from: "turn" },
+  ]);
+});
+
 // The copilot hook marks a compaction's request agent-initiated whichever turn opened it (github-copilot.ts at
 // v2.7.0: the model.request hook sets x-initiator by the interaction, session/model-request.ts prepares the
 // compaction the ceiling opens as the compaction turn's).

@@ -865,8 +865,13 @@ function ceilingOf(window: number): number {
 // The largest summary request that leaves the reply its room (compaction.ts summaryRoom), the reply sized as the
 // compaction request asks: the output limit, within the room the ceiling leaves (model-request.ts outputLimit).
 // The count it is fitted to stops at the summary's own room, so a small buffer never becomes the summary's output
-// limit (compaction.ts prepare); at the probe's window the ceiling is that room already.
-function summaryRoomOf(window: number, cap: number): number {
+// limit (compaction.ts prepare); at the probe's window the ceiling is that room already. A body carrying no output
+// limit sizes the reply at the reserve (summaryRoom's default), so the room is the ceiling's: the openai plug-in's
+// session hooks drop the limit from every request under its entry (plugin/provider/openai.ts omitOutputLimit),
+// and the probe measured the kept tail cut there at a count the github-copilot entry keeps whole.
+function summaryRoomOf(window: number, cap: number, limited: boolean): number {
+  if (!limited) return Math.max(0, window - RESERVE_MIN);
+
   const measured = Math.min(cap, Math.max(0, window - RESERVE_MIN));
   const output = Math.min(OUTPUT_LIMIT, Math.max(OUTPUT_TOKEN_MIN, window - measured));
 
@@ -1216,7 +1221,11 @@ function keptStart(entries: readonly Entry[], previousKept: boolean): number {
   return previousKept ? 0 : entries.length;
 }
 
-/** What a compaction request is built from: the rendered context, the rows behind it, the boundary's index, the entries since it, the turn's own included when the turn itself is compacting, and the model. */
+/**
+ * What a compaction request is built from: the rendered context, the rows behind it, the boundary's index, the
+ * entries since it, the turn's own included when the turn itself is compacting, and whether the compaction body
+ * carries an output limit.
+ */
 interface CompactionInput {
   readonly rendered: readonly Rendered[];
   readonly rows: StepRows;
@@ -1225,6 +1234,7 @@ interface CompactionInput {
   readonly takes: Takes;
   readonly size: PromptSize;
   readonly frame: Frame;
+  readonly limited: boolean;
 }
 
 /** A compaction request's messages, and the size the harness fits its output limit to (compaction.ts deliver, fitOutput). */
@@ -1244,14 +1254,14 @@ interface CompactionPlan {
  * @throws {Error} the history before the tail estimates past the ceiling
  */
 function compactionHistory(input: CompactionInput, prompt: string): CompactionPlan {
-  const { rendered, rows, from, entries, size, frame, takes } = input;
+  const { rendered, rows, from, entries, size, frame, takes, limited } = input;
   const window = CONTEXT_LIMIT;
   const cap = ceilingOf(window);
   const overhead = estimateTokens(prompt) + estimateTokens(NUDGE);
   const bounded = preparedEntries(rendered, takes);
   const estimated = estimateFrame(frame) + estimateEntries(bounded);
   const whole = size.matching ? size.measured + size.estimated : estimated;
-  if (whole <= Math.max(cap, summaryRoomOf(window, cap)) - overhead) {
+  if (whole <= Math.max(cap, summaryRoomOf(window, cap, limited)) - overhead) {
     return {
       messages: bounded.map((entry) => entry.built),
       sized: size.matching ? size : { measured: 0, estimated },
@@ -1694,12 +1704,22 @@ function turnHistory(input: TurnInput): TurnPlan {
     };
   }
 
-  // The compaction request is sized by the compaction body's own prompt and tools (compaction.ts prepare).
+  // The compaction request is sized by the compaction body's own prompt and tools (compaction.ts prepare), its
+  // fit by whether that body carries an output limit (summaryRoomOf).
   const turnText = turn.type === "user" ? turn.text : undefined;
   const chosen = turn.type === "user" ? input.compact() : live;
   const entries = entriesSince(rows, from, turnText);
   const plan = compactionMessages(
-    { rendered: context, rows, from, entries, takes, size, frame: frameOf(chosen) },
+    {
+      rendered: context,
+      rows,
+      from,
+      entries,
+      takes,
+      size,
+      frame: frameOf(chosen),
+      limited: chosen.request.params.max_tokens !== undefined,
+    },
     profiles,
     slots,
   );
