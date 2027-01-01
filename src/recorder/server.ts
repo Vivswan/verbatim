@@ -189,6 +189,8 @@ function keptHeaders(headers: DistinctHeaders): Record<string, string> {
 }
 
 // The head a call was sent with, as the parsed request carries it: the query after the path, the kept headers.
+// new URL() re-spells a target it parses: a dot segment collapsed, a space in the query as `%20`.
+// The record keeps the target as the harness sent it.
 function headOf(call: IncomingHead): Head {
   const at = call.path.indexOf("?");
 
