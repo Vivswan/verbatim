@@ -1060,11 +1060,10 @@ test(
   STORE_CAP,
 );
 
-// The request's workspace is an empty temp directory unless the flag names one, and the notice about it is spoken
-// before the derive runs, whatever the derive then says. A session whose recorded cwd stands on this host draws the
-// notice once, on request and requestMap alike: the trajectory's files enter the request only through --workspace,
-// the path quoted as a shell takes it. The controls: a recorded cwd absent here, or one the lookup cannot answer
-// for, draws no notice and no refusal, nor does a workspace named.
+// A session whose recorded cwd stands on this host draws the workspace notice once, on request and requestMap
+// alike: the trajectory's files enter the request only through --workspace, the path quoted as a shell takes it.
+// The controls: a recorded cwd absent here, or one the lookup cannot answer for, draws no notice and no refusal,
+// nor does a workspace named.
 test("with no workspace named and the recorded cwd a directory on this host, request notices the flag once, the path shell-quoted; absent here, under a file, or with a workspace named, it says nothing", async () => {
   const fresh = (await readAtifFile(fx.atif("fresh"))).document;
   const standing = join(fx.work, "standing cwd");

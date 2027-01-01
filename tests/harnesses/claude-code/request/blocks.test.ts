@@ -992,19 +992,21 @@ test("the memory file is keyed by the project slot's root: a stored AutoMem path
 });
 
 // On resume the harness sends the turn message as a list of text blocks, not one: the notice, the memory reminder,
-// the fixture's notification, and the text, on the wire with no cache mark, since the system turn after it takes
-// the mark; the control's turn, the last message here, is the fixture's notification and its text block under the
-// mark (the string form of a bare block is `message-form`'s, pinned in derive.test.ts).
-test("the turn message goes out as a list of text blocks: the notice, the memory reminder, the fixture's notification, and the text; the control's last block carries the mark", async () => {
+// the fixture's notification, and the text, on the wire with no cache mark, since the system turn after it, the
+// last message, takes the mark on its last block; the control's turn, the last message there, is the fixture's
+// notification and its text block under the mark (a message of one bare block would go as a string, GAPS
+// `message-form`).
+test("the turn message goes out as a list of text blocks: the notice, the memory reminder, the fixture's notification, and the text, the system turn after it under the mark; the control's last block carries the mark", async () => {
   await withScratch(async (home) => {
     const document = await written(home, withFiles([STORED_PROJECT, STORED_MEMORY]));
     const moved = placed(home, ELSEWHERE, PROJECT_FILE);
     outputFileSync(join(home, memoryPath(ELSEWHERE)), MEMORY_CONTENT);
     const here: Placement = placementsUnder(home).fixturePlacement;
-    const turnOf = (request: Request): JsonValue | undefined =>
-      wireMessagesOf(request).at(-2)?.content;
+    const lastBlockOf = (message: JsonObject | undefined): JsonValue | undefined =>
+      Array.isArray(message?.content) ? message.content.at(-1) : undefined;
 
-    expect(turnOf(derivedAt(document, moved))).toEqual([
+    const [turn, following] = wireMessagesOf(derivedAt(document, moved)).slice(-2);
+    expect(turn?.content).toEqual([
       textBlock(
         wrapped(`${REREAD_CHANGED}\n\n${CONTENTS_ELSEWHERE}\n\n${GONE_PROJECT}\n\n${GONE_MEMORY}`),
       ),
@@ -1012,6 +1014,8 @@ test("the turn message goes out as a list of text blocks: the notice, the memory
       textBlock(UNFINISHED),
       textBlock("And now?"),
     ]);
+    expect(following?.role).toBe("system");
+    expect(lastBlockOf(following)).toMatchObject({ cache_control: { type: "ephemeral" } });
     const unmoved = await written(home, withFiles([STORED_PROJECT]));
     const control = wireMessagesOf(derivedAt(unmoved, here));
     expect(control.at(-1)?.content).toEqual([
