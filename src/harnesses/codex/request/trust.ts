@@ -14,6 +14,7 @@ import {
   GIT_MARKER,
   isFileSync,
   isMissing,
+  rebased,
   repositoryDirectories,
   within,
 } from "../../../shared/fs.ts";
@@ -494,11 +495,11 @@ function isHarnessHome(
 // walks its name in `view`: a link whose target stands under the claim alone counts, as it does for the binary, and
 // the home is passed over by the folder's spelling or its canonical path (`isHarnessHome`).
 function layerFolderOf(placement: Placement, view: View, directory: string): string | undefined {
-  const folder = join(directory, PROJECT_LAYER_DIR);
-  const tree = resolve(placement.tree);
-  const named = within(tree, folder)
-    ? join(resolve(placement.workspace), relative(tree, folder))
-    : folder;
+  const named = rebased(
+    join(directory, PROJECT_LAYER_DIR),
+    resolve(placement.tree),
+    resolve(placement.workspace),
+  );
   const placed = walkedOrNothing(named, view);
   if (placed?.kind !== "directory") return undefined;
   const canonical = canonicalOf(placement, placed);

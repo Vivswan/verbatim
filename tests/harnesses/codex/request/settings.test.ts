@@ -2033,6 +2033,44 @@ test("a trusted layer's hooks.json linking into a directory this user cannot sea
   });
 });
 
+// The loader raises a layer's config.toml it cannot read whatever the trust (`read_file_text`: `NotFound` alone is
+// an empty layer), so the derive refuses by its path; the control reads the same file for its run table. Pinned
+// where this user is not root, whom no mode refuses; the mode is restored before the placement is removed.
+test("a layer's config.toml this user cannot read refuses by its path, trusted or not, where the readable file refuses by its run table", async () => {
+  if (process.getuid?.() === 0) return;
+  await withPlacement(
+    {
+      "workspace/AGENTS.md": "# Example project\n",
+      "workspace/.codex/config.toml": '[mcp_servers.docs]\ncommand = "docs-server"\n',
+    },
+    (placement) => {
+      const layerFile = join(placement.tree, ".codex", "config.toml");
+      const trust = (level: string): void =>
+        writeFileSync(
+          join(placement.home, "config.toml"),
+          `model_auto_compact_token_limit = 1000000\n[projects.${JSON.stringify(placement.workspace)}]\ntrust_level = "${level}"\n`,
+        );
+      const derive = () => deriveRequest(stepless(), ownProfile(PROFILE), GO_ON, placement, NAMED);
+
+      trust("trusted");
+      expect(refusedRun(derive)).toMatchObject({
+        kind: "server",
+        file: layerFile,
+        key: "mcp_servers",
+      });
+      chmodSync(layerFile, 0);
+      try {
+        expect(() => derive()).toThrow(`${layerFile} cannot be read (EACCES)`);
+        trust("untrusted");
+        expect(() => derive()).toThrow(`${layerFile} cannot be read (EACCES)`);
+      } finally {
+        chmodSync(layerFile, 0o644);
+      }
+      expect(() => derive()).not.toThrow();
+    },
+  );
+});
+
 /** The run a derive refuses with, as ExternalRunError; a derive that does not refuse fails here. */
 function refusedRun(derive: () => unknown): ExternalRun {
   const [refused] = attempt(derive);

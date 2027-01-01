@@ -115,7 +115,7 @@ test("a skill whose SKILL.md is not UTF-8 is dropped; an interface file that is 
       );
       writeFileSync(
         join(skills, "policy", "agents", "openai.yaml"),
-        Buffer.concat([Buffer.from("policy:\n  allow_implicit_invocation: false\n# "), notUtf8]),
+        Buffer.concat([Buffer.from(`${HIDING}# `), notUtf8]),
       );
       expect(
         Bun.spawnSync(["mkfifo", join(skills, "fifo", "agents", "openai.yaml")]).exitCode,
@@ -282,8 +282,7 @@ test("the placement's files decide the listing (roots in Codex's order, entries 
         "---\nname: skill-creator\ndescription: Create a skill.\n---\n",
       "home/skills/.system/review-agent/SKILL.md":
         "---\nname: review-agent\ndescription: Review a change.\n---\n",
-      "home/skills/.system/review-agent/agents/openai.yaml":
-        "policy:\n  allow_implicit_invocation: false\n",
+      "home/skills/.system/review-agent/agents/openai.yaml": HIDING,
       "workspace/AGENTS.md": "# Project\n\nAnswer in one line.\n",
       "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
       "workspace/.agents/skills/zz-dir/SKILL.md":
@@ -717,7 +716,7 @@ test(KERNEL_WALK, async () => {
       "workspace/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
       "workspace/skills/tool/SKILL.md":
         "---\nname: tool\ndescription: Hidden by its interface.\n---\n",
-      "workspace/shared-agents/openai.yaml": "policy:\n  allow_implicit_invocation: false\n",
+      "workspace/shared-agents/openai.yaml": HIDING,
     },
     async (placement) => {
       const claim = "/home/example/project";
@@ -999,7 +998,6 @@ test("a tree spelled with a trailing separator names its skill root under the wo
 // lists skill-creator and hides review-agent.
 const OTHER_SKILL = "---\nname: other\ndescription: Cleared by the install.\n---\n";
 const MARKER = ".codex-system-skills.marker";
-const DISABLING_POLICY = "policy:\n  allow_implicit_invocation: false\n";
 const SYSTEM_VIEW: readonly {
   laid: string;
   files: Readonly<Record<string, string>>;
@@ -1175,7 +1173,7 @@ const SYSTEM_VIEW: readonly {
     laid: "an agents link from a user skill into a cleared directory with a disabling policy",
     files: {
       "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
-      "home/skills/.system/obsolete/agents/openai.yaml": DISABLING_POLICY,
+      "home/skills/.system/obsolete/agents/openai.yaml": HIDING,
     },
     lay: (home) =>
       symlinkSync(
@@ -1192,7 +1190,7 @@ const SYSTEM_VIEW: readonly {
     laid: "an agents link from a user skill into a cleared directory whose policy links out of it",
     files: {
       "home/skills/mine/SKILL.md": "---\nname: mine\ndescription: A user skill.\n---\n",
-      "home/skills/policy.yaml": DISABLING_POLICY,
+      "home/skills/policy.yaml": HIDING,
       "home/skills/.system/obsolete/agents/.keep": "",
     },
     lay: (home) => {
@@ -1281,7 +1279,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.policy/openai.yaml": DISABLING_POLICY,
+      "home/skills/.policy/openai.yaml": HIDING,
     },
     lay: (home) =>
       symlinkSync(
@@ -1297,7 +1295,7 @@ const SYSTEM_VIEW: readonly {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
       "home/skills/.system/example/agents/.keep": "",
-      "home/skills/.policy/openai.yaml": DISABLING_POLICY,
+      "home/skills/.policy/openai.yaml": HIDING,
     },
     lay: (home) =>
       symlinkSync(
@@ -1322,7 +1320,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.policy/openai.yaml": DISABLING_POLICY,
+      "home/skills/.policy/openai.yaml": HIDING,
     },
     lay: (home) => {
       symlinkSync(
@@ -1339,7 +1337,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.system/example/AGENTS/openai.yaml": DISABLING_POLICY,
+      "home/skills/.system/example/AGENTS/openai.yaml": HIDING,
     },
     lay: (home) => symlinkSync("AGENTS", join(home, "skills", ".system", "example", "agents")),
     roots: [],
@@ -1350,7 +1348,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.system/example/AGENTS/openai.yaml": DISABLING_POLICY,
+      "home/skills/.system/example/AGENTS/openai.yaml": HIDING,
     },
     roots: [".system"],
     rows: ["- example: (file: r0/example/SKILL.md)"],
@@ -1381,7 +1379,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.system/example/agents/openai.yaml": `interface:\n  display_name: Example\n${DISABLING_POLICY}`,
+      "home/skills/.system/example/agents/openai.yaml": `interface:\n  display_name: Example\n${HIDING}`,
     },
     roots: [],
     rows: [],
@@ -1435,7 +1433,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.system/example/agents/openai.yaml": `interface:\n  display_name: "Example \u{1F600}"\n${DISABLING_POLICY}`,
+      "home/skills/.system/example/agents/openai.yaml": `interface:\n  display_name: "Example \u{1F600}"\n${HIDING}`,
     },
     roots: [],
     rows: [],
@@ -1445,7 +1443,7 @@ const SYSTEM_VIEW: readonly {
     files: {
       [`home/skills/.system/${MARKER}`]: FINGERPRINT,
       "home/skills/.system/example/SKILL.md": "---\nname: example\ndescription: Kept.\n---\n",
-      "home/skills/.system/example/agents/openai.yaml": `dependencies:\n  tools:\n    - type: mcp\n      oauth:\n        callbackPort: 8080\n${DISABLING_POLICY}`,
+      "home/skills/.system/example/agents/openai.yaml": `dependencies:\n  tools:\n    - type: mcp\n      oauth:\n        callbackPort: 8080\n${HIDING}`,
     },
     roots: [],
     rows: [],
@@ -1523,12 +1521,12 @@ test("a workspace skills link to its own ancestor and one to the workspace root 
 const EMPTY_INTERFACE_VALUES = [
   {
     empty: "a mapping value",
-    text: "policy:\n  allow_implicit_invocation: false\n  products:\n",
+    text: `${HIDING}  products:\n`,
     place: "policy.products",
   },
   {
     empty: "a sequence entry",
-    text: "dependencies:\n  tools:\n    -\npolicy:\n  allow_implicit_invocation: false\n",
+    text: `dependencies:\n  tools:\n    -\n${HIDING}`,
     place: "dependencies.tools[0]",
   },
   {
@@ -1646,7 +1644,7 @@ test("a user root whose only skill is hidden keeps its canonical root first in t
     {
       [`home/skills/${MARKER}`]: FINGERPRINT,
       "home/skills/quiet/SKILL.md": "---\nname: quiet\ndescription: Hidden.\n---\n",
-      "home/skills/quiet/agents/openai.yaml": DISABLING_POLICY,
+      "home/skills/quiet/agents/openai.yaml": HIDING,
       "home/skills/example/SKILL.md": "---\nname: example\ndescription: Served to chatgpt.\n---\n",
       "home/skills/.policy/openai.yaml": "policy:\n  products:\n    - chatgpt\n",
       "user-home/.agents/skills/tide/SKILL.md": "---\nname: tide\ndescription: Turns.\n---\n",
