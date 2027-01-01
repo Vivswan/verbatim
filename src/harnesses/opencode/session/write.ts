@@ -73,6 +73,7 @@ import {
   withProvider,
 } from "../harness/provider.ts";
 import {
+  ABORTED_TYPE,
   HARNESS_NAME,
   INLINE_PART,
   isSwitchRowType,
@@ -93,6 +94,7 @@ import {
   SESSION_USAGE_COLUMNS,
   type SessionRow,
   type SpelledModel,
+  settledToolState,
   TABLE_COLUMNS,
   type Table,
   type ToolError,
@@ -164,6 +166,8 @@ const COMPACTION_KEYS = [
 // The own keys bound to the response as read on an assistant row, and to the summary on a completed compaction.
 const ASSISTANT_BOUND = ["credentialID", "native", "snapshot", "retry"] as const;
 const COMPACTION_BOUND = ["credentialID", "native"] as const;
+// The abort the settlement gives an incomplete response on resume (runner/llm.ts settleAssistant).
+const STEP_INTERRUPTED = "Step interrupted";
 // The session columns the store binds to nothing, which ride on any edit as the record read them
 // (recordedColumn); the exemplar's values fill a document from elsewhere.
 const SESSION_PASSTHROUGH = [
@@ -192,7 +196,7 @@ const SESSION_PASSTHROUGH = [
 ] as const;
 
 /** The exemplar kinds the writer clones, each a row's `data` or a whole row with identity fields blanked. */
-export type ExemplarKind =
+type ExemplarKind =
   | "schema"
   | "project"
   | "session"
@@ -352,7 +356,7 @@ function recordedColumn<T extends string | number | null>(
  *
  * @throws {Error} the profile holds none of that kind
  */
-export function exemplarOf(profile: Profile, kind: ExemplarKind): JsonObject {
+function exemplarOf(profile: Profile, kind: ExemplarKind): JsonObject {
   const found = profile.exemplars[kind];
   if (found === undefined) {
     throw new Error(
@@ -452,7 +456,7 @@ function toolData(
  * reasoning row by its whole data. The derive replays a record's native data on such a part alone, as the writer
  * keeps it there alone.
  */
-export function partAsRead(part: AdmittedPart): boolean {
+function partAsRead(part: AdmittedPart): boolean {
   switch (part.kind) {
     case "call":
       return callOf(part).unchanged;
@@ -689,22 +693,6 @@ function executedFlag(stored: JsonObject | undefined, exemplar: JsonObject): boo
 
   return typeof flag === "boolean" ? flag : undefined;
 }
-/** The executed flag the call's row carries (executedFlag), as the derive reads it. */
-export function callExecuted(marker: AdmittedMarker, exemplar: JsonObject): boolean | undefined {
-  const call = callOf(marker);
-
-  return executedFlag(call.unchanged ? call.stored : undefined, exemplar);
-}
-/** The input a call's row writes, under the status it writes it with (callOf). */
-export function callInput(marker: AdmittedMarker): {
-  readonly status: CallOutcome["status"];
-  readonly input: unknown;
-} {
-  const { outcome, input } = callOf(marker);
-
-  return { status: outcome.status, input };
-}
-
 // A user row's data over the row's: the attachments in the step's order, each over the record it takes (the walk's
 // placements), and the `files` list only where the step has some or the row had one (2.7.0 has it optional).
 function userData(step: AdmittedUserStep, created: number): Record<string, unknown> {
@@ -848,28 +836,60 @@ export function compactionRetained(step: Step, record: JsonObject): JsonObject {
 }
 
 /**
- * A step as the row the recent part of a checkpoint reads (recent-text.ts messageToText): a person's text, skills
- * and attachments as the row holds them, a response's parts as their rows hold them, a compaction its kind alone.
- * The identity a row's columns carry is not among what the recent part reads, so none is minted.
+ * A person's step as its row's data, what the package's builders read (to-llm-message.ts userContent, recent-text.ts
+ * messageToText): its text, its skills and its attachments as the row holds them, the bytes inline. A row's times
+ * are not among what the builders read, so a step without a start takes the epoch.
  */
+export function userRow(step: AdmittedUserStep): Record<string, unknown> {
+  return { type: "user", ...userData(step, ms(step.step.start_time, 0)) };
+}
+
+/** A response's step as its row's data with its parts as their rows hold them, in their order (history.ts withParts), what the package's builders read (to-llm-message.ts assistant). */
+export function assistantRow(step: AdmittedAgentStep, profile: Profile): Record<string, unknown> {
+  const created = ms(step.step.start_time, 0);
+  const { data } = assistantData(step, exemplarOf(profile, "message.assistant"), created);
+
+  return {
+    type: "assistant",
+    ...data,
+    content: step.parts.map((part) => partData(part, profile, created)),
+  };
+}
+
+/**
+ * A response's row as the resume settlement leaves it before anything reads it (runner/llm.ts drain: settleStaleToolCalls,
+ * then settleAssistant through message-updater.ts step.failed): each unfinished call in its settled state
+ * (settledToolState) with its flag false where it had none, and the row finished by the harness's abort in place of
+ * whatever finish, error, raw finish and native data it held; a row already completed stays as it is.
+ */
+export function settledRow(row: Record<string, unknown>): Record<string, unknown> {
+  const time = isJsonObject(row.time) ? row.time : {};
+  if (time.completed !== undefined || !Array.isArray(row.content)) return row;
+
+  const content = row.content.map((part: unknown) => {
+    if (!isJsonObject(part) || part.type !== "tool" || !isJsonObject(part.state)) return part;
+    const settled = settledToolState(String(part.name), part.state);
+
+    return settled === undefined
+      ? part
+      : { ...part, executed: part.executed === true, state: settled };
+  });
+
+  return {
+    ...omit(row, ["rawFinish", "native"]),
+    content,
+    finish: "error",
+    error: { type: ABORTED_TYPE, message: STEP_INTERRUPTED },
+  };
+}
+
+/** A step as the row the recent part of a checkpoint reads (recent-text.ts messageToText): a person's and a response's row as the builders read them, a compaction its kind alone. */
 export function recentRow(step: AdmittedStep, profile: Profile): Record<string, unknown> {
   switch (step.kind) {
-    case "user": {
-      // The recent part names an attachment by its fields alone, so its bytes are never read.
-      const files = step.attachments.map(({ part, kept }) => attachmentFields(part, kept?.record));
-
-      return {
-        type: "user",
-        text: text(step.step),
-        ...(step.record.skills === undefined ? {} : { skills: step.record.skills }),
-        ...(files.length === 0 ? {} : { files }),
-      };
-    }
+    case "user":
+      return userRow(step);
     case "agent":
-      return {
-        type: "assistant",
-        content: step.parts.map((part) => partData(part, profile, 0)),
-      };
+      return assistantRow(step, profile);
     case "compaction":
       return { type: "compaction" };
     default:
@@ -909,20 +929,35 @@ function compactionData(step: AdmittedCompactionStep, created: number): Record<s
   return rowData(stored, fresh, COMPACTION_KEYS);
 }
 
+// A switch row names its kind on the record; an idle row is the list's own kind.
+function idleKind(type: unknown): MessageType {
+  return isSwitchRowType(type) ? type : "idle";
+}
+
+/** An entry of a holder's idle list as its row's data under the kind its row takes (idleKind). */
+export function idleRow(entry: unknown): Record<string, unknown> {
+  const { type, ...record } = (entry ?? {}) as JsonObject;
+
+  return { type: idleKind(type), ...rowFields(record) };
+}
+
 function idleRows(
   records: readonly unknown[],
   sessionId: string,
   sequence: Sequence,
 ): MessageRow[] {
-  const rows: MessageRow[] = [];
-  for (const entry of records) {
-    // A switch row names its kind on the record; an idle row is the list's own kind.
+  return records.map((entry) => {
     const { type, ...record } = (entry ?? {}) as JsonObject;
-    const kind = isSwitchRowType(type) ? type : "idle";
-    rows.push(messageRow(record, sessionId, kind, rowFields(record), idleTimes(record), sequence));
-  }
 
-  return rows;
+    return messageRow(
+      record,
+      sessionId,
+      idleKind(type),
+      rowFields(record),
+      idleTimes(record),
+      sequence,
+    );
+  });
 }
 
 function stepRows(

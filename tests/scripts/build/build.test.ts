@@ -19,6 +19,24 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve } from "node:path";
+import {
+  type AssignmentExpression,
+  type AssignmentPattern,
+  type Expression,
+  type ForInStatement,
+  type ForOfStatement,
+  type MemberExpression,
+  type Node,
+  type ObjectPattern,
+  type Options,
+  type Pattern,
+  type PrivateIdentifier,
+  type Property,
+  parse,
+  type UnaryExpression,
+  type VariableDeclarator,
+} from "acorn";
+import detect, { type Reference } from "acorn-globals";
 import { parseSync } from "rolldown/utils";
 import manifest from "../../../package.json" with { type: "json" };
 import { declarationImports, dependencyDrift, externalImports } from "../../../scripts/build.ts";
@@ -53,6 +71,9 @@ const PROGRAMS = ["cli.js", ...SCRIPTS.map((name) => `${name}.js`)];
 // relative to that root: the old programs ran on it (the inner one to an unknown harness, the command one to a type
 // error) where the codecs refuse it by name before anything runs.
 const FOREIGN_INPUT = "foreign.json";
+const PARSE: Options = { ecmaVersion: "latest", sourceType: "module", allowHashBang: true };
+const BUN = "Bun";
+const GLOBAL_THIS = "globalThis";
 // Every name the entry exports, type exports and renames included, so the consumer names each one and a name the
 // rollup lost reads red.
 const ENTRY = join(REPO_ROOT, "src", "api", "entry", "index.ts");
@@ -115,6 +136,131 @@ const DECLARATION = [
   "}",
   "",
 ].join("\n");
+
+// Whether a member's name, or a pattern's key, is `Bun`: an identifier outside brackets, or the string anywhere.
+function namesBun(key: Expression | PrivateIdentifier, computed: boolean): boolean {
+  if (key.type === "Literal") return key.value === BUN;
+
+  return !computed && key.type === "Identifier" && key.name === BUN;
+}
+
+// How many properties a destructuring pattern takes under the name Bun.
+function keysNamedBun(pattern: Pattern): number {
+  if (pattern.type !== "ObjectPattern") return 0;
+
+  return (pattern as ObjectPattern).properties.filter(
+    (property) => property.type === "Property" && namesBun(property.key, property.computed),
+  ).length;
+}
+
+// A `typeof` check on the global, bare or off globalThis, is a library asking which runtime it is under, not a read
+// of the global; `ancestors` are the operand's, the nearest last, an optional chain's wrapper looked through.
+function isTypeofOperand(ancestors: readonly Node[]): boolean {
+  const parent = ancestors.findLast((node) => node.type !== "ChainExpression");
+
+  return parent?.type === "UnaryExpression" && (parent as UnaryExpression).operator === "typeof";
+}
+
+/** What one ancestor makes of the node below it: written outright, read, or passed through on the way up a pattern. */
+type Standing = "written" | "read" | "through";
+
+// What each position makes of the node below it. Written: a plain `=` assignment's left side, a for-in or for-of
+// head. Through, on the way up to one of those: an object pattern's property value or rest (never a computed key;
+// acorn-globals walks both straight under the pattern), a property's value (never its key), an array pattern's
+// element, a rest's argument, a default's left (never its right). Read: everything else, a member's object or
+// computed name included, an update's operand (it reads the value before it writes), and `??=` with the compound
+// forms.
+function standingOf(parent: Node, child: Node): Standing {
+  switch (parent.type) {
+    case "AssignmentExpression": {
+      const { left, operator } = parent as AssignmentExpression;
+
+      return left === child && operator === "=" ? "written" : "read";
+    }
+    case "ForInStatement":
+    case "ForOfStatement":
+      return (parent as ForInStatement | ForOfStatement).left === child ? "written" : "read";
+    case "ObjectPattern":
+      return (parent as ObjectPattern).properties.some((property) =>
+        property.type === "Property" ? property.value === child : property.argument === child,
+      )
+        ? "through"
+        : "read";
+    case "Property":
+      return (parent as Property).value === child ? "through" : "read";
+    case "ArrayPattern":
+    case "RestElement":
+      return "through";
+    case "AssignmentPattern":
+      return (parent as AssignmentPattern).left === child ? "through" : "read";
+    default:
+      return "read";
+  }
+}
+
+// Whether `target` stands where it is written and not read (standingOf), its pattern links walked up to the
+// statement that writes it; `ancestors` are the target's, the nearest last.
+function isAssignmentTarget(target: Node, ancestors: readonly Node[]): boolean {
+  let child = target;
+  for (const parent of ancestors.toReversed()) {
+    const standing = standingOf(parent, child);
+    if (standing !== "through") return standing === "written";
+    child = parent;
+  }
+
+  return false;
+}
+
+// How many times a free `globalThis` reads Bun where it stands: `globalThis.Bun` and `globalThis["Bun"]` neither
+// plainly assigned nor under `typeof`, and a property Bun destructured from it at a declaration, an assignment, or
+// a default.
+function globalThisReads(node: Reference): number {
+  const parent = node.parents.at(-2);
+  if (parent === undefined) return 0;
+  if (parent.type === "MemberExpression") {
+    const member = parent as MemberExpression;
+    const above = node.parents.slice(0, -2);
+    const reads =
+      member.object === node &&
+      namesBun(member.property, member.computed) &&
+      !isTypeofOperand(above) &&
+      !isAssignmentTarget(member, above);
+
+    return reads ? 1 : 0;
+  }
+  if (parent.type === "VariableDeclarator") {
+    const declarator = parent as VariableDeclarator;
+
+    return declarator.init === node ? keysNamedBun(declarator.id) : 0;
+  }
+  if (parent.type === "AssignmentExpression" || parent.type === "AssignmentPattern") {
+    const { left, right } = parent as AssignmentExpression | AssignmentPattern;
+
+    return right === node && left.type === "ObjectPattern" ? keysNamedBun(left) : 0;
+  }
+
+  return 0;
+}
+
+/**
+ * How many times the program `text` reads the Bun global: a reference acorn-globals reports as the free identifier
+ * `Bun` that is no `typeof` operand, and a property `Bun` read or destructured off an identifier it reports as the
+ * free `globalThis` (globalThisReads); a name inside a string, a property key, a declared binding and a shadowed
+ * `globalThis` read nothing of it.
+ */
+function bunReads(text: string): number {
+  const found = detect(parse(text, PARSE));
+  const bun = found.find((entry) => entry.name === BUN)?.nodes ?? [];
+  const globals = found.find((entry) => entry.name === GLOBAL_THIS)?.nodes ?? [];
+
+  const references = bun.filter((node) => {
+    const ancestors = node.parents.slice(0, -1);
+
+    return !isTypeofOperand(ancestors) && !isAssignmentTarget(node, ancestors);
+  });
+
+  return references.length + globals.reduce((sum, node) => sum + globalThisReads(node), 0);
+}
 
 /** What a started program's answer must be, read inside the program's own case. */
 type Answer = (answer: Collected) => void;
@@ -211,7 +357,7 @@ describe("the built package", () => {
 
   // The bundle ships no sources, so the derive digests it reads are the build's stamp: each output's text pairs each
   // registered plug-in's name with the digest this checkout computes, wherever in the text the pair sits.
-  test("the cli and the library carry each registered plug-in's derive digest as this checkout computes it, and name no Bun global", async () => {
+  test("the cli and the library carry each registered plug-in's derive digest as this checkout computes it, and read no Bun global", async () => {
     const digests = await Promise.all(
       HARNESSES.map(async (plugin) => [plugin.name, await rulesDigest(plugin.name)] as const),
     );
@@ -220,8 +366,8 @@ describe("the built package", () => {
       for (const [name, digest] of digests) {
         expect(text).toMatch(new RegExp(`"?${RegExp.escape(name)}"?:\\s*"${digest}"`));
       }
-      // Node 24 runs both outputs with no Bun global, so neither names it.
-      expect(text).not.toMatch(/\bBun\b/);
+      // Node 24 runs both outputs with no Bun global, so neither reads it (bunReads).
+      expect(bunReads(text)).toBe(0);
     }
   });
 
@@ -257,6 +403,56 @@ test("every program the build emits has a case that starts it", () => {
   const started = new Set(STARTS.map(([script]) => script));
 
   expect([...started].sort()).toEqual([...PROGRAMS].sort());
+});
+
+// The Bun reader's controls: a read through the global, or through globalThis by member or by destructuring at a
+// declaration, an assignment or a default, is found; a `typeof` or `in` check, another object's member or key, a
+// declared binding, a shadowed globalThis, a plain assignment target and a string are not.
+test("a read of the Bun global is a free Bun reference, or Bun read or destructured off the free globalThis; a typeof or in check, another object's key, a declared binding, a shadowed globalThis, an assignment target and a string are none", () => {
+  const reads: readonly [string, number][] = [
+    ["Bun.file(path);", 1],
+    ["globalThis.Bun.file(path);", 1],
+    ['globalThis["Bun"].file(path);', 1],
+    ["globalThis.Bun ??= shim;", 1],
+    ['const { Bun: runtime } = globalThis; runtime.file("example.txt");', 1],
+    ['({ "Bun": runtime } = globalThis);', 1],
+    ["function run({ Bun } = globalThis) { return Bun; }", 1],
+    ["const x = { Bun };", 1],
+    ["class Adapter extends Bun {}", 1],
+    ['if (typeof Bun !== "undefined") run();', 0],
+    ['if (typeof globalThis.Bun !== "undefined") run();', 0],
+    ['if (typeof globalThis?.Bun !== "undefined") run();', 0],
+    ["globalThis?.Bun.file(path);", 1],
+    ['if ("Bun" in globalThis) run();', 0],
+    ["foo.Bun.file(path);", 0],
+    ["const modules = { Bun: { file() {} } };", 0],
+    ["const { Bun } = { Bun: 1 };", 0],
+    ["function shim(Bun = null) { return Bun; } shim();", 0],
+    ["function shim(globalThis) { return globalThis.Bun; }", 0],
+    ['supports("A Bun.Glob scan"); const name = "Bun.file(path)";', 0],
+    // Each position a written node climbs through, its target side at 0 and its read side at 1.
+    ["Bun = shim;", 0],
+    ["Bun += 1;", 1],
+    ["globalThis.Bun = {};", 0],
+    ["Bun.file = open;", 1],
+    ["shims[Bun] = open;", 1],
+    ["Bun++;", 1],
+    ["shims[Bun]++;", 1],
+    ["for (Bun of shims) run();", 0],
+    ["for (x of Bun) run();", 1],
+    ["({ runtime: Bun } = shims);", 0],
+    ["({ [Bun]: runtime } = shims);", 1],
+    ["({ Bun: globalThis.Bun } = shims);", 0],
+    ["({ [globalThis.Bun]: runtime } = shims);", 1],
+    ["[Bun] = shims;", 0],
+    ["[x = Bun] = shims;", 1],
+    ["[...Bun] = shims;", 0],
+    ["[...rest] = Bun;", 1],
+    ["({ runtime: Bun = shim } = shims);", 0],
+    ["({ runtime = Bun } = shims);", 1],
+    ["for ({ [Bun]: runtime } of shims) run();", 1],
+  ];
+  expect(reads.map(([text]): [string, number] => [text, bunReads(text)])).toEqual([...reads]);
 });
 
 // The gate's controls; the build above is its positive case on the real bundles and the real list.

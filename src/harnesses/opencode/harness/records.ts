@@ -769,7 +769,7 @@ export function incompleteResponse(step: Step): boolean {
 }
 
 /** The error the harness settles an unfinished call to on resume (runner/llm.ts settleStaleToolCalls): the abort naming the tool, a subagent's naming the child session its running metadata holds, where it names one. */
-export function interruptedError(
+function interruptedError(
   name: string,
   metadata: unknown,
 ): { readonly type: string; readonly message: string } {

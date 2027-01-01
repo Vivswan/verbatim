@@ -33,17 +33,15 @@ const STAMP_MODULE = join(SRC, "executable", "stamp.ts");
 const NODE_MODULES = join(REPO_ROOT, "node_modules");
 
 /**
- * The installed modules the bundles stand in for, the adapters: each a file the package modules the opencode plug-in
- * imports reach (its config provider plug-in's chunk, model resolver, model service and copilot route;
- * src/harnesses/opencode/harness/provider.ts, request/wire.ts) whose build for node one of the two runtimes cannot load.
- * @opencode/util's runtime importer, whose node variant imports node:module's registerHooks, which Bun lacks, is stood
- * in for by one resolving through createRequire, which both have (the fold never calls it; the import goes through a
- * built function, so the import records read no specifier off it); jsonc-parser's UMD main, which a chunk of the
- * package requires and whose wrapper keeps its relative requires unbundled, so a node start fails on them, by a
- * re-export of the package's ESM build. Every bundle's `files` carries them, so the build and the notices' inventory
- * read one list, and tests/scripts/build/build.test.ts runs both outputs.
+ * The installed modules the bundles stand in for, the adapters: each a file the opencode package modules reach whose
+ * build for node one of the two runtimes cannot load or that would ship a native addon, each entry's reason above it.
+ * The programs' and the library's `files` carry them, so the build, the notices' inventory and
+ * tests/scripts/build/opencode_core.test.ts read one list, and tests/scripts/build/build.test.ts runs both outputs.
  */
-const ADAPTERS: Readonly<Record<string, string>> = {
+export const ADAPTERS: Readonly<Record<string, string>> = {
+  // @opencode/util's runtime importer, whose node variant imports node:module's registerHooks, which Bun lacks: one
+  // resolving through createRequire, which both have (the fold never calls it; the import goes through a built
+  // function, so the import records read no specifier off it).
   [join(NODE_MODULES, "@opencode", "util", "dist", "runtime", "import.node.js")]: [
     'import { createRequire } from "node:module";',
     'import path from "node:path";',
@@ -58,8 +56,17 @@ const ADAPTERS: Readonly<Record<string, string>> = {
     "}",
     "",
   ].join("\n"),
+
+  // jsonc-parser's UMD main, which a chunk of the package requires and whose wrapper keeps its relative requires
+  // unbundled, so a node start fails on them: the package's ESM build.
   [join(NODE_MODULES, "jsonc-parser", "lib", "umd", "main.js")]:
     'export * from "../esm/main.js";\n',
+
+  // The file finder's node variant (`#fff`, in the session modules' graph), whose start imports `@ff-labs/fff-node`
+  // and its native addon, which the bundle would emit beside the programs: the package's workerd variant, which
+  // refuses by name, since verbatim runs no file finder.
+  [join(NODE_MODULES, "@opencode", "core", "dist", "filesystem", "fff.node.js")]:
+    'export * from "./fff.workerd.js";\n',
 };
 
 /** What resolves into a bundle, node's target and the esm format: the build and the notices' inventory share it. */

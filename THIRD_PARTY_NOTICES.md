@@ -402,6 +402,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `@npmcli/redact`                                    | 4.0.0              | ISC               |
 | `@npmcli/run-script`                                | 10.0.4             | ISC               |
 | `@opencode/ai`                                      | 2.7.0              | MIT               |
+| `@opencode/codemode`                                | 2.7.0              | MIT               |
 | `@opencode/core`                                    | 2.7.0              | MIT               |
 | `@opencode/plugin`                                  | 2.7.0              | MIT               |
 | `@opencode/schema`                                  | 2.7.0              | MIT               |
@@ -441,6 +442,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `@zenfs/core`                                       | 3.1.3              | LGPL-3.0-or-later |
 | `@zenfs/streams`                                    | 1.0.4              | LGPL-3.0-or-later |
 | `abbrev`                                            | 4.0.0              | ISC               |
+| `acorn`                                             | 8.16.0             | MIT               |
 | `agent-base`                                        | 7.1.4              | MIT               |
 | `ajv`                                               | 8.21.0             | MIT               |
 | `ajv-formats`                                       | 3.0.1              | MIT               |
@@ -494,6 +496,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `es-object-atoms`                                   | 1.1.2              | MIT               |
 | `es-toolkit`                                        | 1.54.0             | MIT               |
 | `eventemitter3`                                     | 5.0.4              | MIT               |
+| `eventsource-parser`                                | 3.1.2              | MIT               |
 | `execa`                                             | 10.2.1             | MIT               |
 | `extend`                                            | 3.0.2              | MIT               |
 | `extend-shallow`                                    | 2.0.1              | MIT               |
@@ -509,6 +512,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `fs-extra`                                          | 11.4.1             | MIT               |
 | `fs-minipass`                                       | 3.0.3              | ISC               |
 | `function-bind`                                     | 1.1.2              | MIT               |
+| `fuzzysort`                                         | 3.1.0              | MIT               |
 | `gaxios`                                            | 7.3.1              | Apache-2.0        |
 | `gcp-metadata`                                      | 8.1.2              | Apache-2.0        |
 | `generator-function`                                | 2.0.1              | MIT               |
@@ -652,6 +656,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `promise-call-limit`                                | 3.0.2              | ISC               |
 | `proper-lockfile`                                   | 4.1.2              | MIT               |
 | `protobufjs`                                        | 8.8.1              | BSD-3-Clause      |
+| `psychoscript`                                      | 0.22.0             | MIT               |
 | `read-cmd-shim`                                     | 6.0.0              | ISC               |
 | `retry`                                             | 0.12.0             | MIT               |
 | `rfc4648`                                           | 1.5.4              | MIT               |
@@ -689,6 +694,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `treeverse`                                         | 3.0.0              | ISC               |
 | `tslib`                                             | 2.9.1              | 0BSD              |
 | `tuf-js`                                            | 4.1.0              | MIT               |
+| `undici`                                            | 8.12.3             | MIT               |
 | `unicorn-magic`                                     | 0.3.0              | MIT               |
 | `unist-util-stringify-position`                     | 4.0.0              | MIT               |
 | `universalify`                                      | 2.0.1              | MIT               |
@@ -707,6 +713,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `which-command`                                     | 0.1.0              | MIT               |
 | `write-file-atomic`                                 | 7.0.1              | ISC               |
 | `write-file-atomic`                                 | 8.0.0              | ISC               |
+| `ws`                                                | 8.23.4             | MIT               |
 | `xml-naming`                                        | 0.3.1              | MIT               |
 | `xmlchars`                                          | 2.2.0              | MIT               |
 | `yaml`                                              | 2.9.1              | ISC               |
@@ -6658,6 +6665,10 @@ IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/ai/v/2.7.0.
 
+### @opencode/codemode 2.7.0
+
+The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/codemode/v/2.7.0.
+
 ### @opencode/core 2.7.0
 
 The package ships no license file; its `package.json` names the license MIT, and the package is published at https://www.npmjs.com/package/@opencode/core/v/2.7.0.
@@ -12459,6 +12470,34 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### acorn 8.16.0
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (C) 2012-2022 by various contributors (see AUTHORS)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
 ### agent-base 7.1.4
 
 `LICENSE`:
@@ -14434,6 +14473,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### eventsource-parser 3.1.2
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) 2026 Espen Hovlandsdal <espen@hovlandsdal.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### execa 10.2.1
 
 `license`:
@@ -14815,6 +14882,34 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+### fuzzysort 3.1.0
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) 2018 Stephen Kamenar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### gaxios 7.3.1
@@ -20173,6 +20268,34 @@ standalone and requires a support library to be linked with it. This
 support library is itself covered by the above license.
 ```
 
+### psychoscript 0.22.0
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### read-cmd-shim 6.0.0
 
 `LICENSE`:
@@ -21452,6 +21575,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+### undici 8.12.3
+
+`LICENSE`:
+
+```text
+MIT License
+
+Copyright (c) Matteo Collina and Undici contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### unicorn-magic 0.3.0
 
 `license`:
@@ -22155,6 +22306,33 @@ Copyright (c) 2015, Rebecca Turner
 Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
 
 THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
+### ws 8.23.4
+
+`LICENSE`:
+
+```text
+Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
+Copyright (c) 2013 Arnout Kazemier and contributors
+Copyright (c) 2016 Luigi Pinca and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ### xml-naming 0.3.1

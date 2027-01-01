@@ -445,10 +445,9 @@ export function fixtureImage(document: SessionDocument): ContentPart {
   return image;
 }
 
-// The oracle for the ported rules: @opencode/core 2.7.0's own builders (session/runner/to-llm-message.ts,
-// session/model-request.ts unsupportedParts, session/compaction.ts estimatePart) over the rows the writer writes,
-// which the derive must equal message for message. The package runs under bun alone (its closure carries Bun-only
-// code), so it serves the tests and not src.
+// The oracle: @opencode/core 2.7.0's own builders (session/runner/to-llm-message.ts, session/model-request.ts
+// unsupportedParts and boundMedia, session/compaction.ts estimatePart) over the rows the writer writes, which the
+// derive, running the same builders over each step's row, must equal message for message.
 const ORACLE_KEYS: Readonly<Record<string, string>> = {
   anthropic: "anthropic",
   "openai-responses": "openai",
@@ -626,7 +625,12 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
   const provider = profileOf(entry.model).provider ?? OWN_PROVIDER;
   const dialect = harness.dialect(entry.model, provider);
   const resolved = providerEntryOf(provider, entry.model);
-  const takes = { input: resolved.input, api: languageModelOf(resolved).api.name };
+  const languageModel = languageModelOf(resolved);
+  const takes = {
+    input: resolved.input,
+    provider: languageModel.provider,
+    api: languageModel.api.name,
+  };
   const key = ORACLE_KEYS[dialect] ?? dialect;
   const { rows, back } = await oracleRows(stored(entry.document), workspace);
   // Ours is the production history over the document as the walk admitted it (renderHistory), prepared as every

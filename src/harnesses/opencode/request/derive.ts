@@ -11,9 +11,18 @@ import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { platform } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
+import {
+  buildPrompt,
+  calculateCeiling,
+  type Estimate,
+  promptTokens,
+} from "@opencode/core/session/compaction";
+import { outputLimit, WINDOW_HEADROOM } from "@opencode/core/session/model-request";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
 import { render as renderGuidance } from "@opencode/core/session/system-prompt";
+import { estimate as estimateTokens } from "@opencode/core/util/token";
 import { Permission } from "@opencode/schema/permission";
+import { total } from "@opencode/schema/token-usage";
 import { Option, Schema } from "effect";
 import { modelOf, rootModelProvider, stepIdAt } from "../../../atif/document/model.ts";
 import type { Trajectory } from "../../../atif/document/records.ts";
@@ -56,6 +65,7 @@ import {
   configurationOf,
   configurationReferences,
   OWN_PROVIDER,
+  PIN,
   type ProviderEntry,
   providerFor,
   refuseProjectOverrides,
@@ -70,12 +80,10 @@ import {
   HARNESS_NAME,
   incompleteResponse,
   type MessageModel,
-  OUTPUT_LIMIT,
   referenceOf,
   refusal,
   type SpelledModel,
   sameReference,
-  settledToolState,
   tokensOf,
 } from "../harness/records.ts";
 import { runEnvironmentOf } from "../launch/launch.ts";
@@ -90,10 +98,10 @@ import { GIT_CONFIGURATION_PATHS } from "../session/project.ts";
 import {
   admitted,
   compactionRetained,
-  exemplarOf,
   recentRow,
   sessionModelColumn,
   sessionModelSpelling,
+  settledRow,
   writtenProjectId,
 } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
@@ -101,10 +109,9 @@ import { layoutOrigins } from "./layout.ts";
 import {
   agentBuilt,
   type Built,
-  estimateTokens,
   prepared,
+  type Replay,
   type RowDefaults,
-  replayOf,
   switchedBuilt,
   type Takes,
   textBuilt,
@@ -295,49 +302,14 @@ const GIT_TEXT: ReadonlyMap<string, string> = new Map([
 ]);
 const CHECKPOINT_ENTRY_SEPARATOR = "\n\n";
 const PARAGRAPH_BREAK = "\n\n";
-// The update prompt's paragraphs (compaction.ts buildPrompt): the opening, then, over a checkpoint written under
-// the earlier template, the rewrite paragraph, then the rest; the shared tail is the profile's prompt from its
-// second paragraph.
-const UPDATE_OPENING =
-  "Update the existing checkpoint in the conversation above into one consolidated summary.";
-// The heading a summary written under the earlier template carries (compaction.ts LEGACY_HEADING), which asks the
-// rewrite paragraph.
+// The heading a summary written under the earlier template carries (compaction.ts LEGACY_HEADING, which the package
+// does not export), which asks the rewrite paragraph.
 const LEGACY_HEADING = "## Additional Context";
-const LEGACY_REWRITE = [
-  "The existing checkpoint was written with an earlier format that recorded far more detail than this one asks for.",
-  "Rewrite it at the level of detail described below rather than carrying its detail forward.",
-  "Keep its requirements, decisions, and open questions; they came from earlier conversation with the user.",
-].join(" ");
-const UPDATE_REST = [
-  [
-    "Newer history always takes precedence over the existing checkpoint.",
-    "Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale.",
-    "If something is no longer relevant to continuing the work, you may remove it.",
-  ],
-  [
-    "Incorporate newer requirements, decisions, progress, and context.",
-    "Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
-  ],
-  [
-    "Return only the updated Markdown sections.",
-    "Do not reproduce the `<conversation-checkpoint>`, `<summary>`, `<recent-context>`, `<subagents>`, or `<background-work>` wrapper tags from the previous checkpoint.",
-  ],
-]
-  .map((sentences) => sentences.join(" "))
-  .join(PARAGRAPH_BREAK);
-// The compaction rules of 2.7.0 (compaction.ts, recent-text.ts): the tail kept beside a summary, the window's
-// reserve, the reply's floor, the recent part's cut, and the nudge the harness holds room for; the token count is
-// the render's (estimateTokens).
+// The compaction rules of 2.7.0 the package does not export (compaction.ts): the tail kept beside a summary, the
+// reserve a summary request keeps, the reply's floor, and the nudge the harness holds room for; the token count is
+// the package's own (estimateTokens).
 const KEEP_TOKENS = 15_000;
 const RESERVE_MIN = 16_000;
-const RESERVE_SHARE = 0.15;
-const OUTPUT_TOKEN_MIN = 1_024;
-// The output limit is fitted to the window less this share, the prompt's estimate taken this much higher
-// (session/model-request.ts WINDOW_HEADROOM, ESTIMATE_ERROR).
-const WINDOW_HEADROOM = 0.01;
-const ESTIMATE_ERROR = 0.15;
-// A summary gets up to this much of the room its request leaves without the margin (compaction.ts
-// SUMMARY_OUTPUT_FLOOR).
 const SUMMARY_OUTPUT_FLOOR = 32_000;
 const NUDGE =
   "The previous response did not fill in the required summary template. Do not call tools. Return the summary as text using the exact section headings from the template.";
@@ -367,12 +339,6 @@ interface Anchor {
   readonly index: number;
   readonly measured: number;
   readonly matching: boolean;
-}
-
-/** A prompt's size as the harness takes it (compaction.ts Estimate): a measured count and an estimate of the rest. */
-interface Estimate {
-  readonly measured: number;
-  readonly estimated: number;
 }
 
 /** The prompt's size as the harness takes it; `matching` says the usage stands for this request's own size. */
@@ -882,13 +848,10 @@ function estimateFrame(frame: Frame): number {
   return system + tools;
 }
 
-// What the harness keeps free of the window before it compacts (compaction.ts calculateCeiling): fifteen percent,
-// or 16000 once the window is at least twice that.
-function ceilingOf(window: number): number {
-  return (
-    window -
-    Math.max(Math.floor(window * RESERVE_SHARE), window >= 2 * RESERVE_MIN ? RESERVE_MIN : 0)
-  );
+// The ceiling the harness compacts at, the package's own over the pinned limits under no configured buffer, which
+// the pin never sets (compaction.ts calculateCeiling).
+function ceilingOf(): number {
+  return calculateCeiling(PIN.limit, undefined);
 }
 
 // The largest summary request that leaves the reply its room (compaction.ts summaryRoom), the reply sized as the
@@ -902,7 +865,7 @@ function summaryRoomOf(window: number, cap: number, limited: boolean): number {
   if (!limited) return Math.max(0, window - RESERVE_MIN);
 
   const measured = Math.min(cap, Math.max(0, window - RESERVE_MIN));
-  const output = Math.min(OUTPUT_LIMIT, Math.max(OUTPUT_TOKEN_MIN, window - measured));
+  const output = outputLimit(PIN.limit, { measured, estimated: 0 });
 
   return Math.max(0, window - Math.min(RESERVE_MIN, output));
 }
@@ -932,22 +895,6 @@ function settledAt(rows: Pick<StepRows, "steps" | "settledFrom">, index: number)
   return step !== undefined && index >= rows.settledFrom && incompleteResponse(step.step);
 }
 
-// A response's row as the settlement leaves it before the recent part reads it (runner/llm.ts drain settles the
-// calls first): each unfinished call's state the settled one. A stored compaction's kept steps precede the
-// settlement's reach; a new compaction's tail, sized by this text, does not.
-function settledRecentRow(row: Record<string, unknown>): Record<string, unknown> {
-  if (!Array.isArray(row.content)) return row;
-
-  const content = row.content.map((part: unknown) => {
-    if (!isJsonObject(part) || part.type !== "tool" || !isJsonObject(part.state)) return part;
-    const settled = settledToolState(String(part.name), part.state);
-
-    return settled === undefined ? part : { ...part, state: settled };
-  });
-
-  return { ...row, content };
-}
-
 /** The latest completed compaction whose checkpoint rendered, the one a read starts from (history.ts), and whether it is a replayed window. */
 interface Boundary {
   readonly index: number;
@@ -965,7 +912,9 @@ function recentText(rows: StepRows, index: number): string {
   if (step === undefined) return "";
 
   const row = recentRow(step, rows.profile);
-  const settled = settledAt(rows, index) ? settledRecentRow(row) : row;
+  // A stored compaction's kept steps precede the settlement's reach; a new compaction's tail, sized by this text,
+  // does not.
+  const settled = settledAt(rows, index) ? settledRow(row) : row;
 
   return messageToText(settled as RecentMessage);
 }
@@ -1073,7 +1022,7 @@ function switchedNotes(
 export function renderHistory(input: HistoryInput): History {
   const { root, model, key, defaults, profile } = input;
   const rows = rowsOf(input);
-  const exemplar = exemplarOf(profile, "part.tool");
+  const replay: Replay = { model, pinned: defaults.pinned, key, profile };
   const header = verbatimExtension("trajectory", root.entry.trajectory)?.record;
   // The rows replay in the store's order (history.ts): the header's leading switch rows before every step, a
   // step's after its own messages.
@@ -1099,15 +1048,14 @@ export function renderHistory(input: HistoryInput): History {
         return;
       }
       case "user": {
-        const built = userBuilt(step, stepId);
+        const built = userBuilt(step, stepId, replay);
         if (built !== undefined) rendered.push({ step: index, built, kind: "own" });
         rendered.push(...notes);
 
         return;
       }
       case "agent": {
-        const replay = replayOf(step, model, defaults, settledAt(rows, index));
-        const { assistant, results } = agentBuilt(step, stepId, replay, key, exemplar);
+        const { assistant, results } = agentBuilt(step, stepId, replay, settledAt(rows, index));
         if (assistant !== undefined) {
           rendered.push({ step: index, built: assistant, kind: "reply" });
         }
@@ -1136,8 +1084,8 @@ export function renderHistory(input: HistoryInput): History {
 // The prompt's size by a response the provider counted (compaction.ts hasMeasuredPrompt, estimatePrompt): one the
 // writer files under the pinned entry (the row's model, as the walk admitted it), without an error, the abort a
 // settled response gets on resume included (settledAt; measured: such a response at the ceiling drew a plain
-// turn), with prompt tokens (promptTokens: the input and both cache counts), measured as the row's five counts
-// added (token-usage.ts total); nothing for any other response.
+// turn), with prompt tokens (the package's own promptTokens), measured as the row's five counts added (the
+// schema's own total); nothing for any other response.
 function measuredOf(
   step: AdmittedAgentStep,
   defaults: RowDefaults,
@@ -1145,11 +1093,11 @@ function measuredOf(
 ): number | undefined {
   if (settled || step.error !== undefined || step.step.metrics === undefined) return undefined;
 
-  const { input, output, reasoning, cache } = tokensOf(step.step);
-  const prompt = input + cache.read + cache.write;
+  const tokens = tokensOf(step.step);
+  const prompt = promptTokens(tokens);
   if (prompt <= 0 || step.model.providerID !== defaults.pinned) return undefined;
 
-  return prompt + output + reasoning;
+  return total(tokens);
 }
 
 // A counted response stands for the compaction request's own size only while its model, variant, and agent are
@@ -1303,7 +1251,7 @@ interface CompactionPlan {
 function compactionHistory(input: CompactionInput, prompt: string): CompactionPlan {
   const { rendered, rows, from, entries, size, frame, takes, limited } = input;
   const window = CONTEXT_LIMIT;
-  const cap = ceilingOf(window);
+  const cap = ceilingOf();
   const overhead = estimateTokens(prompt) + estimateTokens(NUDGE);
   const bounded = preparedEntries(rendered, takes);
   const estimated = estimateFrame(frame) + estimateEntries(bounded);
@@ -1392,11 +1340,18 @@ function compactionPrompt(
 
   const marked = profiles.marked.wrapping.compaction_prompt;
   const tail = marked.indexOf(PARAGRAPH_BREAK);
-  const preamble = [UPDATE_OPENING, ...(legacy ? [LEGACY_REWRITE] : []), UPDATE_REST].join(
-    PARAGRAPH_BREAK,
-  );
 
-  return `${preamble}${tail === -1 ? "" : fillText(marked.slice(tail), slots, slotSite)}`;
+  return `${updatePreamble(legacy)}${tail === -1 ? "" : fillText(marked.slice(tail), slots, slotSite)}`;
+}
+
+// The update prompt's own paragraphs, the package's (compaction.ts buildPrompt) less the tail it shares with the
+// fresh prompt, which the profile's measured prompt carries from its second paragraph on.
+function updatePreamble(legacy: boolean): string {
+  const fresh = buildPrompt(false);
+  const shared = fresh.slice(fresh.indexOf(PARAGRAPH_BREAK));
+  const update = buildPrompt(true, legacy);
+
+  return update.slice(0, update.length - shared.length);
 }
 
 function agentOf(profile: Profile): string | undefined {
@@ -1783,7 +1738,11 @@ export function deriveRequest(
     moved: movedFor(root, turn, selection, configuration),
   });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
-  const takes: Takes = { input: entry.input, api: languageModel.api.name };
+  const takes: Takes = {
+    input: entry.input,
+    provider: languageModel.provider,
+    api: languageModel.api.name,
+  };
   const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
   refuseUnbuiltDenies(policy, rules, live.marked.join("\n"));
   const { chosen, history, maxTokens } = turnHistory({
@@ -1870,7 +1829,7 @@ function turnHistory(input: TurnInput): TurnPlan {
   // A replayed window counts as nothing the provider measured, so a compaction waits for a response counted after
   // it (compaction.ts due).
   const countable = boundary?.native !== true || anchor !== undefined;
-  const due = countable && size.measured + size.estimated >= ceilingOf(CONTEXT_LIMIT);
+  const due = countable && size.measured + size.estimated >= ceilingOf();
   if (turn.type === "user" && !due) {
     return {
       chosen: live,
@@ -1881,7 +1840,7 @@ function turnHistory(input: TurnInput): TurnPlan {
       maxTokens:
         live.request.params.max_tokens === undefined
           ? undefined
-          : outputLimit(size, WINDOW_HEADROOM),
+          : outputLimit(PIN.limit, size, WINDOW_HEADROOM),
     };
   }
 
@@ -1912,29 +1871,15 @@ function turnHistory(input: TurnInput): TurnPlan {
   };
 }
 
-// The output limit the harness asks for (session/model-request.ts outputLimit): the catalog's, as the probe
-// configured it, fitted to the room the prompt leaves in the window less the headroom, the estimate taken with its
-// error margin, never under the floor.
-function outputLimit(size: Estimate, headroom: number): number {
-  const room =
-    Math.floor(CONTEXT_LIMIT * (1 - headroom)) -
-    size.measured -
-    Math.ceil(size.estimated * (1 + ESTIMATE_ERROR));
-
-  return Math.min(OUTPUT_LIMIT, Math.max(OUTPUT_TOKEN_MIN, room));
-}
-
-// A compaction's output limit (compaction.ts fitOutput): the prepared limit the live body asks, lowered to the room
-// the request it sends leaves, with the same margin a user turn gets, or up to the summary's floor of the room
-// without the margin.
+// A compaction's output limit (compaction.ts fitOutput, which the package does not export): the prepared limit the
+// live body asks, lowered to the room the request it sends leaves by the package's own outputLimit over the pinned
+// limits, with the same margin a user turn gets, or up to the summary's floor of the room without the margin.
 function fitOutput(current: number | undefined, size: Estimate): number | undefined {
   if (current === undefined) return undefined;
   const total = { measured: size.measured + size.estimated, estimated: 0 };
+  const floor = Math.min(SUMMARY_OUTPUT_FLOOR, outputLimit(PIN.limit, total));
 
-  return Math.min(
-    current,
-    Math.max(outputLimit(size, 0), Math.min(SUMMARY_OUTPUT_FLOOR, outputLimit(total, 0))),
-  );
+  return Math.min(current, Math.max(outputLimit(PIN.limit, size), floor));
 }
 
 /**

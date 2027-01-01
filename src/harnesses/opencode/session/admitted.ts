@@ -56,7 +56,7 @@ interface Placed {
 }
 
 /** A text of a response as the walk admitted it. */
-export interface AdmittedText extends Placed {
+interface AdmittedText extends Placed {
   readonly kind: "text";
   readonly part: TextPart;
 }
