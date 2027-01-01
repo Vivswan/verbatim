@@ -198,6 +198,9 @@ const DERIVE_KIND = "derive";
 const ATIF_FIELDS_KIND = "atif-fields";
 const WRAPPING_KIND = "wrapping";
 
+// The compaction gap's note where the suite's shape gives no other.
+const NO_COMPACT_STEP = "the suite has no compact step";
+
 const NO_FRAMING_VARIATION: FramingVariation = { rows: [], unverified: [] };
 
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
@@ -1197,13 +1200,18 @@ export async function storedState(
     : { state: "stale", changed, profile };
 }
 
-/** Whether a suite scripts a compaction: the build measures a compaction only where one does. */
-export function scriptsCompaction(suite: ProbeSuite): boolean {
-  return suite.steps.some((step) => step.type === "compact");
+/** Why a suite's compaction goes unmeasured on the suite's shape alone, before any run: no compact step scripted, or a route that compacts remotely (`remote`) passing the step over; undefined where the route measures the step it scripts. */
+export function unmeasuredCompaction(suite: ProbeSuite, remote: boolean): string | undefined {
+  if (!suite.steps.some((step) => step.type === "compact")) return NO_COMPACT_STEP;
+  if (remote) {
+    return "the compact step is passed over under a provider that compacts remotely, which the recorder cannot answer";
+  }
+
+  return undefined;
 }
 
-// A suite's compact step is missing from its capture where the suite has none, or where a provider that compacts
-// remotely had the probe stop before it (compactsRemotely); either is this profile's unmeasured compaction.
+// A capture without a compact turn is the suite's shape speaking (unmeasuredCompaction), read as a suite without the
+// step where the shape says nothing; a compact turn without a model call is the run's own fact.
 function compactionGaps(
   captures: readonly ProbeCapture[],
   suites: readonly ProbeSuite[],
@@ -1213,13 +1221,9 @@ function compactionGaps(
   for (const capture of captures) {
     const compaction = capture.turns.find((turn) => turn.turn.type === "compact");
     const suite = suites.find((candidate) => candidate.name === capture.suite);
-    const scripted = suite !== undefined && scriptsCompaction(suite);
     if (compaction === undefined) {
-      const why =
-        scripted && remote
-          ? "the compact step is passed over under a provider that compacts remotely, which the recorder cannot answer"
-          : "the suite has no compact step";
-      gaps.push({ kind: COMPACTION_KIND, note: `${capture.suite}: ${why}` });
+      const shape = suite === undefined ? undefined : unmeasuredCompaction(suite, remote);
+      gaps.push({ kind: COMPACTION_KIND, note: `${capture.suite}: ${shape ?? NO_COMPACT_STEP}` });
     } else if (compaction.first === undefined) {
       gaps.push({
         kind: COMPACTION_KIND,

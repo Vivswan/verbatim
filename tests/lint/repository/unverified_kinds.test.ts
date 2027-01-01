@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
-import { COMPACTION_KIND, scriptsCompaction } from "../../../src/profile/build/build.ts";
+import { COMPACTION_KIND, unmeasuredCompaction } from "../../../src/profile/build/build.ts";
 import type { ProbeSuite } from "../../../src/profile/probe/runner/records.ts";
 import { compactsRemotely } from "../../../src/profile/probe/runner/run.ts";
 import { PROBE_MODEL, printKeyModel } from "../../../src/profile/store/records.ts";
@@ -45,13 +45,13 @@ function pinnedCells(harness: Harness): readonly Cell[] {
     : cellsOf(pin, allMembers);
 }
 
-// The build's rule (build.ts compactionGaps): a capture without a compact turn, which a suite without a compact step
-// gives, and every suite gives under a route that compacts remotely.
+// The build's own reading of each suite's shape under the cell's route, the one compactionGaps notes a gap from.
 function reportsCompaction(harness: Harness, cell: Cell): boolean {
-  return (
-    compactsRemotely(harness, cell.provider) ||
-    harness.probe(cell.model).some((suite) => !scriptsCompaction(suite))
-  );
+  const remote = compactsRemotely(harness, cell.provider);
+
+  return harness
+    .probe(cell.model)
+    .some((suite) => unmeasuredCompaction(suite, remote) !== undefined);
 }
 
 /** One line per harness whose page lacks the row for a kind a cell of its reports, naming the first such cell; none when every page holds its rows. */
