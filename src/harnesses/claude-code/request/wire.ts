@@ -19,7 +19,7 @@
 
 import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
-import { differenceBy, once, partition } from "es-toolkit";
+import { differenceBy, omit, once, partition } from "es-toolkit";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp } from "../../../atif/document/util.ts";
@@ -158,6 +158,10 @@ const EXIT_COMMITTED = "exitCommitted";
 
 // The key the store writes on a tool_use block (`{type: "direct"}`), which goes out under tool search alone (GAPS `tool-caller`).
 const CALLER_KEY = "caller";
+
+// The harness adds these SendMessage input keys after the call and omits them on resume (GAPS `send-message-input`).
+const SEND_MESSAGE_TOOL = "SendMessage";
+const SEND_MESSAGE_ADDED_KEYS = ["content", "recipient", "recipient_kind", "type"];
 
 // The header the betas ride in, and the one a resume with tool search off leaves out of it (GAPS `request-head`).
 const BETA_HEADER = "anthropic-beta";
@@ -476,6 +480,14 @@ function hoisted(blocks: readonly Originated[]): Originated[] {
 // stored response on resume, from one row or one per row (GAPS response-block-order); the file keeps block order.
 function callsLast(blocks: readonly Block[]): Block[] {
   return partition(blocks, (block) => block.type !== TOOL_USE).flat();
+}
+
+function asModelCalled(block: Block): Block {
+  if (block.type !== TOOL_USE || block.name !== SEND_MESSAGE_TOOL || !isJsonObject(block.input)) {
+    return block;
+  }
+
+  return { ...block, input: omit(block.input, SEND_MESSAGE_ADDED_KEYS) };
 }
 
 function withoutCaller(block: Block): Block {
@@ -1485,7 +1497,7 @@ class Composer {
       inLiveOrder(plan, this.#resultOrders) ??
       (process === undefined ? plan.results : inCompletionOrder(plan.results));
     const actions = step.actions ?? [];
-    const own = callsLast(response.blocks);
+    const own = callsLast(response.blocks).map(asModelCalled);
     const blocks = process === undefined ? own : own.map((block) => process.returned(block));
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),

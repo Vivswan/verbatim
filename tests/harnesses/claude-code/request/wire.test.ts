@@ -105,6 +105,7 @@ import {
   referenceBlock,
   remindersProfile,
   rowsOf,
+  SEND_MESSAGE_SESSION,
   SESSION_ID,
   SESSION_MODEL,
   SEVERAL_BLOCK_SESSION,
@@ -2200,6 +2201,67 @@ test("a response whose text follows its calls derives with the text first, as th
     const control = await readSession(controlPath);
     expect(partKinds(control)).toEqual(["text", "action", "action"]);
     expect(responseParts(derive(control))).toEqual([["text", "toolu_901", "toolu_902"], ["text"]]);
+  });
+});
+
+// The store writes a SendMessage call's input with the keys the harness adds after the call beside the model's own,
+// which the resume sends without (GAPS send-message-input), and nothing but this test holds the derive to it; the
+// reader keeps the stored input, and a call of another tool keeps its input whole under the same key names.
+test("a SendMessage call derives with the model's own input, the harness's added keys stripped, from the home and from the rows written; the reader keeps the stored input, and another tool's call with the same key names goes whole", async () => {
+  await withScratch(async (home) => {
+    const placement = placedAt(home, WORKSPACE);
+    const derive = (document: SessionDocument) =>
+      deriveRequest(document, ownProfile(profile()), TURN, placement, fixtureValues(placement, {}));
+    // Each call's arguments by its id, over every assistant message.
+    const callArguments = (request: Request): [string, JsonObject | undefined][] =>
+      (request.messages ?? []).flatMap((message) =>
+        message.parts.flatMap((part) =>
+          part.type === "tool_call" ? [[part.id, part.arguments] as const] : [],
+        ),
+      );
+    const modelKeys = ["to", "summary", "message"];
+    const addedKeys = ["content", "recipient", "recipient_kind", "type"];
+
+    const given = await readSession(SEND_MESSAGE_SESSION);
+    const stored = given.trajectory.trajectories[0]?.steps[1]?.actions?.map((action) => [
+      action.name,
+      Object.keys(action.arguments ?? {}),
+    ]);
+    expect(stored).toEqual([
+      ["SendMessage", [...modelKeys, ...addedKeys]],
+      ["SendMessage", [...modelKeys, ...addedKeys]],
+      ["mcp__mailer__send", ["to", ...addedKeys]],
+    ]);
+    expect(callArguments(derive(given))).toEqual([
+      [
+        "toolu_1301",
+        { to: "worker-one", summary: "start task one", message: "Start on task one." },
+      ],
+      [
+        "toolu_1302",
+        {
+          to: "worker-two",
+          summary: "start task two",
+          message: "Start on task two, and report when done.",
+        },
+      ],
+      [
+        "toolu_1303",
+        {
+          to: "ops@example.com",
+          content: "Both workers started.",
+          recipient: "ops",
+          recipient_kind: "list",
+          type: "mail",
+        },
+      ],
+    ]);
+    const written = await writeChecked(
+      given,
+      profile(),
+      placedAt(join(home, "written"), WORKSPACE),
+    );
+    expect(derive(await readSession(written.paths[0] ?? ""))).toEqual(derive(given));
   });
 });
 

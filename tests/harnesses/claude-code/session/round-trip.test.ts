@@ -70,6 +70,7 @@ import {
   profile,
   profileWithControl,
   rowsOf,
+  SEND_MESSAGE_SESSION,
   SESSION_ID,
   SEVERAL_BLOCK_HOME,
   SEVERAL_BLOCK_SESSION,
@@ -2000,20 +2001,26 @@ test("to(from(s)) of the forked home writes every row back in place, the paralle
 });
 
 // The trailing-text home's response is three rows, two calls then a text, each result hanging from its call's row
-// as the harness links them (GAPS forked-chain), the text row off the leaf's walk and read with its response. The
-// writer keeps the rows in block order and links each result row to its call's row too (store-fields), so the file
-// comes back byte for byte and reads back as read.
-test("to(from(s)) of the trailing-text home writes the response's rows back in block order, byte for byte, and reads back as read", async () => {
-  const read = await readSession(TRAILING_TEXT_SESSION);
-  await withScratch(async (home) => {
-    const written = await writeChecked(read, profile(), placedAt(home, WORKSPACE));
-    expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(
-      readFileSync(TRAILING_TEXT_SESSION, "utf8"),
-    );
-    const back = await readSession(written.paths[0] ?? "");
-    expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
-  });
-});
+// as the harness links them (GAPS forked-chain), the text row off the leaf's walk and read with its response; the
+// send-message home's is two SendMessage calls whose inputs carry the keys the harness added after the call, and a
+// control call that owns the same keys (GAPS send-message-input). The writer keeps the rows in block order, links
+// each result row to its call's row too (store-fields), and spells each input as the row did, so the file comes back
+// byte for byte and reads back as read.
+test.each([
+  ["trailing-text", TRAILING_TEXT_SESSION],
+  ["send-message", SEND_MESSAGE_SESSION],
+])(
+  "to(from(s)) of the %s home writes the response's rows back in block order, byte for byte, and reads back as read",
+  async (_home, session) => {
+    const read = await readSession(session);
+    await withScratch(async (home) => {
+      const written = await writeChecked(read, profile(), placedAt(home, WORKSPACE));
+      expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(session, "utf8"));
+      const back = await readSession(written.paths[0] ?? "");
+      expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(read.trajectory));
+    });
+  },
+);
 
 // The harness's own request index spans the control blob and the sent-once form (GAPS per-turn-control,
 // pruned-requests, batching-reminder): under a profile whose body carries the control the writer answers for every

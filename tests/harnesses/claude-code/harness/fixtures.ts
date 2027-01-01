@@ -350,6 +350,16 @@ export const TRAILING_TEXT_SESSION = sessionPath(
   TRAILING_TEXT_SESSION_ID,
 );
 
+/** The example session id the send-message home uses. */
+const SEND_MESSAGE_SESSION_ID = "13131313-1313-4131-8131-131313131313";
+
+/** The session file inside the hand-authored home whose response is two SendMessage calls, each input carrying the keys the harness adds to it after the call, and a call of another tool under the same key names (GAPS `send-message-input`). */
+export const SEND_MESSAGE_SESSION = sessionPath(
+  join(ROOT, "send-message", "home"),
+  WORKSPACE,
+  SEND_MESSAGE_SESSION_ID,
+);
+
 /** The example session id the per-turn-control home uses. */
 export const PER_TURN_CONTROL_SESSION_ID = "88888888-8888-4888-8888-888888888888";
 
