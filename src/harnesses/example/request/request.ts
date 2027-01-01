@@ -248,7 +248,8 @@ function bodyOf(profile: ClonedRequests, turn: Turn, history: History): LiveRequ
 // profile's list where it declares none. A declared tool goes as the session recorded it, the profile's definition
 // of a tool the script offers filling what the declaration lacks (its description, its schema); one the script does
 // not offer rides with the declaration alone, a schema-less one as its bare name, which the wire reads back as an
-// opaque tool, and a check sets the list aside naming it. The session supplies the tools, the profile the framing.
+// opaque tool, and a check counts as tools drift, the live script lacking it. The session supplies the tools, the
+// profile the framing.
 function declaredToolsOf(
   document: AtifTrajectory,
   offered: readonly Tool[] | undefined,

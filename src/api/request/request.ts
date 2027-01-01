@@ -12,7 +12,7 @@ import { cp, stat } from "node:fs/promises";
 import { join, relative } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
-import { difference, escapeRegExp, uniq, uniqBy } from "es-toolkit";
+import { escapeRegExp, uniqBy } from "es-toolkit";
 import { quote } from "shlex";
 import { modelOf, rootTrajectory, stepIdAt } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
@@ -68,7 +68,6 @@ import {
   originsOf,
   type Request,
   type ResultOrders,
-  toolNames,
   withOrigins,
 } from "../../request/records.ts";
 import { translate } from "../../request/translate.ts";
@@ -1072,22 +1071,13 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
   };
 }
 
-// The tools the trajectory declares that the live run offered none of: an orchestrator's MCP tools with no such
-// server at the launch, or a tool the template plug-in's script does not offer. The derived request carries them as
-// declared, since the session supplies the tools. The comparison sets the tool list aside and says so in one line.
-// The fence cannot serve them, so the difference is no gap.
-function unservedToolsOf(reduced: Reduced, live: Request): string[] {
-  const declared = rootTrajectory(reduced.document.trajectory).trajectory.agent.tools ?? [];
-
-  return difference(uniq(declared.map((tool) => tool.name)), toolNames(live.tools));
-}
-
 /**
  * Both paths in the placement the live turn ran in, and what remains between them. The one live run measures no
  * variation of its own: the profile's unstable leaves, which the build's two runs measured, are where the plug-in's
- * grammar settles a differing leaf, the stamps the derive laid on a part settle a leaf a stamped rule declares, a
- * leaf the plug-in declares the launcher's own is set aside by class, named in the report and never counted, and
- * the tool list stands aside, named in one line, where the trajectory declares tools the live run did not offer.
+ * grammar settles a differing leaf, the stamps the derive laid on a part settle a leaf a stamped rule declares, and
+ * a leaf the plug-in declares the launcher's own is set aside by class, named in the report and never counted. The
+ * tool list is compared leaf by leaf like the rest: the derive carries the tools the session supplies, and a
+ * difference there is drift.
  *
  * @throws as `request` with `live`
  */
@@ -1108,11 +1098,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
       DIALECTS[plugin.dialect(checked.settings.model, run.provider)],
-      {
-        unstable: { paths: run.profile.unstable_leaves, namer: plugin },
-        owned: plugin.owned,
-        unserved: unservedToolsOf(reduced, live.request),
-      },
+      { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
       (derived) =>
         callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
     );

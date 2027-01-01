@@ -125,11 +125,13 @@ import { keptRollout } from "../../harnesses/codex/request/helpers.ts";
 import {
   FAILING_COMMAND,
   FAILING_TAIL,
+  HOME_TOOL,
   HOOK_COMMAND,
   HOOK_OUTPUT,
   hooksText,
   withRecordedCwd,
   writeHooksFile,
+  writeToolsFile,
 } from "../../harnesses/example/harness/fixtures.ts";
 import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import {
@@ -854,11 +856,11 @@ test("a claude-code session declaring MCP tools of a server the launch does not 
 // the framing and the session the tools, so a declared tool the profile's probe never measured rides with its
 // declared definition (a schema-less one as its bare name, an opaque tool on the wire), a declared definition of a
 // tool the script offers wins over the script's, and a bare declaration of that tool takes the script's fields;
-// nothing refuses. The check's live run offers the script's tools alone, so it sets the tool list aside and says so
-// in one line, no remainder. The control declares the script's one tool by name alone, and a document declaring
-// none derives the profile's list.
+// nothing refuses. The check's live run offers the script's tools alone, so the declared tools it lacks, and the
+// declared definition over the script's own, are tools drift, nothing set aside. The control declares the script's
+// one tool by name alone, and a document declaring none derives the profile's list.
 test(
-  "a trajectory declaring tools derives with them as listed and recorded, the check sets the tool list aside naming the ones the live run lacks, and one declaring none derives the profile's",
+  "a trajectory declaring tools derives with them as listed and recorded, the check counts the ones the live run lacks as tools drift, and one declaring none derives the profile's",
   async () => {
     const schema = {
       type: "object",
@@ -894,11 +896,44 @@ test(
       parameters: { type: "object", properties: {} },
     });
     expect(mapped.alignment.messages).toContainEqual({ from: "turn" });
-    expect(checked.entries).toEqual([]);
-    expect(checked.report).toBe(
-      "unserved tools: run_shell, spawn_subagent; the live run offers none of these the trajectory declares, so body.tools stands aside\n",
+    expect(checked.entries.map((entry) => entry.path)).toEqual(
+      expect.arrayContaining(["body.tools[1]", "body.tools[2]"]),
     );
+    expect(checked.entries.every((entry) => entry.path.startsWith("body.tools"))).toBe(true);
+    expect(checked.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
     expect(declaring.request.tools).toEqual(offered);
+  },
+  BUILD_CAP,
+);
+
+// The comparison reads the live run's own list, never the declaration's shape: a declared tool beyond the script's
+// own that the home's tools file offers (as a harness keeps a snapshot row's MCP tools of a server the placement no
+// longer names) compares like any other, so the check reads exact, and a declared definition differing from the
+// served one is an entry under the tool list.
+test(
+  "a declared tool beyond the script's that the home's tools file offers reads exact, and its differing declared definition is a tools entry",
+  async () => {
+    const home = join(fx.work, "served-home");
+    writeToolsFile(home, JSON.stringify([HOME_TOOL]));
+    const listFiles = {
+      name: HOME_TOOL.name,
+      description: HOME_TOOL.description,
+      input_schema: HOME_TOOL.parameters,
+    };
+    const served = await declaringTools(fx, "declared-served", [{ name: "read_file" }, listFiles]);
+    const drifted = await declaringTools(fx, "declared-drifted", [
+      { name: "read_file" },
+      { ...listFiles, description: "List the workspace." },
+    ]);
+
+    const exact = await requestCheck({ harness: example, atif: served, turn: TURN, home });
+    const counted = await requestCheck({ harness: example, atif: drifted, turn: TURN, home });
+
+    expect(exact).toMatchObject({ entries: [], gaps: [], launcherOwned: [], reordered: [] });
+    expect(exact.report).toBe("");
+    expect(counted.entries.map((entry) => entry.path)).toEqual(["body.tools[1].description"]);
+    expect(counted.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
+    expect(counted.report).toContain("body.tools[1].description");
   },
   BUILD_CAP,
 );
