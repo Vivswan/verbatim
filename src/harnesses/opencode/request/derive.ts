@@ -201,8 +201,15 @@ const FILE_TYPES = [
 ] as const;
 // The role the Responses body carries the prompt under, as the dialect keeps it in a message's extras.
 const DEVELOPER = "developer";
-const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const UTC_DATE = /^(\w{3}), (\d{2}) (\w{3}) (\d{4,}) /;
+const DATE_VALUE = /^(?<year>\d{4})-\d{2}-(?<day>\d{2})$/;
+
+// The weekday and month named as the harness's `Date.toDateString()` spells them (en-US `Sep`, where en-GB has `Sept`).
+const DATE_NAMES = new Intl.DateTimeFormat("en-US", {
+  timeZone: "UTC",
+  weekday: "short",
+  month: "short",
+});
+
 const GIT_PREFIX = "Is directory a git repo: ";
 const OS_PREFIX = "Platform: ";
 const SHELL_PREFIX = "Commands run on Linux using ";
@@ -347,21 +354,20 @@ interface Regenerated {
   readonly slots: SlotValues;
 }
 
-// Date.toUTCString() spells the weekday, the month, and the padded day and year as toDateString() does, from the
-// calendar day alone: the local clock would move a day the zone skipped, and the constructor reads a year under
-// 100 as the 1900s. Its fields are reordered into the harness's `Www Mmm DD YYYY`. The CLI refuses a day the
-// calendar lacks before it gets here.
+// The date-only form parses as UTC, so the local clock cannot move a day the zone skipped. The year prints as the
+// slot spells it, since Intl prints the era year (0099 as 99, 0000 as 1). The CLI refuses a day the calendar lacks
+// before it gets here.
 function dateText(value: string): string {
-  const match = DATE_VALUE.exec(value);
-  if (match === null) {
+  const groups = DATE_VALUE.exec(value)?.groups;
+  if (groups === undefined) {
     throw new Error(`the date slot takes YYYY-MM-DD, not ${JSON.stringify(value)}`);
   }
 
-  const date = new Date(0);
-  date.setUTCFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  const [, weekday = "", day = "", month = "", year = ""] = UTC_DATE.exec(date.toUTCString()) ?? [];
+  const parts = DATE_NAMES.formatToParts(Date.parse(value));
+  const part = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((found) => found.type === type)?.value ?? "";
 
-  return `${weekday} ${month} ${day} ${year}`;
+  return `${part("weekday")} ${part("month")} ${groups.day} ${groups.year}`;
 }
 
 // The entry at `path`, a link itself and not its target; nothing where no entry is there or a directory on the way is
