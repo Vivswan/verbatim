@@ -114,6 +114,43 @@ test.each([
   );
 });
 
+// A refused key is spelled as the grammar spells a path: a root key no identifier spells opens with its bracket
+// straight after the label, a nested one under its holder, a bare one after a dot. A dot before a bracket is no
+// path of the grammar: fieldKeys rejects that spelling as malformed.
+const OPENING = '"schema_version": "ATIF-v1.8",';
+const REFUSED_KEYS: readonly (readonly [
+  kind: string,
+  edit: (text: string) => string,
+  where: string,
+])[] = [
+  [
+    "quoted root key",
+    (text) => text.replace(OPENING, `"$schema": "https://example.com/atif.json", ${OPENING}`),
+    'the document["$schema"]',
+  ],
+  [
+    "quoted nested key",
+    (text) => text.replace('"agent": { ', '"agent": { "$schema": "x", '),
+    'the document.agent["$schema"]',
+  ],
+  [
+    "bare root key",
+    (text) => text.replace(OPENING, `"unknown": 1, ${OPENING}`),
+    "the document.unknown",
+  ],
+];
+
+test.each(REFUSED_KEYS)(
+  "a %s outside v1 is refused at its path in the field grammar",
+  (_kind, edit, where) => {
+    const text = edit(readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8"));
+
+    expect(refusal(() => parseAtifV1(text)).message).toBe(
+      `${where}: is not an ATIF v1 field [v1-invalid-trajectory]`,
+    );
+  },
+);
+
 test("a v1 document with a byte order mark reads, with the warning the v2 reader also gives", () => {
   const read = parseAtifV1(`\uFEFF${readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8")}`);
 

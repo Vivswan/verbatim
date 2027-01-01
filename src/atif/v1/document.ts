@@ -456,7 +456,9 @@ function ruleAround(target: object): RuleSlug | undefined {
  * missing property's own node first), the field in the shared field grammar, and what the schema says.
  */
 function refuseSchemaFault(error: ErrorObject, document: JsonObject, label: string): never {
-  const where = `${label}.${spelledField(error, document)}`;
+  const field = spelledField(error, document);
+  // A dot comes only before a bare name, as the grammar spells a path; a quoted key opens with its bracket.
+  const where = field.startsWith("[") ? `${label}${field}` : `${label}.${field}`;
   const extra = error.params.additionalProperty;
   if (typeof extra === "string") refuse(RULE.trajectory, where, "is not an ATIF v1 field");
 
