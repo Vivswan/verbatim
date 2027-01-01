@@ -70,7 +70,7 @@ export function layOut(root: string, assets: () => Assets): string {
  * The executable's copy of the package, `executable/<digest>` under the store's cache root, laid out on the first
  * run that has none.
  *
- * @throws {Error} no cache root (neither `XDG_CACHE_HOME` nor `HOME` is an absolute path), or the lay-out failed
+ * @throws {Error} no cache root (the store's refusal, naming the variables this platform reads), or the lay-out failed
  */
 export function laidOutPackage(): string {
   return layOut(join(cacheRoot(process.env), LAYOUT_DIR, PROGRAMS_DIGEST), seaAssets);

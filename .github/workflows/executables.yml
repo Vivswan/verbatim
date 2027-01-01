@@ -1,9 +1,10 @@
 # Builds this repository's single executable on each release platform, one job per platform on that platform's own
 # runner (scripts/build_executable.ts: the node the job sets up, the engines floor, is the runtime inside), and
-# smokes the built file as a user runs it: the version, and the example session fixture read back as its file
-# spells it. Each file is the job's artifact. release-gate.yml calls it on the release PR and on a dispatch, so a
-# build that cannot be made is red before the tag exists; update-release.yml calls it between the cut and the
-# publish and attaches the five files with their checksums to the draft, which the publish attests.
+# smokes the built file as a user runs it (scripts/smoke_executable.ts): the version, the example session fixture
+# read back as its file spells it, and the package laid out under the platform's own cache default. Each file is the
+# job's artifact. release-gate.yml calls it on the release PR and on a dispatch, so a build that cannot be made is
+# red before the tag exists; update-release.yml calls it between the cut and the publish and attaches the five files
+# with their checksums to the draft, which the publish attests.
 #
 # This file is repo-owned.
 
@@ -72,18 +73,13 @@ jobs:
           FILE=$(bun run --silent build:executable "$RUNNER_TEMP/executable")
           test "${FILE##*[\\/]}" = "$ASSET"
           echo "file=$FILE" >> "$GITHUB_OUTPUT"
-      # As a user runs the file: the version package.json carries (the release's, on its tag), and the example
-      # session fixture read back as its file spells it, the cache under the runner's temp. The expected texts come
-      # through node, which writes them as they are on every runner, where a native jq under Git Bash writes CRLF.
+      # In the runner's own shell, pwsh on the Windows leg, with no cache variable set: the cache root is the one the
+      # store's rule gives the platform, which the smoke prints, so the Windows file is proved where a native shell
+      # sets neither HOME nor XDG_CACHE_HOME.
       - name: Smoke
-        shell: bash
         env:
-          FILE: ${{ steps.build.outputs.file }}
-          XDG_CACHE_HOME: ${{ runner.temp }}/cache
-        run: |
-          test "$("$FILE" --version)" = "verbatim $(node -p "require('./package.json').version")"
-          "$FILE" from example --home tests/fixtures/sessions/example/home > "$RUNNER_TEMP/say-hello.atif.jsonl"
-          node -e "process.stdout.write(require('./tests/fixtures/sessions/example/home/.example/sessions/say-hello.json').atif)" | cmp - "$RUNNER_TEMP/say-hello.atif.jsonl"
+          EXECUTABLE: ${{ steps.build.outputs.file }}
+        run: bun run --silent smoke:executable
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.asset }}

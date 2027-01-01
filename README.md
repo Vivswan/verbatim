@@ -233,7 +233,7 @@ verbatim request                  derived from the profile; served under a histo
 verbatim request --live           the real binary, exact by construction
 ```
 
-The cache's tree, under `$XDG_CACHE_HOME/verbatim`, else `~/.cache/verbatim`:
+The cache's tree, under `$XDG_CACHE_HOME/verbatim`, else `~/.cache/verbatim` on Linux and macOS and `%LOCALAPPDATA%\verbatim` on Windows:
 
 ```text
 profiles/<harness>@<version>/

@@ -83,7 +83,9 @@ The key is a value on the command line, read from no file and no variable, and r
 
 `bun run build:executable <dir>` builds this host's single executable from the node on PATH, Node 24, the runtime inside it: the package (`package.json` and `dist/`) rides in it as assets, laid out under the cache on the first run, where every run imports the cli from, and it runs a shipped script in node's place when a fence spawns one.
 
-`.github/workflows/executables.yml` builds and smokes the executable on each release platform, for the release gate and for the release's assets; `tests/scripts/build/single_executable.test.ts` builds and runs it in the unit tier.
+`.github/workflows/executables.yml` builds and smokes the executable on each release platform, for the release gate and for the release's assets: `bun run smoke:executable` runs the built file named by `EXECUTABLE` in the caller's own shell and environment, so a leg with no cache variable set proves the platform's own cache default.
+
+`tests/scripts/build/single_executable.test.ts` builds the executable, runs that smoke under a scratch cache, and drives the fetch route through it in the unit tier.
 
 The bundles inline every package they import, so `package.json`'s `dependencies` lists only what they leave to run time, nothing today, and every package the code imports is a devDependency. `scripts/build.ts` reads the import records each output keeps and refuses a build whose two lists differ.
 

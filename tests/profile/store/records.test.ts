@@ -80,18 +80,32 @@ const INEXACT: InexactProfile = { ...FIELDS, derived_exact: false, gaps: OPEN };
 export const OPEN_EXACT: Profile = { ...FIELDS, derived_exact: true, gaps: OPEN };
 // @ts-expect-error an empty open list beside derived_exact: false has no profile type
 export const CLOSED_INEXACT: Profile = { ...FIELDS, derived_exact: false, gaps: CLOSED };
+const LOCAL = "C:\\Users\\user\\AppData\\Local";
+// Hand-authored environments per platform, each variable absent, empty, relative or absolute: XDG_CACHE_HOME wins
+// everywhere when absolute, macOS keeps the POSIX default, and Windows reads LOCALAPPDATA, never HOME.
 const CACHE_ROOTS = [
-  [{ HOME: "/home/user", XDG_CACHE_HOME: "/cache" }, "/cache/verbatim"],
-  [{ HOME: "/home/user" }, "/home/user/.cache/verbatim"],
-  [{ HOME: "/home/user", XDG_CACHE_HOME: "" }, "/home/user/.cache/verbatim"],
-  [{ HOME: "/home/user", XDG_CACHE_HOME: "cache" }, "/home/user/.cache/verbatim"],
+  ["linux", { HOME: "/home/user", XDG_CACHE_HOME: "/cache" }, "/cache/verbatim"],
+  ["linux", { HOME: "/home/user" }, "/home/user/.cache/verbatim"],
+  ["linux", { HOME: "/home/user", XDG_CACHE_HOME: "" }, "/home/user/.cache/verbatim"],
+  ["linux", { HOME: "/home/user", XDG_CACHE_HOME: "cache" }, "/home/user/.cache/verbatim"],
+  ["darwin", { HOME: "/Users/user", XDG_CACHE_HOME: "/cache" }, "/cache/verbatim"],
+  ["darwin", { HOME: "/Users/user" }, "/Users/user/.cache/verbatim"],
+  ["win32", { LOCALAPPDATA: LOCAL, XDG_CACHE_HOME: "D:\\cache" }, "D:\\cache\\verbatim"],
+  ["win32", { LOCALAPPDATA: LOCAL }, `${LOCAL}\\verbatim`],
+  ["win32", { LOCALAPPDATA: LOCAL, XDG_CACHE_HOME: "" }, `${LOCAL}\\verbatim`],
+  ["win32", { LOCALAPPDATA: LOCAL, XDG_CACHE_HOME: "cache" }, `${LOCAL}\\verbatim`],
+  ["win32", { HOME: "C:\\Users\\user", LOCALAPPDATA: LOCAL }, `${LOCAL}\\verbatim`],
 ] as const;
 const NO_CACHE_ROOT = [
-  {},
-  { HOME: "" },
-  { HOME: "home" },
-  { HOME: "home", XDG_CACHE_HOME: "cache" },
-];
+  ["linux", {}, "HOME"],
+  ["linux", { HOME: "" }, "HOME"],
+  ["linux", { HOME: "home" }, "HOME"],
+  ["linux", { HOME: "home", XDG_CACHE_HOME: "cache" }, "HOME"],
+  ["win32", {}, "LOCALAPPDATA"],
+  ["win32", { LOCALAPPDATA: "" }, "LOCALAPPDATA"],
+  ["win32", { LOCALAPPDATA: "AppData\\Local", XDG_CACHE_HOME: "cache" }, "LOCALAPPDATA"],
+  ["win32", { HOME: "C:\\Users\\user" }, "LOCALAPPDATA"],
+] as const;
 
 test("profileOf takes the shape from the open list, so derived_exact never sits beside an open row", () => {
   expect(profileOf(FIELDS, CLOSED)).toEqual(EXACT);
@@ -147,14 +161,19 @@ test.each(["A", "%61", "%zz", "a.b"])(
   },
 );
 
-test.each(CACHE_ROOTS)("cacheRoot(%j) is %s: a variable counts only when absolute", (env, root) => {
-  expect<string>(cacheRoot(env)).toBe(root);
-});
+test.each(CACHE_ROOTS)(
+  "on %s, cacheRoot(%j) is %s: XDG_CACHE_HOME first, then the platform's own variable, each counting only when absolute",
+  (platform, env, root) => {
+    expect<string>(cacheRoot(env, platform)).toBe(root);
+  },
+);
 
 test.each(NO_CACHE_ROOT)(
-  "cacheRoot(%j) refuses rather than placing the cache under the cwd",
-  (env) => {
-    expect(() => cacheRoot(env)).toThrow("no cache root");
+  "on %s, cacheRoot(%j) refuses naming %s rather than placing the cache under the cwd",
+  (platform, env, variable) => {
+    expect(() => cacheRoot(env, platform)).toThrow(
+      `no cache root: neither XDG_CACHE_HOME nor ${variable} is an absolute path`,
+    );
   },
 );
 

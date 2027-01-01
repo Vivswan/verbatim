@@ -41,6 +41,7 @@
     "test:field": "bun scripts/test_field.ts",
     "build": "bun scripts/build.ts",
     "build:executable": "bun scripts/build_executable.ts",
+    "smoke:executable": "bun scripts/smoke_executable.ts",
     "driver": "bun scripts/run_driver.ts",
     "knip": "bun node_modules/.bin/knip --treat-config-hints-as-errors",
     "conformance": "bun scripts/fetch_atif_conformance.ts",

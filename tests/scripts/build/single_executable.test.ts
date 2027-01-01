@@ -1,14 +1,14 @@
 // Each release attaches one single executable per platform, built by scripts/build_executable.ts from the node on
 // PATH: Node 24 with the package inside it, laid out under the cache on the first run and imported from there, and
-// running a program in node's place when a fence or the example's launcher spawns it. What each release leg smokes
-// on its own platform (the version, a session read) runs here on the unit tier's; a profile built for a version the
-// example fetches proves the lay-out serves the fences, and the fetched launcher, script.mjs, run through the
-// executable by its path proves the dispatch, which a .js-only rule once sent into the cli.
+// running a program in node's place when a fence or the example's launcher spawns it. The release legs' smoke
+// (scripts/smoke_executable.ts: the version, a session read, the one laid-out copy) runs here under the unit tier's
+// scratch cache; a profile built for a version the example fetches proves the lay-out serves the fences, and the
+// fetched launcher, script.mjs, run through the executable by its path proves the dispatch, which a .js-only rule
+// once sent into the cli.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
-import manifest from "../../../package.json" with { type: "json" };
 import { executableName } from "../../../scripts/build_executable.ts";
 import { PROGRAMS } from "../../../scripts/bundle_entries.ts";
 import {
@@ -27,6 +27,7 @@ setDefaultTimeout(scaled(2 * PACKAGE_BUILD_MS));
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "build_executable.ts");
+const SMOKE = join(REPO_ROOT, "scripts", "smoke_executable.ts");
 const FIXTURE_HOME = join(REPO_ROOT, "tests", "fixtures", "sessions", "example", "home");
 const SAY_HELLO = join(REPO_ROOT, "tests", "fixtures", "atif", "say-hello.atif.jsonl");
 const SESSION = join(FIXTURE_HOME, ".example", "sessions", "say-hello.json");
@@ -58,7 +59,7 @@ function run(file: string, args: readonly string[], cache: string): Promise<Coll
   });
 }
 
-test("the executable lays the package out once, announces the version, reads the example session, runs the example's fetched launcher, and writes a session under the profile built through it", async () => {
+test("the executable lays the package out once, passes the release legs' smoke, runs the example's fetched launcher, and writes a session under the profile built through it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-executable-"));
   const file = await build(join(scratch.path, "out"));
   const cache = join(scratch.path, "cache");
@@ -68,15 +69,21 @@ test("the executable lays the package out once, announces the version, reads the
 
   expect(basename(file)).toBe(executableName(process.platform, process.arch) ?? "");
 
-  const version = await run(file, ["--version"], cache);
-  expect(version).toMatchObject({ code: 0, stdout: `verbatim ${manifest.version}\n`, stderr: "" });
+  const smoked = await runCollected([process.execPath, SMOKE], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, XDG_CACHE_HOME: cache, EXECUTABLE: file },
+  });
+  // The host's own HOME and LOCALAPPDATA are reported as they stand; the scratch XDG_CACHE_HOME is the root.
+  const present = (name: string) => `${name} ${process.env[name] === undefined ? "unset" : "set"}`;
+  expect(smoked).toEqual({
+    code: 0,
+    stdout: `cache root ${join(cache, "verbatim")}: 1 laid-out copy; XDG_CACHE_HOME set, ${present("HOME")}, ${present("LOCALAPPDATA")}\n`,
+    stderr: "",
+  });
   const [laid, ...more] = readdirSync(layouts);
   if (laid === undefined) throw new Error(`nothing was laid out under ${layouts}`);
   expect(more).toEqual([]);
   expect(pathsUnder(join(layouts, laid), (entry) => entry.isFile())).toEqual(LAID_OUT);
-
-  const read = await run(file, ["from", "example", "--home", FIXTURE_HOME], cache);
-  expect({ code: read.code, stdout: read.stdout }).toEqual({ code: 0, stdout: expected });
 
   // A version other than the shipped script's is fetched: its launcher, script.mjs under the cache, runs through
   // the executable, first for the profile build and then by its path as a fence spawns it.

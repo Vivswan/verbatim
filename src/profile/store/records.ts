@@ -2,8 +2,13 @@
 // as one file in the cache and the only thing a conversion reads. A profile is exact or it is not. The two are
 // different types, so one with an open gap cannot be served as exact. The cache paths are here because the file is
 // named by the printed reference and the model string.
+//
+// env-paths is the library for per-platform cache directories, refused on one input: macOS with XDG_CACHE_HOME=/x set.
+//   env-paths  -> ~/Library/Caches/verbatim-nodejs   XDG_CACHE_HOME unread on macOS, `-nodejs` appended
+//   cacheRoot  -> /x/verbatim                         the documented root, XDG_CACHE_HOME first on every platform
+// It also reads process.env and os.homedir() at its load, so no test can hand it an environment.
 
-import { isAbsolute, join } from "node:path";
+import { join, type PlatformPath, posix, win32 } from "node:path";
 import { uniq } from "es-toolkit";
 import { quote } from "shlex";
 import { printHarnessRef } from "../../harnesses/contract/records/records.ts";
@@ -22,9 +27,15 @@ const CACHE_DIR = "verbatim";
 const PROFILES_DIR = "profiles";
 const KEPT_DIR = "kept";
 const BINARIES_DIR = "binaries";
+
 // The characters a model string keeps in its file name; every other byte is percent-encoded, so a `/`, a `:`, a
 // `[1m]`, or a capital reaches the disk as its own name, and two spellings never share a file on a case-insensitive disk.
 const PLAIN = /[a-z0-9_-]/;
+
+// The platform's own cache default, read after XDG_CACHE_HOME (PlatformCache).
+const POSIX_CACHE: PlatformCache = { path: posix, variable: "HOME", under: [".cache"] };
+const WINDOWS_CACHE: PlatformCache = { path: win32, variable: "LOCALAPPDATA", under: [] };
+
 declare const CACHE_ROOT: unique symbol;
 
 /** The model id the probe asks for when nothing names one, which the harness does not recognize: the default key of a harness version's profiles. */
@@ -49,6 +60,13 @@ const STALE_WORDS: Readonly<Record<StaleKind, string>> = {
 
 /** An absolute cache root; `cacheRoot` is its only source, so no path function can be handed a relative one. */
 export type CacheRoot = string & { readonly [CACHE_ROOT]: true };
+
+/** A platform's own cache default, read after `XDG_CACHE_HOME`: its path grammar, the variable it reads, and the folders between that and the cache directory. */
+interface PlatformCache {
+  readonly path: PlatformPath;
+  readonly variable: string;
+  readonly under: readonly string[];
+}
 
 /**
  * A digest a profile is built under and serves derived under: `probe` over the probe suites, their trajectories,
@@ -487,30 +505,33 @@ export function changedClause(changed: Staleness): string {
   return `${[...changed].map((kind) => STALE_WORDS[kind]).join(" and ")} changed`;
 }
 
-/** `value` when it is an absolute path, else nothing. XDG's rule for its variables, applied here to `HOME` too. */
-function absolutePath(value: string | undefined): string | undefined {
-  return value !== undefined && isAbsolute(value) ? value : undefined;
+/** `value` when it is an absolute path in `path`'s grammar, else nothing. XDG's rule for its variables, applied here to the platform's variable too. */
+function absolutePath(path: PlatformPath, value: string | undefined): string | undefined {
+  return value !== undefined && path.isAbsolute(value) ? value : undefined;
 }
 
 /**
- * The cache root: `$XDG_CACHE_HOME/verbatim`, else `$HOME/.cache/verbatim`. XDG ignores an empty or relative
- * `XDG_CACHE_HOME`. This module treats `HOME` the same way, so the root is absolute or there is none.
+ * The cache root: `$XDG_CACHE_HOME/verbatim` on every platform, else the platform's own default,
+ * `$HOME/.cache/verbatim` on POSIX and `%LOCALAPPDATA%\verbatim` on Windows. XDG ignores an empty or relative
+ * `XDG_CACHE_HOME`, and the platform's variable is read the same way, so the root is absolute or there is none. The
+ * path grammar is `platform`'s, so a test pins one platform's root from another.
  *
- * env-paths and xdg-basedir read the process's own `os.homedir()` and `process.env`, never an env they are handed.
- * env-paths also appends `-nodejs` to the name.
- *
- * @throws {Error} neither `XDG_CACHE_HOME` nor `HOME` holds an absolute path
+ * @throws {Error} neither `XDG_CACHE_HOME` nor the platform's variable holds an absolute path
  */
-export function cacheRoot(env: Readonly<Record<string, string | undefined>>): CacheRoot {
-  const configured = absolutePath(env.XDG_CACHE_HOME);
-  if (configured !== undefined) return join(configured, CACHE_DIR) as CacheRoot;
+export function cacheRoot(
+  env: Readonly<Record<string, string | undefined>>,
+  platform: NodeJS.Platform = process.platform,
+): CacheRoot {
+  const { path, variable, under } = platform === "win32" ? WINDOWS_CACHE : POSIX_CACHE;
+  const configured = absolutePath(path, env.XDG_CACHE_HOME);
+  if (configured !== undefined) return path.join(configured, CACHE_DIR) as CacheRoot;
 
-  const home = absolutePath(env.HOME);
-  if (home === undefined) {
-    throw new Error("no cache root: neither XDG_CACHE_HOME nor HOME is an absolute path");
+  const base = absolutePath(path, env[variable]);
+  if (base === undefined) {
+    throw new Error(`no cache root: neither XDG_CACHE_HOME nor ${variable} is an absolute path`);
   }
 
-  return join(home, ".cache", CACHE_DIR) as CacheRoot;
+  return path.join(base, ...under, CACHE_DIR) as CacheRoot;
 }
 
 /**
