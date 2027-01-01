@@ -1774,11 +1774,13 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
 });
 
 // The derive digest covers what a derive imports, read from the plug-in's harness.ts and the measure and probe
-// modules by bun's import scanner: a module a derive reaches outside the request, session and store folders (codex's
-// resumed/ catalog, claude-code's shell slot, the slot filling every derive shares) once changed derive output under
-// a standing digest. Of each file it covers the parse tree, never a comment or the space between tokens, so a landing
-// that edits only comments keeps every cached profile. The scratch tree plants one plug-in, and each edit says
-// whether the digest moves.
+// modules off each file's parse tree: a module a derive reaches outside the request, session and store folders
+// (codex's resumed/ catalog, claude-code's shell slot, the slot filling every derive shares) once changed derive
+// output under a standing digest.
+//
+// Of each file it covers the parse tree, never a comment or the space between tokens, so a landing that edits only
+// comments keeps every cached profile. The scratch tree plants one plug-in, and each edit says whether the digest
+// moves.
 const TOY_DERIVE =
   'import type { Shape } from "./types.ts";\nimport { fill } from "../../../profile/measure/slots.ts";\nimport { render } from "../../../request/anthropic.ts";\nexport const derive: Shape = [fill, render];\n';
 // The derive with its two rules swapped, one token moved; every trivia variant below is read against it.
@@ -1911,6 +1913,36 @@ const TOY_EDITS: readonly [
     true,
   ],
 ];
+// The import forms, each written with EDGE for the module it names, and whether bun's transpiler, which runs a
+// checkout's modules, keeps the statement (measured on bun 1.5.0): a type-only form is erased whole, where tsc's
+// verbatim emit keeps a bare `import {}` or `export {} from` of a list binding types alone. The closure follows what
+// is kept.
+const IMPORT_FORMS: readonly [form: string, loads: boolean][] = [
+  ['import { a } from "EDGE";', true],
+  ['import a from "EDGE";', true],
+  ['import * as ns from "EDGE";', true],
+  ['import "EDGE";', true],
+  ['import {} from "EDGE";', true],
+  ['import { type A, b } from "EDGE";', true],
+  ['import a, { type B } from "EDGE";', true],
+  ['import type { A } from "EDGE";', false],
+  ['import type A from "EDGE";', false],
+  ['import type * as N from "EDGE";', false],
+  ['import { type A, type B } from "EDGE";', false],
+  ['export { a } from "EDGE";', true],
+  ['export { type A, b } from "EDGE";', true],
+  ['export * from "EDGE";', true],
+  ['export * as ns from "EDGE";', true],
+  ['export type { A } from "EDGE";', false],
+  ['export { type A } from "EDGE";', false],
+  ['export type * from "EDGE";', false],
+  ['export type * as ns from "EDGE";', false],
+  ['export const p = import("EDGE");', true],
+  ['export const p = import.defer("EDGE");', true],
+  ['export type T = import("EDGE").A;', false],
+  ['// import { a } from "EDGE";', false],
+  ['export const x = "EDGE";', false],
+];
 
 test("the derive digest moves with a token, a statement-ending line break or a rename inside the closure; it stands under a comment, a JSDoc block, a reflow and every edit outside it; a renamed import or an unknown plug-in refuses", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
@@ -1919,7 +1951,7 @@ test("the derive digest moves with a token, a statement-ending line break or a r
   const elsewhere = join(scratch.path, "another", "checkout", "src");
   layUnder(elsewhere, TOY_SOURCES);
 
-  expect(rulesClosure(src, rulesEntries(src, "toy"))).toEqual([
+  expect(await rulesClosure(src, rulesEntries(src, "toy"))).toEqual([
     "harnesses/toy/harness/harness.ts",
     "harnesses/toy/launch/launch.ts",
     "harnesses/toy/request/derive.ts",
@@ -1949,11 +1981,39 @@ test("the derive digest moves with a token, a statement-ending line break or a r
   expect(() => rulesEntries(src, "other")).toThrow("harnesses/other/harness/harness.ts");
 });
 
-// The named gaps of the folder rule: each a module a derive imports from outside request/, session/ and store/.
-test("the derive closure of each shipped plug-in reaches its harness records, the slot filling and its dialect's renderer, codex's its resumed modules, claude-code's its shell slot, and none the CLI", () => {
-  const closures = new Map(
-    HARNESSES.map((plugin) => [plugin.name, rulesClosure(SRC, rulesEntries(SRC, plugin.name))]),
+test("the derive closure follows the import forms bun's transpiler keeps and passes over the type-only ones it erases", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
+  const src = join(scratch.path, "src");
+  const edgeOf = (index: number): string => `harnesses/toy/request/forms/edge-${index}.ts`;
+  const forms = Object.fromEntries(
+    IMPORT_FORMS.flatMap(([form], index) => [
+      [
+        `harnesses/toy/request/forms/form-${index}.ts`,
+        `${form.replaceAll("EDGE", `./edge-${index}.ts`)}\n`,
+      ],
+      [
+        edgeOf(index),
+        "export const a = 1;\nexport const b = 2;\nexport type A = number;\nexport type B = string;\n",
+      ],
+    ]),
   );
+  layUnder(src, {
+    ...TOY_SOURCES,
+    ...forms,
+    "harnesses/toy/request/derive.ts": `${IMPORT_FORMS.map((_, index) => `import "./forms/form-${index}.ts";\n`).join("")}export const derive = 1;\n`,
+  });
+
+  const closure = await rulesClosure(src, rulesEntries(src, "toy"));
+  const followed = IMPORT_FORMS.map(([form], index) => [form, closure.includes(edgeOf(index))]);
+  expect(followed).toEqual(IMPORT_FORMS.map(([form, loads]) => [form, loads]));
+});
+
+// The named gaps of the folder rule: each a module a derive imports from outside request/, session/ and store/.
+test("the derive closure of each shipped plug-in reaches its harness records, the slot filling and its dialect's renderer, codex's its resumed modules, claude-code's its shell slot, and none the CLI", async () => {
+  const closures = new Map<string, string[]>();
+  for (const plugin of HARNESSES) {
+    closures.set(plugin.name, await rulesClosure(SRC, rulesEntries(SRC, plugin.name)));
+  }
 
   for (const plugin of HARNESSES) {
     const files = closures.get(plugin.name) ?? [];
