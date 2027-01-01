@@ -9,7 +9,9 @@ import type { Dirent } from "node:fs";
 import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
+import { Option, Order, String as Str } from "effect";
 import { deepFreeze, xor } from "es-toolkit";
+import { compare, parse, type SemVer } from "semver";
 import writeFileAtomic from "write-file-atomic";
 import {
   type HarnessRef,
@@ -32,6 +34,26 @@ import {
   profilePath,
   type Staleness,
 } from "./records.ts";
+
+// Parsed versions first and ascending (Option.makeOrder puts a None first, so both orders are flipped), labels after.
+const BY_PARSED: Order.Order<Option.Option<SemVer>> = Order.flip(
+  Option.makeOrder(Order.flip(compare)),
+);
+
+// The spelling breaks every tie: two spellings of one version are two folders, labels read lexically among themselves.
+const BY_VERSION: Order.Order<string> = Order.combine(
+  Order.mapInput(BY_PARSED, (version: string) => Option.fromNullishOr(parse(version))),
+  Order.String,
+);
+
+// The locale's order of two strings, as localeCompare gives it.
+const LOCALE: Order.Order<string> = Order.make((self, that) => Str.localeCompare(that)(self));
+
+// A key's place under its version: by model, then by provider.
+const BY_KEY: Order.Order<ProfileKey> = Order.combine(
+  Order.mapInput(LOCALE, (key: ProfileKey) => key.model),
+  Order.mapInput(LOCALE, (key: ProfileKey) => key.provider ?? ""),
+);
 
 // The cache directories come from the contracts' path functions, asked for a key that names no file.
 const ANY_KEY: ProfileKey = { harness: { name: "any", version: "0" }, model: "any" };
@@ -315,7 +337,9 @@ async function keysIn(
 
 /**
  * The versions of one harness under a folder of version directories, each a directory named by a reference of the
- * harness, sorted by version; a stray entry beside them is not one.
+ * harness, sorted by semantic version (1.9.0 before 1.10.0; build metadata carries no precedence, so two builds of
+ * one version sort by spelling), a label semver cannot parse after every one it can, lexically among its kind; a
+ * stray entry beside them is not one.
  */
 export async function versionsUnder(folder: string, name: string): Promise<HarnessId[]> {
   const versions: HarnessId[] = [];
@@ -325,10 +349,10 @@ export async function versionsUnder(folder: string, name: string): Promise<Harne
     versions.push({ name, version: ref.version });
   }
 
-  return versions.sort((a, b) => a.version.localeCompare(b.version));
+  return versions.sort(Order.mapInput(BY_VERSION, (harness: HarnessId) => harness.version));
 }
 
-// The keys under each version directory of the harness. Sorted by version, then by model.
+// The keys under each version directory of the harness, in versionsUnder's order, each directory's by model.
 async function keysUnder(
   versions: string,
   name: string,
@@ -337,25 +361,21 @@ async function keysUnder(
 ): Promise<ProfileKey[]> {
   const keys: ProfileKey[] = [];
   for (const harness of await versionsUnder(versions, name)) {
-    keys.push(...(await keysIn(join(versions, printHarnessRef(harness)), harness, suffix, isKind)));
+    const under = await keysIn(join(versions, printHarnessRef(harness)), harness, suffix, isKind);
+    keys.push(...under.sort(BY_KEY));
   }
 
-  return keys.sort(
-    (a, b) =>
-      a.harness.version.localeCompare(b.harness.version) ||
-      a.model.localeCompare(b.model) ||
-      (a.provider ?? "").localeCompare(b.provider ?? ""),
-  );
+  return keys;
 }
 
-/** The keys of one harness the cache holds a profile file for, sorted by version and model. */
+/** The keys of one harness the cache holds a profile file for, sorted by version (versionsUnder's order) and model. */
 export async function storedProfiles(root: CacheRoot, name: string): Promise<ProfileKey[]> {
   return keysUnder(dirname(dirname(profilePath(root, ANY_KEY))), name, PROFILE_SUFFIX, (entry) =>
     entry.isFile(),
   );
 }
 
-/** The keys of one harness `profile build --keep` left evidence for, sorted by version and model. */
+/** The keys of one harness `profile build --keep` left evidence for, sorted by version (versionsUnder's order) and model. */
 export async function keptProfiles(root: CacheRoot, name: string): Promise<ProfileKey[]> {
   return keysUnder(dirname(dirname(keptDir(root, ANY_KEY))), name, "", (entry) =>
     entry.isDirectory(),

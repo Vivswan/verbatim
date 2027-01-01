@@ -395,6 +395,21 @@ test("the listings read the reference grammar, the model file name, and the entr
   ).toEqual([]);
 });
 
+// A version folder's name is the reference grammar's, which admits more than semver (a channel name, a dated build).
+// String order put 1.10.0 before 1.9.0 and a dated label among the numbers.
+test("the listings order versions as semver does, 1.9.0 before 1.10.0, and a label semver cannot parse after every version it can", async () => {
+  for (const version of ["1.10.0", "2026-12-31", "9.9.9", "1.9.0"]) {
+    await writeProfile(root, exampleProfile({ harness: { name: "example", version } }));
+  }
+
+  expect((await storedProfiles(root, "example")).map((key) => key.harness.version)).toEqual([
+    "1.9.0",
+    "1.10.0",
+    "9.9.9",
+    "2026-12-31",
+  ]);
+});
+
 // What another process's build leaves at the path: the profile written through the store under a cache root of its
 // own and renamed over the file, so the test never spells the store's serialization itself.
 async function replaceFrom(other: CacheRoot, profile: Profile, path: string): Promise<void> {

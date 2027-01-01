@@ -215,7 +215,7 @@ export async function cachedBinary(
   return fetchedOnce(plugin, version, binaryDir(root, { name: harness.name, version }), notice);
 }
 
-/** The versions of one harness the cache holds a fetched binary for, sorted by version; a folder holding no binary of its version is not one. */
+/** The versions of one harness the cache holds a fetched binary for, sorted by version (versionsUnder's order); a folder holding no binary of its version is not one. */
 export async function fetchedBinaries(root: CacheRoot, name: string): Promise<HarnessId[]> {
   const complete: HarnessId[] = [];
   for (const harness of await versionsUnder(dirname(binaryDir(root, ANY_VERSION)), name)) {
