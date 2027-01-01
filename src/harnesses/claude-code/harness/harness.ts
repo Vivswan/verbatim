@@ -75,6 +75,7 @@ export const harness: Harness = {
   placementPaths,
   // The home owns the tool list its plugins and MCP servers extend and the user_id member whose device and account
   // ids the config file holds. A system block a caller's home also moves stays undeclared until the block is known.
+  //
   // The launcher owns the entrypoint at its three sites: a headless run sends `sdk-cli` for the rows' `cli` (GAPS
   // launcher-owned), the one value the derive prints that no check can meet. The user-agent's token is the second
   // field of its first parenthetical alone, so a change in a later clause is drift.

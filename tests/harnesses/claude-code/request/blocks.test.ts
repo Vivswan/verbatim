@@ -528,12 +528,16 @@ test("the environment piece lists the launch's directories after its git line, a
 });
 
 // Measured in the fence (2.1.353 under claude-fable-5-1, the fence's own tree under a scratch repository's linked
-// worktree, its main checkout, and no repository; the worktree slot gives the tree's state here): the row's
-// worktree flag off under a linked worktree draws the block's two worktree lines after the working directory line
-// and before the git line; the flag on under no worktree draws the one line saying so there; a matching flag
-// draws nothing. The directories' lines close the update, as the block's order has them (composed; the two were
-// not varied together). Each side is a state the slot reader produces: a linked worktree is inside a work tree, so
-// its git value is true (slots.ts), and a row that stored the worktree flag stored a repository with it.
+// worktree, its main checkout, and no repository; the worktree slot gives the tree's state here):
+//
+//   the row's flag off, under a linked worktree  -> the block's two worktree lines, after the working directory line
+//                                                   and before the git line
+//   the row's flag on, under no worktree         -> the one line saying so, there
+//   a matching flag                              -> nothing
+//
+// The directories' lines close the update, as the block's order has them (composed; the two were not varied
+// together). Each side is a state the slot reader produces: a linked worktree is inside a work tree, so its git
+// value is true (slots.ts), and a row that stored the worktree flag stored a repository with it.
 test.each<{
   name: string;
   stored: (dirs: Directories) => JsonObject;

@@ -1,10 +1,12 @@
 // The retained-record census: every object the reader emits under its namespace in the full fixture (each record
 // and each object beneath it, in the session's and the sidechain's headers, steps, calls, and parts, and the
-// headers' harness), three mutations at each, and the one question of the walk's first pass: named by the object's
-// path or one above it
-// (an extra key by its own path too), else it must come back on read as planted, key by key and nothing beside
-// what the pristine object held, since the store's own rows, their usage and meta, and a part's extras are carried
-// as read. Anything else is a silent drop. One pass at every mutation.
+// headers' harness), under three mutations at each, one pass at every mutation.
+//
+// The one question of the walk's first pass: a mutation is named by the object's path or one above it (an extra
+// key by its own path too), else it must come back on read as planted, key by key and nothing beside what the
+// pristine object held. Anything else is a silent drop.
+//
+// Carried as read, so they come back as planted: the store's own rows, their usage and meta, and a part's extras.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";

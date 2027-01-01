@@ -1,9 +1,12 @@
 // The retained-record census every plug-in runs: every object a retained record holds (the record itself and each
 // object beneath it, lists walked by element), three mutations at each that no reader gives back as given, and the
 // one question of the walk's first pass: named by the object's path or one above it, and nothing on a second pass.
+//
 // One table and one enumeration, so the four censuses close the one class: an object a schema leaves open, where
-// a key the reader never emits would vanish on write. The enumeration is of the fixtures' objects, so each census
-// also holds its fixtures to the objects its schema declares (schema-objects.ts) and plants what they lack.
+// a key the reader never emits would vanish on write.
+//
+// The enumeration is of the fixtures' objects, so each census also holds its fixtures to the objects its schema
+// declares (schema-objects.ts) and plants what they lack.
 import { filterPaths } from "neotraverse";
 import { atOrUnder, type FieldKey, fieldKeys } from "../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonValue } from "../../../src/shared/json.ts";

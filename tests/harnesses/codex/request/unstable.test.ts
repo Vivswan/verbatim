@@ -13,11 +13,14 @@ setDefaultTimeout(STORE_CAP);
 
 // What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole with the prefix Codex
 // spells it under, the v4 sampling request id under its key inside the turn metadata string, and the millisecond
-// start inside that string; a date, a v4 elsewhere or a v5 id, or an ISO clock is nobody's, the control. The prefix is the token's: the word diff keeps `msg_` glued to the id's first
-// segment, the v7 timestamp's top 32 bits, so a derived id minted in another 65.536-second window than the live one
-// differs in that token, and a rule owning the bare id alone could not hold it (a build of 0.179.0 once reported
-// the notes member's injected ids as derived differences for that reason); a prefix that differs, one side
-// bare, or a prefix Codex spells no item under, is nobody's.
+// start inside that string. A date, a v4 elsewhere or a v5 id, or an ISO clock is nobody's, the control.
+//
+// The prefix is the token's: the word diff keeps `msg_` glued to the id's first segment, the v7 timestamp's top 32
+// bits, so a derived id minted in another 65.536-second window than the live one differs in that token. A rule
+// owning the bare id alone could not hold it: a build of 0.179.0 once reported the notes member's injected ids as
+// derived differences for that reason.
+//
+// A prefix that differs, one side bare, or a prefix Codex spells no item under, is nobody's.
 test.each([
   {
     first: "msg_019b5c2e-7c1a-7a2b-9f3e-0a1b2c3d4e5f",

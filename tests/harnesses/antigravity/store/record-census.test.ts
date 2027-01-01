@@ -1,14 +1,18 @@
 // The retained-record census: every object kind the reader's contract declares (the interfaces of records.ts,
 // listed below by their keys under the record root), each reached by an object of the fixture conversations or by
-// a hand-authored instance planted where the fixtures lack one, under the shared three mutations, and the two
-// outcomes the ruling allows: named on pass one at the object's path or above it (the schema, the wire, or the
-// emptied-message rule where the step or the header would render anew), or carried back as planted (an emptied
-// message where nothing surfaces in the ATIF, on a step unchanged since read). The schema itself, built from the
-// proto, declares 877 object nodes (agy's whole closure of 819 messages, the two records the schema adds, and
-// the row, table and map objects), copied as read under its shape and never dereferenced; no proto message has a
-// required field, so each is valid empty, while the record, row and table wrappers the schema adds require
-// theirs. The census is of the 41 kinds the reader or writer dereferences (31 under a step record, 10 under the
-// header's), all reached.
+// a hand-authored instance planted where the fixtures lack one, under the shared three mutations.
+//
+// The two outcomes the ruling allows: named on pass one at the object's path or above it (the schema, the wire, or
+// the emptied-message rule where the step or the header would render anew), or carried back as planted (an emptied
+// message where nothing surfaces in the ATIF, on a step unchanged since read).
+//
+// The schema itself, built from the proto, declares 877 object nodes (agy's whole closure of 819 messages, the two
+// records the schema adds, and the row, table and map objects), copied as read under its shape and never
+// dereferenced. No proto message has a required field, so each is valid empty, while the record, row and table
+// wrappers the schema adds require theirs.
+//
+// The census is of the 41 kinds the reader or writer dereferences (31 under a step record, 10 under the header's),
+// all reached.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";

@@ -140,7 +140,7 @@ test("a scratch placement makes its directories, the harness home where the plug
   expect(root.leftovers()).toEqual([]);
 });
 
-// A real user home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
+// A caller's home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
 // stray file beside them, unreadable here, is never opened. The control lists the stray directory itself, and meets
 // the unreadable file where the tree is made.
 test("the live placement lays the workspace whole and, under a home, only the paths the plug-in reads; a stray unreadable file beside them is reached only when its directory is listed and the tree is made", async () => {

@@ -1,12 +1,18 @@
 // The retained-record census (tests/harnesses/census/record-census.ts) over opencode's records: every object the
 // retained records of three documents hold (the fixture's, the foreign document's as the store gives it back, and a
 // hand-authored coverage document reaching every object the record schema declares that the other two do not),
-// each given an extra key, an empty map in its place, and a value of another type, and the walk's first pass must
-// name the mutation by the object's path, one above it, or the planted key's own, nothing on a second pass. The
-// objects 2.7.0 leaves free are the exception, each with the mutations that are values there: the walk names
-// nothing, and the record reads back with the planted value. Where the ATIF field is the truth (a call's input,
-// the baseline its arguments are judged by; a data part's record, a copy of its data; an assistant row's inline
-// list, replay data the parts' own records outrank), a planted value is named or comes back as the store's own.
+// each given an extra key, an empty map in its place, and a value of another type.
+//
+// The walk's first pass must name the mutation by the object's path, one above it, or the planted key's own,
+// nothing on a second pass. The objects 2.7.0 leaves free are the exception, each with the mutations that are
+// values there: the walk names nothing, and the record reads back with the planted value.
+//
+// Where the ATIF field is the truth, a planted value is named or comes back as the store's own:
+//
+//   a call's input                 -> the baseline its arguments are judged by
+//   a data part's record           -> a copy of its data
+//   an assistant row's inline list -> replay data the parts' own records outrank
+//
 // The three documents together reach every object the schema declares, so no declared object goes unmutated.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";

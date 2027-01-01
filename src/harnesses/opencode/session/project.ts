@@ -182,14 +182,21 @@ function hgProjectId(root: string, tree: string, workspace: string, env: GitEnv)
 }
 
 /**
- * The project id the harness resolves at the roots: under a git work tree at `tree`, the origin's id as the
- * harness's remoteID mints it (sha1 over `git-remote:` and the URL normalized: the host lowercased, the path too on
- * its case-insensitive hosts, github.com, gitlab.com, bitbucket.org and the Azure hosts, and kept elsewhere, no
- * leading slashes and no trailing `.git`; a local path or a `file:` URL is no remote), else the id file in the
- * repository's common directory, else the smallest root commit, else sha1 over `directory:` and the repository's top
- * level under the claimed workspace; under no repository, sha1 over `directory:` and the claimed workspace; under
- * `.hg`, the nearest of the two stores, the id cached in it, else the root changeset, else the root's directory
- * digest. A path is resolved, and followed to its real one where it exists.
+ * The project id the harness resolves at the roots, by the store the tree sits in, the first source that answers:
+ *
+ *   `.hg`, the nearest of its two stores  -> the cached id, else the root changeset, else the root's directory digest
+ *   a git work tree at `tree`             -> the remote id below, else the id file in its common directory, else its
+ *                                            smallest root commit, else the directory digest of its top level
+ *   no repository                         -> the directory digest of the claimed workspace
+ *
+ * A directory digest is sha1 over `directory:` and the path; a repository's top level is placed under the claimed
+ * workspace as it sits under the tree, and a linked worktree takes the main worktree's. A path is resolved, and
+ * followed to its real one where it exists.
+ *
+ * The remote id is the origin's as the harness's remoteID mints it: sha1 over `git-remote:` and the URL normalized,
+ * the host lowercased, the path too on its case-insensitive hosts (github.com, gitlab.com, bitbucket.org and the
+ * Azure hosts) and kept elsewhere, no leading slashes and no trailing `.git`. A local path or a `file:` URL is no
+ * remote.
  */
 export function projectIdOf(roots: ProjectRoots): string {
   const env: GitEnv = { PATH: process.env.PATH ?? "", HOME: roots.userHome };

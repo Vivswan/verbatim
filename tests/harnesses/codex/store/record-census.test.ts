@@ -1,10 +1,13 @@
 // The retained-record census: every object a retained record of the fixtures holds (the rollout record, each
-// step's, each part's and each call's, and every object beneath them, lists walked by element), three mutations
-// at each that no reader gives back as given, and the one question of the walk's first pass: a mutation is named
-// by the object's path or one above it (an extra key by its own path too), else it must come back on read as
-// given, since a kept item and its elements, a context line's payload, the session_meta payload, and the opaque
-// objects inside them (a sandbox policy, a world state, a passthrough, a retained source) are carried as read.
-// Anything else is a silent drop. One pass at every mutation.
+// step's, each part's and each call's, and every object beneath them, lists walked by element), under three
+// mutations at each that no reader gives back as given, one pass at every mutation.
+//
+// The one question of the walk's first pass: a mutation is named by the object's path or one above it (an extra
+// key by its own path too), else it must come back on read as given. Anything else is a silent drop.
+//
+// Carried as read, so they come back as given: a kept item and its elements, a context line's payload, the
+// session_meta payload, and the opaque objects inside them (a sandbox policy, a world state, a passthrough, a
+// retained source).
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";

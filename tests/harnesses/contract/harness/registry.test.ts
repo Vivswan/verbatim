@@ -119,11 +119,13 @@ function patternFor(words: readonly string[]): RegExp {
   return new RegExp(`(?<![a-z])${words.join("[^a-z0-9]?")}(?![a-z])`);
 }
 
-// `source` with every page citation inside a comment blanked and every other byte kept: TypeScript's parser reads
-// the file, and a comment is the trivia before a node's start or after its end, every node and token of the tree
-// (getChildren lists the braces and keywords forEachChild skips, where a comment beside one would otherwise sit at
-// no visited boundary), so a string, template or regular expression holding the same characters is never one. The
-// parser is the installed typescript's own process, held by `api` for the whole scan.
+// `source` with every page citation inside a comment blanked and every other byte kept. TypeScript's parser reads
+// the file, so a string, template or regular expression holding the same characters is never a comment. The parser
+// is the installed typescript's own process, held by `api` for the whole scan.
+//
+// A comment is the trivia before a node's start or after its end, over every node and token of the tree:
+// getChildren lists the braces and keywords forEachChild skips, where a comment beside one would otherwise sit at
+// no visited boundary.
 async function withoutCitations(api: API, path: string, source: string): Promise<string> {
   await using retained = await api.createSourceFile(path, source);
   const found: [start: number, end: number][] = [];
