@@ -53,7 +53,7 @@ import {
   withRoot,
   withSteps,
 } from "../harness/fixtures.ts";
-import { itemId, runCase } from "./differential.ts";
+import { itemId, profileFor, runCase } from "./differential.ts";
 import { ATIF_FIELDS } from "./expected.ts";
 
 // The cases write a rollout per edit and read it back, hundreds per fixture, so the file, its two in-memory tests
@@ -1741,12 +1741,15 @@ test("every family yields cases for every fixture that has the shape it edits", 
 });
 
 for (const [name, families] of VOCABULARY) {
+  const fixture = DOCUMENTS.get(name);
+  if (fixture === undefined) throw new Error(`no document for ${name}`);
+  const profile = profileFor(fixture);
   for (const [family, cases] of Object.entries(families)) {
     test(`${name}: every ${family} edit alone writes a file that holds the invariants, reads back as edited, and derives the same request`, async () => {
       await withHome(async (home) => {
         for (const [index, { name: caseName, document, refused }] of cases.entries()) {
           try {
-            await runCase(join(home, String(index)), document, refused);
+            await runCase(join(home, String(index)), document, refused, undefined, profile);
           } catch (error) {
             throw new Error(`${caseName}: ${(error as Error).message}`, { cause: error });
           }

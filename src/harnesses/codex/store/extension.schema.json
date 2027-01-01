@@ -149,7 +149,9 @@
                 "permissions_instructions",
                 "tools",
                 "agents_md",
-                "environment_context"
+                "environment_context",
+                "multi_agent_role",
+                "multi_agent_mode"
               ]
             }
           },

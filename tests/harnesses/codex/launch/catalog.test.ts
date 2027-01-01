@@ -4,7 +4,11 @@
 // repository enforces, so a renamed field shows here before it shows as a profile with no levels.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { catalogExemplar, codexCatalogOf } from "../../../../src/harnesses/codex/launch/catalog.ts";
+import {
+  catalogExemplar,
+  codexCatalogOf,
+  freshRuntime,
+} from "../../../../src/harnesses/codex/launch/catalog.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -123,4 +127,34 @@ test("a string resolves to the entry whose slug is its longest prefix, or, under
     slug: "gpt-8",
     supported_reasoning_levels: [],
   });
+});
+
+// A fresh thread's multi-agent runtime (`multi_agent_version_for_model`, config/mod.rs): the entry's
+// `multi_agent_version`, the features' v1 where the entry names none or null; the field is read as the closed set
+// Codex deserializes, so a value outside it refuses the catalog with the rest of the shape.
+test("a fresh thread's runtime is the entry's multi_agent_version, v1 where the entry names none or null or no entry resolves, and a value outside the set refuses the catalog", () => {
+  const catalog = codexCatalogOf(
+    JSON.stringify({
+      models: [
+        { ...SHORT_ENTRY, multi_agent_version: "v2" },
+        { ...LITE_ENTRY, multi_agent_version: null },
+        CATALOG.models[0],
+      ],
+    }),
+  );
+  const runtimeOf = (model: string) => freshRuntime(catalogExemplar(catalog, model));
+
+  expect(catalogExemplar(catalog, "gpt-9")).toEqual({
+    slug: "gpt-9",
+    supported_reasoning_levels: [{ effort: "medium" }],
+    default_reasoning_level: "medium",
+    multi_agent_version: "v2",
+  });
+  expect(runtimeOf("gpt-9")).toBe("v2");
+  expect(runtimeOf("gpt-9-lite")).toBe("v1");
+  expect(runtimeOf("gpt-9-plain")).toBe("v1");
+  expect(runtimeOf("example-model")).toBe("v1");
+  expect(() =>
+    codexCatalogOf(JSON.stringify({ models: [{ ...SHORT_ENTRY, multi_agent_version: "v9" }] })),
+  ).toThrow("is not its catalog");
 });

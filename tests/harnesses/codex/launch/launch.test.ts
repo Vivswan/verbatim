@@ -136,12 +136,36 @@ function settledRollout(developerInstructions: string | null): string {
   ])}\n`;
 }
 
-// A stand-in codex: prints a version, records its arguments and environment, exits as told.
+// The catalog the stand-in prints for `debug models --bundled`: the model the tests configure, under the v2 runtime.
+const FAKE_CATALOG = JSON.stringify({
+  models: [
+    {
+      slug: "example-model",
+      visibility: "list",
+      use_responses_lite: false,
+      priority: 1,
+      supported_reasoning_levels: [],
+      multi_agent_version: "v2",
+    },
+  ],
+});
+
+// A stand-in codex: prints a version, or its catalog, records its arguments and environment, exits as told.
 function fakeCodex(dir: string, exit = 0, versionLine = "codex-cli 9.9.9"): string {
   const path = join(dir, "codex");
   writeFileSync(
     path,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${versionLine}"; exit 0; fi\nprintf '%s\\n' "$@" > "$CODEX_HOME/args.txt"\npwd > "$CODEX_HOME/cwd.txt"\nprintf '%s\\n' "$HOME" > "$CODEX_HOME/home.txt"\necho "fake failure" >&2\nexit ${exit}\n`,
+    [
+      "#!/bin/sh",
+      `if [ "$1" = "--version" ]; then echo "${versionLine}"; exit 0; fi`,
+      `if [ "$1" = "debug" ]; then printf '%s' '${FAKE_CATALOG}'; exit 0; fi`,
+      `printf '%s\\n' "$@" > "$CODEX_HOME/args.txt"`,
+      'pwd > "$CODEX_HOME/cwd.txt"',
+      `printf '%s\\n' "$HOME" > "$CODEX_HOME/home.txt"`,
+      'echo "fake failure" >&2',
+      `exit ${exit}`,
+      "",
+    ].join("\n"),
   );
   chmodSync(path, 0o755);
 
@@ -699,8 +723,10 @@ test("resume runs the given binary in the workspace: the headless flags, the con
 
 // A probe under the built-in provider starts a thread the home holds none of: `env` names the asked provider
 // (measured: codex keeps the built-in identity under openai_base_url) and the seed records it, so the resumed thread
-// reads the table `env` wrote (`resumed_thread_settings`).
-test("env on a home without the thread names the asked provider, and resume seeds the thread under it", async () => {
+// reads the table `env` wrote (`resumed_thread_settings`). The seed names the runtime a fresh thread of the
+// configured model takes, read from the catalog the binary prints, since Codex resumes the seed and gives a
+// resumed thread naming none v1 whatever the catalog says (`multi_agent_version_from_items`).
+test("env on a home without the thread names the asked provider, and resume seeds the thread under it and under the catalog's runtime for the configured model", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const dir = scratch.path;
   const home = join(dir, "home");
@@ -737,15 +763,20 @@ test("env on a home without the thread names the asked provider, and resume seed
     binary,
   });
   const [meta] = readFileSync(locate(home, SESSION), "utf8").trimEnd().split("\n");
-  const payload = (JSON.parse(meta ?? "{}") as { payload: { model_provider: string } }).payload;
+  const payload = (
+    JSON.parse(meta ?? "{}") as {
+      payload: { model_provider: string; multi_agent_version?: string };
+    }
+  ).payload;
   expect(payload.model_provider).toBe("openai");
+  expect(payload.multi_agent_version).toBe("v2");
 
   // The thread's own record wins over an asked provider once it is written.
   await envUnder("example-provider");
   expect(configured().model_provider).toBe("openai");
 });
 
-test("resume on a home without the thread seeds one session_meta line under the id, with no base instructions", async () => {
+test("resume on a home without the thread seeds one session_meta line under the id, with no base instructions and, under a home naming no model, no runtime", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const dir = scratch.path;
   const home = join(dir, "home");
@@ -788,6 +819,7 @@ test("resume on a home without the thread seeds one session_meta line under the 
     model_provider: "verbatim",
   });
   expect(first.payload.base_instructions).toBeUndefined();
+  expect(first.payload.multi_agent_version).toBeUndefined();
   expect(readFileSync(join(home, "args.txt"), "utf8")).toContain("Again.");
 });
 

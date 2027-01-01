@@ -110,6 +110,7 @@ test("the laid configuration as its TOML spells it, a forwarded key at any value
       service_tier: "flex",
       features: { reasoning_effort_override: true, defer_current_time_tool: true },
       mcp_servers: { notes: { command: "echo" } },
+      agents: { max_threads: 2 },
       code_mode: { default_exec_yield_time_ms: 1 },
       hide_agent_reasoning: true,
       approval_policy: "never",

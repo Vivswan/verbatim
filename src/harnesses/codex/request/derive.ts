@@ -88,6 +88,7 @@ import {
 } from "../resumed/catalog.ts";
 import { refuseCollaborationSection } from "../resumed/collaboration.ts";
 import {
+  exemplarRuntime,
   homeDifference,
   laidTable,
   refuseHomeDifference,
@@ -117,6 +118,7 @@ import {
   type HostListing,
   hostSkillsBlock,
   mergeUpdates,
+  multiAgentUpdates,
   selectedSkillsNotice,
   sessionsBlock,
 } from "../resumed/updates.ts";
@@ -327,6 +329,8 @@ interface Delta {
   readonly environment: Block | undefined;
   readonly tools: Block | undefined;
   readonly selectedSkills: Block | undefined;
+  /** The v2 runtime's usage hint and mode fragment, each as placed (resumed/updates.ts multiAgentUpdates); none under a v1 profile. */
+  readonly multiAgent: readonly ContextUpdate[];
   readonly sessions: Block | undefined;
   readonly catalog: readonly CatalogUpdate[];
 }
@@ -796,6 +800,20 @@ function deltaBlocks(
   const environment = configured.environment
     ? environmentDelta(configured, stored, exemplarBlock(profiles, "environment_context"))
     : undefined;
+  // A profile whose probe threads ran under the v2 runtime keeps the two blocks in its live body and the hint's
+  // fingerprint in its world; one built on v1 threads holds neither, and a thread under another runtime than the
+  // profile's refused before (refuseRestoredRuntime, reading the same exemplar).
+  const multiAgent =
+    exemplarRuntime(profile) === "v2"
+      ? multiAgentUpdates({
+          role: exemplarBlock(profiles, "multi_agent_role"),
+          mode: exemplarBlock(profiles, "multi_agent_mode"),
+          stored,
+          history,
+          threadLimit: configured.threadLimit,
+          opened,
+        })
+      : [];
 
   return {
     developer,
@@ -803,6 +821,7 @@ function deltaBlocks(
     environment:
       environment === undefined ? undefined : { kind: "environment_context", text: environment },
     tools: toolsDelta(stored, profiles),
+    multiAgent,
     // A window opened anew renders the full context, every section absent, so no notice (`render_full`).
     selectedSkills: opened
       ? undefined
@@ -812,15 +831,17 @@ function deltaBlocks(
 }
 
 // The blocks in the order Codex's sections render them (`session/world_state.rs`, in `add_section` order): the
-// AGENTS.md section before the developer sections, the environment after them, the deferred namespaces last. A
-// first context (a new window, or the pair reasserted behind a written compaction) renders the AGENTS.md text and
-// the environment with the turn's input, behind every other section (the input step's sections, `sections()` in
-// `context/world_state/mod.rs`; measured with and without AGENTS.md); any other turn, a legacy window behind a
-// written compaction included (measured), moves them there only when AGENTS.md text is loaded and changed
-// (`with_input`, `group_environment`), the removal notice keeping the order.
-function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
-  const under = (role: Fragment["role"], blocks: readonly (Block | undefined)[]): Fragment[] =>
-    blocks.flatMap((block) => (block === undefined ? [] : [{ role, block }]));
+// AGENTS.md section before the developer sections, the environment after them, the deferred namespaces, then the
+// v2 runtime's usage hint and mode. A first context (a new window, or the pair reasserted behind a written
+// compaction) renders the AGENTS.md text and the environment with the turn's input, behind every other section
+// (the input step's sections, `sections()` in `context/world_state/mod.rs`; measured with and without AGENTS.md);
+// any other turn, a legacy window behind a written compaction included (measured), moves them there only when
+// AGENTS.md text is loaded and changed (`with_input`, `group_environment`), the removal notice keeping the order.
+function fragmentsOf(delta: Delta, first: boolean): ContextUpdate[] {
+  const under = (role: Fragment["role"], blocks: readonly (Block | undefined)[]): ContextUpdate[] =>
+    blocks.flatMap((block) =>
+      block === undefined ? [] : [{ placement: "mergeable" as const, fragment: { role, block } }],
+    );
   const developer = under("developer", delta.developer);
   const tools = under("developer", [delta.tools, delta.selectedSkills]);
   const agents = under("user", [
@@ -829,8 +850,8 @@ function fragmentsOf(delta: Delta, first: boolean): Fragment[] {
   const environment = under("user", [delta.environment]);
 
   return first || delta.agents.kind === "loaded"
-    ? [...developer, ...tools, ...agents, ...environment]
-    : [...agents, ...developer, ...environment, ...tools];
+    ? [...developer, ...tools, ...delta.multiAgent, ...agents, ...environment]
+    : [...agents, ...developer, ...environment, ...tools, ...delta.multiAgent];
 }
 
 // The items the blocks ride in: the command sessions block first (its section renders before every other), then
@@ -851,7 +872,7 @@ function injectedItems(
   // The sessions fragment's section renders before the catalog's, the blocks' sections after.
   const sessions =
     delta.sessions === undefined ? [] : [mergeable({ role: "developer", block: delta.sessions })];
-  const blocks = fragmentsOf(delta, first).map(mergeable);
+  const blocks = fragmentsOf(delta, first);
   const catalog = catalogContext(delta.catalog, minted);
   const model: ContextUpdate[] =
     switched === undefined

@@ -48,6 +48,17 @@ export const BLOCK_ATTRIBUTION: Readonly<
     provenance: HARNESS_PROVENANCE,
   },
   [COMMAND_SESSIONS_KIND]: { kind: "exec.command_sessions", provenance: HARNESS_PROVENANCE },
+  // The v2 runtime's two blocks (`MultiAgentRoleInstructions` in `prompts/src/multi_agent_instructions.rs`,
+  // `context/multi_agent_mode_instructions.rs`), each under the v2 tool namespace (`with_namespace`,
+  // `session/world_state.rs`); `multi_agent.usage_hint` is a forked child's introduction, never the root's.
+  multi_agent_role: {
+    kind: "multi_agent.role_instructions",
+    provenance: { type: "tool", namespace: "collaboration" },
+  },
+  multi_agent_mode: {
+    kind: "multi_agent.mode_instructions",
+    provenance: { type: "tool", namespace: "collaboration" },
+  },
 };
 
 // The person's text at the turn (`response_item_from_user_input` in `session/mod.rs`).

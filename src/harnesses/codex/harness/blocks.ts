@@ -27,6 +27,8 @@ const INJECTED_OPENINGS: Record.ReadonlyRecord<OpeningKind, string> = {
   tools: "<tools>",
   agents_md: AGENTS_HEADING,
   environment_context: "<environment_context>",
+  multi_agent_role: "<multi_agent_role>",
+  multi_agent_mode: "<multi_agent_mode>",
 };
 
 // The openings in the literal's order, which is the order a text is held to them in.

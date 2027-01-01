@@ -1234,6 +1234,8 @@ const OPENING_OF: Readonly<Record<string, string>> = {
   tools: "<tools>",
   agents_md: AGENTS_HEADING,
   environment_context: "<environment_context>",
+  multi_agent_role: "<multi_agent_role>",
+  multi_agent_mode: "<multi_agent_mode>",
 };
 const BLOCK_OPENINGS = Object.values(OPENING_OF);
 

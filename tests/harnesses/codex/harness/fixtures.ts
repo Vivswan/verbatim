@@ -76,6 +76,7 @@ export const ROLLOUTS = [
   "two-answers.jsonl",
   "two-messages.jsonl",
   "lite.jsonl",
+  "multi-agent.jsonl",
   "exec-update.jsonl",
   "legacy.jsonl",
   "openai.jsonl",
@@ -726,9 +727,13 @@ export function uncounted(step: Step): Step {
 }
 
 /** The typed refusal a write gives, or the error it threw instead. */
-export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
+export async function refusalOf(
+  document: SessionDocument,
+  home: string,
+  profile = PROFILE,
+): Promise<unknown> {
   try {
-    await write(document, PROFILE, placedAt(home, WORKSPACE));
+    await write(document, profile, placedAt(home, WORKSPACE));
   } catch (error) {
     return error;
   }

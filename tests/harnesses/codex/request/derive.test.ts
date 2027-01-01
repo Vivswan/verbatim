@@ -31,6 +31,7 @@ import {
   placementPaths,
   slotSite,
 } from "../../../../src/harnesses/codex/request/derive.ts";
+import { fragmentHash } from "../../../../src/harnesses/codex/resumed/updates.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
 import { MIRROR, NO_TURN_LINE } from "../../../../src/harnesses/codex/walk/reasons.ts";
@@ -100,9 +101,11 @@ import {
   keptRollout,
   legacyOf,
   metadataOf,
+  PASSTHROUGH,
   PLACEMENT,
   PROFILE_LITE,
   PROFILE_OPENAI,
+  PROFILE_V2,
   RECORDED,
   requestFor,
   SKILLS_INTRO,
@@ -1062,6 +1065,163 @@ test("a kept thread resuming under another multi-agent runtime than the profile'
   ).rejects.toThrow(
     refused("the kept compaction checkpoint's resume_metadata.multi_agent_version"),
   );
+});
+
+// The v2 runtime's two sections, measured in the fence on 0.180.0 on v2 probe threads and ported from
+// `context/world_state/multi_agent_usage_hint.rs` and `multi_agent_mode.rs`: a fresh window carries the usage hint
+// and the mode as developer items behind the developer blocks; a resumed thread re-sends the hint standalone where
+// the stored fingerprint differs from the current text's (with none stored, where the history retains no developer
+// item of that text), and the mode where the stored section is not the explicit mode under the current fingerprint
+// or the history retains no mode fragment. The current text counts the `[agents]` thread limit plus one
+// (`resolve_multi_agent_v2_config`; measured: a limit of 2 prints 3 slots), the profile's count with none set.
+test("under a v2 profile a fresh window carries the usage hint and the mode fragment behind the developer blocks; a v2 rollout of an older version resumes with nothing re-sent while its stored fingerprints stand, the hint where its fingerprint or the [agents] limit moved, the mode where its section moved, and a compaction carries neither", async () => {
+  const user: Turn = { type: "user", text: "x" };
+  const heads = (items: JsonObject[]) =>
+    items.map((item) => [item.type, item.role, ...texts(item).map((text) => text.slice(0, 18))]);
+  const opened = await requestFor(fresh(), PROFILE_V2, user, PLACEMENT, RECORDED);
+
+  expect(heads(inputOf(opened))).toEqual([
+    ["additional_tools", "developer"],
+    ["message", "developer", LITE_BASE_TEXT.slice(0, 18)],
+    ["message", "developer", "<skills_instructio", "<permissions instr", "<tools>\nDeferred t"],
+    ["message", "developer", "<multi_agent_role>"],
+    ["message", "developer", "<multi_agent_mode>"],
+    ["message", "user", "<environment_conte"],
+    ["message", "user", "x"],
+  ]);
+  expect(opened.messages?.slice(3, 5).map((message) => message.origin)).toEqual([
+    { from: "injected", kind: "multi_agent_role" },
+    { from: "injected", kind: "multi_agent_mode" },
+  ]);
+  const role = texts(inputOf(opened)[3])[0] ?? "";
+  const slots = (count: number) =>
+    `There are ${count} available concurrency slots, meaning that up to ${count} agents can be active at once, including you.`;
+  expect(role).toContain(slots(4));
+
+  const document = await readFixtureDocument("multi-agent.jsonl");
+  const derive = (
+    turned: SessionDocument,
+    turn: Turn = user,
+    home = PLACEMENT.home,
+    profile = PROFILE_V2,
+  ) => requestFor(turned, profile, turn, { ...PLACEMENT, home }, RECORDED);
+  const injected = (request: Request) => heads(inputOf(request).slice(8, -1));
+  const state = worldStatePath(document, true);
+  const hint = [...state, "multi_agent_usage_hint"];
+  const mode = [...state, "multi_agent_mode"];
+  const moved = "0".repeat(40);
+  const roleItem = ["message", "developer", "<multi_agent_role>"];
+  const modeItem = ["message", "developer", "<multi_agent_mode>"];
+  // The kept prefix in place, its own hint and mode items among it, nothing injected, the turn last.
+  expect(heads(inputOf(await derive(document))).map((head) => head[2] ?? head[0])).toEqual([
+    "additional_tools",
+    LITE_BASE_TEXT.slice(0, 18),
+    "<skills_instructio",
+    "<multi_agent_role>",
+    "<multi_agent_mode>",
+    "# AGENTS.md instru",
+    "Say hello.",
+    "Hello from the lit",
+    "x",
+  ]);
+  // The mode section compares its own stored pair against the current mode and the current hint's fingerprint,
+  // never the stored hint, so a stored hint alone moved re-sends the hint alone, and the pair moved re-sends both.
+  const rehinted = await derive(planted(document, hint, moved));
+  expect(injected(rehinted)).toEqual([roleItem]);
+  expect(texts(inputOf(rehinted)[8])[0]).toBe(role);
+  const remoded = planted(document, [...mode, "usage_hint_hash"], moved);
+  expect(injected(await derive(remoded))).toEqual([modeItem]);
+  expect(injected(await derive(planted(remoded, hint, moved)))).toEqual([roleItem, modeItem]);
+  expect(injected(await derive(planted(document, [...mode, "mode"], "proactive")))).toEqual([
+    modeItem,
+  ]);
+  // No stored fingerprint: the history's own hint item, the section's legacy fragment, stands for it while it is
+  // the current text; another current text re-sends the hint, the mode standing under the new fingerprint.
+  expect(injected(await derive(without(document, hint)))).toEqual([]);
+  const another = "<multi_agent_role>Another role text.</multi_agent_role>";
+  const retyped = setInUnsafe(
+    PROFILE_V2,
+    ["request", "turn", "body", "input", 3, "content", 0, "text"],
+    another,
+  ) as Profile;
+  const rehashed = planted(
+    without(document, hint),
+    [...mode, "usage_hint_hash"],
+    fragmentHash(another),
+  );
+  expect(injected(await derive(rehashed, user, PLACEMENT.home, retyped))).toEqual([roleItem]);
+  // A laid home is a moved home, whose skills block is re-injected ahead (the test below); the hint follows it
+  // as an item of its own, the mode after it.
+  const skillsItem = ["message", "developer", "<skills_instructio"];
+  await withPlacement(
+    { "home/config.toml": "[agents]\nmax_concurrent_threads_per_session = 2\n" },
+    async (laid) => {
+      const limited = await derive(document, user, laid.home);
+
+      expect(injected(limited)).toEqual([skillsItem, roleItem, modeItem]);
+      expect(texts(inputOf(limited)[9])[0]).toBe(role.replace(slots(4), slots(3)));
+    },
+  );
+  await withPlacement({ "home/config.toml": "[agents]\nmax_threads = 3\n" }, async (laid) => {
+    expect(injected(await derive(document, user, laid.home))).toEqual([skillsItem]);
+    await expect(derive(document, user, laid.home, retyped)).rejects.toThrow(
+      "the home sets the agents thread limit and the profile's multi_agent_role block carries no concurrency slots sentence",
+    );
+  });
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 128\n" },
+    async (laid) => {
+      // Both fingerprints moved, so a section rendered by mistake would show: the compaction runs before the
+      // world is diffed (`run_pre_sampling_compact` before `record_step_context`), and carries the kept pair alone.
+      const compaction = inputOf(
+        await derive(planted(remoded, hint, moved), { type: "compact" }, laid.home),
+      );
+      const blocks = compaction.flatMap(texts).filter((text) => text.startsWith("<multi_agent_"));
+
+      expect(blocks.map((text) => text.slice(0, 18))).toEqual([
+        "<multi_agent_role>",
+        "<multi_agent_mode>",
+      ]);
+      expect(firstText(compaction.at(-1))).toBe(PROFILE_V2.wrapping.compaction_prompt);
+    },
+  );
+  const context = keptRollout(document).lines.findIndex((line) => line.type === "turn_context");
+  const runtime = [
+    ...keptRollout(document).path,
+    "lines",
+    context,
+    "payload",
+    "multi_agent_version",
+  ];
+  await expect(derive(planted(document, runtime, "v1"))).rejects.toThrow(
+    "the thread resumes under the v1 multi-agent runtime (the kept turn context's multi_agent_version) where the profile's probe threads ran under v2",
+  );
+});
+
+// The two items' passthrough under a provider that keeps it (a live body carrying the passthrough, as the built-in
+// provider's does): the kinds Codex stamps (`MultiAgentRoleInstructions::KIND` in
+// prompts/src/multi_agent_instructions.rs, `multi_agent_mode_instructions.rs`) under the collaboration namespace as
+// their provenance, which the launcher's provider strips, so no fenced profile of it shows them.
+test("under a v2 profile whose provider keeps the passthrough, the minted usage hint and mode carry Codex's content kinds under the collaboration namespace", async () => {
+  const attributed = setInUnsafe(PROFILE_V2, ["request", "turn", "body", "input", 1, PASSTHROUGH], {
+    content_item_kinds: ["model.base_instructions"],
+    content_item_metadata: [{ provenance: { type: "harness", hook: false } }],
+  }) as Profile;
+  const input = inputOf(
+    await requestFor(fresh(), attributed, { type: "user", text: "x" }, PLACEMENT, RECORDED),
+  );
+  const provenance = [{ provenance: { type: "tool", namespace: "collaboration" } }];
+
+  expect(
+    input
+      .slice(3, 5)
+      .map((item) =>
+        pick(item[PASSTHROUGH] as JsonObject, ["content_item_kinds", "content_item_metadata"]),
+      ),
+  ).toEqual([
+    { content_item_kinds: ["multi_agent.role_instructions"], content_item_metadata: provenance },
+    { content_item_kinds: ["multi_agent.mode_instructions"], content_item_metadata: provenance },
+  ]);
 });
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {

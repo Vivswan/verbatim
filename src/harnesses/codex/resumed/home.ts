@@ -312,10 +312,13 @@ function runtimeOf(value: JsonValue | undefined): MultiAgentRuntime | undefined 
   return MULTI_AGENT_RUNTIMES.find((runtime) => runtime === value);
 }
 
-// The runtime the profile's probe threads ran under, the turn context exemplar's; none where the exemplar names
-// none, when nothing is compared: a missing exemplar payload is tolerated on a kept thread
-// (request/derive.test.ts derives one under a profile whose turn context exemplar has no payload).
-function exemplarRuntime(profile: Profile): MultiAgentRuntime | undefined {
+/**
+ * The runtime the profile's probe threads ran under, the turn context exemplar's, which the refusal below and the
+ * derive's v2 sections both read; none where the exemplar names none, when nothing is compared: a missing exemplar
+ * payload is tolerated on a kept thread (request/derive.test.ts derives one under a profile whose turn context
+ * exemplar has no payload).
+ */
+export function exemplarRuntime(profile: Profile): MultiAgentRuntime | undefined {
   const payload = profile.exemplars.turn_context?.payload;
 
   return isJsonObject(payload) ? runtimeOf(payload.multi_agent_version) : undefined;

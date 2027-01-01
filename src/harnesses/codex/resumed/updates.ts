@@ -29,6 +29,20 @@ const FRAGMENT_ROLE = "developer";
 export const DECLARATION_TYPE = "additional_tools";
 export const DECLARATION_ID = "at";
 
+// The v2 runtime's mode fragment markers (`multi_agent_mode_instructions.rs`, `type_markers`).
+const MODE_MARKERS = ["<multi_agent_mode>", "</multi_agent_mode>"] as const;
+
+// The slots sentence of the role text (`MultiAgentRoleInstructions::Composed`, `resolve_usage_hints`): its count is
+// the v2 config's thread count, the default where the home sets none, a configured `[agents]` thread limit plus one
+// for the root (`resolve_multi_agent_v2_config`).
+const SLOTS_SENTENCE =
+  /There are (\d+) available concurrency slots, meaning that up to \1 agents can be active at once, including you\./;
+
+// The mode the fence measured (`effective_multi_agent_mode`), as the stored world spells it: the bundled explicit
+// mode, since the other selectors, the ultra effort (the proactive mode) and a `[features.multi_agent_v2]` table (a
+// custom hint), refuse by name at the config (settings.ts).
+const EXPLICIT_MODE = "explicitRequestOnly";
+
 // What re-sends the environment block (`environment.rs`): the cwd and the shell under the local environment, the
 // date and the zone at the top.
 const ENVIRONMENT_TRIGGERS = ["cwd", "shell", "current_date", "timezone"];
@@ -114,6 +128,16 @@ export type ContextUpdate =
 export type MergedRun =
   | { readonly role: Fragment["role"]; readonly blocks: readonly Block[] }
   | { readonly item: OriginatedItem };
+
+/** What the two sections render from: the profile's blocks, the stored world, the history as sent, the home's thread limit, and whether the window opens anew. */
+export interface MultiAgentSources {
+  readonly role: string;
+  readonly mode: string;
+  readonly stored: JsonObject | undefined;
+  readonly history: readonly OriginatedItem[];
+  readonly threadLimit: bigint | undefined;
+  readonly opened: boolean;
+}
 
 /**
  * The tool catalog's updates as Codex places them (`TopLevelToolsState::render_diff`): the hint and the
@@ -405,4 +429,92 @@ export function selectedSkillsNotice(
   if (!known) return undefined;
 
   return { kind: "selected_skills", text: listing ? NO_SELECTED_SKILLS : HIDDEN_SELECTED_SKILLS };
+}
+
+// The multi-agent v2 runtime's two sections, ported from `context/world_state/multi_agent_usage_hint.rs` and
+// `multi_agent_mode.rs` at rust-v0.180.0 and measured in the fence on v2 threads: the usage hint
+// (`<multi_agent_role>`), which a turn re-sends standalone where its fingerprint moved, and the mode fragment
+// (`<multi_agent_mode>`), mergeable, re-sent where the mode or the hint's fingerprint moved. A profile whose probe
+// threads ran under v1 holds neither block, and a v2 thread under it is refused before this (home.ts
+// refuseRestoredRuntime).
+
+// The role text under the home's thread limit: the profile's as it stands where the home sets none, else its slots
+// sentence re-counted to the limit plus one; a text with no slots sentence to re-count refuses by name.
+function roleText(exemplar: string, threadLimit: bigint | undefined): string {
+  if (threadLimit === undefined) return exemplar;
+  if (!SLOTS_SENTENCE.test(exemplar)) {
+    throw new Error(
+      "the home sets the agents thread limit and the profile's multi_agent_role block carries no concurrency slots sentence to count it into, so use --live",
+    );
+  }
+  const count = String(threadLimit + 1n);
+
+  return exemplar.replace(
+    SLOTS_SENTENCE,
+    `There are ${count} available concurrency slots, meaning that up to ${count} agents can be active at once, including you.`,
+  );
+}
+
+// Whether the usage hint is re-sent (`MultiAgentUsageHintState::render_diff` under `render_history_diff`): a stored
+// fingerprint equal to the current one sends nothing; another sends; a stored value that is no fingerprint string
+// reads as unknown and sends nothing; none sends unless the history retains the current text itself, the section's
+// legacy fragment, which reads as unknown too.
+function roleSent(
+  stored: JsonObject | undefined,
+  history: readonly OriginatedItem[],
+  text: string,
+  hash: string,
+): boolean {
+  const known = stored?.multi_agent_usage_hint;
+  if (typeof known === "string") return known !== hash;
+  if (known !== undefined) return false;
+
+  return !retainsFragment(history, "developer", (candidate) => candidate === text);
+}
+
+// Whether the mode fragment is re-sent (`MultiAgentModeState::render_diff`, a section with a retained fragment
+// matcher): nothing where the stored section is an object naming the explicit mode under the current hint's
+// fingerprint and the history retains a mode fragment; every other state renders the current mode.
+function modeSent(
+  stored: JsonObject | undefined,
+  history: readonly OriginatedItem[],
+  hash: string,
+): boolean {
+  const section = stored?.multi_agent_mode;
+  const retained = retainsFragment(history, "developer", (candidate) =>
+    matchesMarked(candidate, MODE_MARKERS),
+  );
+  if (!retained || !isJsonObject(section)) return true;
+
+  return section.mode !== EXPLICIT_MODE || section.usage_hint_hash !== hash;
+}
+
+/**
+ * The usage hint and the mode fragment a turn carries, in their order: the hint an item of its own, the mode a
+ * mergeable developer block after it; both on a window opened anew (`render_full`), else as the stored world and
+ * the history decide.
+ *
+ * @throws {Error} roleText's
+ */
+export function multiAgentUpdates(sources: MultiAgentSources): ContextUpdate[] {
+  const text = roleText(sources.role, sources.threadLimit);
+  const hash = fragmentHash(text);
+  const role: Block = { kind: "multi_agent_role", text };
+  const mode: Block = { kind: "multi_agent_mode", text: sources.mode };
+  const sendRole = sources.opened || roleSent(sources.stored, sources.history, text, hash);
+  const sendMode = sources.opened || modeSent(sources.stored, sources.history, hash);
+
+  return [
+    ...(sendRole
+      ? [
+          {
+            placement: "standalone" as const,
+            fragment: { role: "developer" as const, block: role },
+          },
+        ]
+      : []),
+    ...(sendMode
+      ? [{ placement: "mergeable" as const, fragment: { role: "developer" as const, block: mode } }]
+      : []),
+  ];
 }

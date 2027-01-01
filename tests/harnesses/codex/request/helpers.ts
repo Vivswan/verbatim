@@ -38,6 +38,10 @@ export const PROFILE_OPENAI = fixtureProfile(harness, "profile-openai");
 // body, no summary, no passthrough.
 export const PROFILE_LITE = fixtureProfile(harness, "profile-lite");
 
+// The lite build on probe threads of the v2 multi-agent runtime: the usage hint and the mode fragment in the live
+// body's first context, their fingerprints in the world exemplar, the turn context's `multi_agent_version` at v2.
+export const PROFILE_V2 = fixtureProfile(harness, "profile-v2");
+
 export const PASSTHROUGH = "internal_chat_message_metadata_passthrough";
 
 export const PLACEMENT = {

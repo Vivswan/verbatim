@@ -265,19 +265,19 @@ const TOOLS_TABLE: TableRule = {
   },
 };
 
-// The `[agents]` table (`AgentsToml`): the thread limits and the subagent defaults move nothing (measured);
-// `enabled = false` withdraws the `multi_agent_v1` namespace in a `<tools>` block behind an incremental tools
-// update item (measured); a role table is unmeasured. `max_threads` is serde's alias of the thread limit, one
-// field under two names, which the loader refuses spelled twice.
+// The `[agents]` table (`AgentsToml`): the thread limit counts the v2 runtime's slots, one more than written
+// (`resolve_multi_agent_v2_config`), which the usage hint prints (resumed/updates.ts); the subagent defaults
+// move nothing (measured); `enabled = false` withdraws the `multi_agent_v1` namespace in a `<tools>` block behind
+// an incremental tools update item (measured); a role table is unmeasured. `max_threads` is serde's alias of the
+// thread limit, one field under two names, which the loader refuses spelled twice.
 const AGENTS_KEY = "agents";
 
 const THREAD_LIMIT_KEYS = ["max_concurrent_threads_per_session", "max_threads"];
 
 const AGENTS_TABLE: TableRule = {
   aliases: [THREAD_LIMIT_KEYS],
+  read: THREAD_LIMIT_KEYS,
   inert: [
-    "max_concurrent_threads_per_session",
-    "max_threads",
     "max_depth",
     "default_subagent_model",
     "default_subagent_reasoning_effort",
@@ -747,6 +747,9 @@ export interface ConfiguredSettings {
   /** `project_doc_max_bytes` as written (`Option<usize>`), the default where the key is absent. */
   readonly budget: bigint;
 
+  /** `[agents] max_concurrent_threads_per_session` (or its alias `max_threads`) as written; the v2 runtime counts one more slot than it (`resolve_multi_agent_v2_config`). */
+  readonly threadLimit: bigint | undefined;
+
   /** `model_auto_compact_token_limit` as written, absent where the key is. */
   readonly limit: bigint | undefined;
 
@@ -797,6 +800,8 @@ interface Switch {
 /** A table's rule: the sub-keys measured to move nothing, its switches (a boolean, or a table with `enabled`) by name, and the name sets serde reads as one field. */
 interface TableRule {
   readonly inert: readonly string[];
+  /** The sub-keys the derivation reads into the settings, forwarded to the fence with the table. */
+  readonly read?: readonly string[];
   readonly switches: Readonly<Record<string, Switch>>;
   readonly aliases: readonly (readonly string[])[];
 }
@@ -1284,6 +1289,19 @@ function configuredTier(config: HomeConfig): string | undefined {
   return value === FAST_TIER ? PRIORITY_TIER : value;
 }
 
+// The `[agents]` thread limit under either of its names, its shape checked already (`Positive`); none where the
+// table leaves it.
+function threadLimitOf(config: HomeConfig): bigint | undefined {
+  const agents = config.table?.[AGENTS_KEY];
+  if (!isPlainObject(agents)) return undefined;
+
+  const value = THREAD_LIMIT_KEYS.map((key) => (agents as Record<string, unknown>)[key]).find(
+    (set) => set !== undefined,
+  );
+
+  return typeof value === "bigint" ? value : undefined;
+}
+
 // The `[features]` table's switches, each at its default where the table leaves it; a switch no fenced run
 // measured refuses by name, as does a value that is no boolean.
 function featureSwitches(config: HomeConfig): FeatureSwitches {
@@ -1460,7 +1478,7 @@ function checkTable(config: HomeConfig, key: string, rule: TableRule): void {
     }
   }
   for (const [name, value] of Object.entries(entries)) {
-    if (rule.inert.includes(name)) continue;
+    if (rule.inert.includes(name) || rule.read?.includes(name) === true) continue;
 
     const refusal = Object.hasOwn(rule.switches, name) ? rule.switches[name] : undefined;
     if (refusal === undefined) {
@@ -1754,6 +1772,7 @@ export function configuredSettings(config: HomeConfig): ConfiguredSettings {
     tierSpelling: config.table?.[TIER_KEY],
     features: featureSwitches(config),
     budget: projectDocBudget(config),
+    threadLimit: threadLimitOf(config),
     limit: integer(config, AUTO_COMPACT_KEY),
     window: integer(config, CONTEXT_WINDOW_KEY),
     projects: checkedProjects(config),

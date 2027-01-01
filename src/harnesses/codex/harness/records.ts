@@ -653,7 +653,9 @@ export type InjectedKind =
   | "permissions_instructions"
   | "tools"
   | "agents_md"
-  | "environment_context";
+  | "environment_context"
+  | "multi_agent_role"
+  | "multi_agent_mode";
 
 /** A response_item line without its item: when it was written, its place, and the thread's bookkeeping. */
 export interface LineEnvelope {

@@ -55,6 +55,7 @@ import {
   COMPACTION_TURN_TEXT,
   HARNESS_NAME,
   MODEL_PROVIDER,
+  type MultiAgentRuntime,
   OPENAI_PROVIDER,
 } from "../harness/records.ts";
 import {
@@ -67,7 +68,13 @@ import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 import { readRollout } from "../store/rollout.ts";
 import { providerOf } from "../store/util.ts";
-import { CATALOG_ARGS, CATALOG_RUN_MS, catalogExemplar, codexCatalogOf } from "./catalog.ts";
+import {
+  CATALOG_ARGS,
+  CATALOG_RUN_MS,
+  catalogExemplar,
+  codexCatalogOf,
+  freshRuntime,
+} from "./catalog.ts";
 
 const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (\S+)/;
@@ -315,14 +322,41 @@ function configuredString(
   return typeof value === "string" ? value : undefined;
 }
 
-// A thread the home holds none of starts from a seed under the config's provider, so Codex resumes it under the
-// table `env` wrote.
+// The runtime a fresh thread of `model` takes, read from the bundled catalog the binary prints (the same listing
+// the profile's `catalog` exemplar comes from); none where the config names no model.
+async function seedRuntime(
+  input: ResumeInput,
+  model: string | undefined,
+): Promise<MultiAgentRuntime | undefined> {
+  if (model === undefined) return undefined;
+
+  const { code, stdout, stderr } = await run(input.binary.path, CATALOG_ARGS, input);
+  if (code !== 0) {
+    throw new Error(
+      `codex ${CATALOG_ARGS.join(" ")} exited ${code}: ${stderr.slice(-STDERR_TAIL)}`,
+    );
+  }
+
+  return freshRuntime(catalogExemplar(codexCatalogOf(stdout), model));
+}
+
+// A thread the home holds none of starts from a seed under the config's provider and the runtime a fresh thread
+// of its model takes (Codex resumes the seed, and a resumed thread naming none would run v1 whatever the
+// catalog says), so Codex resumes it under the table `env` wrote as a new thread of the model would run.
 async function turn(input: ResumeInput): Promise<void> {
   const laid = homeTable(input);
   const model = configuredString(laid, "model");
   const provider = configuredString(laid, "model_provider");
   if (!existsSync(locate(input.home, input.sessionId))) {
-    await writeSeed(input.home, input.sessionId, input.workspace, input.binary.version, provider);
+    const runtime = await seedRuntime(input, model);
+    await writeSeed(
+      input.home,
+      input.sessionId,
+      input.workspace,
+      input.binary.version,
+      provider,
+      runtime,
+    );
   }
 
   const args = [
@@ -396,7 +430,8 @@ export const launch: Launch = {
       throw new Error(`codex ${CATALOG_ARGS.join(" ")} exited ${run.code}: ${run.stderr.trim()}`);
     }
 
-    return catalogExemplar(codexCatalogOf(run.stdout), model);
+    // The exemplar's JSON boundary: the profile stores it as a payload.
+    return catalogExemplar(codexCatalogOf(run.stdout), model) as JsonObject;
   },
 
   resume: turn,

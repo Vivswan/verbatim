@@ -419,7 +419,6 @@ const INERT_CONFIG = [
   "[tools.experimental_request_user_input]",
   "enabled = true",
   "[agents]",
-  "max_concurrent_threads_per_session = 4",
   "max_depth = 2",
   'default_subagent_model = "gpt-5.5"',
   "interrupt_message = false",

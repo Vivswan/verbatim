@@ -38,6 +38,7 @@ import {
   type CompactionExtension,
   HARNESS_NAME,
   MODEL_PROVIDER,
+  type MultiAgentRuntime,
   PAGINATED,
   type ResponseItemMetadata,
   type SessionMetaLine,
@@ -1059,7 +1060,9 @@ class Body {
 
 /**
  * Write the one line that starts a thread under `id`: a session_meta without base instructions, which Codex
- * accepts on `exec resume` and fills with its own prompt, so a session starts under an id the caller chose.
+ * accepts on `exec resume` and fills with its own prompt, so a session starts under an id the caller chose; it
+ * names the multi-agent runtime the thread runs under where the caller knows it, since Codex reads the header's
+ * first on resume (`multi_agent_version_from_items`) and gives a resumed thread naming none v1.
  *
  * @returns the file written
  */
@@ -1069,6 +1072,7 @@ export async function writeSeed(
   workspace: string,
   cliVersion: string,
   provider: string = MODEL_PROVIDER,
+  runtime?: MultiAgentRuntime,
 ): Promise<string> {
   const timestamp = new Date().toISOString();
   const payload: Record<string, JsonValue> = {
@@ -1085,6 +1089,7 @@ export async function writeSeed(
     model_provider: provider,
     history_mode: "paginated",
     context_window: { window_id: v7() },
+    ...(runtime === undefined ? {} : { multi_agent_version: runtime }),
   };
   const path = rolloutPath(home, freshRolloutName(id, timestamp));
   await outputJson(path, line(SESSION_META, timestamp, payload));

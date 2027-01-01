@@ -5,6 +5,7 @@
 import { expect } from "bun:test";
 import { escapeRegExp } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
@@ -13,13 +14,23 @@ import type {
   ResponseItem,
   StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
+import { PAGINATED } from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
+import { restoredRuntime } from "../../../../src/harnesses/codex/resumed/home.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { admitted, laidHeaders } from "../../../../src/harnesses/codex/session/write.ts";
+import { planLines } from "../../../../src/harnesses/codex/store/plan.ts";
+import {
+  extensionOf,
+  keptExtension,
+  laterHeaderOrdinals,
+  loadedOnResume,
+} from "../../../../src/harnesses/codex/store/util.ts";
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
+import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { dataUrlOf } from "../../../../src/shared/data-url.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
@@ -35,12 +46,14 @@ import {
   stepsOf,
   writeInto,
 } from "../harness/fixtures.ts";
+import { PROFILE_V2 } from "../request/helpers.ts";
 import { expectedUnsupported } from "./expected.ts";
 
 // The refusals the derivation documents (derive.ts) that any edit may meet; any other error is a defect and
 // propagates, unless the case states the refusal its document draws.
 const KNOWN_REFUSALS = [
   /; the listing Codex then sends, closing on the line that none remain, is unmeasured, so use --live$/,
+  /^an incremental window with a turn reference and no world baseline; Codex re-sends its tools declaration and base instructions there in items the derivation has no measured copy of, so use --live$/,
 ];
 // The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
 // string, and the installation id of a home Codex has not written one into (the fixture placement has none).
@@ -50,6 +63,31 @@ const MINTED_METADATA = [
   "x-codex-installation-id",
   "x-codex-turn-metadata",
 ];
+
+/**
+ * The profile a fixture derives under: the one whose probe threads ran under the fixture's runtime, read as the
+ * derive reads it (request/derive.ts restoredThread: the laid header's, else the newest line Codex loads on resume
+ * naming one, else v1), since the derive refuses a thread under another by name and the writer's fresh lines name
+ * the profile's runtime. The lookup runs under the plain profile, whose exemplars only a fresh line would take its
+ * runtime from, and a fixture's lines are all kept. Chosen once per fixture, so an edit that moves the runtime
+ * writes and derives under the fixture's profile on both sides.
+ */
+export function profileFor(document: SessionDocument): Profile {
+  const kept = keptExtension(document, rootTrajectory(document.trajectory).trajectory_id);
+  const { steps, baseText } = admitted(document, PROFILE, new Date().toISOString());
+  const header = laidHeaders(kept, PROFILE, baseText).leaf.laid.payload;
+  const plan = planLines(steps, kept?.rollout.lines ?? [], laterHeaderOrdinals(kept));
+  const loaded = loadedOnResume(
+    plan.lines,
+    (line) => line.kind === "compacted",
+    header.history_mode === PAGINATED,
+  );
+  const { version } = restoredRuntime(header, loaded, steps, PROFILE);
+  if (version === "v2") return PROFILE_V2;
+  if (version === "v1") return PROFILE;
+
+  throw new Error(`no fixture profile measures the ${version} runtime`);
+}
 
 /** What a document derives: the next-turn request, or the documented refusal it draws. */
 type Derived =
@@ -89,6 +127,7 @@ async function derivation(
   document: SessionDocument,
   keptIds: ReadonlySet<string>,
   refusal: string | undefined,
+  profile: Profile,
 ): Promise<Derived> {
   try {
     const target = {
@@ -96,8 +135,8 @@ async function derivation(
       userHome: PLACEMENT.userHome,
       workspace: PLACEMENT.workspace,
     };
-    const { document: reduced } = await reduceSession(harness, document, PROFILE, target, true);
-    const request = deriveRequest(reduced, ownProfile(PROFILE), NEXT_TURN, PLACEMENT, RECORDED);
+    const { document: reduced } = await reduceSession(harness, document, profile, target, true);
+    const request = deriveRequest(reduced, ownProfile(profile), NEXT_TURN, PLACEMENT, RECORDED);
     const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;
     const input = Array.isArray(body.input) ? body.input : [];
     const items = input.map((item) =>
@@ -137,6 +176,7 @@ export async function runCase(
   edited: SessionDocument,
   stated?: readonly string[],
   refusal?: string,
+  profile: Profile = PROFILE,
 ): Promise<SessionDocument> {
   if (refusal === "") throw new Error("an empty refusal would take any error; state its start");
 
@@ -147,7 +187,7 @@ export async function runCase(
   if (stated !== undefined) expect(modeled).toEqual([...unsupported].toSorted());
   let document = edited;
   if (unsupported.length > 0) {
-    const error = await refusalOf(edited, home);
+    const error = await refusalOf(edited, home, profile);
     expect(error).toBeInstanceOf(UnsupportedFieldsError);
     const named = (error as UnsupportedFieldsError).paths;
     expect(named.toSorted()).toEqual(unsupported.toSorted());
@@ -162,14 +202,14 @@ export async function runCase(
     document = { ...edited, trajectory: reduced };
   }
 
-  const written = await writeInto(home, document);
+  const written = await writeInto(home, document, undefined, profile);
   const back = await read(written.path);
   expectReadsBackAs(back, document);
   expect([...back.blobs.keys()].toSorted()).toEqual(expectedBlobs(document));
   const keptIds = keptIdsOf(document);
-  const derived = await derivation(back, keptIds, refusal);
+  const derived = await derivation(back, keptIds, refusal, profile);
 
-  expect(derived).toEqual(await derivation(document, keptIds, refusal));
+  expect(derived).toEqual(await derivation(document, keptIds, refusal, profile));
   if (refusal !== undefined) {
     expect(derived).toEqual({
       kind: "refusal",
