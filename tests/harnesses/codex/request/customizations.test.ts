@@ -107,22 +107,15 @@ test("a skill whose SKILL.md is not UTF-8 is dropped; an interface file that is 
     },
     async (placement) => {
       const skills = join(placement.workspace, ".codex", "skills");
+      const notUtf8 = Buffer.from([0xe9, 0x0a]);
       mkdirSync(join(skills, "legacy"));
       writeFileSync(
         join(skills, "legacy", "SKILL.md"),
-        Buffer.concat([
-          Buffer.from("---\nname: legacy\ndescription: Legacy.\n---\ncaf"),
-          Buffer.from([0xe9]),
-          Buffer.from("\n"),
-        ]),
+        Buffer.concat([Buffer.from("---\nname: legacy\ndescription: Legacy.\n---\n"), notUtf8]),
       );
       writeFileSync(
         join(skills, "policy", "agents", "openai.yaml"),
-        Buffer.concat([
-          Buffer.from("policy:\n  allow_implicit_invocation: false\n# caf"),
-          Buffer.from([0xe9]),
-          Buffer.from("\n"),
-        ]),
+        Buffer.concat([Buffer.from("policy:\n  allow_implicit_invocation: false\n# "), notUtf8]),
       );
       expect(
         Bun.spawnSync(["mkfifo", join(skills, "fifo", "agents", "openai.yaml")]).exitCode,
