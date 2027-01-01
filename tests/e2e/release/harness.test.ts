@@ -25,7 +25,8 @@
 // What ran, what differed, and the seconds each step took go to the job summary, one headline per profile. A binary
 // the tier cannot have is judged by the helper's one rule (`disposition`), the subject's and a source's alike. The
 // reason goes to the summary, and to the log: a source's and a skip's on stderr, a failing subject's through bun's
-// own failure output.
+// own failure output, and each failed verdict's detail on stderr as the summary is published, since the API serves
+// a job's log and never its summary.
 //
 // The variables that shape a run are read once in tests/e2e/helpers/tier.ts; what a run makes otherwise lives
 // under the launcher's scratch HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts

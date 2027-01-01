@@ -1,9 +1,9 @@
 // The timing table a reader of the job summary gets: each row aggregates the runs of its step alone, every step has
 // a row even with no run, and a step that did not run shows no slowest, since a 0.0 there would read as measured.
 //
-// What the job's log gets, which nothing else enforces: the measurement line of each profile built, the one place
-// outside GitHub's UI the measurement can be read from, and nothing else of a summary while GitHub names a file; and
-// the profile check's line, written as its verdict is made.
+// What the job's log gets, which nothing else enforces: the measurement line of each profile built and each failed
+// verdict with its detail, the one place outside GitHub's UI either can be read from, and nothing else of a summary
+// while GitHub names a file; and the profile check's line, written as its verdict is made.
 //
 // The profile check's three verdicts, on constructed drift values: no entries is no drift, an entry is drift named
 // at its path with the report as the detail, and a rebuild that failed names why.
@@ -57,19 +57,22 @@ test("the summary's timing table aggregates each step's own runs and shows no sl
   ]);
 });
 
-test("the summary goes whole to the file GitHub names and its measurement lines alone to stdout, one per profile, no profile sending nothing; with no file the whole summary is printed", async () => {
+test("the summary goes whole to the file GitHub names, its measurement lines to stdout, one per profile, and its failed verdicts with their details to stderr; with no file the whole summary is printed and nothing else", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-report-"));
   using write = spyOn(process.stdout, "write").mockReturnValue(true);
+  using error = spyOn(process.stderr, "write").mockReturnValue(true);
   const file = join(scratch.path, "summary.md");
   const summary = renderSummary(
     "example@1.0.0",
     [exampleProfile(), exampleProfile({ model: "claude-opus-5" }, ["messages"])],
     [
+      { label: "from(to(fresh)) reads back equal", ok: true },
       {
         label: "request --check fresh --turn",
         ok: false,
         detail: "- profile: default\n+ profile: live",
       },
+      { label: "the host's temp directory holds no entry the turns added", ok: false },
     ],
     [],
   );
@@ -104,6 +107,12 @@ test("the summary goes whole to the file GitHub names and its measurement lines 
     "- profile: example@1.0.0 --model probe-model; fence: none; os: linux; derived_exact: true\n",
     "- profile: example@1.0.0 --model claude-opus-5; fence: none; os: linux; derived_exact: false\n",
     summary.markdown,
+  ]);
+  // A failed verdict without a detail is its label alone; the passing verdict sends nothing.
+  expect(error.mock.calls.map(([chunk]) => String(chunk))).toEqual([
+    "FAILED: request --check fresh --turn\n- profile: default\n+ profile: live\n",
+    "FAILED: the host's temp directory holds no entry the turns added\n",
+    "FAILED: profile build example@1.0.0 builds the profile\n- profile: default\n",
   ]);
 });
 

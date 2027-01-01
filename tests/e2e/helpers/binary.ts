@@ -13,7 +13,7 @@ import type { Binary } from "../../../src/harnesses/contract/records/records.ts"
 import { messageOf, UnservedVersionError } from "../../../src/shared/error.ts";
 import { errorCode, within } from "../../../src/shared/fs.ts";
 import { onPath, pathWith } from "../../helpers/host/env.ts";
-import { publishSummary } from "./report.ts";
+import { failuresOf, publishSummary } from "./report.ts";
 
 /** The pin that names the release a harness's distribution calls its latest, settled through the plug-in and never by an installed binary. */
 export const LATEST = "latest";
@@ -101,6 +101,7 @@ export function unfetchedTest(name: string, heading: string, judged: Disposition
       publishSummary({
         markdown: `## ${heading}\n\n- FAILED: ${judged.failed}\n`,
         measurements: [],
+        failures: failuresOf([{ label: judged.failed, ok: false }]),
       });
       throw new Error(judged.failed);
     });
@@ -109,7 +110,11 @@ export function unfetchedTest(name: string, heading: string, judged: Disposition
   }
 
   process.stderr.write(`${name}: skipped, ${judged.skipped}\n`);
-  publishSummary({ markdown: `## ${heading}\n\n- skipped: ${judged.skipped}\n`, measurements: [] });
+  publishSummary({
+    markdown: `## ${heading}\n\n- skipped: ${judged.skipped}\n`,
+    measurements: [],
+    failures: [],
+  });
   test.skip(`${name}: skipped, ${judged.skipped}`, () => {});
 }
 

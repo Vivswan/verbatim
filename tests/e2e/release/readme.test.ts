@@ -24,7 +24,7 @@ import { type Cell, keyOfCell, type Pin } from "../../helpers/repo/pins.ts";
 import { requestCellVerdict } from "../../helpers/repo/readme.ts";
 import { failed, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 import { disposition, resolveBinary, unfetchedTest } from "../helpers/binary.ts";
-import { publishSummary } from "../helpers/report.ts";
+import { failuresOf, publishSummary } from "../helpers/report.ts";
 import { builtProfile, verbatimIn } from "../helpers/request.ts";
 import { BINARIES, CACHE, CI, cellRuns, MODEL, PINS, SUBJECT, tierFence } from "../helpers/tier.ts";
 
@@ -104,7 +104,11 @@ for (const pin of subjects()) {
     `${title}: README.md's request cell follows ${EVERY ? "every profile built at the pin" : "the profile built under the probe name"}`,
     async () => {
       const results = await cellVerdicts(title, resolution.binary.version, cellRuns(pin));
-      publishSummary({ markdown: summaryOf(title, results), measurements: [] });
+      publishSummary({
+        markdown: summaryOf(title, results),
+        measurements: [],
+        failures: failuresOf(results),
+      });
 
       expect(
         failed(results).map((result) =>

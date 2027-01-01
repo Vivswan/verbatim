@@ -1,7 +1,9 @@
 // What one harness's run publishes: a verdict per check and the seconds each step took, as markdown for the job
 // summary (GITHUB_STEP_SUMMARY where GitHub names it, stdout otherwise), the measurement line of each profile built
-// on stdout for the job's log, and the version the harness was green at as a step output (GITHUB_OUTPUT where
-// named), which the nightly's pin bump reads. The profile check's verdict logs its line as it is made.
+// on stdout and each failed verdict with its detail on stderr for the job's log, which is all a reader away from
+// GitHub's UI has (the API serves the log, never the summary), and the version the harness was green at as a step
+// output (GITHUB_OUTPUT where named), which the nightly's pin bump reads. The profile check's verdict logs its line
+// as it is made.
 import { appendFileSync } from "node:fs";
 import { fenced } from "../../../scripts/markdown.ts";
 import type { Drift } from "../../../src/profile/build/check.ts";
@@ -10,7 +12,7 @@ import {
   printKeyModel,
   printProfileKey,
 } from "../../../src/profile/store/records.ts";
-import { kinds, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
+import { failed, kinds, type Verdict, verdict } from "../../helpers/repo/verdict.ts";
 
 // The timing table's rows, in its order, every one shown even at 0 runs.
 const STEPS = [
@@ -50,10 +52,11 @@ interface CheckOutcome {
   readonly detail?: string;
 }
 
-/** One harness's summary: the markdown for the job summary, and the measurement line of each profile built, for the log. */
+/** One harness's summary: the markdown for the job summary, and for the log the measurement line of each profile built and each failed verdict with its detail. */
 export interface Summary {
   readonly markdown: string;
   readonly measurements: readonly string[];
+  readonly failures: readonly string[];
 }
 
 function checkOutcome(checked: Checked): CheckOutcome {
@@ -102,6 +105,18 @@ function headlineOf(profile: Profile): string[] {
   ];
 }
 
+// A failed verdict as the log shows it: its label, then its detail where it has one.
+function failureBlock(entry: Verdict): string {
+  const detail = entry.detail === undefined || entry.detail === "" ? "" : `\n${entry.detail}`;
+
+  return `FAILED: ${entry.label}${detail}\n`;
+}
+
+/** The failed verdicts among `verdicts` as the log shows them, one block each, for a summary rendered elsewhere. */
+export function failuresOf(verdicts: readonly Verdict[]): string[] {
+  return failed(verdicts).map(failureBlock);
+}
+
 function detailBlock(entry: Verdict): string[] {
   if (entry.detail === undefined || entry.detail === "") return [];
 
@@ -129,7 +144,8 @@ function timingTable(timings: readonly Timing[]): string[] {
 
 /**
  * One harness's summary under its title: a headline per profile a build produced, in the builds' order, one line
- * per verdict, the seconds each step took, then each detail under a fold; and the measurement lines on their own.
+ * per verdict, the seconds each step took, then each detail under a fold; and, on their own, the measurement lines
+ * and the failed verdicts with their details.
  */
 export function renderSummary(
   title: string,
@@ -148,12 +164,17 @@ export function renderSummary(
     ...verdicts.flatMap(detailBlock),
   ];
 
-  return { markdown: `${lines.join("\n")}\n`, measurements: profiles.map(measurementLine) };
+  return {
+    markdown: `${lines.join("\n")}\n`,
+    measurements: profiles.map(measurementLine),
+    failures: failuresOf(verdicts),
+  };
 }
 
 /**
- * Append the markdown to the job summary where GitHub names one, the measurement lines going to stdout as well, so
- * the job's log carries what each build measured; print the markdown whole otherwise.
+ * Append the markdown to the job summary where GitHub names one, the measurement lines going to stdout and the
+ * failures to stderr as well, so the job's log carries what each build measured and why each failed check failed;
+ * print the markdown whole otherwise.
  */
 export function publishSummary(summary: Summary): void {
   const file = process.env.GITHUB_STEP_SUMMARY;
@@ -164,6 +185,7 @@ export function publishSummary(summary: Summary): void {
 
   appendFileSync(file, summary.markdown);
   for (const line of summary.measurements) process.stdout.write(`${line}\n`);
+  for (const block of summary.failures) process.stderr.write(block);
 }
 
 /** Record a step output, `name=value`, where GitHub names the output file; nothing otherwise. */
