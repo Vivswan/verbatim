@@ -5,7 +5,6 @@
 // `request --check` report a diff that no unit test had seen first.
 
 import { expect, onTestFinished, test, vi } from "bun:test";
-import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -52,7 +51,8 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/s
 import { scaled } from "../../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../../helpers/host/fs.ts";
 import {
-  gitEnv,
+  git,
+  initRepository,
   NORMALIZED_ORIGIN,
   originUnder,
   REWRITTEN_ORIGIN,
@@ -207,9 +207,8 @@ test.each<[origin: string, normalized: string]>([
       workspace: "/home/example/claimed",
       tree: place.workspace,
     };
-    const env = gitEnv(place.userHome);
-    execFileSync("git", ["init", "-q", place.workspace], { env });
-    execFileSync("git", ["remote", "add", "origin", origin], { cwd: place.workspace, env });
+    initRepository(place.workspace, place.userHome);
+    git(place.workspace, place.userHome, ["remote", "add", "origin", origin]);
     const id = String(remoteID(origin));
     const files = await write(FRESH, PROFILE, roots);
     const [row] = tableRows(files.paths[0] ?? "", "session_v2", "id");
@@ -1269,9 +1268,7 @@ test(
     // refuses by the first file it would read there: the oversized AGENTS.md is passed over here as in the listing.
     const sub = join(place.workspace, "sub");
     // Under Project.resolve an empty `.git` leaves the workspace its own project, so the root is a repository here.
-    execFileSync("git", ["init", "-q", place.workspace], {
-      env: { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" },
-    });
+    initRepository(place.workspace, place.userHome);
     mkdirSync(sub, { recursive: true });
     const nested = { ...place, workspace: sub };
     expect(() => wire(place.document, { type: "user", text: "x" }, nested)).toThrow(
@@ -1369,7 +1366,7 @@ test(
     mkdirSync(join(place.workspace, ".git"));
     expect(line(place)).toContain("Is directory a git repo: no\n");
 
-    execFileSync("git", ["init", "-q", place.workspace], { env: { PATH: process.env.PATH } });
+    initRepository(place.workspace, place.userHome);
     expect(line(place)).toContain("Is directory a git repo: yes\n");
 
     // The derive refuses what it would read above the tree, so the root's instruction file and skill folder go
@@ -2107,7 +2104,6 @@ test(
     const sub = join(place.workspace, "sub");
     const nested = { ...place, workspace: sub, tree: sub };
     const turn = { type: "user", text: "x" } as const;
-    const env = { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" };
     const envText = (roots: Roots): string => systemText(wire(place.document, turn, roots), 2);
     mkdirSync(sub);
     rmSync(join(place.workspace, ".opencode"), { recursive: true });
@@ -2118,7 +2114,7 @@ test(
     );
 
     rmSync(join(place.workspace, ".git"), { recursive: true });
-    execFileSync("git", ["init", "-q", place.workspace], { env });
+    initRepository(place.workspace, place.userHome);
     expect(() => wire(place.document, turn, nested)).toThrow(
       `the harness reads ${place.workspace}/AGENTS.md above the workspace ${sub}, which the fence does not carry`,
     );
@@ -2133,7 +2129,7 @@ test(
 
     const elsewhere = join(place.userHome, "elsewhere");
     mkdirSync(elsewhere);
-    execFileSync("git", ["config", "core.worktree", elsewhere], { cwd: place.workspace, env });
+    git(place.workspace, place.userHome, ["config", "core.worktree", elsewhere]);
     expect(envText(nested)).toContain(
       `Working directory: ${sub}\n  Workspace root folder: ${elsewhere}\n  Is directory a git repo: yes\n`,
     );
@@ -2151,10 +2147,7 @@ test("an OS home spelled through a linked parent still bounds the instruction wa
   const link = join(root, "link");
   mkdirSync(join(real, "os-home", "project"), { recursive: true });
   symlinkSync(real, link);
-  execFileSync("git", ["init", "-q"], {
-    cwd: real,
-    env: { PATH: process.env.PATH ?? "", HOME: place.userHome, GIT_CONFIG_NOSYSTEM: "1" },
-  });
+  initRepository(real, place.userHome);
   writeFileSync(join(real, "AGENTS.md"), "# Above home\n\nNever quoted.\n");
   writeFileSync(join(real, "os-home", "project", "AGENTS.md"), PLACEMENT);
   const tree = join(real, "os-home", "project");

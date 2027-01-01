@@ -61,11 +61,10 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { makeHome } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
-import { runCollectedSync } from "../../../../src/sandbox/process/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { scaled } from "../../../helpers/host/constants.ts";
-import { gitEnv, scratchRepositories } from "../../../helpers/host/git.ts";
+import { git, initRepository, scratchRepositories } from "../../../helpers/host/git.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
@@ -287,39 +286,6 @@ function layUnder(root: string, path: string, text: string): void {
   layFile(join(root, path), text);
 }
 
-// A hand-made repository, built by git itself under a fixed identity and clock, so its shas are the ones the
-// expectations name; the home is the scratch directory, so nothing of this host's configuration reaches it.
-// rewrittenRepository (tests/helpers/host/git.ts) commits under the run's clock behind a rewriting .gitconfig, so
-// the shas and the status the expectations name need this runner.
-function git(
-  cwd: string,
-  home: string,
-  args: readonly string[],
-  date = "2026-01-01T10:00:00Z",
-): string {
-  const result = runCollectedSync(["git", ...args], {
-    cwd,
-    env: {
-      ...gitEnv(home),
-      GIT_AUTHOR_NAME: "Example User",
-      GIT_AUTHOR_EMAIL: "example-user@example.com",
-      GIT_COMMITTER_NAME: "Example User",
-      GIT_COMMITTER_EMAIL: "example-user@example.com",
-      GIT_AUTHOR_DATE: date,
-      GIT_COMMITTER_DATE: date,
-    },
-  });
-  if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-
-  return result.stdout.trim();
-}
-
-/** `tree` made a repository on an unborn `main`, under `userHome`'s git environment. */
-function repositoryAt(tree: string, userHome: string): void {
-  mkdirSync(tree, { recursive: true });
-  git(tree, userHome, ["init", "-q", "-b", "main"]);
-}
-
 // The derive with the day and environment the rows record, so only the case's own change is announced.
 function derivedAt(
   document: SessionDocument,
@@ -516,7 +482,7 @@ test("a workspace spelling a git line in its path keeps the launch's directories
     // The placement's tree is a repository, as a linked worktree's is, so the git line reads true beside them.
     const spelled = `/project/\n${WORKTREE_LINE}\n/sub`;
     const linked = placed(home, spelled, NO_FILES);
-    repositoryAt(linked.tree, home);
+    initRepository(linked.tree, home);
     const worktree = tail(
       derivedAt(foreignDocument(), linked, { git: "true", worktree: "true" }),
     ).system?.[0]?.split("\n\n")[0];
@@ -625,7 +591,7 @@ test("the environment piece carries the worktree lines before its git line, at a
   const inWorktree: SlotValues = { worktree: "true", git: "true" };
   await withScratch(async (home) => {
     const opening = placed(home, WORKSPACE, NO_FILES);
-    repositoryAt(opening.tree, home);
+    initRepository(opening.tree, home);
     const openingTurn = tail(derivedAt(foreignDocument(), opening, inWorktree)).system?.[0];
     expect(openingTurn?.split("\n\n")[0]).toBe(
       `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${worktreeLines}\n - Platform: linux\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
@@ -678,7 +644,7 @@ test.each<{ name: string; slots: SlotValues; system: string[] | undefined }>([
     await withScratch(async (home) => {
       const document = await written(home, withSnapshot({ isWorktree: true, isGitRepo: true }));
       const placement = placed(home, WORKSPACE, PROJECT_FILE);
-      repositoryAt(placement.tree, home);
+      initRepository(placement.tree, home);
 
       expect(tail(derivedAt(document, placement, slots)).system).toEqual(system);
     });
@@ -1733,7 +1699,7 @@ function oneCommitRepository(scratch: string, name = "work"): Placement {
   const workspace = join(scratch, name);
   const home = join(scratch, "home");
   mkdirSync(home, { recursive: true });
-  repositoryAt(workspace, scratch);
+  initRepository(workspace, scratch);
   writeFileSync(join(workspace, "notes.txt"), "probe notes\n");
   git(workspace, scratch, ["add", "notes.txt"]);
   git(workspace, scratch, ["commit", "-q", "-m", "add notes"]);
@@ -1874,7 +1840,7 @@ test(
       );
 
       const many = join(scratch, "many");
-      repositoryAt(many, scratch);
+      initRepository(many, scratch);
       for (let index = 1; index <= 250; index += 1) {
         writeFileSync(join(many, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
       }
@@ -2269,7 +2235,7 @@ test("a git reading expands a ~ in the repository's configuration under the user
     for (const [root, name] of names) {
       layUnder(root, "name.gitconfig", `[user]\n\tname = ${name}\n`);
     }
-    repositoryAt(tree, userHome);
+    initRepository(tree, userHome);
     appendFileSync(join(tree, ".git", "config"), "[include]\n\tpath = ~/name.gitconfig\n");
 
     const text = gitStatusText(

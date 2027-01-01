@@ -5,7 +5,6 @@
 // reorders, shows up here as a row diff before a resume of the written session would fail. An edit's rows are
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +30,7 @@ import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, pathWith } from "../../../helpers/host/env.ts";
+import { git, initRepository } from "../../../helpers/host/git.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
@@ -65,8 +65,7 @@ setDefaultTimeout(STORE_CAP);
 const A2 = "msg_example0000000000000000a2";
 const U1 = "msg_example0000000000000000u1";
 const U3 = "msg_example0000000000000000u3";
-// What git runs with in the project id cases, and the id an origin at example.com/octocat/Example resolves to.
-const PATH = process.env.PATH ?? "";
+// The id an origin at example.com/octocat/Example resolves to.
 const REMOTE_ID = Hash.fast("git-remote:example.com/octocat/Example");
 const ROOT = "ses_example000000000000000000root";
 
@@ -965,21 +964,12 @@ interface ProjectScratch {
 function projectScratch(): ProjectScratch {
   const scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-project-"));
   const root = scratch.path;
-  const env = { PATH, HOME: root };
-  const git = (cwd: string, ...args: string[]): string =>
-    execFileSync("git", args, {
-      cwd,
-      env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
-      encoding: "utf8",
-    }).trim();
   const commit = (cwd: string, message: string): void => {
-    git(cwd, "commit", "-q", "--allow-empty", "-m", message);
+    git(cwd, root, ["commit", "-q", "--allow-empty", "-m", message]);
   };
   const repository = (name: string, commits: number): string => {
     const directory = join(root, name);
-    git(root, "init", "-q", name);
-    git(directory, "config", "user.name", "example");
-    git(directory, "config", "user.email", "example-user@example.com");
+    initRepository(directory, root);
     for (let index = 0; index < commits; index++) commit(directory, `commit ${index}`);
 
     return directory;
@@ -988,7 +978,7 @@ function projectScratch(): ProjectScratch {
   return {
     root,
     at: (directory) => ({ workspace: directory, tree: directory, userHome: root }),
-    git,
+    git: (cwd, ...args) => git(cwd, root, args),
     repository,
     commit,
     [Symbol.dispose]: () => scratch[Symbol.dispose](),

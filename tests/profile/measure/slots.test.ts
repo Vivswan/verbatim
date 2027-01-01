@@ -5,7 +5,6 @@
 // opening) marked away would lose the derive its boundary, with the build's own derivation, under the same value,
 // none the wiser.
 import { expect, onTestFinished, test, vi } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
@@ -48,7 +47,7 @@ import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store
 import { memberNameOf } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
-import { scratchRepositories } from "../../helpers/host/git.ts";
+import { git, initRepository, scratchRepositories } from "../../helpers/host/git.ts";
 import { censusNotes, markingOf } from "../../helpers/profile/census.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
@@ -268,7 +267,7 @@ test("the project slot is the main checkout under its subdirectories and linked 
   git("init", "-q", "--separate-git-dir", join(repository, ".git", "modules", "module"), module);
   mkdirSync(join(repository, "sub", "two"));
   mkdirSync(join(module, "sub"));
-  git("init", "-q", spaced);
+  initRepository(spaced, scratch.path);
   mkdirSync(join(spaced, "one"));
   const project = (
     tree: string,
@@ -304,37 +303,34 @@ test("the git slot answers as the harness's git does: true in a repository, with
   const plain = join(scratch.path, "plain");
   const withoutGit = join(scratch.path, "without-git");
   const env = { PATH: process.env.PATH };
-  execFileSync("git", ["init", "-q", repository], { env });
+  initRepository(repository, scratch.path);
   // A `~` git expands against HOME, and refuses to expand without one (git 2.56: "failed to expand user dir").
-  execFileSync("git", ["config", "core.excludesFile", "~/example-ignore"], {
-    cwd: repository,
-    env,
-  });
+  git(repository, scratch.path, ["config", "core.excludesFile", "~/example-ignore"]);
   mkdirSync(join(repository, "sub"));
   mkdirSync(join(emptyGit, ".git"), { recursive: true });
   mkdirSync(plain);
   mkdirSync(withoutGit);
-  const git = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
+  const gitSlot = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
     slotValues({ ...INPUTS, tree, env: environment }).git;
 
-  expect(git(repository)).toBe("true");
-  expect(git(join(repository, "sub"))).toBe("true");
-  expect(git(emptyGit)).toBe("false");
-  expect(git(plain)).toBe("false");
+  expect(gitSlot(repository)).toBe("true");
+  expect(gitSlot(join(repository, "sub"))).toBe("true");
+  expect(gitSlot(emptyGit)).toBe("false");
+  expect(gitSlot(plain)).toBe("false");
   // The fenced harness answers with the image's own git, so a host without one guesses nothing.
-  expect(git(repository, { PATH: withoutGit })).toBeUndefined();
+  expect(gitSlot(repository, { PATH: withoutGit })).toBeUndefined();
   expect(() =>
     fillSlots(
       { text: "repo {git}", slots: ["git"] },
       slotValues({ ...INPUTS, tree: repository, env: { PATH: withoutGit } }),
     ),
   ).toThrow("no value for the git slot");
-  expect(git(plain, { ...env, GIT_DIR: join(repository, ".git") })).toBe("false");
+  expect(gitSlot(plain, { ...env, GIT_DIR: join(repository, ".git") })).toBe("false");
 
   // The caller's own environment, not the inputs', which the rule never passes on: a GIT_DIR there must not reach git.
   onTestFinished(vi.unstubAllEnvs);
   vi.stubEnv("GIT_DIR", join(repository, ".git"));
-  expect(git(plain)).toBe("false");
+  expect(gitSlot(plain)).toBe("false");
 });
 
 test("filling a slot the request has no value for refuses, naming the rule and its remedy where it has one, the plug-in's own where it has one", () => {
@@ -1454,7 +1450,8 @@ test("the git slot answers true under an user home, or a harness home, whose glo
   mkdirSync(home, { recursive: true });
   writeFileSync(join(userHome, ".gitconfig"), "[core\n");
   writeFileSync(join(home, ".gitconfig"), "[core\n");
-  execFileSync("git", ["init", "-q", repository], { env: { PATH: process.env.PATH } });
+  // The repository is made under the scratch, whose home holds no broken configuration; the slot reads under the homes.
+  initRepository(repository, scratch.path);
 
   expect(
     slotValues({ ...INPUTS, tree: repository, home, userHome, env: { PATH: process.env.PATH } })
