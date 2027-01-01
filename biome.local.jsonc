@@ -108,6 +108,11 @@
         }
       }
     },
+    // The ATIF v1 schema is a JSON Schema object literal, whose if/then/else keywords the rule reads as a thenable.
+    {
+      "includes": ["src/atif/v1/document.ts"],
+      "linter": { "rules": { "suspicious": { "noThenProperty": "off" } } }
+    },
     // The library entry is the one file package.json's exports map names, so an importer outside the repository
     // cannot name the defining modules; it re-exports them by name, and nothing else is reached from it.
     {

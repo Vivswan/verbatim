@@ -32,8 +32,8 @@ export type KeywordCheck<T> = (
 
 /**
  * A check as an Ajv keyword over values of `type`: the error it returns is the one Ajv reports at the value,
- * the same object, so a caller may keep what it knows of the error by that object. The error names the schema
- * node the keyword sits on as `parentSchema`, which Ajv's verbose mode fills for its own keywords alone.
+ * the same object, so a caller may keep what it knows of the error by that object. The error carries `params`
+ * and names the schema node the keyword sits on as `parentSchema`, which Ajv fills for its own keywords alone.
  */
 export function checkKeyword<T>(
   keyword: string,
@@ -51,7 +51,9 @@ export function checkKeyword<T>(
 
     const error = check(value, keywordValue, cxt);
     validate.errors =
-      error === undefined ? undefined : [Object.assign(error, { keyword, parentSchema })];
+      error === undefined
+        ? undefined
+        : [Object.assign(error, { keyword, parentSchema, params: error.params ?? {} })];
 
     return error === undefined;
   };

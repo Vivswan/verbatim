@@ -1,17 +1,20 @@
-// The ATIF v1.0 to v1.8 document: its shapes, the parser that holds a JSON value to them and refuses what breaks
-// a v1 rule (naming the suite's v1 slug), and the archival timestamp normalizer, since v1 timestamps are looser
-// than RFC 3339. The upgrade to v2 records lives in v1.ts.
+// The ATIF v1.0 to v1.8 document: its shape as a JSON Schema the reader holds a document to through ajv, the rules
+// the schema cannot say (the archival timestamp grammar, the minor-version gates, step and subagent agreement), and
+// the typed document built from what passed, each step's archival timestamp read once as RFC 3339 UTC.
+//
+// Each refusal names the suite's v1 slug at the field, spelled in the contract's field grammar. The upgrade to v2
+// records lives in read.ts.
+import type { ErrorObject, ValidateFunction } from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
+import type { DataValidationCxt } from "ajv/dist/types/index.js";
+import { isNull, omitBy } from "es-toolkit";
+import { visit as visitNodes } from "neotraverse/safe";
 import stripBom from "strip-bom";
-import { isJsonObject, type JsonObject } from "../../shared/json.ts";
+import { spelledField } from "../../harnesses/contract/walk/paths.ts";
+import { checkKeyword } from "../../shared/ajv.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { AtifError, type Finding, type RuleSlug, type StepSource } from "../document/records.ts";
-import {
-  floatLiteral,
-  isNonNegativeNumber,
-  type Mutable,
-  type ParsedTimestamp,
-  parseJson,
-  parseTimestamp,
-} from "../document/util.ts";
+import { floatLiteral, type Mutable, parseJson, parseTimestamp } from "../document/util.ts";
 
 const SCHEMA_VERSION = /^ATIF-v1\.([0-8])$/;
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -19,7 +22,6 @@ const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
 // with or without its colon, or no offset at all.
 const DATE_TIME =
   /^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:[.,](\d+))?)?(?:([Zz])|([+-])(\d{2}):?(\d{2}))?$/;
-const SOURCES = new Set<string>(["system", "user", "agent"]);
 const IMAGE_MEDIA_TYPES = new Set(["image/jpeg", "image/png", "image/gif", "image/webp"]);
 const AUDIO_MEDIA_TYPES = new Set([
   "audio/wav",
@@ -52,58 +54,233 @@ const AGENT_ONLY_FIELDS = [
   "tool_calls",
   "metrics",
 ] as const;
-const TRAJECTORY_FIELDS = [
-  "schema_version",
-  "session_id",
-  "trajectory_id",
-  "agent",
-  "steps",
-  "notes",
-  "final_metrics",
-  "continued_trajectory_ref",
-  "extra",
-  "subagent_trajectories",
-];
-const AGENT_FIELDS = ["name", "version", "model_name", "tool_definitions", "extra"];
-const STEP_FIELDS = [
-  "step_id",
-  "timestamp",
-  "source",
-  "model_name",
-  "reasoning_effort",
-  "message",
-  "reasoning_content",
-  "tool_calls",
-  "observation",
-  "metrics",
-  "is_copied_context",
-  "llm_call_count",
-  "extra",
-];
-const TOOL_CALL_FIELDS = ["tool_call_id", "function_name", "arguments", "extra"];
-const RESULT_FIELDS = ["source_call_id", "content", "subagent_trajectory_ref", "extra"];
-const PART_FIELDS = ["type", "text", "source"];
-const IMAGE_SOURCE_FIELDS = ["media_type", "path"];
-const AUDIO_SOURCE_FIELDS = ["media_type", "path", "duration_sec"];
-const REF_FIELDS = ["trajectory_id", "session_id", "trajectory_path", "extra"];
-const METRICS_FIELDS = [
-  "prompt_tokens",
-  "completion_tokens",
-  "cached_tokens",
-  "cost_usd",
-  "prompt_token_ids",
-  "completion_token_ids",
-  "logprobs",
-  "extra",
-];
-const FINAL_METRICS_FIELDS = [
-  "total_prompt_tokens",
-  "total_completion_tokens",
-  "total_cached_tokens",
-  "total_cost_usd",
-  "total_steps",
-  "extra",
-];
+// The suite's v1 rules by the record or field whose faults they name.
+const RULE = {
+  trajectory: "v1-invalid-trajectory",
+  step: "v1-invalid-step",
+  tool: "v1-invalid-tool-or-observation",
+  part: "v1-invalid-content-part",
+  ref: "v1-invalid-subagent-ref",
+  version: "v1-invalid-schema-version",
+  session: "v1-invalid-session-id",
+  calls: "v1-invalid-llm-call-count",
+} as const satisfies Record<string, RuleSlug>;
+// The keyword a node names its rule with; a fault under a node without one takes the nearest rule above it.
+const RULE_KEYWORD = "rule-slug";
+// The v1 document as the spec lists it, every field beyond the list refused and a null on an optional field read
+// as absent. `rule-integer` holds a number to an integer spelling and `rule-media-type` a source to its part's
+// registered media types; a part's branches put the type first, then the payload its type wants.
+const V1_SCHEMA: JsonObject = {
+  $id: "verbatim:atif-v1",
+  $ref: "#/$defs/Trajectory",
+  $defs: {
+    Trajectory: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.trajectory,
+      additionalProperties: false,
+      required: ["schema_version", "agent", "steps"],
+      properties: {
+        schema_version: {
+          type: "string",
+          pattern: SCHEMA_VERSION.source,
+          [RULE_KEYWORD]: RULE.version,
+        },
+        session_id: { type: ["string", "null"], [RULE_KEYWORD]: RULE.session },
+        trajectory_id: { type: ["string", "null"], [RULE_KEYWORD]: RULE.session },
+        agent: { $ref: "#/$defs/Agent" },
+        steps: {
+          type: "array",
+          minItems: 1,
+          items: { $ref: "#/$defs/Step" },
+          [RULE_KEYWORD]: RULE.step,
+        },
+        notes: { type: ["string", "null"] },
+        final_metrics: { $ref: "#/$defs/FinalMetrics" },
+        continued_trajectory_ref: { type: ["string", "null"] },
+        extra: { type: ["object", "null"] },
+        subagent_trajectories: {
+          type: ["array", "null"],
+          items: { $ref: "#/$defs/Trajectory" },
+          [RULE_KEYWORD]: RULE.ref,
+        },
+      },
+    },
+    Agent: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.trajectory,
+      additionalProperties: false,
+      required: ["name", "version"],
+      properties: {
+        name: { type: "string", minLength: 1 },
+        version: { type: "string" },
+        model_name: { type: ["string", "null"] },
+        tool_definitions: { type: ["array", "null"], items: { type: "object" } },
+        extra: { type: ["object", "null"] },
+      },
+    },
+    Step: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.step,
+      additionalProperties: false,
+      required: ["step_id", "source", "message"],
+      properties: {
+        step_id: { type: "integer", minimum: 1, "rule-integer": true },
+        timestamp: { type: ["string", "null"] },
+        source: { enum: ["system", "user", "agent"] },
+        model_name: { type: ["string", "null"] },
+        reasoning_effort: { type: ["string", "number", "null"] },
+        message: { type: ["string", "array"], items: { $ref: "#/$defs/Part" } },
+        reasoning_content: { type: ["string", "null"] },
+        tool_calls: {
+          type: ["array", "null"],
+          items: { $ref: "#/$defs/ToolCall" },
+          [RULE_KEYWORD]: RULE.tool,
+        },
+        observation: { $ref: "#/$defs/Observation" },
+        metrics: { $ref: "#/$defs/Metrics" },
+        is_copied_context: { type: ["boolean", "null"] },
+        llm_call_count: {
+          type: ["integer", "null"],
+          minimum: 0,
+          "rule-integer": true,
+          [RULE_KEYWORD]: RULE.calls,
+        },
+        extra: { type: ["object", "null"] },
+      },
+    },
+    ToolCall: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.tool,
+      additionalProperties: false,
+      required: ["tool_call_id", "function_name", "arguments"],
+      properties: {
+        tool_call_id: { type: "string" },
+        function_name: { type: "string" },
+        arguments: { type: "object" },
+        extra: { type: ["object", "null"] },
+      },
+    },
+    Observation: {
+      type: ["object", "null"],
+      [RULE_KEYWORD]: RULE.tool,
+      additionalProperties: false,
+      required: ["results"],
+      properties: { results: { type: "array", items: { $ref: "#/$defs/Result" } } },
+    },
+    Result: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.tool,
+      additionalProperties: false,
+      properties: {
+        source_call_id: { type: ["string", "null"] },
+        content: {
+          type: ["string", "array", "null"],
+          items: { $ref: "#/$defs/Part" },
+          [RULE_KEYWORD]: RULE.step,
+        },
+        subagent_trajectory_ref: {
+          type: ["array", "null"],
+          items: { $ref: "#/$defs/Ref" },
+          [RULE_KEYWORD]: RULE.ref,
+        },
+        extra: { type: ["object", "null"] },
+      },
+    },
+    Ref: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.ref,
+      additionalProperties: false,
+      properties: {
+        trajectory_id: { type: ["string", "null"] },
+        session_id: { type: ["string", "null"] },
+        trajectory_path: { type: ["string", "null"] },
+        extra: { type: ["object", "null"] },
+      },
+    },
+    Part: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.part,
+      additionalProperties: false,
+      properties: {
+        type: { type: "string" },
+        text: { type: ["string", "null"] },
+        source: { type: ["object", "null"] },
+      },
+      allOf: [
+        { required: ["type"], properties: { type: { enum: ["text", "image", "audio"] } } },
+        {
+          if: { properties: { type: { const: "text" } } },
+          then: {
+            required: ["text"],
+            properties: { text: { type: "string" }, source: { type: "null" } },
+          },
+          else: {
+            required: ["source"],
+            properties: { text: { type: "null" } },
+            if: { properties: { type: { const: "image" } } },
+            then: { properties: { source: { $ref: "#/$defs/ImageSource" } } },
+            else: { properties: { source: { $ref: "#/$defs/AudioSource" } } },
+          },
+        },
+      ],
+    },
+    ImageSource: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.part,
+      additionalProperties: false,
+      required: ["media_type", "path"],
+      properties: {
+        media_type: { type: "string", "rule-media-type": "image" },
+        path: { type: "string", minLength: 1 },
+      },
+    },
+    AudioSource: {
+      type: "object",
+      [RULE_KEYWORD]: RULE.part,
+      additionalProperties: false,
+      required: ["media_type", "path"],
+      properties: {
+        media_type: { type: "string", "rule-media-type": "audio" },
+        path: { type: "string", minLength: 1 },
+        duration_sec: { type: ["number", "null"], minimum: 0 },
+      },
+    },
+    Metrics: {
+      type: ["object", "null"],
+      [RULE_KEYWORD]: RULE.step,
+      additionalProperties: false,
+      properties: {
+        prompt_tokens: { type: ["integer", "null"], "rule-integer": true },
+        completion_tokens: { type: ["integer", "null"], "rule-integer": true },
+        cached_tokens: { type: ["integer", "null"], "rule-integer": true },
+        cost_usd: { type: ["number", "null"] },
+        prompt_token_ids: {
+          type: ["array", "null"],
+          items: { type: "integer", "rule-integer": true },
+        },
+        completion_token_ids: {
+          type: ["array", "null"],
+          items: { type: "integer", "rule-integer": true },
+        },
+        logprobs: { type: ["array", "null"], items: { type: "number" } },
+        extra: { type: ["object", "null"] },
+      },
+    },
+    FinalMetrics: {
+      type: ["object", "null"],
+      [RULE_KEYWORD]: RULE.trajectory,
+      additionalProperties: false,
+      properties: {
+        total_prompt_tokens: { type: ["integer", "null"], "rule-integer": true },
+        total_completion_tokens: { type: ["integer", "null"], "rule-integer": true },
+        total_cached_tokens: { type: ["integer", "null"], "rule-integer": true },
+        total_cost_usd: { type: ["number", "null"] },
+        total_steps: { type: ["integer", "null"], minimum: 0, "rule-integer": true },
+        extra: { type: ["object", "null"] },
+      },
+    },
+  },
+};
 
 /** A v1 media part's source file. */
 export interface V1Source {
@@ -163,10 +340,17 @@ export interface V1FinalMetrics {
   readonly extra?: JsonObject;
 }
 
+/** A v1 step's timestamp: as written, in RFC 3339 UTC, and whether it carried no offset and was read as UTC. */
+export interface V1Timestamp {
+  readonly raw: string;
+  readonly value: string;
+  readonly naive: boolean;
+}
+
 /** A v1 step as parsed. */
 export interface V1Step {
   readonly step_id: number;
-  readonly timestamp?: string;
+  readonly timestamp?: V1Timestamp;
   readonly source: StepSource;
   readonly model_name?: string;
   readonly reasoning_effort?: string | number;
@@ -208,336 +392,86 @@ export interface V1Trajectory {
   readonly raw: JsonObject;
 }
 
-/** A v1 timestamp in RFC 3339 UTC, and whether the source carried no offset and was read as UTC. */
-export interface NormalizedTimestamp {
-  readonly value: string;
-  readonly naive: boolean;
-}
-
-/** A v1 timestamp read: its instant as the shared parser takes it apart, and whether it carried no offset. */
-interface V1Timestamp {
-  readonly parsed: ParsedTimestamp;
-  readonly naive: boolean;
-}
-
 /** Throws the v1 refusal for `path`, naming the suite's rule slug. */
 export function refuse(rule: RuleSlug, path: string, detail: string): never {
   throw new AtifError(rule, `${path}: ${detail}`);
 }
 
-function isInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value);
+function named(value: string | undefined): value is string {
+  return value !== undefined && value !== "";
 }
 
-function present(object: JsonObject, key: string): unknown {
-  const value = object[key];
+/** A source's media type as v1 registers it: an audio type lowered with its alias replaced, an image type as written. */
+function registeredMediaType(kind: JsonValue, raw: string): string {
+  if (kind !== "audio") return raw;
 
-  return value === null ? undefined : value;
+  const lowered = raw.trim().toLowerCase();
+
+  return AUDIO_MEDIA_ALIASES[lowered] ?? lowered;
 }
 
-function expectObject(value: unknown, path: string, rule: RuleSlug): JsonObject {
-  if (!isJsonObject(value)) refuse(rule, path, "is not a JSON object");
+function integerSpelling(
+  _value: number,
+  _keyword: JsonValue,
+  cxt: DataValidationCxt,
+): Partial<ErrorObject> | undefined {
+  const literal = floatLiteral(cxt.parentData, String(cxt.parentDataProperty));
 
-  return value;
+  return literal === undefined ? undefined : { message: "is not an integer" };
 }
 
-function onlyFields(object: JsonObject, path: string, fields: readonly string[]): void {
-  for (const key of Object.keys(object)) {
-    if (!fields.includes(key))
-      refuse("v1-invalid-trajectory", `${path}.${key}`, "is not an ATIF v1 field");
-  }
+function mediaTypeOfKind(value: string, kind: JsonValue): Partial<ErrorObject> | undefined {
+  const allowed = kind === "audio" ? AUDIO_MEDIA_TYPES : IMAGE_MEDIA_TYPES;
+  if (allowed.has(registeredMediaType(kind, value))) return undefined;
+
+  return { message: `"${value}" is not a v1 ${String(kind)} media type` };
 }
 
-function stringField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  rule: RuleSlug,
-): string | undefined {
-  const value = present(object, key);
-  if (value !== undefined && typeof value !== "string")
-    refuse(rule, `${path}.${key}`, "is not a string");
+// The validator, compiled at load and below the checks its keywords name. A fault carries the schema node it
+// sits under (verbose), which names its rule; a field's types are listed as the spec lists them (union types).
+const validateV1: ValidateFunction<JsonObject> = new Ajv2020({
+  strict: true,
+  allowUnionTypes: true,
+  allErrors: false,
+  verbose: true,
+})
+  .addKeyword({ keyword: RULE_KEYWORD, schemaType: "string" })
+  .addKeyword(checkKeyword("rule-integer", "integer", "boolean", integerSpelling))
+  .addKeyword(checkKeyword("rule-media-type", "string", "string", mediaTypeOfKind))
+  .compile<JsonObject>(V1_SCHEMA);
 
-  return value;
-}
-
-function integerField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  rule: RuleSlug,
-): number | undefined {
-  const value = present(object, key);
-  const spelledAsFloat = floatLiteral(object, key) !== undefined;
-  if (value !== undefined && (!isInteger(value) || spelledAsFloat)) {
-    refuse(rule, `${path}.${key}`, "is not an integer");
-  }
-
-  return value;
-}
-
-function numberField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  rule: RuleSlug,
-): number | undefined {
-  const value = present(object, key);
-  if (value !== undefined && typeof value !== "number")
-    refuse(rule, `${path}.${key}`, "is not a number");
-
-  return value;
-}
-
-function booleanField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  rule: RuleSlug,
-): boolean | undefined {
-  const value = present(object, key);
-  if (value !== undefined && typeof value !== "boolean")
-    refuse(rule, `${path}.${key}`, "is not a boolean");
-
-  return value;
-}
-
-function objectField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  rule: RuleSlug,
-): JsonObject | undefined {
-  const value = present(object, key);
-  if (value !== undefined && !isJsonObject(value))
-    refuse(rule, `${path}.${key}`, "is not an object");
-
-  return value;
-}
-
-function arrayField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  rule: RuleSlug,
-): unknown[] | undefined {
-  const value = present(object, key);
-  if (value !== undefined && !Array.isArray(value))
-    refuse(rule, `${path}.${key}`, "is not an array");
-
-  return value;
-}
-
-function numberArrayField(
-  object: JsonObject,
-  key: string,
-  path: string,
-  kind: "integer" | "number",
-): number[] | undefined {
-  const values = arrayField(object, key, path, "v1-invalid-step");
-  if (values === undefined) return undefined;
-
-  return values.map((value, index) => {
-    const integer = isInteger(value) && floatLiteral(values, String(index)) === undefined;
-    const ok = kind === "integer" ? integer : typeof value === "number";
-    if (!ok) refuse("v1-invalid-step", `${path}.${key}[${index}]`, `is not an ${kind}`);
-
-    return value as number;
-  });
-}
-
-function parseSource(value: unknown, path: string, kind: "image" | "audio"): V1Source {
-  const object = expectObject(value, path, "v1-invalid-content-part");
-  onlyFields(object, path, kind === "image" ? IMAGE_SOURCE_FIELDS : AUDIO_SOURCE_FIELDS);
-
-  const rawType = stringField(object, "media_type", path, "v1-invalid-content-part");
-  const location = stringField(object, "path", path, "v1-invalid-content-part");
-  if (rawType === undefined) refuse("v1-invalid-content-part", `${path}.media_type`, "is required");
-  if (location === undefined || location === "") {
-    refuse("v1-invalid-content-part", `${path}.path`, "is required");
+/** The rule named at `target` or the nearest node above it in the schema; a document earns one refusal, so the schema is walked to it each time. */
+function ruleAround(target: object): RuleSlug | undefined {
+  const found = visitNodes(V1_SCHEMA).find((node) => node.value === target);
+  for (let node = found; node !== undefined; node = node.parent) {
+    const named = isJsonObject(node.value) ? node.value[RULE_KEYWORD] : undefined;
+    const rule = Object.values(RULE).find((candidate) => candidate === named);
+    if (rule !== undefined) return rule;
   }
 
-  const lowered = rawType.trim().toLowerCase();
-  const mediaType = kind === "audio" ? (AUDIO_MEDIA_ALIASES[lowered] ?? lowered) : rawType;
-  const allowed = kind === "image" ? IMAGE_MEDIA_TYPES : AUDIO_MEDIA_TYPES;
-  if (!allowed.has(mediaType)) {
-    refuse(
-      "v1-invalid-content-part",
-      `${path}.media_type`,
-      `"${rawType}" is not a v1 ${kind} media type`,
-    );
-  }
-
-  const source: Mutable<V1Source> = { media_type: mediaType, path: location };
-  const duration = numberField(object, "duration_sec", path, "v1-invalid-content-part");
-  if (duration !== undefined && !isNonNegativeNumber(duration)) {
-    refuse("v1-invalid-content-part", `${path}.duration_sec`, "is negative");
-  }
-  if (duration !== undefined) source.duration_sec = duration;
-
-  return source;
+  return undefined;
 }
 
-function parsePart(value: unknown, path: string, minor: number): V1Part {
-  const object = expectObject(value, path, "v1-invalid-content-part");
-  onlyFields(object, path, PART_FIELDS);
+/**
+ * Refuses the document for the first fault the schema found: the rule named at or above the fault's node (a
+ * missing property's own node first), the field in the contract's field grammar, and what the schema says.
+ */
+function refuseSchemaFault(error: ErrorObject, document: JsonObject, label: string): never {
+  const where = `${label}.${spelledField(error, document)}`;
+  const extra = error.params.additionalProperty;
+  if (typeof extra === "string") refuse(RULE.trajectory, where, "is not an ATIF v1 field");
 
-  const type = stringField(object, "type", path, "v1-invalid-content-part");
-  const text = stringField(object, "text", path, "v1-invalid-content-part");
-  const source = present(object, "source");
-
-  if (type === "text") {
-    if (text === undefined)
-      refuse("v1-invalid-content-part", `${path}.text`, "is required on a text part");
-    if (source !== undefined) {
-      refuse("v1-invalid-content-part", `${path}.source`, "is not allowed on a text part");
-    }
-    return { type, text };
+  const missing = error.params.missingProperty;
+  const properties: unknown = error.parentSchema?.properties;
+  let at: object | undefined = error.parentSchema;
+  if (typeof missing === "string" && isJsonObject(properties)) {
+    const declared = properties[missing];
+    if (isJsonObject(declared)) at = declared;
   }
+  const rule = (at === undefined ? undefined : ruleAround(at)) ?? RULE.trajectory;
+  if (typeof missing === "string") refuse(rule, where, "is required");
 
-  if (type !== "image" && type !== "audio") {
-    refuse("v1-invalid-content-part", `${path}.type`, `"${type}" is not text, image, or audio`);
-  }
-  if (type === "audio" && minor < 8) {
-    refuse("v1-invalid-content-part", `${path}.type`, "audio parts arrived in ATIF-v1.8");
-  }
-  if (text !== undefined)
-    refuse("v1-invalid-content-part", `${path}.text`, `is not allowed on a ${type} part`);
-  if (source === undefined)
-    refuse("v1-invalid-content-part", `${path}.source`, `is required on a ${type} part`);
-
-  return { type, source: parseSource(source, `${path}.source`, type) };
-}
-
-function parseContent(value: unknown, path: string, minor: number): string | V1Part[] {
-  if (typeof value === "string") return value;
-  if (!Array.isArray(value))
-    refuse("v1-invalid-step", path, "is neither a string nor a content array");
-
-  return value.map((part, index) => parsePart(part, `${path}[${index}]`, minor));
-}
-
-function parseRef(value: unknown, path: string, minor: number): V1Ref {
-  const object = expectObject(value, path, "v1-invalid-subagent-ref");
-  onlyFields(object, path, REF_FIELDS);
-
-  const ref: Mutable<V1Ref> = {};
-  const trajectoryId = stringField(object, "trajectory_id", path, "v1-invalid-subagent-ref");
-  const sessionId = stringField(object, "session_id", path, "v1-invalid-subagent-ref");
-  const trajectoryPath = stringField(object, "trajectory_path", path, "v1-invalid-subagent-ref");
-  const extra = objectField(object, "extra", path, "v1-invalid-subagent-ref");
-  const named = (value: string | undefined): value is string => value !== undefined && value !== "";
-  if (named(trajectoryId)) ref.trajectory_id = trajectoryId;
-  if (sessionId !== undefined) ref.session_id = sessionId;
-  if (named(trajectoryPath)) ref.trajectory_path = trajectoryPath;
-  if (extra !== undefined) ref.extra = extra;
-
-  const legacy = minor < 7 && named(sessionId);
-  if (!named(trajectoryId) && !named(trajectoryPath) && !legacy) {
-    refuse("v1-invalid-subagent-ref", path, "names neither trajectory_id nor trajectory_path");
-  }
-
-  return ref;
-}
-
-function parseResult(value: unknown, path: string, minor: number): V1Result {
-  const object = expectObject(value, path, "v1-invalid-tool-or-observation");
-  onlyFields(object, path, RESULT_FIELDS);
-
-  const result: Mutable<V1Result> = {};
-  const sourceCallId = stringField(
-    object,
-    "source_call_id",
-    path,
-    "v1-invalid-tool-or-observation",
-  );
-  const content = present(object, "content");
-  const refs = arrayField(object, "subagent_trajectory_ref", path, "v1-invalid-subagent-ref");
-  const extra = objectField(object, "extra", path, "v1-invalid-tool-or-observation");
-  if (sourceCallId !== undefined) result.source_call_id = sourceCallId;
-  if (content !== undefined) result.content = parseContent(content, `${path}.content`, minor);
-  if (refs !== undefined) {
-    result.subagent_trajectory_ref = refs.map((ref, index) =>
-      parseRef(ref, `${path}.subagent_trajectory_ref[${index}]`, minor),
-    );
-  }
-  if (extra !== undefined) result.extra = extra;
-
-  return result;
-}
-
-function parseToolCall(value: unknown, path: string): V1ToolCall {
-  const object = expectObject(value, path, "v1-invalid-tool-or-observation");
-  onlyFields(object, path, TOOL_CALL_FIELDS);
-
-  const toolCallId = stringField(object, "tool_call_id", path, "v1-invalid-tool-or-observation");
-  const functionName = stringField(object, "function_name", path, "v1-invalid-tool-or-observation");
-  const args = objectField(object, "arguments", path, "v1-invalid-tool-or-observation");
-  const extra = objectField(object, "extra", path, "v1-invalid-tool-or-observation");
-  if (toolCallId === undefined)
-    refuse("v1-invalid-tool-or-observation", `${path}.tool_call_id`, "is required");
-  if (functionName === undefined) {
-    refuse("v1-invalid-tool-or-observation", `${path}.function_name`, "is required");
-  }
-  if (args === undefined)
-    refuse("v1-invalid-tool-or-observation", `${path}.arguments`, "is required");
-
-  const call: Mutable<V1ToolCall> = {
-    tool_call_id: toolCallId,
-    function_name: functionName,
-    arguments: args,
-  };
-  if (extra !== undefined) call.extra = extra;
-
-  return call;
-}
-
-function parseMetrics(value: unknown, path: string): V1Metrics {
-  const object = expectObject(value, path, "v1-invalid-step");
-  onlyFields(object, path, METRICS_FIELDS);
-
-  const metrics: Mutable<V1Metrics> = {};
-  const prompt = integerField(object, "prompt_tokens", path, "v1-invalid-step");
-  const completion = integerField(object, "completion_tokens", path, "v1-invalid-step");
-  const cached = integerField(object, "cached_tokens", path, "v1-invalid-step");
-  const cost = numberField(object, "cost_usd", path, "v1-invalid-step");
-  const promptIds = numberArrayField(object, "prompt_token_ids", path, "integer");
-  const completionIds = numberArrayField(object, "completion_token_ids", path, "integer");
-  const logprobs = numberArrayField(object, "logprobs", path, "number");
-  const extra = objectField(object, "extra", path, "v1-invalid-step");
-  if (prompt !== undefined) metrics.prompt_tokens = prompt;
-  if (completion !== undefined) metrics.completion_tokens = completion;
-  if (cached !== undefined) metrics.cached_tokens = cached;
-  if (cost !== undefined) metrics.cost_usd = cost;
-  if (promptIds !== undefined) metrics.prompt_token_ids = promptIds;
-  if (completionIds !== undefined) metrics.completion_token_ids = completionIds;
-  if (logprobs !== undefined) metrics.logprobs = logprobs;
-  if (extra !== undefined) metrics.extra = extra;
-
-  return metrics;
-}
-
-function parseFinalMetrics(value: unknown, path: string): V1FinalMetrics {
-  const object = expectObject(value, path, "v1-invalid-trajectory");
-  onlyFields(object, path, FINAL_METRICS_FIELDS);
-
-  const metrics: Mutable<V1FinalMetrics> = {};
-  const prompt = integerField(object, "total_prompt_tokens", path, "v1-invalid-trajectory");
-  const completion = integerField(object, "total_completion_tokens", path, "v1-invalid-trajectory");
-  const cached = integerField(object, "total_cached_tokens", path, "v1-invalid-trajectory");
-  const cost = numberField(object, "total_cost_usd", path, "v1-invalid-trajectory");
-  const steps = integerField(object, "total_steps", path, "v1-invalid-trajectory");
-  const extra = objectField(object, "extra", path, "v1-invalid-trajectory");
-  if (steps !== undefined && steps < 0)
-    refuse("v1-invalid-trajectory", `${path}.total_steps`, "is negative");
-  if (prompt !== undefined) metrics.total_prompt_tokens = prompt;
-  if (completion !== undefined) metrics.total_completion_tokens = completion;
-  if (cached !== undefined) metrics.total_cached_tokens = cached;
-  if (cost !== undefined) metrics.total_cost_usd = cost;
-  if (steps !== undefined) metrics.total_steps = steps;
-  if (extra !== undefined) metrics.extra = extra;
-
-  return metrics;
+  refuse(rule, where, error.message ?? "does not match the v1 schema");
 }
 
 /**
@@ -561,11 +495,11 @@ function respelled(raw: string): { readonly text: string; readonly naive: boolea
 /**
  * A v1 timestamp through the shared RFC 3339 parser, which holds the calendar and the offset, plus the two archival
  * rules it does not: a second of 60 at 23:59 UTC alone (where RFC 3339 and the v2 schema take it) and a UTC year of
- * four digits.
+ * four digits. The UTC spelling keeps the fraction to nine digits, the precision the migration reference keeps.
  *
  * date-fns' parseISO is no fit: it reads a naive time as local, refuses second 60, and keeps milliseconds.
  */
-function v1Timestamp(raw: string): V1Timestamp | undefined {
+function readTimestamp(raw: string): V1Timestamp | undefined {
   const text = respelled(raw);
   const parsed = text === undefined ? undefined : parseTimestamp(text.text);
   if (text === undefined || parsed === undefined) return undefined;
@@ -575,95 +509,117 @@ function v1Timestamp(raw: string): V1Timestamp | undefined {
   const leapAtDayEnd = utc.getUTCHours() === 23 && utc.getUTCMinutes() === 59;
   if (!fourDigitYear || (parsed.leap && !leapAtDayEnd)) return undefined;
 
-  return { parsed, naive: text.naive };
+  const iso = utc.toISOString();
+  const second = parsed.leap ? "60" : iso.slice(17, 19);
+  const fraction = parsed.fraction === "" ? "" : `.${parsed.fraction.slice(0, 9)}`;
+
+  return { raw, value: `${iso.slice(0, 17)}${second}${fraction}Z`, naive: text.naive };
 }
 
-function parseStepDetails(object: JsonObject, path: string, step: Mutable<V1Step>): void {
-  const timestamp = stringField(object, "timestamp", path, "v1-invalid-step");
-  if (timestamp !== undefined && v1Timestamp(timestamp) === undefined) {
-    refuse("v1-invalid-step", `${path}.timestamp`, `"${timestamp}" is not an ISO 8601 timestamp`);
-  }
-
-  const modelName = stringField(object, "model_name", path, "v1-invalid-step");
-  const effort = present(object, "reasoning_effort");
-  const reasoning = stringField(object, "reasoning_content", path, "v1-invalid-step");
-  const copied = booleanField(object, "is_copied_context", path, "v1-invalid-step");
-  const extra = objectField(object, "extra", path, "v1-invalid-step");
-  if (effort !== undefined && typeof effort !== "string" && typeof effort !== "number") {
-    refuse("v1-invalid-step", `${path}.reasoning_effort`, "is neither a string nor a number");
-  }
-
-  if (timestamp !== undefined) step.timestamp = timestamp;
-  if (modelName !== undefined) step.model_name = modelName;
-  if (effort !== undefined) step.reasoning_effort = effort;
-  if (reasoning !== undefined) step.reasoning_content = reasoning;
-  if (copied !== undefined) step.is_copied_context = copied;
-  if (extra !== undefined) step.extra = extra;
+/**
+ * A record the schema admitted, as the type it was held to, without the nulls v1 reads as absent. The one place
+ * the schema's guarantee becomes a type; every builder below narrows from here.
+ */
+function kept<T extends object>(object: JsonObject): Mutable<T> {
+  return omitBy(object, isNull) as unknown as Mutable<T>;
 }
 
-/** The step fields that record what the turn did: its tool calls, what came back, and what it cost. */
-function parseStepActivity(
-  object: JsonObject,
-  path: string,
-  minor: number,
-  step: Mutable<V1Step>,
-): void {
-  const toolCalls = arrayField(object, "tool_calls", path, "v1-invalid-tool-or-observation");
-  if (toolCalls !== undefined) {
-    step.tool_calls = toolCalls.map((call, index) =>
-      parseToolCall(call, `${path}.tool_calls[${index}]`),
+/** A value the schema held to an object; anything else is a fault of the schema above, not of the document. */
+function objectOf(value: JsonValue | undefined): JsonObject {
+  if (!isJsonObject(value))
+    throw new Error(`the v1 schema admitted ${JSON.stringify(value)} as an object`);
+
+  return value;
+}
+
+/** A list the schema held to objects; absent or null is an empty list. */
+function objectsOf(list: JsonValue | undefined): JsonObject[] {
+  return Array.isArray(list) ? list.map(objectOf) : [];
+}
+
+function sourceOf(object: JsonObject, kind: "image" | "audio"): V1Source {
+  const source = kept<V1Source>(object);
+  source.media_type = registeredMediaType(kind, source.media_type);
+
+  return source;
+}
+
+function partOf(object: JsonObject, path: string, minor: number): V1Part {
+  const part = kept<
+    { type: "text"; text: string } | { type: "image" | "audio"; source: JsonObject }
+  >(object);
+  if (part.type === "text") return { type: "text", text: part.text };
+  if (part.type === "audio" && minor < 8) {
+    refuse(RULE.part, `${path}.type`, "audio parts arrived in ATIF-v1.8");
+  }
+
+  return { type: part.type, source: sourceOf(part.source, part.type) };
+}
+
+function contentOf(value: JsonValue | undefined, path: string, minor: number): string | V1Part[] {
+  if (typeof value === "string") return value;
+
+  return objectsOf(value).map((part, index) => partOf(part, `${path}[${index}]`, minor));
+}
+
+function refOf(object: JsonObject, path: string, minor: number): V1Ref {
+  const {
+    trajectory_id: trajectoryId,
+    session_id: sessionId,
+    trajectory_path: trajectoryPath,
+    extra,
+  } = kept<V1Ref>(object);
+  const ref: Mutable<V1Ref> = {};
+  if (named(trajectoryId)) ref.trajectory_id = trajectoryId;
+  if (sessionId !== undefined) ref.session_id = sessionId;
+  if (named(trajectoryPath)) ref.trajectory_path = trajectoryPath;
+  if (extra !== undefined) ref.extra = extra;
+
+  const legacy = minor < 7 && named(sessionId);
+  if (ref.trajectory_id === undefined && ref.trajectory_path === undefined && !legacy) {
+    refuse(RULE.ref, path, "names neither trajectory_id nor trajectory_path");
+  }
+
+  return ref;
+}
+
+function resultOf(object: JsonObject, path: string, minor: number): V1Result {
+  const { content, subagent_trajectory_ref: refs, ...rest } = object;
+  const result = kept<V1Result>(rest);
+  if (content !== undefined && content !== null) {
+    result.content = contentOf(content, `${path}.content`, minor);
+  }
+  if (refs !== undefined && refs !== null) {
+    result.subagent_trajectory_ref = objectsOf(refs).map((ref, index) =>
+      refOf(ref, `${path}.subagent_trajectory_ref[${index}]`, minor),
     );
   }
 
-  const observation = objectField(object, "observation", path, "v1-invalid-tool-or-observation");
-  if (observation !== undefined) {
-    onlyFields(observation, `${path}.observation`, ["results"]);
-    const results = arrayField(
-      observation,
-      "results",
-      `${path}.observation`,
-      "v1-invalid-tool-or-observation",
-    );
-    if (results === undefined) {
-      refuse("v1-invalid-tool-or-observation", `${path}.observation.results`, "is required");
-    }
-    step.observation = results.map((result, index) =>
-      parseResult(result, `${path}.observation.results[${index}]`, minor),
-    );
-  }
-
-  const metrics = present(object, "metrics");
-  if (metrics !== undefined) step.metrics = parseMetrics(metrics, `${path}.metrics`);
-
-  const llmCalls = integerField(object, "llm_call_count", path, "v1-invalid-llm-call-count");
-  if (llmCalls !== undefined) {
-    if (llmCalls < 0) refuse("v1-invalid-llm-call-count", `${path}.llm_call_count`, "is negative");
-    step.llm_call_count = llmCalls;
-  }
+  return result;
 }
 
-function parseStep(value: unknown, path: string, minor: number): V1Step {
-  const object = expectObject(value, path, "v1-invalid-step");
-  onlyFields(object, path, STEP_FIELDS);
-
-  const stepId = integerField(object, "step_id", path, "v1-invalid-step");
-  const source = stringField(object, "source", path, "v1-invalid-step");
-  const message = present(object, "message");
-  if (stepId === undefined || stepId < 1) {
-    refuse("v1-invalid-step", `${path}.step_id`, "is not an integer from 1");
-  }
-  if (source === undefined || !SOURCES.has(source)) {
-    refuse("v1-invalid-step", `${path}.source`, `"${source}" is not system, user, or agent`);
-  }
-  if (message === undefined) refuse("v1-invalid-step", `${path}.message`, "is required");
-
+function stepOf(object: JsonObject, path: string, minor: number): V1Step {
+  const { message, timestamp, tool_calls: calls, observation, metrics, ...rest } = object;
   const step: Mutable<V1Step> = {
-    step_id: stepId,
-    source: source as StepSource,
-    message: parseContent(message, `${path}.message`, minor),
+    ...kept<Omit<V1Step, "message" | "timestamp" | "tool_calls" | "observation" | "metrics">>(rest),
+    message: contentOf(message, `${path}.message`, minor),
   };
-  parseStepDetails(object, path, step);
-  parseStepActivity(object, path, minor, step);
+  if (typeof timestamp === "string") {
+    const time = readTimestamp(timestamp);
+    if (time === undefined) {
+      refuse(RULE.step, `${path}.timestamp`, `"${timestamp}" is not an ISO 8601 timestamp`);
+    }
+    step.timestamp = time;
+  }
+  if (calls !== undefined && calls !== null) {
+    step.tool_calls = objectsOf(calls).map((call) => kept<V1ToolCall>(call));
+  }
+  if (isJsonObject(observation)) {
+    step.observation = objectsOf(observation.results).map((result, index) =>
+      resultOf(result, `${path}.observation.results[${index}]`, minor),
+    );
+  }
+  if (isJsonObject(metrics)) step.metrics = kept<V1Metrics>(metrics);
 
   return step;
 }
@@ -673,7 +629,7 @@ function checkStepRules(step: V1Step, path: string): void {
     const agentOnly = AGENT_ONLY_FIELDS.find((field) => step[field] !== undefined);
     if (agentOnly !== undefined) {
       refuse(
-        "v1-invalid-step",
+        RULE.step,
         `${path}.${agentOnly}`,
         `is only valid on an agent step, not a ${step.source} step`,
       );
@@ -682,14 +638,10 @@ function checkStepRules(step: V1Step, path: string): void {
 
   if (step.llm_call_count === 0 && step.source === "agent") {
     if (step.metrics !== undefined) {
-      refuse("v1-invalid-llm-call-count", `${path}.metrics`, "is set with llm_call_count 0");
+      refuse(RULE.calls, `${path}.metrics`, "is set with llm_call_count 0");
     }
     if (step.reasoning_content !== undefined) {
-      refuse(
-        "v1-invalid-llm-call-count",
-        `${path}.reasoning_content`,
-        "is set with llm_call_count 0",
-      );
+      refuse(RULE.calls, `${path}.reasoning_content`, "is set with llm_call_count 0");
     }
   }
 
@@ -697,36 +649,11 @@ function checkStepRules(step: V1Step, path: string): void {
   (step.observation ?? []).forEach((result, index) => {
     if (result.source_call_id === undefined || callIds.has(result.source_call_id)) return;
     refuse(
-      "v1-invalid-tool-or-observation",
+      RULE.tool,
       `${path}.observation.results[${index}].source_call_id`,
       `"${result.source_call_id}" matches no tool_call_id of the step`,
     );
   });
-}
-
-function parseAgent(value: unknown, path: string): V1Agent {
-  const object = expectObject(value, path, "v1-invalid-trajectory");
-  onlyFields(object, path, AGENT_FIELDS);
-
-  const name = stringField(object, "name", path, "v1-invalid-trajectory");
-  const version = stringField(object, "version", path, "v1-invalid-trajectory");
-  if (name === undefined || name === "")
-    refuse("v1-invalid-trajectory", `${path}.name`, "is required");
-  if (version === undefined) refuse("v1-invalid-trajectory", `${path}.version`, "is required");
-
-  const agent: Mutable<V1Agent> = { name, version };
-  const modelName = stringField(object, "model_name", path, "v1-invalid-trajectory");
-  const tools = arrayField(object, "tool_definitions", path, "v1-invalid-trajectory");
-  const extra = objectField(object, "extra", path, "v1-invalid-trajectory");
-  if (modelName !== undefined) agent.model_name = modelName;
-  if (tools !== undefined) {
-    agent.tool_definitions = tools.map((tool, index) =>
-      expectObject(tool, `${path}.tool_definitions[${index}]`, "v1-invalid-trajectory"),
-    );
-  }
-  if (extra !== undefined) agent.extra = extra;
-
-  return agent;
 }
 
 function checkSubagents(trajectory: V1Trajectory, path: string): void {
@@ -734,18 +661,10 @@ function checkSubagents(trajectory: V1Trajectory, path: string): void {
   (trajectory.subagent_trajectories ?? []).forEach((child, index) => {
     const childPath = `${path}.subagent_trajectories[${index}]`;
     if (child.trajectory_id === undefined || child.trajectory_id === "") {
-      refuse(
-        "v1-invalid-subagent-ref",
-        `${childPath}.trajectory_id`,
-        "is required on an embedded subagent",
-      );
+      refuse(RULE.ref, `${childPath}.trajectory_id`, "is required on an embedded subagent");
     }
     if (embedded.has(child.trajectory_id)) {
-      refuse(
-        "v1-invalid-subagent-ref",
-        `${childPath}.trajectory_id`,
-        `"${child.trajectory_id}" repeats`,
-      );
+      refuse(RULE.ref, `${childPath}.trajectory_id`, `"${child.trajectory_id}" repeats`);
     }
     embedded.add(child.trajectory_id);
   });
@@ -759,7 +678,7 @@ function checkSubagents(trajectory: V1Trajectory, path: string): void {
           !embedded.has(ref.trajectory_id);
         if (!unresolved) return;
         refuse(
-          "v1-invalid-subagent-ref",
+          RULE.ref,
           `${path}.steps[${stepIndex}].observation.results[${resultIndex}].subagent_trajectory_ref[${refIndex}]`,
           `trajectory_id "${ref.trajectory_id}" is not among the embedded subagent_trajectories`,
         );
@@ -768,77 +687,50 @@ function checkSubagents(trajectory: V1Trajectory, path: string): void {
   });
 }
 
-/** The optional trajectory fields around the steps: notes, metrics, the continuation, and embedded subagents. */
-function parseTrajectoryDetails(
-  object: JsonObject,
-  path: string,
-  trajectory: Mutable<V1Trajectory>,
-): void {
-  const notes = stringField(object, "notes", path, "v1-invalid-trajectory");
-  const ref = stringField(object, "continued_trajectory_ref", path, "v1-invalid-trajectory");
-  const extra = objectField(object, "extra", path, "v1-invalid-trajectory");
-  const finalMetrics = present(object, "final_metrics");
-  const subagents = arrayField(object, "subagent_trajectories", path, "v1-invalid-subagent-ref");
-  if (notes !== undefined) trajectory.notes = notes;
-  if (ref !== undefined) trajectory.continued_trajectory_ref = ref;
-  if (extra !== undefined) trajectory.extra = extra;
-  if (finalMetrics !== undefined) {
-    trajectory.final_metrics = parseFinalMetrics(finalMetrics, `${path}.final_metrics`);
-  }
-  if (subagents !== undefined) {
-    trajectory.subagent_trajectories = subagents.map((child, index) =>
-      parseTrajectory(child, `${path}.subagent_trajectories[${index}]`),
+/** The typed trajectory from a document the schema admitted, with the rules the schema cannot say applied. */
+function trajectoryOf(object: JsonObject, path: string): V1Trajectory {
+  const {
+    agent,
+    steps,
+    final_metrics: finalMetrics,
+    subagent_trajectories: subagents,
+    session_id: sessionId,
+    trajectory_id: trajectoryId,
+    ...rest
+  } = object;
+  const header =
+    kept<Pick<V1Trajectory, "schema_version" | "notes" | "continued_trajectory_ref" | "extra">>(
+      rest,
     );
-  }
-}
-
-function parseTrajectory(value: unknown, path: string): V1Trajectory {
-  const object = expectObject(value, path, "v1-invalid-trajectory");
-  onlyFields(object, path, TRAJECTORY_FIELDS);
-
-  const version = stringField(object, "schema_version", path, "v1-invalid-schema-version");
-  const match = version === undefined ? null : SCHEMA_VERSION.exec(version);
-  if (match === null) {
-    refuse(
-      "v1-invalid-schema-version",
-      `${path}.schema_version`,
-      `${JSON.stringify(version)} is not ATIF-v1.0 to ATIF-v1.8`,
-    );
-  }
-  const minor = Number(match[1]);
-
-  const sessionId = stringField(object, "session_id", path, "v1-invalid-session-id");
-  const trajectoryId = stringField(object, "trajectory_id", path, "v1-invalid-session-id");
-  if (minor <= 6 && (sessionId === undefined || sessionId === "")) {
-    refuse("v1-invalid-session-id", `${path}.session_id`, `is required in ${version}`);
-  }
-
-  const steps = arrayField(object, "steps", path, "v1-invalid-step");
-  if (steps === undefined || steps.length === 0) {
-    refuse("v1-invalid-step", `${path}.steps`, "is required and non-empty");
+  // The pattern above admits one trailing digit, the minor.
+  const minor = Number(header.schema_version.slice(-1));
+  if (minor <= 6 && (typeof sessionId !== "string" || sessionId === "")) {
+    refuse(RULE.session, `${path}.session_id`, `is required in ${header.schema_version}`);
   }
 
   const trajectory: Mutable<V1Trajectory> = {
-    schema_version: version as string,
+    ...header,
     minor,
-    agent: parseAgent(present(object, "agent"), `${path}.agent`),
-    steps: steps.map((step, index) => parseStep(step, `${path}.steps[${index}]`, minor)),
+    agent: kept<V1Agent>(objectOf(agent)),
+    steps: objectsOf(steps).map((step, index) => stepOf(step, `${path}.steps[${index}]`, minor)),
     raw: object,
   };
   trajectory.steps.forEach((step, index) => {
     if (step.step_id !== index + 1) {
-      refuse(
-        "v1-invalid-step",
-        `${path}.steps[${index}].step_id`,
-        `is ${step.step_id}, not ${index + 1}`,
-      );
+      refuse(RULE.step, `${path}.steps[${index}].step_id`, `is ${step.step_id}, not ${index + 1}`);
     }
     checkStepRules(step, `${path}.steps[${index}]`);
   });
 
-  if (sessionId !== undefined && sessionId !== "") trajectory.session_id = sessionId;
-  if (trajectoryId !== undefined && trajectoryId !== "") trajectory.trajectory_id = trajectoryId;
-  parseTrajectoryDetails(object, path, trajectory);
+  if (typeof sessionId === "string" && sessionId !== "") trajectory.session_id = sessionId;
+  if (typeof trajectoryId === "string" && trajectoryId !== "")
+    trajectory.trajectory_id = trajectoryId;
+  if (isJsonObject(finalMetrics)) trajectory.final_metrics = kept<V1FinalMetrics>(finalMetrics);
+  if (subagents !== undefined && subagents !== null) {
+    trajectory.subagent_trajectories = objectsOf(subagents).map((child, index) =>
+      trajectoryOf(child, `${path}.subagent_trajectories[${index}]`),
+    );
+  }
   checkSubagents(trajectory, path);
 
   return trajectory;
@@ -860,24 +752,14 @@ export function parseV1Document(text: string, label: string, warnings: Finding[]
     });
   }
 
-  return parseTrajectory(parseJson(body, { label }), label);
-}
+  const document = parseJson(body, { label });
+  if (!isJsonObject(document)) refuse(RULE.trajectory, label, "is not a JSON object");
+  if (!validateV1(document)) {
+    const errors = validateV1.errors ?? [];
+    const fault = errors.find((error) => error.keyword !== "if") ?? errors[0];
+    if (fault !== undefined) refuseSchemaFault(fault, document, label);
+    refuse(RULE.trajectory, label, "does not match the v1 schema");
+  }
 
-/**
- * A valid v1 timestamp as RFC 3339 UTC: a date alone or a naive date-time is read as UTC, an offset is folded
- * into UTC, and the fraction keeps its digits as written up to nine, the nanosecond precision the migration
- * reference keeps.
- *
- * @throws {Error} `raw` is no v1 timestamp, which the parse refused before any step carried it
- */
-export function normalizeV1Timestamp(raw: string): NormalizedTimestamp {
-  const read = v1Timestamp(raw);
-  if (read === undefined) throw new Error(`"${raw}" is not a v1 timestamp`);
-
-  const { parsed, naive } = read;
-  const iso = new Date(parsed.seconds * 1000).toISOString();
-  const second = parsed.leap ? "60" : iso.slice(17, 19);
-  const fraction = parsed.fraction === "" ? "" : `.${parsed.fraction.slice(0, 9)}`;
-
-  return { value: `${iso.slice(0, 17)}${second}${fraction}Z`, naive };
+  return trajectoryOf(document, label);
 }

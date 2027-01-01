@@ -101,6 +101,19 @@ test.each(["2026-01-02T10:00:02+99:99", "0000-01-01T00:00:00+01:00", "9999-12-31
   },
 );
 
+// The suite's rules name a missing schema_version and missing steps by their own slugs, with no case for the
+// omission itself; a required-property fault sits on the record's node, which carries the record's slug, not the field's.
+test.each([
+  ["schema_version", "v1-invalid-schema-version"],
+  ["steps", "v1-invalid-step"],
+])("a v1 document without %s is refused as %s at that field", (field, rule) => {
+  const { [field]: _omitted, ...document } = JSON.parse(segment("seg-1", undefined));
+
+  expect(refusal(() => parseAtifV1(JSON.stringify(document))).message).toBe(
+    `the document.${field}: is required [${rule}]`,
+  );
+});
+
 test("a v1 document with a byte order mark reads, with the warning the v2 reader also gives", () => {
   const read = parseAtifV1(`\uFEFF${readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8")}`);
 

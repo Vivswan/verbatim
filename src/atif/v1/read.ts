@@ -1,7 +1,7 @@
 // Reads an ATIF v1.0 to v1.8 document into the document the v2 reader produces, by the spec's migration
 // reference: one mapping from v1 fields to v2 records, v1 leftovers under the com.harborframework.v1 extension,
 // continuation chains concatenated into one trajectory, embedded subagents flattened into sibling trajectories.
-// The v1 shapes and their parser, which refuses a malformed document, live in v1-document.ts.
+// The v1 shapes and their parser, which refuses a malformed document, live in document.ts.
 import { isDeepStrictEqual } from "node:util";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import {
@@ -38,7 +38,6 @@ import {
 } from "../document/util.ts";
 import { hydrate } from "../v2/hydrate.ts";
 import {
-  normalizeV1Timestamp,
   parseV1Document,
   refuse,
   type V1Agent,
@@ -934,16 +933,15 @@ function modelOf(step: V1Step, where: string): ModelMetadata | undefined {
 function stepTime(ctx: Upgrade, step: V1Step, where: string): Timestamp | undefined {
   if (step.timestamp === undefined) return undefined;
 
-  const normalized = normalizeV1Timestamp(step.timestamp);
-  if (normalized.naive) {
+  if (step.timestamp.naive) {
     warn(
       ctx,
       "migration-naive-timestamp",
-      `${where}: timestamp "${step.timestamp}" has no offset; read as UTC`,
+      `${where}: timestamp "${step.timestamp.raw}" has no offset; read as UTC`,
     );
   }
 
-  return normalized.value;
+  return step.timestamp.value;
 }
 
 /** The reasoning and message parts, in that order; a tool-only agent step's empty message adds no part. */
