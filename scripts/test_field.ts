@@ -35,6 +35,7 @@ import {
   binaryFor,
   bindHarness,
   type Notice,
+  requestModelOf,
   saidOnce,
 } from "../src/api/profile/harnesses.ts";
 import { sessionOf } from "../src/api/session/atif.ts";
@@ -445,6 +446,26 @@ async function errorClassOf(response: Response): Promise<string> {
   return kinds.join(": ");
 }
 
+// The plug-in's provider hook on the laid session under `placement`, where the plug-in has one: a project
+// configuration the real harness would load over the pin is refused before the launch, as `request` refuses it,
+// under the model as the caller gave it (`given`, none where empty or absent), else the session's own.
+async function refuseOverrides(
+  plugin: Harness,
+  atif: string,
+  placement: Roots,
+  given: string | undefined,
+): Promise<void> {
+  const hook = plugin.session.underProviders;
+  if (hook === undefined) return;
+
+  const laid = await sessionOf(atif);
+  hook(
+    laid,
+    { ...placement, tree: placement.workspace },
+    requestModelOf(given || undefined, laid.trajectory),
+  );
+}
+
 // The files of the caller's user home the plug-in reads under HOME (placementPaths: a configuration, the global
 // instruction files), copied into the scratch user home of `placement` where they exist, so the resume runs as the
 // caller's own harness would while writing nothing into the caller's home.
@@ -649,12 +670,8 @@ async function realVerdicts(
     // instruction files), so the launch resolves the session's entry and pins it there, the caller's files untouched.
     if (flags.userHome !== undefined) carryUserHome(plugin, flags.userHome, placement);
     // The resume runs at the session's cwd, where the real harness would load a project configuration over the
-    // pin while the derive reads none: refused before the launch, as `request` refuses it (the plug-in's hook).
-    plugin.session.underProviders?.(
-      await sessionOf(result.layout.atif),
-      { ...placement, tree: placement.workspace },
-      model,
-    );
+    // pin while the derive reads none: refused before the launch, as `request` refuses it.
+    await refuseOverrides(plugin, result.layout.atif, placement, flags.model);
     resume = await resumeVerdict(plugin, wiring, endpoint, placement, {
       binary: binary.path,
       model,
@@ -673,11 +690,13 @@ async function realVerdicts(
 
   let shape: Verdict<"shape">;
   try {
+    // The shape's request runs under the model as the caller gave it, as `request` would; the launch model is the
+    // resume's alone.
     const derived = await request({
       harness: harness.resolved,
       atif: result.layout.atif,
       turn: { type: "user", text: flags.turn },
-      model,
+      model: flags.model,
       home: flags.home,
       userHome: flags.userHome,
       workspace: flags.workspace,

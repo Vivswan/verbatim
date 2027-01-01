@@ -54,6 +54,7 @@ import {
   profileAt,
   type ResolvedHarness,
   reducedForProvider,
+  requestModelOf,
   type SessionProvider,
   SILENT,
   saidOnce,
@@ -349,7 +350,7 @@ function providerOf(
   const reduced = reducedForProvider(plugin, document, target, options.dropUnsupported === true);
 
   return underCaller(document, reduced, () =>
-    sessionProvider(plugin, reduced.document, target, model),
+    sessionProvider(plugin, reduced.document, target, requestModelOf(model, document.trajectory)),
   );
 }
 
@@ -436,20 +437,20 @@ function ensureProfile(
   return profileAt(bound, key, fence ?? "auto", notice, rule);
 }
 
-/** The derived step's verdict, with the string the request ran under: the id the asked string resolved to, the string itself until a lookup or build has said otherwise, none where the labels refused it. */
+/** The derived step's verdict, with the string a field run resumes under (`launchModel`): the id the asked string resolved to, the string itself until a lookup or build has said otherwise, none where the labels refused it. */
 interface DerivedVerdict {
   readonly derived: Verdict<"derived">;
   readonly launchModel: string | undefined;
 }
 
 // The request's profile is under the provider the document resolves to with the `--model` override (`providerOf`,
-// the request's own reading, so a provider it cannot launch under is this row's refusal), and the request runs
-// under the id the asked string resolves to, through the version's stored table (one lookup, the notice saying so
-// once, settled before the build so a build that fails leaves the id standing for the check and the result) or,
-// with none stored, the build's own listing: either way the profile made to exist is the id's, and its own model is
-// the string a field run resumes the harness under. The asked string stands until then, a failed build or lookup
-// included, which a field run still resumes under; a label no one id stands for leaves none, its refusal the
-// derived row's.
+// the request's own reading, so a provider it cannot launch under is this row's refusal). The launch model is the id
+// the asked string resolves to. With a stored table for the version, the id is settled before the build, so a build
+// that fails leaves it standing for the result and the field run. With none stored, the label resolves through the
+// build's own listing, so a failed probe leaves the asked string standing. A label no one id stands for leaves none,
+// its refusal the derived row's. The request itself runs under the caller's model as given, none where the caller
+// named none: it settles the document's own spelling with its path and resolves a label through the same table, the
+// notice saying so once (saidOnce).
 async function derivedVerdict(
   bound: BoundHarness,
   options: VerifyOptions,
@@ -473,7 +474,7 @@ async function derivedVerdict(
     }
     const built = await ensureProfile(bound, options.fence, notice, launchModel, provider, "run");
     if (model !== undefined) launchModel = built.model;
-    const made = await request({ ...inputs, model: launchModel, live: false });
+    const made = await request({ ...inputs, live: false });
 
     return {
       derived: ok("derived", `${made.request.messages?.length ?? 0} messages`),
@@ -719,8 +720,9 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
 
   let check: CheckVerdict;
   try {
-    // The check runs under the id the derived row resolved, the asked string where it resolved none.
-    const remainder = await requestCheck({ ...inputs, model: launchModel ?? override });
+    // The check runs under the caller's model, none where the caller named none, as the derive did: the request
+    // settles the document's own spelling itself, with its path, and resolves a label as the derive did.
+    const remainder = await requestCheck(inputs);
     check = checkVerdict(remainder, classes, options.home);
   } catch (error) {
     check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [], reordered: [] };

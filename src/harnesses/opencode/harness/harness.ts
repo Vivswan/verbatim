@@ -1,7 +1,7 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
 import { attempt } from "es-toolkit";
-import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
+import { rootModelProvider } from "../../../atif/document/model.ts";
 import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
@@ -30,8 +30,7 @@ import {
   HARNESS_NAME,
   isProviderId,
   notProviderId,
-  notReference,
-  notReferenceGiven,
+  notReferenceRequested,
   refusal,
 } from "./records.ts";
 
@@ -81,27 +80,24 @@ export const harness: Harness = {
   ],
   ownProvider: OWN_PROVIDER,
   // A configured entry is served by the catalog identity speaking its package (provider.ts servedUnder); a catalog
-  // row is its own. The model is the request's, else the root's, whose absence the walk refuses by its own path.
+  // row is its own. The model is the request's as settled, none where the document names none, which the walk
+  // refuses by its own path.
   profileProvider(document, target, model) {
     const named = rootModelProvider(document.trajectory);
     if (named === undefined || named.provider === "") return OWN_PROVIDER;
 
     if (!isProviderId(named.provider)) throw notProviderId(named.path, named.provider);
 
-    const own = modelOf(document.trajectory);
-    const id = model ?? own;
-    if (id === undefined) return named.provider;
-    // A string that is no reference tail is its own refusal, before the entry's resolution names the provider: the
-    // document's name at its field, a model given for the request in place of it as given (the request fills its
-    // model from the document where the caller named none).
-    if (attempt(() => selectionOf(named.provider, id))[1] === null) {
-      throw id === own ? notReference(named.holder, id) : notReferenceGiven(id);
+    if (model === undefined) return named.provider;
+    // A settled name that is no reference tail is its own refusal, before the entry's resolution names the provider.
+    if (attempt(() => selectionOf(named.provider, model.name))[1] === null) {
+      throw notReferenceRequested(model);
     }
 
     try {
       return servedUnder(
         named.provider,
-        id,
+        model.name,
         configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
       );
     } catch (error) {

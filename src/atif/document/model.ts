@@ -31,18 +31,24 @@ export interface StepNumbering {
  * the invocation.
  *
  * The harness, the path and the reason are fields, so a boundary that renumbered the document spells it again on
- * the caller's.
+ * the caller's; `original` marks a path spelled on the document as the caller gave it, settled before any drop,
+ * which such a boundary leaves as is.
  */
 export class UnwritableDocumentError extends Error {
   readonly harness: string | undefined;
   readonly path: string | undefined;
+  readonly original: boolean;
   readonly why: string;
 
-  constructor(why: string, at: { readonly harness?: string; readonly path?: string } = {}) {
+  constructor(
+    why: string,
+    at: { readonly harness?: string; readonly path?: string; readonly original?: boolean } = {},
+  ) {
     super(`${at.harness ?? "verbatim"} cannot write ${at.path ?? "the document"}: ${why}`);
     this.name = "UnwritableDocumentError";
     this.harness = at.harness;
     this.path = at.path;
+    this.original = at.original ?? false;
     this.why = why;
   }
 }
@@ -101,20 +107,38 @@ function modelNamed(name: string | undefined): string | undefined {
   return name === "" ? undefined : name;
 }
 
+/** The model name a trajectory's root names, the path of the model record naming it (`holder`), and the path it is named at. */
+export interface RootModel {
+  readonly name: string;
+  readonly holder: string;
+  readonly path: string;
+}
+
 /**
- * The model the root trajectory names: its agent's, else that of the last step that names one; an empty name,
- * which the schema admits, names none.
+ * The model the root trajectory names, with the record naming it: its agent's, else that of the last step that
+ * names one; an empty name, which the schema admits, names none.
  *
  * @returns undefined when neither names a model
  */
-export function modelOf(document: AtifTrajectory): string | undefined {
+export function rootModelName(document: AtifTrajectory): RootModel | undefined {
   const root = rootTrajectory(document);
   const fromAgent = modelNamed(root.trajectory.agent.model?.name);
-  if (fromAgent !== undefined) return fromAgent;
+  if (fromAgent !== undefined) {
+    return { name: fromAgent, holder: "agent.model", path: "agent.model.name" };
+  }
 
-  return modelNamed(
-    root.steps.findLast((step) => modelNamed(step.model?.name) !== undefined)?.model?.name,
-  );
+  const at = root.steps.findLastIndex((step) => modelNamed(step.model?.name) !== undefined);
+  const name = modelNamed(root.steps[at]?.model?.name);
+  if (name === undefined) return undefined;
+
+  const holder = `steps[${at}].model`;
+
+  return { name, holder, path: `${holder}.name` };
+}
+
+/** The model the root trajectory names (rootModelName), the name alone. */
+export function modelOf(document: AtifTrajectory): string | undefined {
+  return rootModelName(document)?.name;
 }
 
 /** The wire step id of the step at `index` of `entry`: its header's `first_step_id`, 1 where none is declared, plus the index. */

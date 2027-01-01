@@ -2542,6 +2542,58 @@ test(
   },
 );
 
+// A counted response stands for the compaction request only under the request's variant as stamped (compaction.ts
+// measuredPrompt), and the harness stamps every response with the session's reference whole; the writer stamps a
+// response naming no model the same way. Before this the inherited stamp dropped the agent's variant, so the count
+// was discarded and the short history fit whole.
+test("a response naming no model is stamped with the agent's reference whole, variant included, so its count stands for the compaction as a response repeating the reference does; one naming the bare id stays bare and counts nothing", async () => {
+  using place = await scratch();
+  const later: Step = {
+    ...USER_STEP,
+    start_time: iso(ROW_TIME - 97),
+    content: [{ type: "text", text: "And then?" }],
+  };
+  const exchanges = (model: Step["model"] | undefined): Step[] => {
+    const stamped = (step: Step): Step =>
+      model === undefined ? omit(step, ["model"]) : { ...step, model };
+
+    return [
+      USER_STEP,
+      stamped(response(2, [{ text: "Hi." }])),
+      later,
+      stamped(
+        response(4, [{ text: "Done." }], { metrics: { input_tokens: 99_000, output_tokens: 10 } }),
+      ),
+    ];
+  };
+  // The `high` variant's options as the profile measured them, the same as the stored-move test's; `default` names none.
+  const high = withLiveOptions(PROFILE, {
+    thinking: { type: "adaptive", display: "summarized" },
+    output_config: { effort: "high" },
+  });
+  const compaction = (agent: string, profile: Profile, model: Step["model"] | undefined) => {
+    const document = withAgentModel(withSteps(place.document, exchanges(model)), {
+      name: agent,
+      provider: OWN_PROVIDER,
+    });
+    const request = derive(document, { type: "compact" }, place, {}, profile);
+
+    return shapes(DIALECTS.anthropic.render(request).messages as JsonObject[]);
+  };
+
+  for (const [agent, profile, bare] of [
+    ["claude-opus-5#high", high, "claude-opus-5"],
+    ["example-model#default", PROFILE, "example-model"],
+  ] as const) {
+    const repeated = compaction(agent, profile, { name: agent, provider: OWN_PROVIDER });
+    expect(repeated).toHaveLength(3);
+    expect(compaction(agent, profile, undefined)).toEqual(repeated);
+    // Control: the bare id is stamped bare, which the selection's variant does not match, so the count is discarded
+    // and the history's characters fit beside the prompt.
+    expect(compaction(agent, profile, { name: bare, provider: OWN_PROVIDER })).toHaveLength(5);
+  }
+});
+
 test(
   "the prompt is counted on the parts before the dialect joins them: under Chat two one-character result texts count nothing, " +
     "as the harness counts each on its own, so the turn stays plain one token under the ceiling; one four-character text counts one and compacts",

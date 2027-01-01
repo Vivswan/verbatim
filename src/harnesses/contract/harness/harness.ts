@@ -3,7 +3,7 @@
 // the request it would send. The nouns it is spelled in are records.ts's, which names no plug-in back.
 
 import { uniqBy } from "es-toolkit";
-import { UnwritableDocumentError } from "../../../atif/document/model.ts";
+import { type RootModel, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
@@ -388,7 +388,7 @@ export interface SessionStore {
   underProviders?(
     document: SessionDocument,
     target: SessionTarget & { readonly tree?: string },
-    model?: string,
+    model?: RequestModel,
   ): SessionDocument;
 
   /**
@@ -425,6 +425,16 @@ export interface SessionStore {
  */
 /** The harness's own prose that spells a name slot's value as a word of its text, by slot: global patterns whose matches the build's census passes over. */
 export type SlotProse = Readonly<Partial<Record<SlotName, readonly RegExp[]>>>;
+
+/**
+ * The model a request runs under, settled once on the document as given, before any drop, and carried whole
+ * through the provider resolution (`underProviders`, `profileProvider`). `given` is the caller's argument, refused
+ * as given. `document` is the document's own name with the record that spelled it and the field's path
+ * (rootModelName), in the document's own coordinates, refused at that path, which a reduction's removal map leaves as is.
+ */
+export type RequestModel =
+  | { readonly source: "given"; readonly name: string }
+  | ({ readonly source: "document" } & RootModel);
 
 export interface Harness {
   readonly name: string;
@@ -477,12 +487,14 @@ export interface Harness {
   /**
    * The identity whose profile serves the document's root provider, as `underProviders` resolved it: the launcher's
    * own or a declared one, for a harness where a session may run under an entry the caller configured, which no
-   * profile is built under but whose wire a catalog identity's profile stands for (`model` stands in where the root
-   * names none). Absent where every provider a session names is an identity of the plug-in's own.
+   * profile is built under but whose wire a catalog identity's profile stands for. `model` is the request's settled
+   * model (RequestModel), none where the document names none. A settled name that is no reference is refused as the
+   * caller's argument, or at the record that spelled it. Absent where every provider a session names is an identity
+   * of the plug-in's own.
    *
    * @throws {UnwritableDocumentError} no identity's profile serves the root's entry, by the root provider's path
    */
-  profileProvider?(document: SessionDocument, target: SessionTarget, model?: string): string;
+  profileProvider?(document: SessionDocument, target: SessionTarget, model?: RequestModel): string;
 
   /**
    * What the plug-in says about `placement` before a request runs under it, one line each: what the harness reads

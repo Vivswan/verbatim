@@ -4,7 +4,7 @@
 // drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
 // result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
 // `request` writes by too.
-import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
+import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { writeSession } from "../../harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../harnesses/contract/records/records.ts";
@@ -22,6 +22,7 @@ import {
   profilesUnder,
   type ResolvedHarness,
   reducedForProvider,
+  requestModelOf,
   SILENT,
   sessionProvider,
   underCaller,
@@ -100,7 +101,7 @@ async function written(
   notice: Notice,
 ): Promise<ToResult> {
   const fence = options.fence ?? "auto";
-  const model = modelOf(session.trajectory) ?? PROBE_MODEL;
+  const model = requestModelOf(undefined, session.trajectory);
   const chosen = workspaceOf(options.workspace, session.trajectory);
   const workspace =
     chosen.source === "given"
@@ -132,10 +133,17 @@ async function written(
       harness.plugin,
       reduced.document,
       { home, userHome, workspace: workspace.path },
-      undefined,
+      model,
     ),
   );
-  const profile = await profileFor(harness, model, fence, notice, "record", provider);
+  const profile = await profileFor(
+    harness,
+    model?.name ?? PROBE_MODEL,
+    fence,
+    notice,
+    "record",
+    provider,
+  );
   const under = profilesUnder(harness, profile, fence, notice, "record", provider);
   const { written: files, dropped } = await writeSession(
     harness.plugin,

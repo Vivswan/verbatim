@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   authored,
   modelOf,
+  rootModelName,
   rootTrajectory,
   UnwritableDocumentError,
 } from "../../../src/atif/document/model.ts";
@@ -87,6 +88,18 @@ test("the model is the agent's, else the last step's that names one, else none",
   expect(modelOf(documentOf(trajectory("r", "agent-model", steps)))).toBe("agent-model");
   expect(modelOf(documentOf(trajectory("r", undefined, steps)))).toBe("last-step-model");
   expect(modelOf(documentOf(trajectory("r", undefined, [])))).toBeUndefined();
+  // The name with the record that spells it, the one a refusal of the spelling names.
+  expect(rootModelName(documentOf(trajectory("r", "agent-model", steps)))).toEqual({
+    name: "agent-model",
+    holder: "agent.model",
+    path: "agent.model.name",
+  });
+  expect(rootModelName(documentOf(trajectory("r", undefined, steps)))).toEqual({
+    name: "last-step-model",
+    holder: "steps[2].model",
+    path: "steps[2].model.name",
+  });
+  expect(rootModelName(documentOf(trajectory("r", undefined, [])))).toBeUndefined();
 });
 
 // Every definition in the three schema files whose properties include `model`, by its name.

@@ -46,6 +46,7 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { osTempDir } from "../../../shared/temp.ts";
+import type { RequestModel } from "../../contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
@@ -81,7 +82,7 @@ import {
   type MessageRow,
   type MessageTokens,
   type MessageType,
-  notReferenceGiven,
+  notReferenceRequested,
   OPENCODE_VERSION,
   type PartRow,
   type ProjectRow,
@@ -1351,7 +1352,7 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 export function underProviders(
   document: SessionDocument,
   target: SessionTarget & { readonly tree?: string },
-  model?: string,
+  model?: RequestModel,
 ): SessionDocument {
   // The project files the harness would load are its discovery's over the view the caller's roots give: the tree
   // bound at the workspace the session records, and the directories above that workspace on this host; none is
@@ -1376,14 +1377,16 @@ export function underProviders(
     modelOf(resolved.trajectory) === undefined &&
     model !== undefined
   ) {
-    // The model was given for the request, so one that is no reference tail is a usage error, no field's.
-    if (attempt(() => selectionOf(OWN_PROVIDER, model))[1] === null) throw notReferenceGiven(model);
+    // A settled model that is no reference tail is refused as the request settled it: as given, or at its record.
+    if (attempt(() => selectionOf(OWN_PROVIDER, model.name))[1] === null) {
+      throw notReferenceRequested(model);
+    }
 
     const agent = {
       ...entry.trajectory.agent,
       model: {
-        name: model,
-        provider: providerFor(model, fieldPath("agent", "model"), configuration),
+        name: model.name,
+        provider: providerFor(model.name, fieldPath("agent", "model"), configuration),
       },
     };
     resolved = {

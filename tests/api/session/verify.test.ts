@@ -37,11 +37,15 @@ import {
 } from "../../harnesses/example/harness/fixtures.ts";
 import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";
 import {
+  buildStore,
   droppedConfigurationLine,
+  fixture,
   fixtureStore,
   MALFORMED_PROJECT_CONFIGURATION,
   PROFILE as OPENCODE_PROFILE,
   profileUnder,
+  type RowsFixture,
+  type SchemaFixture,
   SESSION_MODEL,
 } from "../../harnesses/opencode/harness/store.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
@@ -155,10 +159,10 @@ test(
 );
 
 // The derived row's launch model is the id the asked label resolves to, settled before the id's profile is built: a
-// build that then fails (its binary could not be fetched) leaves the id standing, so the result and the check row
-// carry it and nothing announces the label a second time. claude-code carries the case: a planted profile whose
-// table lists the label, no profile under the id, and the registry unreachable, so the id's first-use build fails on
-// its fetch.
+// build that then fails (its binary could not be fetched) leaves the id standing for the result. The check row
+// receives the label as the caller gave it and resolves it again through the same table; the run's notice says the
+// resolution once. claude-code carries the case: a planted profile whose table lists the label, no profile under
+// the id, and the registry unreachable, so the id's first-use build fails on its fetch.
 test("verify reports the id a label resolved to as the launch model even when the id's profile build fails on its fetch", async () => {
   using cache = cacheScope();
   const authored = fixtureProfile(claudeCodeHarness);
@@ -185,7 +189,7 @@ test("verify reports the id a label resolved to as the launch model even when th
   expect([result.model, result.launchModel]).toEqual(["Labeled Id (High)", "labeled-id"]);
   expect(result.steps.derived).toMatchObject(unfetched);
   expect(result.steps.check).toMatchObject(unfetched);
-  // The table resolves the label once, for the derived row; the check row takes the id and resolves nothing.
+  // Both rows resolve the label through the table; the run's notice says it once (saidOnce).
   expect(lines.filter((line) => line.includes("under the name"))).toEqual([
     `${printHarnessRef(authored.harness)} shows labeled-id under the name "Labeled Id (High)", so the model is labeled-id`,
   ]);
@@ -286,4 +290,45 @@ test("a session-only document is the from row, the writers' refusal by class, an
   });
   expect(result.model).toBeUndefined();
   expect(existsSync(result.layout.atif)).toBe(false);
+});
+
+// A session row naming a model that is no reference: the derive's provider resolution refuses it at the row's field,
+// and so does the check's, since the request settles the document's own spelling itself where the caller named no
+// model. Before this the derive's failure handed the check the recorded name as the caller's argument.
+test("verify keeps a document model's provenance through a failed provider resolution: a store row naming a#b#c with no model given refuses the derive and the check at agent.model.name, never as a model given for the request", async () => {
+  using cache = cacheScope();
+  using root = tempRoot("verbatim-verify-settled-");
+  const unreachable = await unreachableRegistry();
+  await writeProfile(cache.root, profileUnder(SESSION_MODEL));
+  const rows = fixture<RowsFixture>("session.json");
+  const misspelled: RowsFixture = {
+    ...rows,
+    session_v2: (rows.session_v2 ?? []).map((row) => ({
+      ...row,
+      model: JSON.stringify({ id: "a#b#c", providerID: "anthropic" }),
+    })),
+  };
+  const file = buildStore(
+    join(root.path, "store"),
+    fixture<SchemaFixture>("schema.json"),
+    misspelled,
+  );
+  const workspace = join(root.path, "workspace");
+  mkdirSync(workspace, { recursive: true });
+  const result = await withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
+    verify({
+      harness: { ...OPENCODE_PROFILE.harness, binary: undefined },
+      file,
+      workspace,
+      notice: () => {},
+    }),
+  );
+
+  const refusal = expect.stringContaining(
+    'agent.model.name: "a#b#c" is no model reference the harness reads',
+  );
+  expect(result.steps).toMatchObject({
+    derived: { outcome: "failed", detail: refusal },
+    check: { outcome: "failed", detail: refusal },
+  });
 });

@@ -68,6 +68,7 @@ import {
 import { spellingOf, withCalls } from "../harness/end-state.ts";
 import { type Configuration, configurationOf, withProvider } from "../harness/provider.ts";
 import {
+  type AdmittedAgentModel,
   absentAction,
   attachmentKindOf,
   attachmentPlacements,
@@ -1488,11 +1489,11 @@ function admittedCompaction(step: Step, at: readonly FieldKey[]): CompactionStat
 // A response's model and the field its spelling came from, as the admitted step carries them.
 function responseModelOf(
   step: Step,
-  session: AdmittedSession["model"],
+  agent: AdmittedAgentModel | undefined,
   at: readonly FieldKey[],
   record: unknown,
 ): Pick<AdmittedAgentStep, "model" | "modelPath"> {
-  const spelled = responseModel(step, session, fieldPath(...at), record);
+  const spelled = responseModel(step, agent, fieldPath(...at), record);
 
   return { model: spelled.model, modelPath: spelled.path };
 }
@@ -1503,7 +1504,7 @@ function admittedStep(
   step: Step,
   at: readonly FieldKey[],
   blobs: Blobs,
-  session: AdmittedSession["model"],
+  agent: AdmittedAgentModel | undefined,
 ): AdmittedStep {
   const record = verbatimExtension("step", step)?.record ?? {};
   const kind = held(stepKindOf(step, fieldPath(...at)), "a step", at);
@@ -1515,7 +1516,7 @@ function admittedStep(
         kind,
         step,
         record,
-        ...responseModelOf(step, session, at, record.model),
+        ...responseModelOf(step, agent, at, record.model),
         error: heldError(step.error, [...at, "error"]),
         spelledFinish: spelledFinish(step, at),
         parts: admittedParts(step, at),
@@ -1528,7 +1529,7 @@ function admittedStep(
 }
 
 // A session as its row and its steps' rows take it: the agent's model as the session row spells it (the one
-// every response naming none takes), and each step admitted under it.
+// every response naming none takes whole), with the record naming it, and each step admitted under it.
 function admittedSession(
   document: AtifTrajectory,
   entry: TrajectoryWithSteps,
@@ -1536,13 +1537,12 @@ function admittedSession(
   blobs: Blobs,
 ): AdmittedSession {
   const at = trajectoryKeys(document, index);
-  const agent = entry.trajectory.agent.model;
-  const model =
-    agent === undefined
-      ? undefined
-      : modelSpelling(agent.name, agent.provider, fieldPath(...at, "agent"));
+  const named = entry.trajectory.agent.model;
+  const holder = fieldPath(...at, "agent");
+  const model = named === undefined ? undefined : modelSpelling(named.name, named.provider, holder);
+  const agent = model === undefined ? undefined : { model, holder };
   const steps = entry.steps.map((step, position) =>
-    admittedStep(step, [...at, "steps", position], blobs, model),
+    admittedStep(step, [...at, "steps", position], blobs, agent),
   );
 
   return { entry, index, model, steps };

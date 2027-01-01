@@ -14,12 +14,13 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { escapeRegExp, uniqBy } from "es-toolkit";
 import { quote } from "shlex";
-import { modelOf, rootTrajectory, stepIdAt } from "../../atif/document/model.ts";
+import { rootTrajectory, stepIdAt } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import type {
   Harness as Plugin,
   RecordedProfiles,
   Reduced,
+  RequestModel,
 } from "../../harnesses/contract/harness/harness.ts";
 import {
   ExternalRunError,
@@ -95,6 +96,7 @@ import {
   profilesUnder,
   type ResolvedHarness,
   reducedForProvider,
+  requestModelOf,
   SILENT,
   sessionProvider,
   underCaller,
@@ -234,7 +236,7 @@ interface Settings {
   readonly session: SessionDocument;
   readonly turn: Turn;
   readonly history: History;
-  readonly model: string;
+  readonly model: RequestModel;
   readonly date: string;
   readonly home: string | undefined;
   readonly userHome: string | undefined;
@@ -374,8 +376,9 @@ async function settingsOf(
 ): Promise<Settings> {
   const day = date ?? calendarDay(localDate());
   const session = await sessionOf(options.atif);
-  // An empty model name is none.
-  const model = (options.model || undefined) ?? modelOf(session.trajectory);
+  // An empty model name is none; the model is settled here on the document as given, before any drop, so a drop
+  // of the field that spelled it still names the model the request runs under.
+  const model = requestModelOf(options.model || undefined, session.trajectory);
   if (model === undefined) throw new MissingModelError();
   // The cwd the trajectory records is the session's claim, as `to` claims it (with none, the workspace claims its
   // tree, the caller's directory or the temp one, settled at the placement); read before the roots, so a document
@@ -504,7 +507,7 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
   // The profile's own `model` is the string the request runs under: a label the harness shows an id under reads
   // the id's profile, the session having recorded the label of the id it ran under, so the derive serves from it
   // and the live run launches under it (`profileFor`, `modelUnder`, GAPS model-labels).
-  const profile = await profileFor(harness, settings.model, fence, notice, "run", provider);
+  const profile = await profileFor(harness, settings.model.name, fence, notice, "run", provider);
 
   const kept = stack.move();
 
@@ -512,7 +515,7 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     harness,
     placement,
     profile,
-    settings: { ...settings, model: profile.model },
+    settings: { ...settings, model: { ...settings.model, name: profile.model } },
     provider,
     // The launch goes under the entry the session resolves to where the plug-in resolves one, the key's otherwise.
     launchProvider: harness.plugin.session.underProviders === undefined ? provider : resolved,
@@ -534,7 +537,7 @@ function valuesIn(run: Prepared, placement: Placement, environment: SlotInputs["
     {
       ...placement,
       temp: osTempDir(),
-      model: settings.model,
+      model: settings.model.name,
       date: settings.date,
       env: environment,
     },
@@ -859,7 +862,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       harness: plugin,
       homeLayout: layoutOf(plugin, given),
       binary,
-      model: settings.model,
+      model: settings.model.name,
       ...(run.launchProvider === undefined ? {} : { provider: run.launchProvider }),
       configured,
       fence,
@@ -882,7 +885,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       sandbox,
       settings.turn,
       written.sessionId,
-      liveTurns(plugin, settings.model),
+      liveTurns(plugin, settings.model.name),
       "the live request",
     ),
   );
@@ -1097,7 +1100,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       (resultOrders) => derive(checked, reduced, placement, values, "resumed", resultOrders),
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
-      DIALECTS[plugin.dialect(checked.settings.model, run.provider)],
+      DIALECTS[plugin.dialect(checked.settings.model.name, run.provider)],
       { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
       (derived) =>
         callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),

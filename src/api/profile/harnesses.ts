@@ -5,12 +5,17 @@
 // between calls: a caller settles once and passes the settled harness to each operation.
 
 import { noop, uniq } from "es-toolkit";
-import { rootModelProvider, UnwritableDocumentError } from "../../atif/document/model.ts";
+import {
+  rootModelName,
+  rootModelProvider,
+  UnwritableDocumentError,
+} from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
   type Harness as Plugin,
   type ProfilesUnder,
   type Reduced,
+  type RequestModel,
   settleVersion,
   withDropped,
 } from "../../harnesses/contract/harness/harness.ts";
@@ -216,7 +221,8 @@ export function reducedForProvider(
 /**
  * A refusal's coordinates on the caller's document: a derive raised it on the document as `written`, less what
  * the write `removed`; a class that carries a path is built again around the caller's spelling of it on `given`,
- * read back through the removals as every origin is; a refusal with no path and any other error are as given.
+ * read back through the removals as every origin is; a refusal whose path is `original`, spelled on the caller's
+ * document before the drop, a refusal with no path, and any other error are as given.
  */
 export function callerCoordinates(
   given: AtifTrajectory,
@@ -231,7 +237,7 @@ export function callerCoordinates(
     return new UnsupportedFieldsError(error.harness, fields, error.of);
   }
 
-  if (error instanceof UnwritableDocumentError && error.path !== undefined) {
+  if (error instanceof UnwritableDocumentError && error.path !== undefined && !error.original) {
     const path = toCaller(error.path);
 
     return new UnwritableDocumentError(error.why, { harness: error.harness, path });
@@ -253,13 +259,31 @@ export function underCaller<T>(given: SessionDocument, reduced: Reduced, work: (
 }
 
 /**
+ * The request's model, settled once on the document as given, before any drop: the caller's `given` where named,
+ * else the document's own name with the record that spelled it (rootModelName); none where neither names one.
+ */
+export function requestModelOf(
+  given: string | undefined,
+  trajectory: AtifTrajectory,
+): RequestModel | undefined {
+  if (given !== undefined) return { source: "given", name: given };
+
+  const own = rootModelName(trajectory);
+
+  return own === undefined ? undefined : { source: "document", ...own };
+}
+
+/**
  * The provider a session runs under, read once for the write, the launch and the derive: the plug-in's
  * `underProviders` resolves the root as its launcher would launch it (a plug-in without it leaves the document as
  * given), the root's provider is read off the result (rootModelProvider), the identity whose profile serves it is
  * the plug-in's `profileProvider` where it has one (an entry the caller configured, served through a catalog
  * identity's profile), else the provider itself, and the profile key normalizes that identity (namedProvider). An
- * empty provider is none here, the walk's refusal by path. A plug-in that answers the hook and resolves an identity
- * it builds no profile under refuses here, before any run, since no request of this plug-in derives under the
+ * empty provider is none here, the walk's refusal by path. `model` is the request's model as requestModelOf settled
+ * it on the document as given, before any drop. The caller's argument is refused as given. The document's own name
+ * is refused at the record that spelled it, in the document's own coordinates, which the reduction's remapping
+ * leaves as is. None means the document names no model. A plug-in that answers the hook and resolves an identity it
+ * builds no profile under refuses here, before any run, since no request of this plug-in derives under the
  * launcher's own for it.
  *
  * @throws {UnwritableDocumentError} as the plug-in's `underProviders` and `profileProvider`, and a resolved identity
@@ -269,7 +293,7 @@ export function sessionProvider(
   plugin: Plugin,
   session: SessionDocument,
   target: SessionTarget & { readonly tree?: string },
-  model: string | undefined,
+  model: RequestModel | undefined,
 ): SessionProvider {
   const resolvedSession = plugin.session.underProviders?.(session, target, model) ?? session;
   const named = rootModelProvider(resolvedSession.trajectory);
