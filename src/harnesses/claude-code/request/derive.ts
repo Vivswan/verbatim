@@ -422,14 +422,18 @@ export const OWN_SLOT_RULES = { shell: shellRule } as const;
 // list the model slot as an undeclared site. The dash between is not spelled, since the binary's is not ASCII.
 const MODEL_LISTING = /Model IDs(?:[^\n':]*: '[^'\n]+')+\./g;
 
-/** The harness's own prose a model string is a word of: the environment piece's listing of the current line's model ids. */
-export const slotProse: SlotProse = { model: [MODEL_LISTING] };
+// The news link the model text names: fixed prose whose slug spells a model id as a whole word.
+const NEWS_LINK = /https:\/\/www\.anthropic\.com\/news\/[A-Za-z0-9._-]+/g;
+
+/** The harness's own prose a model string is a word of: the environment piece's listing of the current line's model ids, and the news link the model text names; the derive clones both, where a site would fill a named id with the slot's value. */
+export const slotProse: SlotProse = { model: [MODEL_LISTING, NEWS_LINK] };
 
 /**
  * Where the harness prints a slot: a path as it is wherever it refers to it; the project root as its projects/
  * folder slug alone, which the memory directory the system prompt names carries; the model in the body's `model`
  * and in the model piece, by name and id or as the one sentence of an unnamed model; every other slot after its
- * label in the environment, date, or budget piece. The model-IDs listing is prose (`slotProse`), no site.
+ * label in the environment, date, or budget piece. The model-IDs listing and the news link are prose
+ * (`slotProse`), no site.
  */
 export function slotSite(name: SlotName, value: string): SlotSites {
   const own = { before: "", text: value };

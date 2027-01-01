@@ -1460,12 +1460,14 @@ test("a fill without a shell value refuses by claude-code's own shell rule", asy
 
 // The environment piece's listing of the current line's model ids (the 2.1.358 sentence, its dash as the binary
 // spells it) names four ids and, as whole words, their prefixes (`claude-sonnet-5` inside `'claude-sonnet-5-6'`,
-// `-` being no word character): the harness's own prose, cloned by the derive, which the plug-in names so the census
-// passes over it through the registered harness, since a site there would fill a listed id with the slot's value
-// (GAPS `model`).
-test("the model-IDs listing is prose: a build under a listed string or a prefix of one lists no undeclared site in the prompt or the system leaves, and no prose or a listing past the pattern lists both", () => {
+// `-` being no word character), and the model text's news link spells `claude-fable-5` inside its slug: the
+// harness's own prose, cloned by the derive, which the plug-in names so the census passes over it through the
+// registered harness, since a site there would fill a named id with the slot's value (GAPS `model`).
+test("the model-IDs listing and the news link are prose: a build under a listed string, a prefix of one, or the slug's string lists no undeclared site in the prompt or the system leaves, and no prose or a text past the pattern lists both", () => {
   const listing =
     "Model IDs \u2014 Fable 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', Sonnet 5.6: 'claude-sonnet-5-6', Haiku 5.5: 'claude-haiku-5-5'.";
+  const link =
+    "If the person asks about the differences between the two, Claude can direct them to https://www.anthropic.com/news/claude-fable-5-mythos-5 for more information.";
   const render = rendererOf(harness);
   const rows = (sentence: string, model: string, prose = harness.slotProse): string[] => {
     const text = `# Environment\n - The most recent Claude models are the Claude 5 family. ${sentence} When building AI applications, default to the latest and most capable Claude models.\n - Platform: linux`;
@@ -1501,4 +1503,13 @@ test("the model-IDs listing is prose: a build under a listed string or a prefix 
   expect(rows(listing.replaceAll("'", ""), "claude-sonnet-5-6")).toEqual(
     listed("claude-sonnet-5-6"),
   );
+
+  for (const model of ["claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "probe-model"]) {
+    expect(rows(link, model)).toEqual([]);
+  }
+  expect(rows(link, "claude-fable-5", {})).toEqual(listed("claude-fable-5"));
+  expect(rows(link, "claude-fable-5-1", {})).toEqual([]);
+  expect(
+    rows(link.replace("https://www.anthropic.com/news/", "https://example.com/"), "claude-fable-5"),
+  ).toEqual(listed("claude-fable-5"));
 });
