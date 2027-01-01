@@ -12,10 +12,10 @@ import { stringify as stringifyToml } from "smol-toml";
 import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue, ownValue } from "../../../shared/json.ts";
-import { type CompactionExtension, PAGINATED } from "../harness/records.ts";
+import type { CompactionExtension } from "../harness/records.ts";
 import { laidConfig } from "../launch/launch.ts";
 import { FORWARDED_KEYS, type homeConfig, parsedConfig } from "../request/settings.ts";
-import { extensionOf, loadedOnResume, threadIdOf, uuidSpelled } from "../store/util.ts";
+import { extensionOf, threadIdOf, uuidSpelled } from "../store/util.ts";
 import { exemplarResume } from "./laid.ts";
 
 // The recorder's endpoint the launcher mints per run (`laidConfig`): `base_url` in the provider block, or
@@ -216,12 +216,17 @@ function compactionSnapshot(step: Step, profile: Profile, threadId: string): Sna
 }
 
 /**
- * The dynamic tools a resumed thread restores (`latest_dynamic_tools` in `history/src/lib.rs`): the newest
+ * The dynamic tools a resumed thread restores (`latest_dynamic_tools` in `history/src/lib.rs`): the newest loaded
  * compaction whose snapshot the thread owns decides, a kept checkpoint's or the one a fresh compaction gets from
- * the writer's exemplar, else the laid header's own list; nothing where the thread restores none. The thread
- * owns a snapshot under the written identity (`trajectoryId`'s thread id) or the kept original the writer renames
- * (`keptId`), each a parsed UUID (`ThreadId`), whatever case it is spelled in; an owner that is none owns nothing.
+ * the writer's exemplar, else the laid header's own list; nothing where the thread restores none.
  *
+ * The thread owns a snapshot under the written identity (`trajectoryId`'s thread id) or the kept original the
+ * writer renames (`keptId`), each a parsed UUID (`ThreadId`), whatever case it is spelled in; an owner that is
+ * none owns nothing.
+ *
+ * @param checkpoints - the compaction steps among the lines Codex loads on resume, oldest first: the derive's one
+ * scan of the laid lines (request/derive.ts replayed, store/util.ts loadedOnResume), the newest checkpoint and
+ * after under a paginated header, every line under a legacy one
  * @param header - the header the writer lays for the thread (write.ts laidHeader): the kept header's, a fresh
  * thread's the exemplar's
  * @param keptId - the kept header's own thread id; none for a fresh thread
@@ -229,7 +234,7 @@ function compactionSnapshot(step: Step, profile: Profile, threadId: string): Sna
  * rejects (an owner no thread id parses, tools no list), a line its loaders skip
  */
 export function restoredDynamicTools(
-  steps: readonly Step[],
+  checkpoints: readonly Step[],
   header: JsonObject,
   keptId: string | undefined,
   profile: Profile,
@@ -243,16 +248,7 @@ export function restoredDynamicTools(
       return spelled === undefined ? [] : [spelled];
     }),
   );
-  // Under a paginated history Codex reads the newest checkpoint alone (rollout model_context.rs L39-56) and
-  // prepends the header to the lines after it (thread-store model_context.rs L76-89, delegating at L190-197;
-  // thread_processor.rs L5341-5395), so an earlier compaction's snapshot is out of its sight; a legacy history
-  // replays every line (history/src/lib.rs L905-927). A kept or fresh snapshot Codex rejects refuses where it is read.
-  const visible = loadedOnResume(
-    steps,
-    (step) => step.compaction !== undefined,
-    header.history_mode === PAGINATED,
-  ).filter((step) => step.compaction !== undefined);
-  const owned = visible
+  const owned = checkpoints
     .map((step) => ({
       fresh: extensionOf<CompactionExtension>(step)?.compacted === undefined,
       snapshot: compactionSnapshot(step, profile, threadId),

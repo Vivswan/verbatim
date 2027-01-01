@@ -2,7 +2,8 @@
 // sends nothing and the derive derives, and those under which Codex renders the mode's text, refused by name,
 // each as `collaboration_mode.rs`, `step_settings.rs` and session/mod.rs decide them.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { PROFILE, RECORDED, readFixtureDocument, withSteps } from "../harness/fixtures.ts";
 import {
@@ -16,6 +17,8 @@ import {
   withPlacement,
   worldStatePath,
 } from "../request/helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const USER_X = { type: "user", text: "x" } as const;
 const COMPACTION_STEP = { source: "system", compaction: { summary: "Summary." } } as const;

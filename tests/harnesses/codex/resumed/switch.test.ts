@@ -578,8 +578,14 @@ test("past the limit a compaction turn under a switch refuses by name, as does a
   const hashed = planted(unstored, [...path, "lines", contextAt, "payload", "comp_hash"], "2911");
   const hashedProfile = (hash: string) =>
     setInUnsafe(PROFILE, ["exemplars", "turn_context", "payload", "comp_hash"], hash) as Profile;
+  // Under the same model the compaction is the own profile's, whatever the count; the derive composes it only
+  // where the count calls it, so the move refuses by name without naming a profile it lacks. Under another model,
+  // below the limit too, it is the previous model's request, which no profile at hand carries.
   await expect(switchDerive(hashed, RECORDED, USER_X, hashedProfile("3000"))).rejects.toThrow(
-    "compaction compatibility hash 2911 and the model example-model carries 3000; Codex compacts under the previous model example-model before the turn, a request of the example-model profile, which this derive has no copy of, so use --live",
+    "compaction compatibility hash 2911 and the model example-model carries 3000; Codex compacts under example-model before the turn whatever the count, a compaction this derive composes only where the count calls it, so use --live",
+  );
+  await expect(switchDerive(hashed, slot, USER_X, hashedProfile("3000"))).rejects.toThrow(
+    "compaction compatibility hash 2911 and the model slot-model carries 3000; Codex compacts under the previous model example-model before the turn, a request of the example-model profile, which this derive has no copy of, so use --live",
   );
   expect(announces(await switchDerive(hashed, RECORDED, USER_X, hashedProfile("2911")))).toBe(
     false,
@@ -588,6 +594,28 @@ test("past the limit a compaction turn under a switch refuses by name, as does a
   expect(announces(await switchDerive(unstored, RECORDED, USER_X, hashedProfile("3000")))).toBe(
     false,
   );
+  // Under the built-in provider a compaction goes through the provider's remote route whatever model it runs
+  // under, which no profile holds a body for, so a moved hash names that remedy (no fenced run, --live included)
+  // under the same model and another alike, as a due compaction does, instead of pointing at --live.
+  const openai = await readFixtureDocument("openai.jsonl");
+  const openaiKept = keptRollout(openai);
+  const openaiContextAt = openaiKept.lines.findIndex((line) => line.type === "turn_context");
+  const openaiHashed = planted(
+    openai,
+    [...openaiKept.path, "lines", openaiContextAt, "payload", "comp_hash"],
+    "2911",
+  );
+  const openaiProfile = setInUnsafe(
+    PROFILE_OPENAI,
+    ["exemplars", "turn_context", "payload", "comp_hash"],
+    "3000",
+  ) as Profile;
+  const remote =
+    "holds no live compaction request; under the provider openai Codex compacts through the provider's own route (compact_remote_v2), which the recorder cannot answer, so no fenced run measures it, --live included";
+  await expect(switchDerive(openaiHashed, RECORDED, USER_X, openaiProfile)).rejects.toThrow(remote);
+  await expect(
+    switchDerive(openaiHashed, { ...RECORDED, model: "other-model" }, USER_X, openaiProfile),
+  ).rejects.toThrow(remote);
 });
 
 // The built-in provider's passthrough on the switch item is unmeasured, so it refuses by name; a kept compaction

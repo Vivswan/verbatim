@@ -35,7 +35,7 @@ import { difference, mapValues, omit, trim } from "es-toolkit";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
-import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { userGitPaths } from "../../../git/config.ts";
 import { repositoryAt } from "../../../git/repository.ts";
 import { type FilledProfile, fillProfile, rulesOf } from "../../../profile/measure/slots.ts";
@@ -92,9 +92,9 @@ import {
   restoredDynamicTools,
 } from "../resumed/home.ts";
 import { exemplarCompHash, type Laid, laidPaginated, replayOf } from "../resumed/laid.ts";
-import type { Reconstruction } from "../resumed/replay.ts";
+import { type Reconstruction, unreportedItems } from "../resumed/replay.ts";
 import {
-  refusePreviousModelCompaction,
+  previousModelCompaction,
   switchedBlock,
   withoutUpdatePlanInstructions,
 } from "../resumed/switch.ts";
@@ -163,7 +163,6 @@ import {
   type SettledRequest,
   settleRequest,
   skillsBudget,
-  unreportedItems,
 } from "./settings.ts";
 import {
   type CheckoutTrust,
@@ -964,9 +963,11 @@ function prefixItems(
 // Whether Codex reads the thread's base instructions as the model's own (`base_instructions_provenance`,
 // `session.rs` L920-939): the laid header's provenance says (the kept header's own, or the exemplar's shape the
 // writer takes around a text the kept header lacks); a header without one is the model's where its text equals
-// the bundled template, else nobody's; no header text at all is the model's. A profile carries the template only
-// as the prompt copy (its live base item, the template without the checklist-tool guidance), so a text that
-// strips to the copy without equalling it may or may not be the template, and refuses by name.
+// the bundled template, else nobody's; no header text at all is the model's.
+//
+// A profile carries the template only as the prompt copy (its live base item, the template without the
+// checklist-tool guidance), so a text that strips to the copy without equalling it may or may not be the
+// template, and refuses by name.
 function modelsOwnText(
   provenance: BaseInstructionsProvenance | undefined,
   own: string | undefined,
@@ -1111,14 +1112,15 @@ function laidProvider(trajectory: TrajectoryWithSteps): string {
 function refuseUnmeasuredResume(
   trajectory: TrajectoryWithSteps,
   kept: ReturnType<typeof keptExtension>,
-  header: JsonObject,
+  laid: Pick<Replayed, "header" | "checkpoints">,
   profile: Profile,
   config: ReturnType<typeof homeConfig>,
   model: string,
 ): void {
+  const { header, checkpoints } = laid;
   const keptId = kept?.rollout.meta.payload.id;
   refuseRestoredTools(
-    restoredDynamicTools(trajectory.steps, header, keptId, profile, trajectory.trajectory_id),
+    restoredDynamicTools(checkpoints, header, keptId, profile, trajectory.trajectory_id),
   );
   refuseSelectedRoots(header);
   refuseNonRootSource(header.source);
@@ -1156,9 +1158,18 @@ interface JudgedTurn {
   readonly asked: Turn;
 }
 
-// The replay of the laid file, and the lines Codex loads on resume, which its token count, settings records and
-// turn-context readings come from (store/util.ts `loadedOnResume`): under a paginated header the newest compaction
-// the writer lays and the lines after it, under a legacy header every line.
+/** What Codex reads of the laid file on resume: the replay, the lines it loads (the token count, the settings records, the turn contexts and the restored tools come from these), the compaction steps among them, and the laid header. */
+interface Replayed {
+  readonly replay: Reconstruction;
+  readonly loaded: readonly PlannedLine[];
+  readonly checkpoints: readonly Step[];
+  readonly header: JsonObject;
+}
+
+// The laid lines as Codex loads them on resume (store/util.ts `loadedOnResume`): under a paginated header the
+// newest compaction the writer lays and the lines after it, under a legacy header every line. The resume readings
+// and the restored tools (resumed/home.ts) read from this one scan; the replay keeps `select_input_compaction`'s
+// own bound (resumed/replay.ts), which asks a legacy header's newest compaction for resume metadata too.
 function replayed(
   plan: Plan,
   trajectory: AdmittedTrajectory,
@@ -1166,12 +1177,21 @@ function replayed(
   header: JsonObject,
   profile: Profile,
   model: string | undefined,
-): { replay: Reconstruction; loaded: readonly PlannedLine[] } {
+): Replayed {
   const laid: Laid = { plan, trajectory, builder, header, profile, model };
+  const loaded = loadedOnResume(
+    plan.lines,
+    (line) => line.kind === "compacted",
+    laidPaginated(laid),
+  );
 
   return {
     replay: replayOf(laid),
-    loaded: loadedOnResume(plan.lines, (line) => line.kind === "compacted", laidPaginated(laid)),
+    loaded,
+    checkpoints: loaded.flatMap((line) =>
+      line.kind === "compacted" ? [trajectory.steps[line.step] as Step] : [],
+    ),
+    header,
   };
 }
 
@@ -1271,7 +1291,14 @@ function switchedFor(
   // turn context exemplar alone carries, is read only where the restored previous settings carry one; a profile
   // without that exemplar's payload then serves a thread whose settings name no hash.
   const compHash = settings?.compHash === undefined ? undefined : exemplarCompHash(profile);
-  refusePreviousModelCompaction(settings, model, compHash, counted);
+  const reading = previousModelCompaction(settings, model, compHash, counted);
+  if (reading !== undefined) {
+    // Under the built-in provider a compaction runs through the provider's remote route whatever model it runs
+    // under (`with_model` keeps the provider, turn_context.rs), which no profile built there holds a body for:
+    // that refusal names the remedy (no fenced run, --live included) for either reason.
+    liveRequest(profile, { type: "compact" });
+    throw new Error(reading);
+  }
 
   return asked.type === "compact" ? undefined : modelSectionFor(turn, resume, model);
 }
@@ -1382,7 +1409,8 @@ export function deriveRequest(
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
   const { payload: header, baseInstructions } = laidHeaders(kept, filled, baseText).leaf.laid;
-  const { replay, loaded } = replayed(plan, trajectory, builder, header, filled, named);
+  const laid = replayed(plan, trajectory, builder, header, filled, named);
+  const { replay, loaded } = laid;
   const owners = ownersOf(threadId, kept);
   const { resumed, counted, asked } = judgedTurn(turn, replay, configured, {
     trajectory,
@@ -1403,7 +1431,7 @@ export function deriveRequest(
   const carried = opening.declaration !== undefined && window === "incremental";
   const text = instructionsOf(baseInstructions?.provenance, opening, baseText);
   const stored = replay.world;
-  refuseUnmeasuredResume(trajectory, kept, header, filled, config, model);
+  refuseUnmeasuredResume(trajectory, kept, laid, filled, config, model);
   const switched = switchedFor(
     {
       provenance: baseInstructions?.provenance,

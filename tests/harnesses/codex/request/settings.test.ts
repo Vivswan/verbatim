@@ -13,7 +13,7 @@ import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/reco
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { CODEX_VERSION } from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
-import { unreportedItems } from "../../../../src/harnesses/codex/request/settings.ts";
+import { unreportedItems } from "../../../../src/harnesses/codex/resumed/replay.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
 import {

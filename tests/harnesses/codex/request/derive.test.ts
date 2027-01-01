@@ -98,6 +98,7 @@ import {
   instructionsTextOf,
   isUuid,
   keptRollout,
+  legacyOf,
   metadataOf,
   PLACEMENT,
   PROFILE_LITE,
@@ -937,8 +938,10 @@ test("a skills listing in the history with no stored skills section draws the no
 // Codex restores the capability roots a session_meta names (`get_selected_capability_roots`, `history/src/lib.rs`)
 // and discovers skills under them (`ext/skills/src/provider/executor.rs`), which can change the selected-environment
 // skills catalog it renders where the derivation renders the update, so a thread naming any refuses by name; none,
-// or an empty list, derives. A fresh thread's header is the exemplar's (write.ts freshMeta), its roots and its
-// dynamic tools included, so the derivation reads both off the header it lays, not off a kept record alone.
+// or an empty list, derives.
+//
+// A fresh thread's header is the exemplar's (write.ts freshMeta), its roots and its dynamic tools included, so
+// the derivation reads both off the header it lays, not off a kept record alone.
 test("a session_meta naming selected capability roots refuses by name; an empty list derives; a fresh thread's exemplar naming roots or dynamic tools refuses the same way", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const rootsPath = [...keptRollout(document).path, "meta", "payload", "selected_capability_roots"];
@@ -976,6 +979,25 @@ test("a session_meta naming selected capability roots refuses by name; an empty 
   await expect(deriveFresh(laying("dynamic_tools", [tool]))).rejects.toThrow(
     "the thread restores 1 dynamic tool(s) from session_meta.dynamic_tools",
   );
+  // The restored tools read the checkpoints the derive's one scan loads: a fresh compaction (an owned clear, the
+  // exemplar's snapshot under the written id) before the kept checkpoint without a snapshot is out of sight under
+  // the fixture's paginated header, so the header's list is restored and refuses; under a legacy header every
+  // checkpoint loads and the clear stands.
+  const compacted = await readFixtureDocument("compaction.jsonl");
+  const toolsPath = [...keptRollout(compacted).path, "meta", "payload", "dynamic_tools"];
+  const keptAt =
+    compacted.trajectory.trajectories[0]?.steps.findIndex(
+      (step) => step.compaction !== undefined,
+    ) ?? -1;
+  const cleared = withSteps(planted(compacted, toolsPath, [tool]), (steps) => [
+    ...steps.slice(0, keptAt),
+    { source: "system", compaction: { summary: "Cleared." } },
+    ...steps.slice(keptAt),
+  ]);
+  await expect(derive(cleared)).rejects.toThrow(
+    "the thread restores 1 dynamic tool(s) from session_meta.dynamic_tools",
+  );
+  await expect(derive(legacyOf(cleared))).resolves.toBeDefined();
 });
 
 test("a moved home re-injects the skills block alone, a moved workspace and another day the environment block alone", async () => {
@@ -3253,9 +3275,11 @@ test("a resumed thread's thread_source, fork and parent follow its session_meta 
 
 // The writer lays a fresh thread's header from the session_meta exemplar's payload, takes that exemplar's
 // base_instructions shape around the trajectory's base text where a kept header has none, and lays a fresh turn's
-// context from the turn_context exemplar; each refuses an exemplar without a payload object (exemplarPayload). The
-// derivation reads the same headers, so it refuses the same way instead of deriving a request for a session the
-// writer cannot produce, and no earlier: a stepless thread lays no turn context, so neither side reads that exemplar.
+// context from the turn_context exemplar; each refuses an exemplar without a payload object (exemplarPayload).
+//
+// The derivation reads the same headers, so it refuses the same way instead of deriving a request for a session
+// the writer cannot produce, and no earlier: a stepless thread lays no turn context, so neither side reads that
+// exemplar.
 test("a fresh thread, or a kept header without base instructions under a base text, refuses as the writer does under a profile whose session_meta or turn_context exemplar has no payload; a stepless thread reads no turn context exemplar", async () => {
   const withoutPayload = (profile: Profile, key: string): Profile =>
     setInUnsafe(profile, ["exemplars", key], {});

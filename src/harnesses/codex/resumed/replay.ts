@@ -3,11 +3,15 @@
 // with the history edits it calls into: a rollback (`drop_last_n_user_turns`, context_manager/history.rs), the
 // call pairing the prompt normalizes (`ensure_call_outputs_present`, `remove_orphan_outputs` in
 // context_manager/normalize.rs), and the user turn boundary (`is_user_turn_boundary`, history.rs) with the
-// contextual fragments it reads (context/contextual_user_message.rs). The lines come as the writer lays them, each
-// in Codex's reading of it. A line kind the schema has no shape for (realtime, inter-agent, retained context,
-// security risk, dynamic tools) has no input here, and each branch on one is named where it stands; what the
-// request does not carry (turn attribution, retained context, guardian history, rejected audio, the last started
-// turn) is not computed.
+// contextual fragments it reads (context/contextual_user_message.rs). The lines come as the writer lays them, in
+// Codex's reading.
+//
+// A line kind the schema has no shape for (realtime, inter-agent, retained context, security risk, dynamic tools)
+// has no input here, and each branch on one is named where it stands; what the request does not carry (turn
+// attribution, retained context, guardian history, rejected audio, the last started turn) is not computed.
+//
+// The count Codex adds for the restored history's items past its usage boundary (`unreportedItems`, history.rs)
+// is read here too, from the history as restored.
 
 import { setIn } from "@thi.ng/paths";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -26,10 +30,12 @@ import {
   type ResponseItemMetadata,
   type WorldStateLine,
 } from "../harness/records.ts";
+import { approximateTokens } from "../request/listing.ts";
 import { type OriginatedItem, recordList, stringList } from "../request/wire.ts";
 import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL, type OutputOfCall } from "../store/items.ts";
 import {
   foldWorld,
+  kindOf,
   trimLeadingWhiteSpace,
   trimTrailingWhiteSpace,
   trimWhiteSpace,
@@ -164,6 +170,9 @@ const DELIVERY_COMPLETE = "codex:code-mode-delivery:v1:complete";
 
 const DELIVERY_INCOMPLETE = "codex:code-mode-delivery:v1:incomplete:";
 
+// Codex's byte estimate of an image the model sees at any detail but `original` (`RESIZED_IMAGE_BYTES_ESTIMATE`).
+const RESIZED_IMAGE_BYTES = 7373n;
+
 /**
  * A history item as the replay holds it: the item with its origin, what Codex's envelope reads beside it (the
  * line's metadata, the item's passthrough), and whether the provider receives it (a stored effort update the
@@ -273,6 +282,18 @@ interface Scanned {
 interface HookPromptRoot {
   id: string | undefined;
   text: string;
+}
+
+/**
+ * What a resumed thread's usage boundary leaves unreported: the history items after its last model-generated
+ * item, each estimated by Codex and added to the count, and whether the asked text's estimate counts beside them.
+ */
+export interface UnreportedItems {
+  /** The estimate of the items after the boundary, their model-visible bytes over four each. */
+  readonly tokens: bigint;
+
+  /** Whether the asked text's estimate counts: the history has items and no developer message follows the boundary. */
+  readonly countsPendingInput: boolean;
 }
 
 // `eq_ignore_ascii_case`: the ASCII letters folded, nothing else.
@@ -1152,4 +1173,113 @@ export function reconstructRollout(
     windowNumber: window.number,
     windowId: window.id,
   };
+}
+
+// The items Codex counts as the model's own (`is_model_generated_item`, `context_manager/history.rs`): an
+// assistant message, and every kind ITEM_KINDS puts on the response side (a part, an action, a carried item); an
+// output, a declaration, a configuration update, an agent message, or a kind the table has no shape for is not.
+function isModelItem(item: JsonObject): boolean {
+  if (item.type === "message") return item.role === "assistant";
+
+  return kindOf(item.type)?.side === "response";
+}
+
+function textBytes(value: JsonValue | undefined): bigint {
+  return typeof value === "string" ? BigInt(Buffer.byteLength(value, "utf8")) : 0n;
+}
+
+// A content element's bytes as Codex sees them: a text's own, an image's fixed estimate; an image of `original`
+// detail is sized by its pixels and an audio or encrypted element by its duration or length, neither modelled.
+function elementBytes(part: JsonValue, where: string): bigint {
+  if (!isJsonObject(part)) return 0n;
+  if (part.type === "input_text" || part.type === "output_text") return textBytes(part.text);
+  if (part.type === "input_image" && part.detail !== "original") return RESIZED_IMAGE_BYTES;
+
+  throw new Error(
+    `${where} holds a ${String(part.type)} element after the usage boundary; Codex estimates its tokens by a rule the derivation has no copy of (estimate_item_token_count in context_manager/history.rs), so use --live`,
+  );
+}
+
+function elementsBytes(parts: JsonValue | undefined, where: string): bigint {
+  if (typeof parts === "string") return textBytes(parts);
+  if (!Array.isArray(parts)) return 0n;
+
+  return parts.reduce((sum, part) => sum + elementBytes(part, where), 0n);
+}
+
+// An agent message's parts (`estimate_response_item_model_visible_bytes`): a text's bytes, and an encrypted part's
+// estimate, nine sixteenths of its length rounded up (`estimate_encrypted_function_output_length`).
+function agentPartsBytes(parts: JsonValue | undefined): bigint {
+  if (!Array.isArray(parts)) return 0n;
+
+  return parts.reduce((sum, part) => {
+    if (!isJsonObject(part)) return sum;
+    if (part.type === "encrypted_content") {
+      return sum + (textBytes(part.encrypted_content) * 9n + 15n) / 16n;
+    }
+
+    return sum + textBytes(part.text);
+  }, 0n);
+}
+
+// The JSON bytes of a payload that is itself the model's arguments (`json_content_bytes`): the compact spelling,
+// the written session's, since the writer spells every number as JSON.stringify does and Codex counts the file it
+// reads. A rollout Codex wrote itself may spell a number otherwise (`1.0`; its parser keeps the digits as written),
+// a spelling the read does not keep, so the count is the written session's alone.
+function jsonBytes(value: JsonValue | undefined): bigint {
+  return BigInt(Buffer.byteLength(JSON.stringify(value ?? null), "utf8"));
+}
+
+// An item's model-visible bytes (`estimate_response_item_model_visible_bytes`) for the kinds after the usage
+// boundary: a message's elements; an agent message's author, recipient and elements; an output's body with its
+// call id, name and namespace; a declaration's or a tool search output's JSON. A configuration update, a
+// compaction trigger or an unestimated kind counts nothing; a model-generated kind sets the boundary instead.
+function itemBytes(item: JsonObject, where: string): bigint {
+  switch (item.type) {
+    case "message":
+      return elementsBytes(item.content, where);
+    case "agent_message":
+      return textBytes(item.author) + textBytes(item.recipient) + agentPartsBytes(item.content);
+    case "tool_search_output":
+      return jsonBytes(item.tools);
+    case "function_call_output":
+      return (
+        elementsBytes(item.output, where) +
+        textBytes(item.call_id) +
+        textBytes(item.name) +
+        textBytes(item.namespace)
+      );
+    case "custom_tool_call_output":
+      return elementsBytes(item.output, where) + textBytes(item.call_id) + textBytes(item.name);
+    case "additional_tools":
+      return jsonBytes(item.tools);
+    default:
+      return 0n;
+  }
+}
+
+/**
+ * What the usage boundary of a resumed thread leaves unreported: Codex sets the boundary after the last
+ * model-generated item of the restored history, at its end where none is (`reset_last_usage_boundary`,
+ * `is_model_generated_item` in `context_manager/history.rs`), estimates each item past it at its model-visible
+ * bytes over four and adds the sum to the count (`estimated_tokens_since_last_usage`, `get_total_token_usage`).
+ *
+ * The asked text's own estimate counts only while the history has items and no developer message sits past the
+ * boundary (`can_compact_for_input` in `session/context_window.rs`), the message belonging to the next prompt.
+ *
+ * @param history - the resumed history as the derivation renders it, the items Codex restores
+ * @throws {Error} an element past the boundary has an estimate the derivation has no rule for
+ */
+export function unreportedItems(history: readonly JsonObject[]): UnreportedItems {
+  const last = history.findLastIndex(isModelItem);
+  const boundary = last === -1 ? history.length : last + 1;
+  const after = history.slice(boundary);
+  const tokens = after.reduce(
+    (sum, item, index) =>
+      sum + approximateTokens(itemBytes(item, `history item ${boundary + index}`)),
+    0n,
+  );
+  const instruction = after.some((item) => item.type === "message" && item.role === "developer");
+
+  return { tokens, countsPendingInput: history.length > 0 && !instruction };
 }

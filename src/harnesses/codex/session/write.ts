@@ -678,8 +678,10 @@ export function laidHeader(
   const laid = { ...(isJsonObject(shape) ? shape : {}), text: baseText };
   // The shape comes from a kept header the reader held to the schema or from an exemplar the profile schema
   // leaves open; the laid one is held to the rollout schema here, for the write and the derivation alike, so no
-  // header is written that the reader would not read back. The schema is stricter than Codex on one point, a
-  // null provenance, which Codex reads as none (serde's Option) and the schema refuses.
+  // header is written that the reader would not read back.
+  //
+  // The schema is stricter than Codex on one point, a null provenance, which Codex reads as none (serde's
+  // Option) and the schema refuses.
   payload.base_instructions = laid;
   assertBaseInstructions(laid);
 

@@ -21,17 +21,17 @@ import {
   type ContextLine,
   type StepExtension,
 } from "../harness/records.ts";
+import type { UnreportedItems } from "../resumed/replay.ts";
 import type { PlannedLine } from "../store/plan.ts";
 import {
   extensionOf,
-  kindOf,
   lacksRequired,
   SETTINGS_REQUIRED,
   trimWhiteSpace,
   usageOf,
   uuidSpelled,
 } from "../store/util.ts";
-import { approximateTokens, type ListingBudget, textTokens } from "./listing.ts";
+import { type ListingBudget, textTokens } from "./listing.ts";
 import type { ItemMetadata, WireShape } from "./wire.ts";
 
 export const CONFIG_FILE = "config.toml";
@@ -48,9 +48,6 @@ const CONTEXT_WINDOW_KEY = "model_context_window";
 
 // `effective_context_window_percent`: 95 on every catalog entry and on the fallback model (`model_info.rs`).
 const USABLE_WINDOW_PERCENT = 95;
-
-// Codex's byte estimate of an image the model sees at any detail but `original` (`RESIZED_IMAGE_BYTES_ESTIMATE`).
-const RESIZED_IMAGE_BYTES = 7373n;
 
 /** What a token_count event's info says: the count, whether that count already holds the retained reasoning, and the usable context window of the model that wrote it. */
 interface Counted {
@@ -79,18 +76,6 @@ export interface CountedContext {
   readonly count: bigint;
   readonly limit: bigint | undefined;
   readonly window: bigint | undefined;
-}
-
-/**
- * What a resumed thread's usage boundary leaves unreported: the history items after its last model-generated
- * item, each estimated by Codex and added to the count, and whether the asked text's estimate counts beside them.
- */
-export interface UnreportedItems {
-  /** The estimate of the items after the boundary, their model-visible bytes over four each. */
-  readonly tokens: bigint;
-
-  /** Whether the asked text's estimate counts: the history has items and no developer message follows the boundary. */
-  readonly countsPendingInput: boolean;
 }
 
 /**
@@ -1022,122 +1007,6 @@ export function refuseStrippedPersonality(
   throw new Error(
     `${source} sets ${PERSONALITY_KEY} = "none"; Codex strips the Personality section from the model's instructions before rendering and hashing them, which no fenced run measured, so use --live`,
   );
-}
-
-// The items Codex counts as the model's own (`is_model_generated_item`, `context_manager/history.rs`): an
-// assistant message, and every kind ITEM_KINDS puts on the response side (a part, an action, a carried item); an
-// output, a declaration, a configuration update, an agent message, or a kind the table has no shape for is not.
-function isModelItem(item: JsonObject): boolean {
-  if (item.type === "message") return item.role === "assistant";
-
-  return kindOf(item.type)?.side === "response";
-}
-
-function textBytes(value: JsonValue | undefined): bigint {
-  return typeof value === "string" ? BigInt(Buffer.byteLength(value, "utf8")) : 0n;
-}
-
-// A content element's bytes as Codex sees them: a text's own, an image's fixed estimate; an image of `original`
-// detail is sized by its pixels and an audio or encrypted element by its duration or length, neither modelled.
-function elementBytes(part: JsonValue, where: string): bigint {
-  if (!isJsonObject(part)) return 0n;
-  if (part.type === "input_text" || part.type === "output_text") return textBytes(part.text);
-  if (part.type === "input_image" && part.detail !== "original") return RESIZED_IMAGE_BYTES;
-
-  throw new Error(
-    `${where} holds a ${String(part.type)} element after the usage boundary; Codex estimates its tokens by a rule the derivation has no copy of (estimate_item_token_count in context_manager/history.rs), so use --live`,
-  );
-}
-
-function elementsBytes(parts: JsonValue | undefined, where: string): bigint {
-  if (typeof parts === "string") return textBytes(parts);
-  if (!Array.isArray(parts)) return 0n;
-
-  return parts.reduce((sum, part) => sum + elementBytes(part, where), 0n);
-}
-
-// An agent message's parts (`estimate_response_item_model_visible_bytes`): a text's bytes, and an encrypted part's
-// estimate, nine sixteenths of its length rounded up (`estimate_encrypted_function_output_length`).
-function agentPartsBytes(parts: JsonValue | undefined): bigint {
-  if (!Array.isArray(parts)) return 0n;
-
-  return parts.reduce((sum, part) => {
-    if (!isJsonObject(part)) return sum;
-    if (part.type === "encrypted_content") {
-      return sum + (textBytes(part.encrypted_content) * 9n + 15n) / 16n;
-    }
-
-    return sum + textBytes(part.text);
-  }, 0n);
-}
-
-// The JSON bytes of a payload that is itself the model's arguments (`json_content_bytes`): the compact spelling,
-// the written session's, since the writer spells every number as JSON.stringify does and Codex counts the file it
-// reads. A rollout Codex wrote itself may spell a number otherwise (`1.0`; its parser keeps the digits as written),
-// a spelling the read does not keep, so the count is the written session's alone.
-function jsonBytes(value: JsonValue | undefined): bigint {
-  return BigInt(Buffer.byteLength(JSON.stringify(value ?? null), "utf8"));
-}
-
-// An item's model-visible bytes (`estimate_response_item_model_visible_bytes`): a message's elements, an agent
-// message's author, recipient and elements, a call's name, namespace and arguments, an output's body with its
-// call id, name and namespace, a declaration's or a tool search output's JSON; a configuration update, a
-// compaction trigger or a kind Codex does not estimate counts nothing. A model-generated kind (a tool search
-// call among them) sets the usage boundary and never falls after it.
-function itemBytes(item: JsonObject, where: string): bigint {
-  switch (item.type) {
-    case "message":
-      return elementsBytes(item.content, where);
-    case "agent_message":
-      return textBytes(item.author) + textBytes(item.recipient) + agentPartsBytes(item.content);
-    case "tool_search_output":
-      return jsonBytes(item.tools);
-    case "function_call":
-    case "custom_tool_call":
-      return (
-        textBytes(item.name) +
-        textBytes(item.namespace ?? "functions") +
-        textBytes(item.type === "function_call" ? item.arguments : item.input)
-      );
-    case "function_call_output":
-      return (
-        elementsBytes(item.output, where) +
-        textBytes(item.call_id) +
-        textBytes(item.name) +
-        textBytes(item.namespace)
-      );
-    case "custom_tool_call_output":
-      return elementsBytes(item.output, where) + textBytes(item.call_id) + textBytes(item.name);
-    case "additional_tools":
-      return jsonBytes(item.tools);
-    default:
-      return 0n;
-  }
-}
-
-/**
- * What the usage boundary of a resumed thread leaves unreported: Codex sets the boundary after the last
- * model-generated item of the restored history, at its end where none is (`reset_last_usage_boundary`,
- * `is_model_generated_item` in `context_manager/history.rs`), estimates each item past it at its model-visible
- * bytes over four and adds the sum to the count (`estimated_tokens_since_last_usage`, `get_total_token_usage`);
- * the asked text's own estimate counts only while the history has items and no developer message sits past the
- * boundary (`can_compact_for_input` in `session/context_window.rs`), the message belonging to the next prompt.
- *
- * @param history - the resumed history as the derivation renders it, the items Codex restores
- * @throws {Error} an element past the boundary has an estimate the derivation has no rule for
- */
-export function unreportedItems(history: readonly JsonObject[]): UnreportedItems {
-  const last = history.findLastIndex(isModelItem);
-  const boundary = last === -1 ? history.length : last + 1;
-  const after = history.slice(boundary);
-  const tokens = after.reduce(
-    (sum, item, index) =>
-      sum + approximateTokens(itemBytes(item, `history item ${boundary + index}`)),
-    0n,
-  );
-  const instruction = after.some((item) => item.type === "message" && item.role === "developer");
-
-  return { tokens, countsPendingInput: history.length > 0 && !instruction };
 }
 
 // What the profile's token_count exemplar reports, the probe having run under no override.

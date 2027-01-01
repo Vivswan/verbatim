@@ -8,7 +8,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
 import { stringify as stringifyToml } from "smol-toml";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { laidConfig } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { parsedConfig } from "../../../../src/harnesses/codex/request/settings.ts";
 import {
@@ -195,12 +195,11 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
   });
   const fresh = { source: "system" as const, compaction: { summary: "s" } };
   const other = "00000000-0000-4000-8000-0000000000ff";
-
-  // A kept header owns under its own id; a fresh thread's header is the exemplar's and owns under the written id alone.
-  const restored = (
-    steps: Parameters<typeof restoredDynamicTools>[0],
-    header: JsonObject | undefined,
-  ) =>
+  // The checkpoints are the compaction steps the derive hands over, those among the lines Codex loads (request/
+  // derive.ts replayed): every one under a legacy header, the newest and after under a paginated one; the lists
+  // below spell each reading. A kept header owns under its own id; a fresh thread's header is the exemplar's and
+  // owns under the written id alone.
+  const restored = (steps: readonly Step[], header: JsonObject | undefined) =>
     restoredDynamicTools(
       steps,
       header ?? {},
@@ -231,10 +230,12 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
     restored([checkpoint(thread, [spec]), checkpoint(thread, [])], kept([spec])),
   ).toBeUndefined();
   // The owner is read as a UUID: the thread's id in upper case, the written identity or the kept original; a
-  // header whose id is none owns nothing. A kept or fresh snapshot Codex's decoder rejects (an owner no thread id parses,
-  // tools no list) is a line its loaders skip, building the context without it, so it refuses by name where the
-  // derive reads it: every checkpoint under a legacy history, the newest alone under a paginated one, where an
-  // earlier rejected checkpoint behind a fresh compaction is out of sight.
+  // header whose id is none owns nothing.
+  //
+  // A kept or fresh snapshot Codex's decoder rejects (an owner no thread id parses, tools no list) is a line its
+  // loaders skip, building the context without it, so it refuses by name where the derive reads it: every
+  // checkpoint under a legacy history, the newest alone under a paginated one, where an earlier rejected
+  // checkpoint behind a fresh compaction is out of sight.
   expect(restored([checkpoint(thread.toUpperCase(), [spec])], kept([]))?.tools).toEqual([spec]);
   expect(
     restoredDynamicTools(
@@ -246,23 +247,11 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
     ),
   ).toBeUndefined();
   const dropped = "no thread id Codex parses";
-  const paginated = { ...kept([spec]), history_mode: "paginated" };
-  const legacy = { ...kept([spec]), history_mode: "legacy" };
   const rejected = [checkpoint("", []), fresh];
   expect(() => restored([checkpoint("not-a-uuid", [spec])], kept([]))).toThrow(dropped);
-  expect(() =>
-    restoredDynamicTools(
-      [checkpoint(thread, [spec]), checkpoint("", [])],
-      paginated,
-      thread,
-      PROFILE_LITE,
-      thread,
-    ),
-  ).toThrow(dropped);
-  expect(restoredDynamicTools(rejected, paginated, thread, PROFILE_LITE, thread)).toBeUndefined();
-  expect(() => restoredDynamicTools(rejected, legacy, thread, PROFILE_LITE, thread)).toThrow(
-    dropped,
-  );
+  // A rejected checkpoint refuses wherever it stands among the handed ones: alone, or behind a fresh compaction.
+  expect(() => restored([checkpoint("", [])], kept([spec]))).toThrow(dropped);
+  expect(() => restored(rejected, kept([spec]))).toThrow(dropped);
   const unlisted = {
     source: "system" as const,
     compaction: { summary: "s" },
@@ -274,15 +263,7 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
       },
     },
   };
-  expect(() =>
-    restoredDynamicTools(
-      [checkpoint(thread, [spec]), unlisted],
-      paginated,
-      thread,
-      PROFILE_LITE,
-      thread,
-    ),
-  ).toThrow("no list Codex decodes");
+  expect(() => restored([unlisted], kept([spec]))).toThrow("no list Codex decodes");
   // A fresh compaction's snapshot is the exemplar's as the writer stamps it, decoded the same way: an exemplar
   // whose tools is no list writes a line Codex rejects.
   const unlistedExemplar = setInUnsafe(
@@ -318,9 +299,10 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
     refuseRestoredTools({ source: "session_meta.dynamic_tools", tools: [spec] }),
   ).toThrow("restores 1 dynamic tool(s) from session_meta.dynamic_tools");
   expect(() => refuseRestoredTools(undefined)).not.toThrow();
-  // Under a paginated history Codex reads the newest checkpoint alone and prepends the header to the lines after
-  // it, so a complete compaction without a snapshot (resume_metadata null) hides an earlier owned clear and the
-  // header's list is restored; a legacy history replays every line, and the earlier clear stands.
+  // A complete compaction without a snapshot (resume_metadata null) restores nothing of its own: handed alone, as
+  // a paginated resume hands the newest checkpoint, the header's list is restored; handed behind an earlier owned
+  // clear, as a legacy resume hands every checkpoint, the clear stands (the bound itself is pinned through the
+  // derive in request/derive.test.ts).
   const unsnapshotted = {
     source: "system" as const,
     compaction: { summary: "s" },
@@ -328,23 +310,9 @@ test("the newest owned checkpoint decides the restored dynamic tools over the se
       [VERBATIM_EXTENSION_NAMESPACE]: { compacted: { payload: { resume_metadata: null } } },
     },
   };
-  const hidden = [checkpoint(thread, []), unsnapshotted];
-  expect(
-    restoredDynamicTools(
-      hidden,
-      { ...kept([spec]), history_mode: "paginated" },
-      thread,
-      PROFILE_LITE,
-      thread,
-    ),
-  ).toEqual({ source: "session_meta.dynamic_tools", tools: [spec] });
-  expect(
-    restoredDynamicTools(
-      hidden,
-      { ...kept([spec]), history_mode: "legacy" },
-      thread,
-      PROFILE_LITE,
-      thread,
-    ),
-  ).toBeUndefined();
+  expect(restored([unsnapshotted], kept([spec]))).toEqual({
+    source: "session_meta.dynamic_tools",
+    tools: [spec],
+  });
+  expect(restored([checkpoint(thread, []), unsnapshotted], kept([spec]))).toBeUndefined();
 });
