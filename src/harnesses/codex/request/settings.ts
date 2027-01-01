@@ -220,13 +220,12 @@ const UNENCODED_TABLES: Readonly<Record<string, string>> = {
 const MODEL_INSTRUCTIONS_EFFECT =
   "Codex then announces the new base instructions in a <model_instructions> developer item and re-sends the history in its own item shape, which the derivation has no copy of (measured), so use --live";
 
-// The keys Codex answers with items the derivation has no copy of, each with its measured effect, which the refusal
-// names (`project_doc_fallback_filenames` by the source's reading: the fence on this host lays no workspace tree).
+// Keys Codex answers with items the derive lacks; project_doc_fallback_filenames alone rests on the source, unmeasured.
 const REFUSED_KEYS: Readonly<Record<string, string>> = {
   instructions: MODEL_INSTRUCTIONS_EFFECT,
   model_instructions_file: MODEL_INSTRUCTIONS_EFFECT,
   project_doc_fallback_filenames:
-    "Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs), which the fence on this host shows no workspace tree to measure, so use --live where it can",
+    "Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs), which no fenced run measured, so use --live",
   model_catalog_json:
     "Codex then takes the model's catalog entry from that file, which decides the request's shape (the route, the tools, the context window), where the profile measured the bundled catalog's, so use --live",
 };

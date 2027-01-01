@@ -1001,7 +1001,7 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       'project_doc_fallback_filenames = ["NOTES.md"]\n',
-      "sets project_doc_fallback_filenames; Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs)",
+      "sets project_doc_fallback_filenames; Codex then reads the named files as project documents where a directory holds no AGENTS.md (candidate_filenames in agents_md.rs), which no fenced run measured, so use --live",
     ],
     [
       'include_environment_context = "no"\n',
