@@ -1,5 +1,5 @@
-// Small helpers the ATIF stages share: BOM stripping, the text as bytes, exact JSON parsing, number predicates, the
-// RFC 3339 clock, the text of a step's content joined, and the graph over ids the cycle and order searches run on.
+// Small helpers the ATIF stages share: the text as bytes, exact JSON parsing, number predicates, the RFC 3339
+// clock, the text of a step's content joined, and the graph over ids the cycle and order searches run on.
 
 // The module paths, not the package root: with the root index in the reader's import graph, the memory probe of
 // tests/atif/v2/read.test.ts grew by the file's size; by path it stays at a few megabytes, as before these imports.
@@ -22,7 +22,6 @@ const MINUTE_MS = 60_000;
 // becomes a double, so a fraction of any width converts inside the safe-integer range.
 const FRACTION_MS_DECIMALS = 9;
 const SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
-const BOM = "\uFEFF";
 // The JSON spelling of every number with a fraction or an exponent, by the object or array holding it and the
 // key. JSON.parse has already made 1.00000000000000001 into 1 by the time anything else sees it, so the
 // spelling survives only here, for the schema walk to hold integer fields to.
@@ -54,13 +53,6 @@ export type IdGraph = Graph.DirectedGraph<string, undefined>;
 /** A value as a refusal spells it: its JSON, or `absent` for undefined. */
 export function shown(value: unknown): string {
   return value === undefined ? "absent" : JSON.stringify(value);
-}
-
-/** `text` without a leading UTF-8 byte order mark, and whether one was there. */
-export function stripBom(text: string): { readonly text: string; readonly stripped: boolean } {
-  const stripped = text.startsWith(BOM);
-
-  return { text: stripped ? text.slice(BOM.length) : text, stripped };
 }
 
 /** The lines of `text` as UTF-8, one chunk each, for a destination that takes bytes. */

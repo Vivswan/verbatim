@@ -504,6 +504,7 @@ The built programs and library inline every runtime dependency, so a copy of thi
 | `signal-exit`                                       | 4.1.0              | ISC            |
 | `smol-toml`                                         | 1.9.1              | BSD-3-Clause   |
 | `sort-keys`                                         | 6.0.1              | MIT            |
+| `strip-bom`                                         | 5.0.0              | MIT            |
 | `strip-bom-string`                                  | 1.0.0              | MIT            |
 | `strip-final-newline`                               | 4.0.0              | MIT            |
 | `strnum`                                            | 2.5.1              | MIT            |
@@ -6731,6 +6732,22 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### sort-keys 6.0.1
+
+`license`:
+
+```text
+MIT License
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+### strip-bom 5.0.0
 
 `license`:
 

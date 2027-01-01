@@ -1,6 +1,7 @@
 // The ATIF v1.0 to v1.8 document: its shapes, the parser that holds a JSON value to them and refuses what breaks
 // a v1 rule (naming the suite's v1 slug), and the archival timestamp normalizer, since v1 timestamps are looser
 // than RFC 3339. The upgrade to v2 records lives in v1.ts.
+import stripBom from "strip-bom";
 import { isJsonObject, type JsonObject } from "../../shared/json.ts";
 import { AtifError, type Finding, type RuleSlug, type StepSource } from "../document/records.ts";
 import {
@@ -8,7 +9,6 @@ import {
   isNonNegativeNumber,
   type Mutable,
   parseJson,
-  stripBom,
   utcMs,
 } from "../document/util.ts";
 
@@ -846,14 +846,14 @@ function parseTrajectory(value: unknown, path: string): V1Trajectory {
  */
 export function parseV1Document(text: string, label: string, warnings: Finding[]): V1Trajectory {
   const body = stripBom(text);
-  if (body.stripped) {
+  if (body !== text) {
     warnings.push({
       rule: "reader-stripped-bom",
       message: `stripped a UTF-8 byte order mark from ${label}`,
     });
   }
 
-  return parseTrajectory(parseJson(body.text, { label }), label);
+  return parseTrajectory(parseJson(body, { label }), label);
 }
 
 function pad(value: number, width = 2): string {

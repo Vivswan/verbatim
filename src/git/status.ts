@@ -42,6 +42,7 @@ import {
   ExcludeRules,
   type PatternList,
   patternList,
+  ruleLines,
 } from "./exclude.ts";
 import { hasAlternates } from "./history.ts";
 import {
@@ -83,7 +84,6 @@ const INFO_EXCLUDE = join("info", "exclude");
 const IGNORE_FILE = ".gitignore";
 const CARRIAGE_RETURN = 0x0d;
 const IDENT_KEYWORD = "$Id";
-const BYTE_ORDER_MARK = Buffer.from([0xef, 0xbb, 0xbf]);
 // The attributes that change what git compares a work tree file to (convert.c): a filter, end-of-line
 // normalization, keyword expansion, a work tree encoding.
 const FILTER_ATTRIBUTE = /^filter=(.+)$/;
@@ -1491,24 +1491,14 @@ function attributesOf(
 
   // A comment is a line whose first non-blank character is `#` (attr.c); a `#` inside a pattern is the pattern's.
   return files
-    .flatMap(
-      ([file, noFollow, fallback, directoryAs]) =>
-        withoutBom(ruleBytes(file, noFollow, fallback, directoryAs))
-          ?.toString("utf8")
-          .split(/\r?\n/) ?? [],
-    )
-    .map((line) => line.split("\0")[0]?.trim() ?? "")
+    .flatMap(([file, noFollow, fallback, directoryAs]) => {
+      const bytes = ruleBytes(file, noFollow, fallback, directoryAs);
+
+      return bytes === undefined ? [] : ruleLines(bytes);
+    })
+    .map((line) => line.trim())
     .filter((line) => line !== "" && !line.startsWith(COMMENT))
     .flatMap((line) => line.split(/\s+/).slice(1));
-}
-
-// The bytes of an attributes file without the UTF-8 byte order mark git skips (attr.c).
-function withoutBom(bytes: Buffer | undefined): Buffer | undefined {
-  if (bytes === undefined) return undefined;
-
-  return bytes.subarray(0, BYTE_ORDER_MARK.length).equals(BYTE_ORDER_MARK)
-    ? bytes.subarray(BYTE_ORDER_MARK.length)
-    : bytes;
 }
 
 // A filter attribute naming no driver of the repository's own configuration (one it names the harness switches

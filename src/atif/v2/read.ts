@@ -13,6 +13,7 @@ import * as Graph from "effect/Graph";
 import * as Option from "effect/Option";
 import { pick } from "es-toolkit";
 import pointer from "json-pointer";
+import stripBom from "strip-bom";
 import { beside } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
 import { lines, namedLines } from "../../shared/lines.ts";
@@ -61,7 +62,6 @@ import {
   idGraph,
   parseJson,
   shown,
-  stripBom,
 } from "../document/util.ts";
 import { DOCUMENT, type Placed, TRAJECTORY_RECORD, typedAt } from "../schema/position.ts";
 import { validateRecord } from "../schema/validate.ts";
@@ -229,7 +229,7 @@ function splitLines(text: string): string[] {
 // The first line's byte order mark comes off here, so a text's lines and a file's meet one rule.
 function firstLine(raw: string, warnings: Finding[]): string {
   const body = stripBom(raw);
-  if (body.stripped) {
+  if (body !== raw) {
     warnings.push({
       rule: "reader-stripped-bom",
       message: "stripped a UTF-8 byte order mark",
@@ -237,7 +237,7 @@ function firstLine(raw: string, warnings: Finding[]): string {
     });
   }
 
-  return body.text;
+  return body;
 }
 
 function parseLine(raw: string, line: number): JsonObject {

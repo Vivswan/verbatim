@@ -9,6 +9,7 @@
 
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
+import stripBom from "strip-bom";
 import { asciiFolded, isMissing } from "../shared/fs.ts";
 import type { Repository } from "./repository.ts";
 
@@ -30,8 +31,6 @@ const HOME_PREFIX = "~/";
 // git expands this lead to its installation prefix (interpolate_path), which no file tells this reader.
 const INSTALL_PREFIX = "%(prefix)/";
 const RELATIVE_PREFIX = "./";
-// A text file may open with the byte order mark, which git skips before reading.
-const BYTE_ORDER_MARK = "\uFEFF";
 // The conditions this reader judges, by what each matches its pattern against (include_condition_is_true): the
 // repository's own directory, its work tree, HEAD's branch; and the two it refuses, a remote's url match (the
 // remotes unread here) and a hostname match (judged by a git newer than 2.56, so what the harness's git says is
@@ -380,7 +379,8 @@ function variableOf(
 // Every entry of a configuration file's text, section headers setting where the variables after them belong, a
 // variable on a header's own line read as git reads it, and one before any section listed under none.
 function entriesOf(text: string, file: string): ConfigEntry[] {
-  const lines = (text.startsWith(BYTE_ORDER_MARK) ? text.slice(1) : text).split(/\r?\n/);
+  // git skips a byte order mark opening the file before reading it.
+  const lines = stripBom(text).split(/\r?\n/);
   const entries: ConfigEntry[] = [];
   let section = "";
   let subsection: string | undefined;

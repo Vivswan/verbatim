@@ -19,12 +19,11 @@
 import ignore, { type Ignore } from "ignore";
 import { outsideAscii } from "../shared/fs.ts";
 
-const LINE_FEED = 0x0a;
-const CARRIAGE_RETURN = 0x0d;
-const NUL = 0x00;
 const COMMENT = "#";
-// A text file may open with the UTF-8 byte order mark, which git skips before reading the patterns.
-const BYTE_ORDER_MARK = Buffer.from([0xef, 0xbb, 0xbf]);
+
+// The decoder drops a byte order mark opening a file (ignoreBOM false), as git does before its rules (attr.c, dir.c).
+const UTF8 = new TextDecoder();
+
 // An escaped character the library reads as a regular expression's escape where git reads the character: a
 // letter, a digit, or a `?`.
 const ESCAPE_REFUSED = /[A-Za-z0-9?]/;
@@ -44,24 +43,11 @@ export class ExcludeRefusal extends Error {
   }
 }
 
-// The lines of an ignore file's bytes as git reads them: the byte order mark skipped, each line's carriage return
-// cut, the rule ended at a NUL (git reads each as a C string), decoded as UTF-8 (a name outside it is refused
-// before any rule is consulted).
-function linesOf(text: Uint8Array): string[] {
-  const lines: string[] = [];
-  let from = Buffer.from(text.subarray(0, BYTE_ORDER_MARK.length)).equals(BYTE_ORDER_MARK)
-    ? BYTE_ORDER_MARK.length
-    : 0;
-  while (from <= text.length) {
-    let end = text.indexOf(LINE_FEED, from);
-    if (end === -1) end = text.length;
-    const cut = end > from && text[end - 1] === CARRIAGE_RETURN ? end - 1 : end;
-    const nul = text.subarray(from, cut).indexOf(NUL);
-    lines.push(Buffer.from(text.subarray(from, nul === -1 ? cut : from + nul)).toString("utf8"));
-    from = end + 1;
-  }
-
-  return lines;
+/** The lines of a rules file's bytes as git reads them (an ignore file, an attributes file): the byte order mark skipped, each line's carriage return cut, the rule ended at a NUL (git reads each as a C string), decoded as UTF-8. */
+export function ruleLines(text: Uint8Array): string[] {
+  return UTF8.decode(text)
+    .split("\n")
+    .map((line) => line.replace(/\r$/, "").split("\0", 1)[0] ?? "");
 }
 
 /** One character of a rule as git's parser reads it: escaped by a backslash before it, or as it stands. */
@@ -280,7 +266,7 @@ export function patternList(
   ignoreCase: boolean,
   file: string,
 ): PatternList {
-  const rules = linesOf(text).filter((line) => line !== "" && !line.startsWith(COMMENT));
+  const rules = ruleLines(text).filter((line) => line !== "" && !line.startsWith(COMMENT));
   for (const rule of rules) {
     const refused = refusedForm(rule, ignoreCase);
     if (refused !== undefined) {

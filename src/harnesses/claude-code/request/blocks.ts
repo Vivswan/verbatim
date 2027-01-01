@@ -14,6 +14,7 @@ import { projectPathToHash } from "cc-session-io";
 import { difference } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import stripBom from "strip-bom";
 import { visit } from "tree-visit";
 import {
   ConfigError,
@@ -61,7 +62,6 @@ const UNMEASURED_FILES = ["CLAUDE.local.md", join(".claude", AGENTS_FILE)] as co
 // quote, or inside a word such as an address, is none); the derive expands none, so a file carrying one refuses.
 const IMPORT = /(?<![\w"'])@(?:[^\s\\"']|\\ )+/;
 const FENCE_START = /^ {0,3}[`~]{3}/;
-const BOM = "\uFEFF";
 // The rules directory under the workspace the harness loads path-less rules from at launch, in a way no capture measured.
 const WORKSPACE_RULES_DIR = join(".claude", "rules");
 const INSTRUCTIONS_HEADER =
@@ -562,7 +562,7 @@ function outsideCode(text: string, spans: MarkdownCode["spans"]): string {
 // went, since the harness strips a block comment before it expands imports (measured at 2.1.358, the same path
 // outside a comment the control, GAPS `instruction-comments`).
 function quotedBody(raw: string, frontmatter: boolean): QuotedBody {
-  const bare = raw.startsWith(BOM) ? raw.slice(BOM.length) : raw;
+  const bare = stripBom(raw);
   const text = frontmatter ? bare.replace(FRONTMATTER, "") : bare;
   const code = markdownCode(text);
   const content = withoutBlockComments(text, code.fencedLines);

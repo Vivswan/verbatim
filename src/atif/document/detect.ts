@@ -1,6 +1,6 @@
 // Which ATIF a file is, from its first line alone, in the order the spec's migration reference fixes.
+import stripBom from "strip-bom";
 import { isJsonObject, type JsonObject, parsedObject } from "../../shared/json.ts";
-import { stripBom } from "./util.ts";
 
 /**
  * `v2-trajectories` and `v2-events` are NDJSON with a `meta` header; `v2-events-headerless` opens with an event
@@ -11,7 +11,7 @@ export type AtifFormat =
 
 /** The first line of `text`, without a byte order mark, as a JSON object; undefined when it is not one. */
 function firstLineObject(text: string): JsonObject | undefined {
-  const body = stripBom(text).text;
+  const body = stripBom(text);
   const end = body.indexOf("\n");
 
   return parsedObject(end === -1 ? body : body.slice(0, end));
