@@ -476,10 +476,28 @@ function removeStaleRuntime(runDir: string): SweepOutcome {
 // repair would run with the pause process standing; one that is another sweeper's waits for that sweeper.
 // A lock with no home beside it is a launcher killed between the two; the release takes it.
 // A lock that cannot be made beside a home that is not there (a homes root this process may not write) leaves
-// the runtime directory listed without its home to its own lock.
+// the runtime directory listed without its home to its own lock; a failure past the lock never sweeps a runtime
+// directory guessed under this sweeper's own parent, since the home's record, not the guess, names the real one.
 function removeStaleRun(home: string, runtimeRoot: string): void {
+  let release: Disposable;
   try {
-    using _held = held(home);
+    release = held(home);
+  } catch (error) {
+    const outcome = failureAt(error, home);
+    if (outcome === "deferred") return;
+    if (outcome === "failed") {
+      process.stderr.write(leftBehind("stale home", home, error));
+
+      return;
+    }
+
+    removeStaleRuntime(runDirOf(runtimeRoot, home));
+
+    return;
+  }
+
+  try {
+    using _held = release;
     const runtime = removeStaleRuntime(recordedRunDir(home, runtimeRoot));
     if (runtime === "deferred" || !isThere(home)) return;
     if (runtime === "failed") {
@@ -491,15 +509,9 @@ function removeStaleRun(home: string, runtimeRoot: string): void {
     makeRemovable(Buffer.from(home));
     removed("stale home", home);
   } catch (error) {
-    const outcome = failureAt(error, home);
-    if (outcome === "deferred") return;
-    if (outcome === "failed") {
-      process.stderr.write(leftBehind("stale home", home, error));
+    if (failureAt(error, home) !== "failed") return;
 
-      return;
-    }
-
-    removeStaleRuntime(runDirOf(runtimeRoot, home));
+    process.stderr.write(leftBehind("stale home", home, error));
   }
 }
 
