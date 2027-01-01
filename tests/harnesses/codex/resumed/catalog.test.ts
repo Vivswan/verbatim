@@ -718,8 +718,9 @@ test("the laid provider is the trajectory's agent provider, else the launcher's,
 
 // The reverted pair laid under `directory` with one settings event added, naming the launcher's provider as the
 // writer fills it, `fields` whole or bare of the two the writer supplies (cwd and the provider): first in the base's
-// retained prefix (every later ordinal and the cut moved up one) or last in the child; the base a day before the
-// child, as Codex lays a thread whose revert came the next day. The child's path.
+// retained prefix (every later ordinal and the cut moved up one) or last in the child; the base and the child under
+// separate day directories, which the base lookup spans (it finds a rollout by id anywhere under the home's
+// sessions tree). The child's path.
 function layPairWithSettings(
   directory: string,
   segment: "base" | "child",

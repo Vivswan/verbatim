@@ -1419,12 +1419,14 @@ test(
 
 // The hand-authored MCP-tools session: its snapshot row carries the string's own tools and three MCP tools of a
 // server no config file names, one more of them the session loaded through ToolSearch (a `deferred_tools_record`
-// row defines it; the session carries no delta row), and its last shape row declares them all. The derive carries the row's MCP tools after the own tools by name, the loaded one after
-// them, the placeholder before the last, each as the row or the record defines it (the session supplies the tools,
-// GAPS declared-tools, mcp-row-tool). A session of one prompt has the same shape row but a snapshot row without
-// tools (the harness writes them from its second row on): every tool rides as the shape row defines it, the own
-// tools included, so the list is the same.
-test("the MCP-tools session derives its declared MCP tools after the own tools by name, the loaded one after them, from its snapshot row or, with a row carrying no tools, from its shape row, the same list", async () => {
+// row defines it; the session carries no delta row), and its last shape row declares them all. The derive carries
+// the row's MCP tools after the own tools by name, the loaded one after them, the placeholder before the last, each
+// as the row or the record defines it (the session supplies the tools, GAPS declared-tools, mcp-row-tool). A
+// session of one prompt has the same shape row but a snapshot row without tools (the harness writes them from its
+// second row on): the own and the row's MCP tools then ride as the shape row defines them, the loaded one still as
+// the record does, so the list is the same. The shape row describes the loaded tool unlike the record, so the same
+// list pins which definition it took.
+test("the MCP-tools session derives its declared MCP tools after the own tools by name, the loaded one after them as the record defines it, from its snapshot row or, with a row carrying no tools, from its shape row, the same list", async () => {
   await withScratch(async (home) => {
     const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const read = await readSession(MCP_TOOLS_SESSION);
