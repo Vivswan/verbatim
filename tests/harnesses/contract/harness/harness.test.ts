@@ -3,6 +3,7 @@
 // admission through one rule, and a failure after the drop carries the dropped fields. The version notice `from`
 // prints is built from what the store said.
 import { expect, type Mock, mock, setDefaultTimeout, test } from "bun:test";
+import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import { lineOf } from "../../../../src/harnesses/contract/harness/behavior.ts";
 import {
   droppedBefore,
@@ -142,6 +143,24 @@ test.each(
     const thrown = run(stub, WHOLE);
     await expect(thrown).rejects.toBeInstanceOf(WriteAfterDropError);
     await expect(thrown).rejects.toMatchObject({ dropped: REFUSED, cause: failure, message });
+  },
+);
+
+// A document no drop makes writable is the refusal after the drop as before it, never the writer's defect: the
+// attempt's UnwritableDocumentError surfaces as itself, the dropped fields on it so a caller lists the drop first.
+// The conformance suite met one: a member whose only model rode on a field the store dropped.
+test.each(ATTEMPTS)(
+  "%s surfaces an unwritable document after the drop as that refusal itself, the dropped fields on it",
+  async (_name, member, run) => {
+    const unwritable = new UnwritableDocumentError("no model is left", {
+      harness: "stub",
+      path: "agent.model",
+    });
+    const { stub } = failing(member, [new UnsupportedFieldsError("stub", REFUSED), unwritable]);
+
+    const thrown = run(stub, WHOLE);
+    await expect(thrown).rejects.toBe(unwritable);
+    await expect(thrown).rejects.toMatchObject({ dropped: REFUSED });
   },
 );
 

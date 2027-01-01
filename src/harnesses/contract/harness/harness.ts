@@ -2,6 +2,7 @@
 // its store, `probe` is the suites the binary is driven through, `dialect` the wire it speaks, and `deriveRequest`
 // the request it would send. The nouns it is spelled in are records.ts's, which names no plug-in back.
 
+import { UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
@@ -629,7 +630,8 @@ export function unlimited(tokens: number): TokensBeforeCompact {
 
 /**
  * The write failed after the refused fields were dropped: what was dropped, the failure as `cause`, and the message
- * the caller reads, the cause's own or, for a second refusal, the writer's defect spelled out.
+ * the caller reads, the cause's own or, for a second refusal, the writer's defect spelled out. A document no drop
+ * makes writable is never this error: that refusal surfaces as itself, the dropped fields on it.
  */
 export class WriteAfterDropError extends Error {
   readonly dropped: readonly UnsupportedField[];
@@ -738,7 +740,8 @@ function whole(document: SessionDocument): Reduced {
  * is the attempt.
  *
  * @throws {Error} the writer's defect: a refusal naming a path the document does not hold, before any drop
- * @throws {WriteAfterDropError} the attempt less the dropped fields failed, a second refusal as the writer's defect
+ * @throws {UnwritableDocumentError} no drop makes the document writable: the attempt less the dropped fields refused it whole, the dropped fields on the error
+ * @throws {WriteAfterDropError} the attempt less the dropped fields failed otherwise, a second refusal by fields as the writer's defect
  * @throws whatever else the first attempt throws, as it throws it
  */
 async function lessRefused<T>(
@@ -768,6 +771,8 @@ async function lessRefused<T>(
   try {
     return { document: reduced, dropped: refusal.fields, removed, outcome: await attempt(reduced) };
   } catch (error) {
+    if (error instanceof UnwritableDocumentError) throw withDropped(error, refusal.fields);
+
     const message =
       error instanceof UnsupportedFieldsError
         ? `the ${plugin.name} writer refused again after dropping what it named, which is a defect of that writer: ${error.paths.join(", ")}`

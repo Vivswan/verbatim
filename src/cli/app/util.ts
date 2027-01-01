@@ -19,7 +19,6 @@ import {
   type UnsupportedField,
   UnsupportedFieldsError,
   UnwritableDocumentError,
-  WriteAfterDropError,
 } from "../../api/entry/index.ts";
 import { integerOf } from "../../shared/json.ts";
 import { labelOf } from "./help.ts";
@@ -79,10 +78,8 @@ export function refuseFlagValues(command: CommandUnknownOpts): void {
 }
 
 // The input is at fault, not the invocation: the store's refusal of fields, or a document no drop makes writable,
-// found on the first write or on the write after the drop, which carries it as its cause.
+// on the first write and on the write after the drop alike.
 function isDocumentFault(error: Error): boolean {
-  if (error instanceof WriteAfterDropError) return error.cause instanceof UnwritableDocumentError;
-
   return error instanceof UnsupportedFieldsError || error instanceof UnwritableDocumentError;
 }
 
