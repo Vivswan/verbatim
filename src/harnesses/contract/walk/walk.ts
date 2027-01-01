@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe } from "@thi.ng/paths";
 import { fromUnixTime } from "date-fns";
 import { difference, isEmptyObject, omit, pick, remove, uniq } from "es-toolkit";
+import { type Visit, visit } from "neotraverse/safe";
 import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -1022,29 +1023,26 @@ function namespaceFault(payload: unknown): string | undefined {
   return isEmptyObject(payload) ? EMPTY_NAMESPACE : undefined;
 }
 
-// The entries of a list or a record, each walked on its own through `refuseLeaves` below; under an extensions
-// map of the document's own records a payload that is no record with a key is named instead of walked.
-function refuseEntries(
-  out: UnsupportedField[],
-  value: readonly unknown[] | Record<string, unknown>,
-  keys: readonly FieldKey[],
-  walk: LeafWalk,
-  extensions: boolean,
-): void {
-  const entries: Iterable<[FieldKey, unknown]> = Array.isArray(value)
-    ? value.entries()
-    : Object.entries(value);
-  for (const [key, inner] of entries) {
-    const at = [...keys, key];
-    const fault = extensions ? namespaceFault(inner) : undefined;
-    if (fault === undefined) refuseLeaves(out, inner, at, walk);
-    else if (!walk.skip(at)) out.push({ path: walk.spell(at), why: fault });
-  }
-}
-
 // Whether a value's own key would be given back as given: an index, or a key the store's strings can spell.
 function spelledKey(key: FieldKey | undefined, limits: EncodingLimits): boolean {
   return typeof key !== "string" || limits.strings !== "wellFormed" || key.isWellFormed();
+}
+
+// Why a value is named whole at `at`, before any leaf of it: a payload under an extensions map of the document's
+// own records that is no record with a key, a key the store's strings cannot spell, or the empty extensions map,
+// which no reader gives back; `under` is the kind of the container it sits in, none at the root, the caller's.
+function faultAt(
+  value: unknown,
+  at: readonly FieldKey[],
+  kind: SchemaKind | undefined,
+  under: SchemaKind | undefined,
+  limits: EncodingLimits,
+): string | undefined {
+  const fault = under === "namespaces" ? namespaceFault(value) : undefined;
+  if (fault !== undefined) return fault;
+  if (!spelledKey(at.at(-1), limits)) return ENCODED_TEXT;
+
+  return kind === "namespaces" && isEmptyObject(value) ? EMPTY_EXTENSIONS : undefined;
 }
 
 /**
@@ -1059,20 +1057,29 @@ export function refuseLeaves(
   walk: LeafWalk,
 ): void {
   const { skip, spell, limits, root } = walk;
-  if (skip(keys)) return;
-  // An extensions map here is where an empty map or an empty namespace payload is a value no reader gives back; a
-  // time field is one the store encodes, the header's own fields aside, which every writer derives on read.
-  const kind = kindAt(keys, root);
-  const extensions = kind === "namespaces";
-  const timed = kind === "timestamp" && !ownHeaderAt(keys);
-  if (!spelledKey(keys.at(-1), limits)) {
-    out.push({ path: spell(keys), why: ENCODED_TEXT });
-  } else if (extensions && isEmptyObject(value)) {
-    out.push({ path: spell(keys), why: EMPTY_EXTENSIONS });
-  } else if (Array.isArray(value) || isJsonObject(value)) {
-    refuseEntries(out, value, keys, walk, extensions);
-  } else {
-    refuseLeaf(out, value, keys, walk, timed);
+  // Each container's schema kind, read back at its entries.
+  const kinds = new Map<Visit, SchemaKind | undefined>();
+  for (const node of visit(value)) {
+    const at = [...keys, ...(node.path as FieldKey[])];
+    if (skip(at)) {
+      node.skip();
+      continue;
+    }
+
+    // A time field is one the store encodes, the header's own fields aside, which every writer derives on read.
+    const kind = kindAt(at, root);
+    const under = node.parent === undefined ? undefined : kinds.get(node.parent);
+    const why = faultAt(node.value, at, kind, under, limits);
+    if (why !== undefined) {
+      node.skip();
+      out.push({ path: spell(at), why });
+    } else if (Array.isArray(node.value) || isJsonObject(node.value)) {
+      kinds.set(node, kind);
+    } else {
+      // A leaf to the rule, a kept number literal among them, which is an object to the library.
+      node.skip();
+      refuseLeaf(out, node.value, at, walk, kind === "timestamp" && !ownHeaderAt(at));
+    }
   }
 }
 
@@ -1085,23 +1092,28 @@ export function verbatimHolders(
   value: unknown,
   keys: readonly FieldKey[],
 ): (readonly FieldKey[])[] {
-  if (schemaAt(keys) === "free") return [];
-  if (Array.isArray(value)) {
-    return value.flatMap((item, index) => verbatimHolders(item, [...keys, index]));
+  const holders: (readonly FieldKey[])[] = [];
+  for (const node of visit(value)) {
+    const at = [...keys, ...(node.path as FieldKey[])];
+    const kind = schemaAt(at);
+    // A record's own extensions map holds payloads, no holder among them.
+    if (kind === "free" || (kind === "namespaces" && node.key === EXTENSIONS)) {
+      node.skip();
+      continue;
+    }
+    if (!isJsonObject(node.value)) {
+      // A list is walked into; a leaf is not, a kept number literal (an object to the library) among them.
+      if (!Array.isArray(node.value)) node.skip();
+      continue;
+    }
+
+    const map = node.value[EXTENSIONS];
+    const namespaces = schemaAt([...at, EXTENSIONS]) === "namespaces";
+    const marked = isJsonObject(map) && Object.hasOwn(map, VERBATIM_EXTENSION_NAMESPACE);
+    if (namespaces && marked) holders.push(at);
   }
-  if (!isJsonObject(value)) return [];
 
-  const map = value[EXTENSIONS];
-  const namespaces = schemaAt([...keys, EXTENSIONS]) === "namespaces";
-  const marked = isJsonObject(map) && Object.hasOwn(map, VERBATIM_EXTENSION_NAMESPACE);
-  const own = namespaces && marked ? [keys] : [];
-
-  return [
-    ...own,
-    ...Object.entries(value).flatMap(([key, inner]) =>
-      namespaces && key === EXTENSIONS ? [] : verbatimHolders(inner, [...keys, key]),
-    ),
-  ];
+  return holders;
 }
 
 /**

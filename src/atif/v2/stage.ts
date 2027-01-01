@@ -11,7 +11,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
 import { stringifyChunked } from "@discoveryjs/json-ext";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
+import { transform } from "neotraverse/safe";
+import { isNumberLiteral, type JsonObject, type JsonValue } from "../../shared/json.ts";
 import { chunked, framed } from "../../shared/lines.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { type Blobs, writeArchive } from "../document/blobs.ts";
@@ -87,16 +88,15 @@ function withoutEventRange(entry: StreamedTrajectory, step: Step, index: number)
 
 // A value as a JSON spelling reads it back: a property left undefined is absent, an array slot left undefined is
 // null (JSON.stringify and stringifyChunked alike), so a record spelled in pieces is held to the rules in that
-// shape, as the one-string branch holds its parsed spelling.
+// shape, as the one-string branch holds its parsed spelling. A kept number literal is a leaf, an object to the
+// library.
 function spelledShape(value: JsonValue): JsonValue {
-  if (Array.isArray(value)) return value.map((item) => spelledShape(item ?? null));
-  if (!isJsonObject(value)) return value;
+  return transform(value, (node, edit) => {
+    if (isNumberLiteral(node.value)) return edit.skip();
+    if (node.value !== undefined) return undefined;
 
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) =>
-      item === undefined ? [] : [[key, spelledShape(item)]],
-    ),
-  );
+    return typeof node.key === "number" ? edit.replace(null) : edit.remove();
+  });
 }
 
 /** A record's line as spelled: one string, or, where the engine holds none that long, pieces that concatenate to it. */
