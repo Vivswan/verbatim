@@ -172,7 +172,7 @@ const PINNED_REFUSALS: ReadonlyMap<string, string> = new Map([
     "opencode from codex",
     `opencode cannot write agent.model.provider: opencode cannot launch under verbatim: neither the catalog OpenCode ${OPENCODE_VERSION} ` +
       "carries nor the configuration under the user home names such an entry, so no package picks its wire; " +
-      "name one the launcher can launch under on the agent's model",
+      "name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home",
   ],
 ]);
 
