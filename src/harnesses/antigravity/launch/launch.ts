@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { extract } from "tar";
 import which from "which";
@@ -18,6 +18,7 @@ import { firstLine, runCollected } from "../../../sandbox/process/util.ts";
 import { UnservedVersionError } from "../../../shared/error.ts";
 import { EXECUTABLE_MODE } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { tempRootUnder } from "../../../shared/temp.ts";
 import type {
   CompactInput,
   EnvInput,
@@ -112,13 +113,9 @@ async function unpack(bytes: Buffer, url: string, into: string): Promise<string>
     return path;
   }
 
-  const staging = await mkdtemp(join(into, "unpack-"));
-  try {
-    await extract({ input: bytes, cwd: staging, strict: true });
-    await rename(join(staging, ARCHIVE_BINARY_NAME), path);
-  } finally {
-    await rm(staging, { recursive: true, force: true });
-  }
+  await using staging = tempRootUnder(into, "unpack-");
+  await extract({ input: bytes, cwd: staging.path, strict: true });
+  await rename(join(staging.path, ARCHIVE_BINARY_NAME), path);
   await chmod(path, EXECUTABLE_MODE);
 
   return path;
