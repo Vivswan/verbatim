@@ -49,9 +49,9 @@ import {
   UnwritableDocumentError,
   writeAtif,
 } from "../../../src/api/entry/index.ts";
+import { callerCoordinates } from "../../../src/api/profile/harnesses.ts";
 import {
   callerAlignmentOf,
-  callerCoordinates,
   callerOrigin,
   callerPlaced,
   callerText,

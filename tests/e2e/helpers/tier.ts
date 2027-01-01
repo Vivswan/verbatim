@@ -6,8 +6,9 @@
 //   VERBATIM_E2E_HARNESS    the one pinned harness a run is the subject of; absent, every pin
 //   VERBATIM_E2E_MODEL      the one run of the subject: the probe name for the harness's own, a string its pin lists
 //                           for that string's; absent, the harness's own run and every string's
-//   VERBATIM_E2E_PROVIDER   the provider identity a string's run goes under, one the subject's plug-in declares;
-//                           absent, the launcher's own route (and, with no run named, every declared one's too)
+//   VERBATIM_E2E_PROVIDER   the provider identity a string's run goes under, the route of a family of the subject's
+//                           pin listing the string; absent or empty, the launcher's own route (and, with no run
+//                           named, each family's own route for its members)
 //   VERBATIM_E2E_FENCE      the fence choice; auto when absent, container on a hosted runner
 //   VERBATIM_E2E_BINARIES   where a fetched binary lives, one folder per <name>@<pin>
 //   VERBATIM_E2E_CACHE      the XDG_CACHE_HOME the profiles are built into
@@ -25,13 +26,13 @@ import { type Fence, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import {
+  allMembers,
   CELL_VARIABLES,
   type Cell,
   cellsOf,
   listedRun,
   type Pin,
   pinnedHarness,
-  pinnedModels,
   pinsOf,
   routeOfRun,
 } from "../../helpers/repo/pins.ts";
@@ -88,16 +89,19 @@ function modelOf(model: string | undefined, subject: Pin | undefined): string | 
 
 // A provider's run is one listed string's under one of its harness's declared identities, so a provider with no
 // string's run refuses at load; the route itself (the probe name's run is the launcher's own alone, the identity held
-// to the plug-in's declarations) is the rule the release gate's cache key reads too, routeOfRun.
+// to the plug-in's declarations, and a string's run to a family listing it under that route, the variable absent or
+// empty reading as the launcher's own) is the rule the release gate's cache key reads too, routeOfRun.
 function providerOf(
   provider: string | undefined,
   subject: Pin | undefined,
   model: string | undefined,
 ): string | undefined {
-  if (provider === undefined || provider === "") return undefined;
+  const named = provider === undefined || provider === "" ? undefined : provider;
   if (subject === undefined || model === undefined) {
+    if (named === undefined) return undefined;
+
     throw new Error(
-      `${CELL_VARIABLES.provider} names ${provider} with no listed string's run; a provider's run is one string's under one harness`,
+      `${CELL_VARIABLES.provider} names ${named} with no listed string's run; a provider's run is one string's under one harness`,
     );
   }
 
@@ -108,8 +112,12 @@ function providerOf(
   }
 }
 
-/** The fence choice the tier's runs open: VERBATIM_E2E_FENCE as the CLI's --fence reads it, auto when absent or empty. */
-const FENCE_CHOICE = createCommand()
+/**
+ * The fence choice the tier's runs open: VERBATIM_E2E_FENCE as the CLI's --fence reads it, auto when absent or empty.
+ *
+ * @public tier.test.ts reads it from a child through a dynamic import, which no static reader sees
+ */
+export const FENCE_CHOICE = createCommand()
   .exitOverride()
   .addOption(fenceOption("the tier's runs"))
   .parse(FENCE_GIVEN === undefined || FENCE_GIVEN === "" ? [] : ["--fence", FENCE_GIVEN], {
@@ -132,8 +140,13 @@ export const SUBJECT = SUBJECT_PIN?.plugin.name;
 /** The one run of the subject: the probe name, or a string the subject's pin lists; every run when the variable is absent or empty. */
 export const MODEL = modelOf(process.env[CELL_VARIABLES.model], SUBJECT_PIN);
 
-/** The provider identity the string's run goes under, one the subject's plug-in declares; the launcher's own route when the variable is absent or empty. */
-const PROVIDER = providerOf(process.env[CELL_VARIABLES.provider], SUBJECT_PIN, MODEL);
+/**
+ * The provider identity the string's run goes under, the route of a family of the subject's pin listing the string;
+ * the launcher's own route when the variable is absent or empty.
+ *
+ * @public tier.test.ts reads it from a child through a dynamic import, which no static reader sees
+ */
+export const PROVIDER = providerOf(process.env[CELL_VARIABLES.provider], SUBJECT_PIN, MODEL);
 
 /** Where a run's scratch lives, under the launcher's HOME. */
 export const SCRATCH = join(HOME, "e2e");
@@ -152,7 +165,7 @@ export const CACHE = givenDir("VERBATIM_E2E_CACHE") ?? join(HOME, ".cache");
 export function cellRuns(pin: Pin): Cell[] {
   const harness = pin.plugin.name;
   if (SUBJECT !== undefined && harness !== SUBJECT) return [];
-  if (MODEL === undefined) return cellsOf(pin, pinnedModels(pin));
+  if (MODEL === undefined) return cellsOf(pin, allMembers);
   if (MODEL === PROBE_MODEL) return [{ harness, model: MODEL }];
 
   return [

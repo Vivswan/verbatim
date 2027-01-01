@@ -1096,8 +1096,8 @@ export async function writeSeed(
 // the walk being the store's own plus a compaction step with no kept record refused by name where the profile holds
 // no compacted record to write it from (one built under a provider whose compaction the recorder cannot answer; a
 // kept record is written as read), so every caller writing under such a profile (the writer suite, `request` under
-// the provider's) meets one refusal through one path and a drop removes the step's compaction; `to` writes under the
-// launcher's own profile, which holds the record. The last pass, on the document the drops leave, resolves the model
+// the provider's, `to` of a session under it) meets one refusal through one path and a drop removes the step's
+// compaction; the launcher's own profile holds the record. The last pass, on the document the drops leave, resolves the model
 // the turn contexts and usage records carry, none when the document writes neither, the kept name of each
 // segment, and the steps as admitted, the one way the writer and the derivation reach the item builder.
 export function admitted(

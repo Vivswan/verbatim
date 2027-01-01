@@ -18,6 +18,7 @@ import { differenceWith, once } from "es-toolkit";
 import { fenceOption, refuseFlagValues } from "../src/cli/app/util.ts";
 import { labelCandidates, listingsOf } from "../src/harnesses/antigravity/launch/catalog.ts";
 import { turnArgs } from "../src/harnesses/claude-code/launch/launch.ts";
+import { OPENAI_PROVIDER } from "../src/harnesses/codex/harness/records.ts";
 import {
   CATALOG_ARGS,
   CATALOG_RUN_MS,
@@ -25,6 +26,7 @@ import {
 } from "../src/harnesses/codex/launch/catalog.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
 import { type Binary, parseHarnessRef } from "../src/harnesses/contract/records/records.ts";
+import { harness as opencode } from "../src/harnesses/opencode/harness/harness.ts";
 import { OWN_PROVIDER } from "../src/harnesses/opencode/harness/provider.ts";
 import { fetchForFence, listingInput } from "../src/profile/build/build.ts";
 import { resolvedBinary } from "../src/profile/build/profiles.ts";
@@ -42,6 +44,7 @@ import {
   claudeStrings,
   codexStrings,
   firstSpelling,
+  type MarkRule,
   OPENCODE_SOURCES,
   opencodeStrings,
 } from "../tests/helpers/repo/catalog.ts";
@@ -71,10 +74,10 @@ interface Reading {
   sandbox(binary: Binary, model: string): Promise<Sandbox>;
 }
 
-/** A reader, and whether its catalog's marks are routes, one per family. */
+/** A reader, and how its catalog's marks hold a family. */
 interface Reader {
   readonly read: (reading: Reading) => Promise<CatalogReading>;
-  readonly routed: boolean;
+  readonly marks: MarkRule;
 }
 
 function fail(message: string): never {
@@ -136,21 +139,21 @@ async function readCodex(reading: Reading): Promise<CatalogReading> {
 }
 
 // The union of the source harnesses' strings, newest first (the rule's order, not the pins file's family order),
-// each under the launcher's own entry, the one the release tier runs every string under (GAPS `model-catalog`).
+// each under the provider entry its source's strings run under (GAPS `model-catalog`).
 async function readOpencode(reading: Reading): Promise<CatalogReading> {
-  const sources = reading.pins.filter((pin) => OPENCODE_SOURCES.includes(pin.plugin.name));
-  const missing = differenceWith(
-    OPENCODE_SOURCES,
-    sources,
-    (name, pin) => name === pin.plugin.name,
-  );
+  const names = Object.keys(OPENCODE_SOURCES);
+  const sources = reading.pins.filter((pin) => names.includes(pin.plugin.name));
+  const missing = differenceWith(names, sources, (name, pin) => name === pin.plugin.name);
   if (missing.length > 0) {
     throw new Error(
-      `the pins name no ${missing.join(", ")}; opencode's list is the union of ${OPENCODE_SOURCES.join(", ")}`,
+      `the pins name no ${missing.join(", ")}; opencode's list is the union of ${names.join(", ")}`,
     );
   }
 
-  return opencodeStrings(sources.flatMap(pinnedModels), () => OWN_PROVIDER);
+  return opencodeStrings(
+    sources.map((pin) => [OPENCODE_SOURCES[pin.plugin.name] ?? "", pinnedModels(pin)]),
+    (model, entry) => opencode.dialect(model, entry),
+  );
 }
 
 // The launcher's turn arguments with the JSON output format gone, so the binary prints its start-up lines as text,
@@ -205,16 +208,29 @@ async function readAgy(reading: Reading): Promise<CatalogReading> {
   );
 }
 
+// Codex's marks are its two request shapes, one per family, and each family stands bare and under `openai` with
+// the same members; opencode's mark is the provider entry a family runs under, the one it names or the launcher's
+// own, with the dialect that entry serves the family's first member over.
 const READERS: Readonly<Record<string, Reader>> = {
-  codex: { read: readCodex, routed: true },
-  opencode: { read: readOpencode, routed: true },
-  "claude-code": { read: readClaude, routed: false },
-  antigravity: { read: readAgy, routed: false },
+  codex: { read: readCodex, marks: { kind: "one", paired: OPENAI_PROVIDER } },
+  opencode: {
+    read: readOpencode,
+    marks: {
+      kind: "route",
+      routeOf: (family) => {
+        const entry = family.provider ?? OWN_PROVIDER;
+
+        return `${entry} ${opencode.dialect(family.members[0], entry)}`;
+      },
+    },
+  },
+  "claude-code": { read: readClaude, marks: { kind: "free" } },
+  antigravity: { read: readAgy, marks: { kind: "free" } },
 };
 
-// The catalog against the pins' families: strings, order within a family, and one route per family.
-function checked(ref: string, pin: Pin, read: CatalogReading, routed: boolean): void {
-  const drift = catalogDifference(pin.families, read, routed);
+// The catalog against the pins' families: strings, order within a family, and the marks under the reader's rule.
+function checked(ref: string, pin: Pin, read: CatalogReading, marks: MarkRule): void {
+  const drift = catalogDifference(pin.families, read, marks);
   const lines = [
     ...(drift.missing.length > 0
       ? [`pinned and not in the catalog: ${drift.missing.join(", ")}`]
@@ -224,8 +240,14 @@ function checked(ref: string, pin: Pin, read: CatalogReading, routed: boolean): 
       (family) =>
         `${family.family} is pinned as ${family.pinned.join(", ")} where the catalog orders ${family.catalog.join(", ")}`,
     ),
-    ...drift.straddling.map(
-      (family) => `${family.family} straddles the routes ${family.routes.join(", ")}`,
+    ...drift.misrouted.map((family) =>
+      family.route === undefined
+        ? `${family.family} straddles the routes ${family.marks.join(", ")}`
+        : `${family.family} is pinned under ${family.route} where the catalog lists its members under ${family.marks.join(", ")}`,
+    ),
+    ...drift.unpaired.map(
+      (family) =>
+        `${family.family} has no twin with the same members ${family.under === undefined ? "under the launcher's own route" : `under ${family.under}`}`,
     ),
   ];
   if (lines.length > 0) {
@@ -329,5 +351,5 @@ try {
   fail(messageOf(error));
 }
 for (const entry of read.leftOut) notice(`left out ${entry.model}: ${entry.mark}`);
-if (flags.check === true) checked(ref, pin, read, reader.routed);
+if (flags.check === true) checked(ref, pin, read, reader.marks);
 else process.stdout.write(read.listed.map((entry) => `${entry.model}\t${entry.mark}\n`).join(""));

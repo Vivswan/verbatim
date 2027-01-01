@@ -14,12 +14,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { difference, escapeRegExp, uniq, uniqBy, xor } from "es-toolkit";
 import { quote } from "shlex";
-import {
-  modelOf,
-  rootTrajectory,
-  stepIdAt,
-  UnwritableDocumentError,
-} from "../../atif/document/model.ts";
+import { modelOf, rootTrajectory, stepIdAt } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import type {
   Harness as Plugin,
@@ -91,6 +86,7 @@ import {
   type BoundHarness,
   binaryFor,
   bindHarness,
+  callerCoordinates,
   harnessId,
   type Notice,
   profileFor,
@@ -99,6 +95,7 @@ import {
   reducedForProvider,
   SILENT,
   sessionProvider,
+  underCaller,
 } from "../profile/harnesses.ts";
 import { sessionOf } from "../session/atif.ts";
 import { recordedCwd } from "../session/to.ts";
@@ -712,33 +709,6 @@ export function callerAlignmentOf(given: AtifTrajectory, mapped: Mapped): Alignm
   };
 }
 
-/**
- * A refusal's coordinates on the caller's document: a derive raised it on the document as `written`, less what
- * the write `removed`; a class that carries a path is built again around the caller's spelling of it on `given`,
- * read back through the removals as every origin is; a refusal with no path and any other error are as given.
- */
-export function callerCoordinates(
-  given: AtifTrajectory,
-  written: AtifTrajectory,
-  removed: Removed,
-  error: unknown,
-): unknown {
-  const toCaller = removalOf(removed).pathBefore(given, written);
-  if (error instanceof UnsupportedFieldsError) {
-    const fields = error.fields.map((field) => ({ ...field, path: toCaller(field.path) }));
-
-    return new UnsupportedFieldsError(error.harness, fields, error.of);
-  }
-
-  if (error instanceof UnwritableDocumentError && error.path !== undefined) {
-    const path = toCaller(error.path);
-
-    return new UnwritableDocumentError(error.why, { harness: error.harness, path });
-  }
-
-  return error;
-}
-
 // A refusal raised against `placement` on the document as written, read back on the caller's own: its files and
 // words under the caller's homes (`callerPlaced`), then its document paths through what the write removed
 // (`callerCoordinates`).
@@ -987,19 +957,6 @@ function resolvedReduced(run: Prepared, reduced: Reduced): Reduced {
   );
 
   return { ...reduced, document };
-}
-
-// `work` on a reduction, its refusal read back to the caller's coordinates through the removal map, what the drop
-// removed carried with it.
-function underCaller<T>(given: SessionDocument, reduced: Reduced, work: () => T): T {
-  try {
-    return work();
-  } catch (error) {
-    throw withDropped(
-      callerCoordinates(given.trajectory, reduced.document.trajectory, reduced.removed, error),
-      reduced.dropped,
-    );
-  }
 }
 
 // The run as a derive beside the capture takes it: under the live call's day, whatever this process's clock read

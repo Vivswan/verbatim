@@ -39,7 +39,12 @@ export const harness: Harness = {
     dialectOf(languageModelOf(providerEntryOf(provider ?? OWN_PROVIDER, model))),
   probe,
   repositoryMarkers: REPOSITORY_MARKERS,
-  // The launcher's own entry; no further identity is declared here (the pins' routes are the release tier's).
+  // The entries the release tier's pins route strings under beside the launcher's own (tests/e2e/release/pins.json,
+  // each family's `provider`): a profile is built under each on first use, as `--provider` names it.
+  providers: [
+    { id: "openai", compaction: "local" },
+    { id: "github-copilot", compaction: "local" },
+  ],
   ownProvider: OWN_PROVIDER,
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,

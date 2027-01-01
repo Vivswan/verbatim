@@ -10,7 +10,7 @@
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
-import { modelOf, rootModelProvider } from "../../atif/document/model.ts";
+import { modelOf } from "../../atif/document/model.ts";
 import { droppedBefore, type Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   HomeOwned,
@@ -40,7 +40,6 @@ import {
   bindHarness,
   harnessId,
   type Notice,
-  namedProvider,
   type ResolvedHarness,
   SILENT,
   sessionProvider,
@@ -284,40 +283,56 @@ async function layInto(
   }
 }
 
+/** What a step's profile resolution reads: the plug-in, the options, the notice, and the laid homes. */
+interface StepRun {
+  readonly plugin: Harness;
+  readonly options: VerifyOptions;
+  readonly notice: Notice;
+  readonly layout: VerifyLayout;
+}
+
 /**
- * The profile `to` reads, made to exist first (the binary fetched where the version is not installed), so the step
- * never refuses for want of one: the recorded model's, the probe profile where the session names none, a label
- * read under the first of its ids whose profile is stored (`record`, which `to` itself announces), under the
- * provider the store writes the session under as request normalizes it (the plug-in's `underProviders` through
- * namedProvider); a provider the launcher cannot launch under is this step's refusal. A built one is a no-op.
+ * The provider the store writes the session under as a step reads it (the plug-in's `underProviders` through
+ * namedProvider), given the request's `model`: none for `to`, which writes the recorded document alone, the
+ * `--model` override for the request, so the `to` verdict never turns on the override.
  *
- * @returns the provider the key carries, none for the launcher's own
+ * @throws {UnwritableDocumentError} as sessionProvider: a provider the launcher cannot launch under, or one the
+ *   plug-in builds no profile under
  */
-async function profileUnder(
-  run: {
-    readonly plugin: Harness;
-    readonly options: VerifyOptions;
-    readonly notice: Notice;
-    readonly layout: VerifyLayout;
-  },
+function providerUnder(
+  run: StepRun,
   document: SessionDocument,
-  recorded: string | undefined,
   model: string | undefined,
-): Promise<string | undefined> {
-  const { plugin, options, notice, layout } = run;
-  const { provider } = sessionProvider(
+): string | undefined {
+  const { plugin, options, layout } = run;
+
+  return sessionProvider(
     plugin,
     document,
     { ...layout.target, workspace: options.workspace ?? "" },
     model,
-  );
+  ).provider;
+}
+
+/**
+ * The profile `to` reads, made to exist first (the binary fetched where the version is not installed), so the step
+ * never refuses for want of one: the recorded model's, the probe profile where the session names none, a label
+ * read under the first of its ids whose profile is stored (`record`, which `to` itself announces), under the
+ * provider the store writes the recorded document under; a provider the launcher cannot launch under is this step's
+ * refusal. A built one is a no-op.
+ */
+async function profileUnder(
+  run: StepRun,
+  document: SessionDocument,
+  recorded: string | undefined,
+): Promise<void> {
+  const { options, notice } = run;
+  const provider = providerUnder(run, document, undefined);
   const writes =
     recorded === undefined
       ? undefined
       : await storedModel(harnessId(options.harness), recorded, SILENT, "record", provider);
   await ensureProfile(options, notice, writes, provider, "record");
-
-  return provider;
 }
 
 // The profile a step reads, made to exist under the key the step reads it by: `model` as the step resolved it
@@ -347,20 +362,23 @@ interface DerivedVerdict {
   readonly launchModel: string | undefined;
 }
 
-// The request runs under the id the asked string resolves to, through the version's stored table (the notice says
-// so once, and the request and the check then take the id) or, with none stored, the build's own listing: either
-// way the profile made to exist is the id's, and its own model is the string a field run resumes the harness
-// under. The asked string stands until then, a failed build or lookup included, which a field run still resumes
-// under; a label no one id stands for leaves none, its refusal the derived row's.
+// The request's profile is under the provider the document resolves to with the `--model` override (`providerOf`,
+// the request's own reading, so a provider it cannot launch under is this row's refusal), and the request runs
+// under the id the asked string resolves to, through the version's stored table (the notice says so once, and the
+// request and the check then take the id) or, with none stored, the build's own listing: either way the profile
+// made to exist is the id's, and its own model is the string a field run resumes the harness under. The asked
+// string stands until then, a failed build or lookup included, which a field run still resumes under; a label no
+// one id stands for leaves none, its refusal the derived row's.
 async function derivedVerdict(
   options: VerifyOptions,
   notice: Notice,
   inputs: RequestInputs,
   model: string | undefined,
-  provider: string | undefined,
+  providerOf: () => string | undefined,
 ): Promise<DerivedVerdict> {
   let launchModel = model;
   try {
+    const provider = providerOf();
     if (model !== undefined) {
       launchModel = await storedModel(harnessId(options.harness), model, notice, "run", provider);
     }
@@ -516,7 +534,6 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   let read: Verdict<"from">;
   // `to` writes under the trajectory's model; the request is derived for the caller's over it.
   let recorded: string | undefined;
-  let provider: string | undefined;
   let document: SessionDocument;
   try {
     document = await sessionDocumentOf(
@@ -528,7 +545,6 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     );
     await writeAtif({ session: document, path: layout.atif });
     recorded = modelOf(document.trajectory);
-    provider = namedProvider(plugin, rootModelProvider(document.trajectory)?.provider);
     model = override ?? recorded;
     read = ok("from", countsOf(document));
   } catch (error) {
@@ -543,9 +559,12 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     fence: options.fence,
     notice,
   };
+  // `to` writes the recorded document alone; the override is the request's, whose provider the derived step
+  // resolves for itself.
+  const run: StepRun = { plugin, options, notice, layout };
   let wrote: ToVerdict;
   try {
-    provider = await profileUnder({ plugin, options, notice, layout }, document, recorded, model);
+    await profileUnder(run, document, recorded);
     const written = await to({ ...shared, home: layout.target.home });
     wrote = { ...ok("to", `${written.dropped.length} dropped`), written };
   } catch (error) {
@@ -558,7 +577,9 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     turn: { type: "user", text: options.turn ?? DEFAULT_TURN } as const,
     model: override,
   };
-  const made = await derivedVerdict(options, notice, inputs, model, provider);
+  const made = await derivedVerdict(options, notice, inputs, model, () =>
+    providerUnder(run, document, override),
+  );
   launchModel = made.launchModel;
   const { derived } = made;
 

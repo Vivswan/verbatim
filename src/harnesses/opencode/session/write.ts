@@ -1378,7 +1378,7 @@ export function underProviders(
     throw refusal(
       named.path,
       `opencode cannot launch under ${named.provider}: neither the catalog OpenCode ${OPENCODE_VERSION} carries nor ${where} names such an entry,` +
-        ` so no package picks its wire; name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home`,
+        " so no package picks its wire; name one the launcher can launch under on the agent's model",
     );
   }
 

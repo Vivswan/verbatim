@@ -592,7 +592,7 @@ test("a tree whose opencode.json sets any key but $schema is refused by name bef
   mkdirSync(recorded, { recursive: true });
   const document = documentOf({ name: "example-model", provider: OWN_PROVIDER });
   const refused = (name: string, keys: string) =>
-    `the project ${name} at the tree's root sets ${keys}, which the derive does not read; drop it or run --live`;
+    `the project ${name} at the tree's root sets ${keys}, which the derive does not read`;
 
   writeFileSync(
     join(tree, "opencode.json"),
@@ -1092,8 +1092,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   // `provider` map, `disabled_providers`, `policies`), and a key the vendor's decoder would strip in an entry or a
   // model too; a `model` selection naming a provider with no row (the legacy `azure-cognitive-services`, which the
   // harness renames to `azure`) the same; a file of read keys alone, the display names among them, is read.
-  const unread = (keys: string) =>
-    `${file} sets ${keys}, which the derive does not read; drop it or run --live`;
+  const unread = (keys: string) => `${file} sets ${keys}, which the derive does not read`;
   expect(() =>
     configured(root.path, { provider: { openai: { models: { "example-model": {} } } } }),
   ).toThrow(unread("provider"));
@@ -1369,8 +1368,8 @@ test("the entry carries the input modalities the model takes: the configured mod
   expect(input(COPILOT_PROVIDER, "example-unlisted-model")).toEqual(["text", "image"]);
 });
 
-// The plug-in declares no provider identity of its own beyond the launcher's (the pins' routes are the release tier's
-// to declare); any entry the catalog or a configuration carries is launchable, and the dialect is its package's.
+// The plug-in declares the two identities the pins' families run under beside the launcher's own (`openai` and
+// `github-copilot`); any entry the catalog or a configuration carries is launchable, and the dialect is its package's.
 test("the plug-in's dialect is the entry's package's, the launcher's own entry where the run names none", () => {
   expect(harness.dialect("gpt-6.3-astra")).toBe("anthropic");
   expect(harness.dialect("example-responses-model", "openai")).toBe("openai-responses");

@@ -1,8 +1,9 @@
 // The catalog script run as the release gate's latest job runs it, on planted pins: opencode's list is the source
-// pins' union, so its check needs no binary and shows the gate's two verdicts, exit 0 where the pins hold the
-// catalog's strings and exit 1 naming each side's own where they drift (the bump's hold), a pin outside the three
-// sources never entering the union; a pinned harness that gates no string needs no reader and passes; a call off
-// the usage is refused. The three binary readers run against the real harnesses alone and are not exercised here.
+// pins' union, each string under its source's provider entry, so its check needs no binary and shows the gate's two
+// verdicts, exit 0 where the pins hold the catalog's strings under their entries and exit 1 naming each side's own
+// where they drift (the bump's hold), a pin outside the three sources never entering the union; a pinned harness
+// that gates no string needs no reader and passes; a call off the usage is refused. The three binary readers run
+// against the real harnesses alone and are not exercised here.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,34 +17,49 @@ setDefaultTimeout(CLI_CAP);
 
 const SCRIPT = join(REPO_ROOT, "scripts", "pins_catalog.ts");
 const SOURCES = {
-  antigravity: { version: "1.6.6", models: { gemini: ["gemini-9-argon"] } },
-  "claude-code": { version: "2.1.358", models: { bare: ["claude-opus-9", "claude-opus-8-5"] } },
-  codex: { version: "0.180.0", models: { lite: ["gpt-9-astra"] } },
+  antigravity: { version: "1.6.6", models: { gemini: { members: ["gemini-9-argon"] } } },
+  "claude-code": {
+    version: "2.1.358",
+    models: { bare: { members: ["claude-opus-9", "claude-opus-8-5"] } },
+  },
+  codex: { version: "0.180.0", models: { lite: { members: ["gpt-9-astra"] } } },
 };
-// The union of the three, newest first, each under the launcher's own entry: the gate's green verdict; the example
-// harness, pinned with a string of its own, stays outside it.
+// The union of the three, newest first, each under its source's entry and the dialect the entry serves it over (the
+// ids are made up, so the gateway's row lists none of them and serves each over its own Responses package): the
+// gate's green verdict; the example harness, pinned with a string of its own, stays outside it.
 const HELD = {
   ...SOURCES,
-  example: { version: "1.0.0", models: { only: ["example-only"] } },
+  example: { version: "1.0.0", models: { only: { members: ["example-only"] } } },
   opencode: {
     version: "2.7.0",
     models: {
-      anthropic: ["claude-opus-9", "claude-opus-8-5"],
-      "openai-chat": ["gemini-9-argon"],
-      "openai-responses": ["gpt-9-astra"],
+      anthropic: { members: ["claude-opus-9", "claude-opus-8-5"] },
+      "openai-chat": { provider: "github-copilot", members: ["gemini-9-argon"] },
+      "openai-responses": { provider: "openai", members: ["gpt-9-astra"] },
     },
   },
 };
-// A family pinned against the union's order: red too. Every opencode string is marked with the launcher's own
-// entry, so no family straddles two; catalog.test.ts pins the straddle on marks of its own.
+// A family pinned against the union's order: red too.
 const MISORDERED = {
   ...SOURCES,
   opencode: {
     version: "2.7.0",
     models: {
-      anthropic: ["claude-opus-8-5", "claude-opus-9"],
-      "openai-chat": ["gemini-9-argon"],
-      "openai-responses": ["gpt-9-astra"],
+      anthropic: { members: ["claude-opus-8-5", "claude-opus-9"] },
+      "openai-chat": { provider: "github-copilot", members: ["gemini-9-argon"] },
+      "openai-responses": { provider: "openai", members: ["gpt-9-astra"] },
+    },
+  },
+};
+// The gemini family under the launcher's own route, where its source's strings run under the gateway's entry, and
+// the gpt string in the anthropic family beside a claude one: red, each family named with its route and its marks.
+const MISROUTED = {
+  ...SOURCES,
+  opencode: {
+    version: "2.7.0",
+    models: {
+      anthropic: { members: ["claude-opus-9", "gpt-9-astra", "claude-opus-8-5"] },
+      "openai-chat": { members: ["gemini-9-argon"] },
     },
   },
 };
@@ -53,7 +69,10 @@ const DRIFTED = {
   example: { version: "1.0.0", models: {} },
   opencode: {
     version: "2.7.0",
-    models: { anthropic: ["claude-opus-9", "claude-opus-7"], "openai-chat": ["gemini-9-argon"] },
+    models: {
+      anthropic: { members: ["claude-opus-9", "claude-opus-7"] },
+      "openai-chat": { provider: "github-copilot", members: ["gemini-9-argon"] },
+    },
   },
 };
 
@@ -61,7 +80,7 @@ function catalog(...args: string[]): Promise<Collected> {
   return runCollected([process.execPath, SCRIPT, ...args], { cwd: REPO_ROOT, env: process.env });
 }
 
-test("opencode's list prints as the source pins' union under the launcher's own entry, a pin outside the sources left out, and its check passes where the pins hold it", async () => {
+test("opencode's list prints as the source pins' union, each string marked with its source's entry and dialect, a pin outside the sources left out, and its check passes where the pins hold it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, JSON.stringify(HELD));
@@ -72,7 +91,7 @@ test("opencode's list prints as the source pins' union under the launcher's own 
   expect(printed).toEqual({
     code: 0,
     stdout:
-      "claude-opus-9\tanthropic\ngemini-9-argon\tanthropic\ngpt-9-astra\tanthropic\nclaude-opus-8-5\tanthropic\n",
+      "claude-opus-9\tanthropic anthropic\ngemini-9-argon\tgithub-copilot openai-responses\ngpt-9-astra\topenai openai-responses\nclaude-opus-8-5\tanthropic anthropic\n",
     stderr: "",
   });
   expect(checked).toEqual({
@@ -83,12 +102,14 @@ test("opencode's list prints as the source pins' union under the launcher's own 
   });
 });
 
-test("a drifted opencode list fails the check naming what the pins hold and the union lacks and the other way round, and a family out of the union's order", async () => {
+test("a drifted opencode list fails the check naming what the pins hold and the union lacks and the other way round, a family out of the union's order, and a family off its members' entry", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-catalog-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, JSON.stringify(DRIFTED));
   const misordered = join(scratch.path, "misordered.json");
   writeFileSync(misordered, JSON.stringify(MISORDERED));
+  const misrouted = join(scratch.path, "misrouted.json");
+  writeFileSync(misrouted, JSON.stringify(MISROUTED));
 
   expect(await catalog("opencode", "--check", "--pins", file)).toEqual({
     code: 1,
@@ -101,6 +122,14 @@ test("a drifted opencode list fails the check naming what the pins hold and the 
     stdout: "",
     stderr:
       "pins_catalog: the catalog of opencode differs from the pins' families: anthropic is pinned as claude-opus-8-5, claude-opus-9 where the catalog orders claude-opus-9, claude-opus-8-5\n",
+  });
+  expect(await catalog("opencode", "--check", "--pins", misrouted)).toEqual({
+    code: 1,
+    stdout: "",
+    stderr:
+      "pins_catalog: the catalog of opencode differs from the pins' families: anthropic is pinned under anthropic anthropic " +
+      "where the catalog lists its members under anthropic anthropic, openai openai-responses; openai-chat is pinned under " +
+      "anthropic anthropic where the catalog lists its members under github-copilot openai-responses\n",
   });
 });
 

@@ -309,12 +309,13 @@ test(
   2 * BUILD_CAP,
 );
 
-// verify prepares each step's profile under the key that step reads: `to` the recorded model's under no provider,
-// derived and check the resolved id's under the trajectory's declared provider. Pinned where every miss would have
-// to build with a binary the request api does not fetch (an uninstalled version, an empty cache): a `to` prepared
-// under the provider's key would leave its own read a miss and the row red.
+// verify prepares each step's profile under the key that step reads: `to` the recorded model's under the provider
+// the written session runs under, derived and check the resolved id's under the same provider, each step resolving
+// it for itself. Pinned where every miss would have to build with a binary the request api does not fetch (an
+// uninstalled version, an empty cache): a step prepared under another key would leave its own read a miss and the
+// row red.
 test(
-  "a session naming a declared provider, on an uninstalled version with an empty cache, runs every step green: to under the recorded model's default key, derived and check under the provider's",
+  "a session naming a declared provider, on an uninstalled version with an empty cache, runs every step green: to under the recorded model's key, derived and check under the resolved id's, each under the provider",
   async () => {
     const { document } = await readAtifFile(fx.atif("fresh"));
     const named = join(fx.work, "provider.atif.jsonl");

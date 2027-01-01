@@ -19,8 +19,8 @@
 // field that harness's `atif-fields` row says the store refuses.
 //
 // Each model string the pin lists beyond the probe name gets the listed string's run (tests/e2e/helpers/listed.ts)
-// under the launcher's own route and under each provider identity the plug-in declares, a test of its own here and
-// a job of its own in CI; VERBATIM_E2E_MODEL and VERBATIM_E2E_PROVIDER name one run or every one.
+// under its family's route (the provider identity the family names, else the launcher's own), a test of its own here
+// and a job of its own in CI; VERBATIM_E2E_MODEL and VERBATIM_E2E_PROVIDER name one run or every one.
 //
 // What ran, what differed, and the seconds each step took go to the job summary, one headline per profile. A binary
 // the tier cannot have is judged by the helper's one rule (`disposition`), the subject's and a source's alike. The
@@ -48,6 +48,7 @@ import {
   type SessionDocument,
 } from "../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
+import { OPENCODE_VERSION } from "../../../src/harnesses/opencode/harness/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { checkProfile } from "../../../src/profile/build/check.ts";
 import { renderDiff } from "../../../src/profile/measure/diff.ts";
@@ -157,28 +158,21 @@ const HELLO: ScriptedTurn = {
 /**
  * The pairs the cross member pins as refusing at `to`, the subject then the source, each with the message `to`
  * refuses with, printed under its label: antigravity's reader records no provider and the probe name is in no
- * catalog row, which the opencode writer refuses by name. A pinned pair that converts fails, as does a refusal of a
- * pair not pinned.
+ * catalog row, which the opencode writer refuses by name; codex's rollout names the recorder's own provider
+ * identity, which no opencode entry carries, so the launcher cannot launch under it and `to` refuses it by name
+ * before anything is written (GAPS `wire`). A pinned pair that converts fails, as does a refusal of a pair not
+ * pinned.
  */
 const PINNED_REFUSALS: ReadonlyMap<string, string> = new Map([
   [
     "opencode from antigravity",
     'opencode cannot write agent.model.provider: no provider entry lists "probe-model"; name the provider the session runs under',
   ],
-]);
-
-/**
- * The pairs the cross member pins as converting and then refusing at the request boundary, with the text the live
- * request refuses with: codex's rollout names the recorder's own provider identity, which the opencode store writes
- * as given (it spells any word) and no opencode entry carries, so the launcher cannot launch under it and `request
- * --live` refuses it by name before any run (GAPS `wire`). A pinned pair whose request runs fails, as does a refusal
- * of a pair not pinned.
- */
-const PINNED_LIVE_REFUSALS: ReadonlyMap<string, string> = new Map([
   [
     "opencode from codex",
-    "opencode cannot launch under verbatim: neither the catalog OpenCode 2.7.0 carries nor the configuration under " +
-      "the user home names such an entry, so no package picks its wire",
+    `opencode cannot write agent.model.provider: opencode cannot launch under verbatim: neither the catalog OpenCode ${OPENCODE_VERSION} ` +
+      "carries nor the configuration under the user home names such an entry, so no package picks its wire; " +
+      "name one the launcher can launch under on the agent's model",
   ],
 ]);
 
@@ -694,20 +688,6 @@ async function crossSession(run: CrossRun, source: Ready, work: string): Promise
     "--live",
   );
   const printed = printedRequest(live);
-  const pinnedLive = PINNED_LIVE_REFUSALS.get(`${run.subject.plugin.name} from ${name}`);
-  if (pinnedLive !== undefined) {
-    const refused = live.code !== 0 && live.stderr.includes(pinnedLive);
-    verdicts.push(
-      verdict(
-        crossLabel(name, "request --live refuses as pinned, before any run"),
-        refused
-          ? undefined
-          : `expected the refusal ${JSON.stringify(pinnedLive)}; got exit ${live.code}: ${live.stderr.trim()}`,
-      ),
-    );
-
-    return verdicts;
-  }
   verdicts.push(
     verdict(
       crossLabel(

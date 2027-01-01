@@ -1,7 +1,7 @@
 // README.md's harness table, held to the measurement: the `request` cell of each pinned harness says derived is
 // served exactly when every profile built at that pin is exact (tests/helpers/repo/readme.ts), one per model string
-// the pin lists after the probe name and per route (the launcher's own, and each provider identity the plug-in
-// declares). Each profile is the one harness.test.ts builds into the cache, read back through `profile build`, which
+// the pin lists after the probe name, under its family's route (the provider identity the family names, else the
+// launcher's own). Each profile is the one harness.test.ts builds into the cache, read back through `profile build`, which
 // builds it where this file runs first; a build that ran with no fence is refused, as there.
 //
 // The cell is judged against the profiles this process built. A run under the probe name, one job of the release

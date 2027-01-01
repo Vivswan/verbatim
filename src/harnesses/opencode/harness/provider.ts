@@ -108,16 +108,20 @@ export const CONFIG_READS: ReadKeys = {
   provider: ["canonical", "package", "settings", "body", "models"],
   settings: ["extraBody"],
   model: ["type", "modelID", "package", "settings", "body", "capabilities", "disabled"],
-  capabilities: ["input", "output"],
+  capabilities: ["input"],
 };
 
-/** The keys no request feels, read by nothing here and refused by nothing: the schema pointer, a display name, a model's cost and release date. */
+/**
+ * The keys no request feels, read by nothing here and refused by nothing: the schema pointer, a display name, a
+ * model's cost and release date, and its output modalities, which no request carries (the text check is the
+ * catalog plug-in's, over the rows it registers).
+ */
 export const UNFELT_KEYS: ReadKeys = {
   file: ["$schema"],
   provider: ["name"],
   settings: [],
   model: ["name", "cost", "releaseDate"],
-  capabilities: [],
+  capabilities: ["output"],
 };
 
 /** The read keys with the unfelt ones: what a file of the user's may set at each level. */
@@ -327,7 +331,7 @@ export function configurationOf(userHome: string): Configuration | undefined {
   // harness renames (config/normalize.ts, `azure-cognitive-services` to `azure`) is none here, so it is refused by name.
   if (model !== undefined && !overlaidRows(configuration).has(model.providerID)) {
     throw new Error(
-      `${path} sets model ${model.providerID}/${model.model}, whose provider is no row the derive has: neither a configured entry nor a catalog row the harness registers; drop it or run --live`,
+      `${path} sets model ${model.providerID}/${model.model}, whose provider is no row the derive has: neither a configured entry nor a catalog row the harness registers`,
     );
   }
 
@@ -354,9 +358,7 @@ function unreadUnder(
 }
 
 function unreadRefusal(file: string, keys: readonly string[]): Error {
-  return new Error(
-    `${file} sets ${keys.join(", ")}, which the derive does not read; drop it or run --live`,
-  );
+  return new Error(`${file} sets ${keys.join(", ")}, which the derive does not read`);
 }
 
 // Whether the file is the launch's own pin (PIN), whole: the update and the share off, one entry under the
@@ -482,8 +484,9 @@ function supportsText(listing: Listing): boolean {
   );
 }
 
-// A configured model's capabilities over its listing's (model.ts mergeCapabilities): each list replaced whole where
-// the configuration names one, the defaults where the listing has none.
+// A configured model's capabilities over its listing's (model.ts mergeCapabilities): the input list replaced whole
+// where the configuration names one, the defaults where the listing has none; the output list is the listing's,
+// since no request feels a configured one (UNFELT_KEYS).
 function mergedCapabilities(
   configured: ConfiguredCapabilities,
   base: Listing["capabilities"] | undefined,
@@ -495,7 +498,7 @@ function mergedCapabilities(
   return {
     tools: fallback.tools,
     input: [...(configured.input ?? fallback.input)],
-    output: [...(configured.output ?? fallback.output)],
+    output: [...fallback.output],
     ...(freeform === undefined ? {} : { freeform }),
     ...(temperature === undefined ? {} : { temperature }),
   };

@@ -754,10 +754,10 @@ test("the controls: a missing, an extra, a misspelled, and an absent list are ea
     pins: JSON.stringify({
       "claude-code": {
         version: "2.0.0",
-        models: { claude: ["claude-sonnet-4-5", "claude-opus-5"] },
+        models: { claude: { members: ["claude-sonnet-4-5", "claude-opus-5"] } },
       },
       codex: { version: "1.0.0", models: {} },
-      opencode: { version: "1.0.0", models: { gpt: ["gpt-5-mini"] } },
+      opencode: { version: "1.0.0", models: { gpt: { members: ["gpt-5-mini"] } } },
       antigravity: { version: "1.0.0", models: {} },
     }),
   };

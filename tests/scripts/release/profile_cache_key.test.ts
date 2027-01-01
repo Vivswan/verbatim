@@ -22,6 +22,7 @@ import {
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
 import { CLI_CAP, scaled } from "../../helpers/host/constants.ts";
 import {
+  allMembers,
   cellsOf,
   keyOfCell,
   pinnedHarness,
@@ -96,11 +97,16 @@ const CLI_EDIT = ["show it as a person reads it", "show it as a reader reads it"
 // A string with a slash, a space and brackets, so the key's model part is the encoded file name, not the string.
 const MODEL = "anthropic/claude-opus-5 [1m]";
 
-// A pins file of the example alone, one family of that string.
-const PLANTED = JSON.stringify({ example: { version: "1.0.0", models: { claude: [MODEL] } } });
-
 // The provider identity the example declares, the one route beyond the launcher's own.
 const PROVIDER = example.providers?.[0]?.id ?? "";
+
+// A pins file of the example alone, that string in a family under its own route and in one under the provider.
+const PLANTED = JSON.stringify({
+  example: {
+    version: "1.0.0",
+    models: { claude: { members: [MODEL] }, routed: { provider: PROVIDER, members: [MODEL] } },
+  },
+});
 
 // How long the script's seven runs over the copies may take: a safety net far over the seconds they take, never a fact this test pins.
 const COPY_RUNS_CAP = scaled(60_000);
@@ -277,7 +283,7 @@ test("every pinned cell's key stays under actions/cache's cap: the longest cell 
   const file = join(REPO_ROOT, PINS_PATH);
   const env = { ...LONGEST_RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") };
   const longest = pinsOf(readFileSync(file, "utf8")).map((pin) => {
-    const cells = cellsOf(pin, pinnedModels(pin));
+    const cells = cellsOf(pin, allMembers);
     // Both digests are fixed-length sha256 hex, so the key file name alone orders a harness's cells by key length.
     const cell = maxBy(cells, (entry) => keyFileName(keyOfCell(entry, pin.version)).length);
     if (cell === undefined) throw new Error(`${pin.plugin.name} pins no cell`);

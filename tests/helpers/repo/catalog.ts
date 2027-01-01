@@ -7,9 +7,10 @@
 // the id's version number, ties by name.
 
 import { Effect, Option, Result } from "effect";
-import { intersection, isEqual, orderBy, partition, unionBy, uniq } from "es-toolkit";
+import { intersection, isEqual, orderBy, partition, unionBy, uniq, uniqBy } from "es-toolkit";
 import type { Listings } from "../../../src/harnesses/antigravity/launch/catalog.ts";
 import type { CodexCatalog } from "../../../src/harnesses/codex/launch/catalog.ts";
+import { OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
 import type { ModelLabel } from "../../../src/profile/store/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 
@@ -54,8 +55,17 @@ const AGY_UNSTARTABLE: ReadonlyMap<string, string> = new Map([
 // after the version (eight digits) is no minor, so a dated id sorts with its undated one, after it by name.
 const VERSION = /(\d+)(?:[.-](\d{1,2})(?!\d))?/;
 
-/** The harnesses whose lists opencode's is the union of, and nothing else: the repository owner's rule. */
-export const OPENCODE_SOURCES: readonly string[] = ["claude-code", "codex", "antigravity"];
+/**
+ * The harnesses whose lists opencode's is the union of, and nothing else, each with the provider entry its strings
+ * run under: the repository owner's rule (an openai string over Responses, an anthropic one over Messages, a google
+ * one under the gateway's `github-copilot` entry, which serves the four gemini ids its row lists over Chat and the
+ * rest over Responses; GAPS `model-catalog`).
+ */
+export const OPENCODE_SOURCES: Readonly<Record<string, string>> = {
+  "claude-code": OWN_PROVIDER,
+  codex: "openai",
+  antigravity: "github-copilot",
+};
 
 /** One string a catalog names, with the catalog's own word beside it: the route, the entry, the line, the label. */
 export interface CatalogString {
@@ -113,38 +123,95 @@ interface OrderDrift {
   readonly catalog: readonly string[];
 }
 
-/** A family of the pins whose members the catalog marks with more than one route. */
+/** A family of the pins whose listed members the catalog marks otherwise than the rule allows: with more than one mark, or, where the family's route is known, with a mark that is not it. */
 interface RouteDrift {
   readonly family: string;
-  readonly routes: readonly string[];
+  readonly route?: string;
+  readonly marks: readonly string[];
 }
 
-/** The pins' families against a catalog: each side's strings less the other's, the families whose members the catalog orders otherwise, and, where the marks are routes, the families holding more than one. */
+/** A family with no twin: the one under `under` (the launcher's own route where undefined) with the same members is missing. */
+interface PairDrift {
+  readonly family: string;
+  readonly under: string | undefined;
+}
+
+/**
+ * How a catalog's marks hold the pins' families: not at all (`free`: the line Claude Code prints, agy's label); one
+ * mark per family (`one`: codex's `lite` and `plain`, each a request shape of its own) with every family spelled
+ * twice, bare and under the `paired` provider, with the same members (the rule that runs codex's strings under both
+ * routes); or the route a family runs under (`route`, by `routeOf`: opencode's provider entry and the dialect it
+ * serves the family over), which each listed member's mark must be.
+ */
+export type MarkRule =
+  | { readonly kind: "free" }
+  | { readonly kind: "one"; readonly paired: string }
+  | { readonly kind: "route"; readonly routeOf: (family: Family) => string };
+
+/** The pins' families against a catalog: each side's strings less the other's, the families whose members the catalog orders otherwise, the families whose members' marks break the mark rule, and the families without their twin. */
 export interface CatalogDifference {
   readonly missing: readonly string[];
   readonly extra: readonly string[];
   readonly misordered: readonly OrderDrift[];
-  readonly straddling: readonly RouteDrift[];
+  readonly misrouted: readonly RouteDrift[];
+  readonly unpaired: readonly PairDrift[];
+}
+
+// The families without a twin under the pair rule: a bare family's twin stands under `paired` with the same
+// members, a family under `paired` has a bare one (the pins reader holds every family's provider to the plug-in's
+// declarations before this reads them).
+function pairDrift(families: readonly Family[], rule: MarkRule): PairDrift[] {
+  if (rule.kind !== "one") return [];
+
+  const { paired } = rule;
+  return families.flatMap((family) => {
+    const under = family.provider === undefined ? paired : undefined;
+    const twin = families.some(
+      (other) => other.provider === under && isEqual(other.members, family.members),
+    );
+
+    return twin ? [] : [{ family: family.name, under }];
+  });
+}
+
+// A family's listed members' marks against the rule: the drift, or none.
+function routeDrift(
+  family: Family,
+  marks: readonly string[],
+  rule: MarkRule,
+): RouteDrift | undefined {
+  switch (rule.kind) {
+    case "free":
+      return undefined;
+    case "one":
+      return marks.length > 1 ? { family: family.name, marks } : undefined;
+    case "route": {
+      const route = rule.routeOf(family);
+
+      return marks.length > 0 && !isEqual(marks, [route])
+        ? { family: family.name, route, marks }
+        : undefined;
+    }
+  }
 }
 
 /**
  * The pins' families against a catalog's strings. Membership: each side less the other. Order: a family's members
  * the catalog lists must stand in the catalog's order (a missing member is membership drift, not order), since the
- * first member is the string the release tier builds. Route:
- * where the catalog's marks are routes (`routed`), one family holds one route, since a route is a request shape of
- * its own; the drift names the marks the family's members carry.
+ * first member is the string the release tier builds. Route: the family's listed members' marks under the mark
+ * `rule`, one per family or the family's own route; a family with no member listed is membership drift alone.
  */
 export function catalogDifference(
   families: readonly Family[],
   reading: CatalogReading,
-  routed: boolean,
+  rule: MarkRule,
 ): CatalogDifference {
   const catalog = reading.listed.map((entry) => entry.model);
   const markOf = new Map(reading.listed.map((entry) => [entry.model, entry.mark]));
   const pins = new Set(modelsOf(families));
   const listed = new Set(catalog);
   const misordered: OrderDrift[] = [];
-  const straddling: RouteDrift[] = [];
+  const misrouted: RouteDrift[] = [];
   for (const family of families) {
     const ordered = intersection(catalog, family.members);
     const present = intersection(family.members, catalog);
@@ -152,16 +219,16 @@ export function catalogDifference(
       misordered.push({ family: family.name, pinned: family.members, catalog: ordered });
     }
     const marks = uniq(family.members.flatMap((model) => markOf.get(model) ?? []));
-    if (routed && marks.length > 1) {
-      straddling.push({ family: family.name, routes: marks });
-    }
+    const drift = routeDrift(family, marks, rule);
+    if (drift !== undefined) misrouted.push(drift);
   }
 
   return {
     missing: [...pins.difference(listed)],
     extra: [...listed.difference(pins)],
     misordered,
-    straddling,
+    misrouted,
+    unpaired: pairDrift(families, rule),
   };
 }
 
@@ -182,18 +249,20 @@ export function codexStrings(catalog: CodexCatalog): CatalogReading {
 }
 
 /**
- * The strings the source harnesses (`OPENCODE_SOURCES`) pin, each once, newest first (the union has no catalog
- * order of its own), each marked by the provider entry `under` gives it, the one the release tier runs it under:
- * opencode's list is their union and nothing else.
+ * The strings the source harnesses pin, each once (the first source's where two pin one), newest first (the union has
+ * no catalog order of its own), each marked with the provider entry its source's strings run under and the dialect
+ * that entry serves the string over (`dialect`, the plug-in's own reading): opencode's list is their union and
+ * nothing else, and one family is one entry and one dialect.
  */
 export function opencodeStrings(
-  union: readonly string[],
-  under: (model: string) => string,
+  sources: readonly (readonly [entry: string, models: readonly string[]])[],
+  dialect: (model: string, entry: string) => string,
 ): CatalogReading {
-  return {
-    listed: newestFirst(uniq(union).map((model) => ({ model, mark: under(model) }))),
-    leftOut: [],
-  };
+  const marked = sources.flatMap(([entry, models]) =>
+    models.map((model): CatalogString => ({ model, mark: `${entry} ${dialect(model, entry)}` })),
+  );
+
+  return { listed: newestFirst(uniqBy(marked, (entry) => entry.model)), leftOut: [] };
 }
 
 /** A text a spelling rule may read: the binary it is, read when its turn comes. */

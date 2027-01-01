@@ -6,12 +6,14 @@
 
 import { noop, uniq } from "es-toolkit";
 import { rootModelProvider, UnwritableDocumentError } from "../../atif/document/model.ts";
+import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
   installedVersion,
   type Harness as Plugin,
   type ProfilesUnder,
   type Reduced,
   verifiedClause,
+  withDropped,
 } from "../../harnesses/contract/harness/harness.ts";
 import { HARNESSES, harnessNamed } from "../../harnesses/contract/harness/registry.ts";
 import type { SessionDocument, SessionTarget } from "../../harnesses/contract/records/records.ts";
@@ -20,8 +22,8 @@ import {
   type HarnessRef,
   printHarnessRef,
 } from "../../harnesses/contract/records/records.ts";
-import { stripFields } from "../../harnesses/contract/walk/paths.ts";
-import { refusalOf } from "../../harnesses/contract/walk/walk.ts";
+import { type Removed, removalOf, stripFields } from "../../harnesses/contract/walk/paths.ts";
+import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
 import { buildProfile, storedState } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";
 import {
@@ -204,6 +206,45 @@ export function reducedForProvider(
 }
 
 /**
+ * A refusal's coordinates on the caller's document: a derive raised it on the document as `written`, less what
+ * the write `removed`; a class that carries a path is built again around the caller's spelling of it on `given`,
+ * read back through the removals as every origin is; a refusal with no path and any other error are as given.
+ */
+export function callerCoordinates(
+  given: AtifTrajectory,
+  written: AtifTrajectory,
+  removed: Removed,
+  error: unknown,
+): unknown {
+  const toCaller = removalOf(removed).pathBefore(given, written);
+  if (error instanceof UnsupportedFieldsError) {
+    const fields = error.fields.map((field) => ({ ...field, path: toCaller(field.path) }));
+
+    return new UnsupportedFieldsError(error.harness, fields, error.of);
+  }
+
+  if (error instanceof UnwritableDocumentError && error.path !== undefined) {
+    const path = toCaller(error.path);
+
+    return new UnwritableDocumentError(error.why, { harness: error.harness, path });
+  }
+
+  return error;
+}
+
+/** `work` on a reduction, its refusal read back to the caller's coordinates through the removal map, what the drop removed carried with it: `request` and `to` read a session's provider through it. */
+export function underCaller<T>(given: SessionDocument, reduced: Reduced, work: () => T): T {
+  try {
+    return work();
+  } catch (error) {
+    throw withDropped(
+      callerCoordinates(given.trajectory, reduced.document.trajectory, reduced.removed, error),
+      reduced.dropped,
+    );
+  }
+}
+
+/**
  * The provider a session runs under, read once for the write, the launch and the derive: the plug-in's
  * `underProviders` resolves the root as its launcher would launch it (a plug-in without it leaves the document as
  * given), the root's provider is read off the result (rootModelProvider), and the profile key normalizes it
@@ -245,7 +286,7 @@ export function sessionProvider(
  * launcher's own is, or where the plug-in declares no profile under the name; the launcher decides the shape for
  * such a name, `underProviders` having refused before one it cannot launch under.
  */
-export function namedProvider(
+function namedProvider(
   plugin: Pick<Plugin, "providers" | "ownProvider">,
   named: string | undefined,
 ): string | undefined {

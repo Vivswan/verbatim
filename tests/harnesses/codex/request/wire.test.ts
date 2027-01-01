@@ -276,8 +276,8 @@ test("under openai a stored effort update without harness_authored_configuration
 
 // Under a profile with no compacted record (built under openai, where Codex compacts through the provider's own
 // route) a compaction step is refused by name through the writer, so every caller writing under that profile (the
-// writer suite, `request` under the provider's) meets one refusal and a drop removes the step's compaction; `to`
-// writes under the launcher's own profile, which holds the record.
+// writer suite, `request` and `to` under the provider's) meets one refusal and a drop removes the step's compaction;
+// the launcher's own profile holds the record.
 test("under openai a trajectory with a compaction step is refused by the writer at the step's compaction, and written less it on a drop", async () => {
   const entry = SUITE_TRAJECTORIES.find((suite) => suite.name === "after-compaction");
   if (entry === undefined) throw new Error("no after-compaction member");

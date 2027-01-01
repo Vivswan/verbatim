@@ -2,125 +2,174 @@
   "antigravity": {
     "version": "1.6.7",
     "models": {
-      "gemini": [
-        "gemini-4-argon",
-        "gemini-4-carbon",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-helium"
-      ],
-      "gemini-3-1-flash-lite": ["gemini-3.1-flash-lite"],
-      "gemini-3-1-pro": ["gemini-3.1-pro-preview", "gemini-3.1-pro"]
+      "gemini": {
+        "members": [
+          "gemini-4-argon",
+          "gemini-4-carbon",
+          "gemini-4-hydrogen",
+          "gemini-4-neon",
+          "gemini-3.8-flash",
+          "gemini-3.7-flash",
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          "gemini-helium"
+        ]
+      },
+      "gemini-3-1-flash-lite": {
+        "members": ["gemini-3.1-flash-lite"]
+      },
+      "gemini-3-1-pro": {
+        "members": ["gemini-3.1-pro-preview", "gemini-3.1-pro"]
+      }
     }
   },
   "claude-code": {
     "version": "2.1.358",
     "models": {
-      "reminders-budget": [
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-        "claude-haiku-4-5",
-        "claude-haiku-4-5-20251001",
-        "claude-opus-4-5",
-        "claude-opus-4-5-20251101"
-      ],
-      "system-turns-budget": [
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-opus-5",
-        "claude-opus-4-8"
-      ],
-      "system-turns-budget-auto-mode": ["claude-mythos-5-1"],
-      "system-turns-control": [
-        "claude-sonnet-5-6",
-        "claude-sonnet-5-5",
-        "claude-fable-5-2",
-        "claude-mythos-5-2"
-      ],
-      "system-turns-control-auto-mode": ["claude-opus-5-6", "claude-opus-5-5"],
-      "system-turns-control-budget": ["claude-haiku-5-5"],
-      "system-turns-control-budget-auto-mode": ["claude-fable-5-1"],
-      "wrapped-system-turn-budget": ["claude-sonnet-5"]
+      "reminders-budget": {
+        "members": [
+          "claude-opus-4-7",
+          "claude-opus-4-6",
+          "claude-sonnet-4-6",
+          "claude-haiku-4-5",
+          "claude-haiku-4-5-20251001",
+          "claude-opus-4-5",
+          "claude-opus-4-5-20251101"
+        ]
+      },
+      "system-turns-budget": {
+        "members": ["claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-opus-4-8"]
+      },
+      "system-turns-budget-auto-mode": {
+        "members": ["claude-mythos-5-1"]
+      },
+      "system-turns-control": {
+        "members": [
+          "claude-sonnet-5-6",
+          "claude-sonnet-5-5",
+          "claude-fable-5-2",
+          "claude-mythos-5-2"
+        ]
+      },
+      "system-turns-control-auto-mode": {
+        "members": ["claude-opus-5-6", "claude-opus-5-5"]
+      },
+      "system-turns-control-budget": {
+        "members": ["claude-haiku-5-5"]
+      },
+      "system-turns-control-budget-auto-mode": {
+        "members": ["claude-fable-5-1"]
+      },
+      "wrapped-system-turn-budget": {
+        "members": ["claude-sonnet-5"]
+      }
     }
   },
   "codex": {
     "version": "0.180.0",
     "models": {
-      "gpt-lite": [
-        "gpt-6.3-astra",
-        "gpt-6.2-sol",
-        "gpt-6.2-astra",
-        "gpt-6.1-terra",
-        "gpt-6.1-sol",
-        "gpt-6-astra",
-        "gpt-6-sol",
-        "gpt-6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.6-luna"
-      ],
-      "gpt-plain": ["gpt-5.5"]
+      "gpt-lite": {
+        "members": [
+          "gpt-6.3-astra",
+          "gpt-6.2-sol",
+          "gpt-6.2-astra",
+          "gpt-6.1-terra",
+          "gpt-6.1-sol",
+          "gpt-6-astra",
+          "gpt-6-sol",
+          "gpt-6-luna",
+          "gpt-5.6-sol",
+          "gpt-5.6-terra",
+          "gpt-5.6-luna"
+        ]
+      },
+      "gpt-plain": {
+        "members": ["gpt-5.5"]
+      },
+      "gpt-lite-openai": {
+        "provider": "openai",
+        "members": [
+          "gpt-6.3-astra",
+          "gpt-6.2-sol",
+          "gpt-6.2-astra",
+          "gpt-6.1-terra",
+          "gpt-6.1-sol",
+          "gpt-6-astra",
+          "gpt-6-sol",
+          "gpt-6-luna",
+          "gpt-5.6-sol",
+          "gpt-5.6-terra",
+          "gpt-5.6-luna"
+        ]
+      },
+      "gpt-plain-openai": {
+        "provider": "openai",
+        "members": ["gpt-5.5"]
+      }
     }
   },
   "opencode": {
     "version": "2.7.0",
     "models": {
-      "anthropic": [
-        "claude-opus-5-6",
-        "claude-sonnet-5-6",
-        "claude-haiku-5-5",
-        "claude-opus-5-5",
-        "claude-sonnet-5-5",
-        "claude-fable-5-2",
-        "claude-mythos-5-2",
-        "claude-fable-5-1",
-        "claude-mythos-5-1",
-        "claude-fable-5",
-        "claude-mythos-5",
-        "claude-opus-5",
-        "claude-sonnet-5",
-        "claude-opus-4-8",
-        "claude-opus-4-7",
-        "claude-opus-4-6",
-        "claude-sonnet-4-6",
-        "claude-haiku-4-5",
-        "claude-haiku-4-5-20251001",
-        "claude-opus-4-5",
-        "claude-opus-4-5-20251101"
-      ],
-      "openai-chat": [
-        "gemini-4-argon",
-        "gemini-4-carbon",
-        "gemini-4-hydrogen",
-        "gemini-4-neon",
-        "gemini-3.8-flash",
-        "gemini-3.7-flash",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.1-pro",
-        "gemini-3.1-pro-preview",
-        "gemini-helium"
-      ],
-      "openai-responses": [
-        "gpt-6.3-astra",
-        "gpt-6.2-astra",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-        "gpt-6.1-terra",
-        "gpt-6-astra",
-        "gpt-6-luna",
-        "gpt-6-sol",
-        "gpt-5.6-luna",
-        "gpt-5.6-sol",
-        "gpt-5.6-terra",
-        "gpt-5.5"
-      ]
+      "anthropic": {
+        "members": [
+          "claude-opus-5-6",
+          "claude-sonnet-5-6",
+          "claude-haiku-5-5",
+          "claude-opus-5-5",
+          "claude-sonnet-5-5",
+          "claude-fable-5-2",
+          "claude-mythos-5-2",
+          "claude-fable-5-1",
+          "claude-mythos-5-1",
+          "claude-fable-5",
+          "claude-mythos-5",
+          "claude-opus-5",
+          "claude-sonnet-5",
+          "claude-opus-4-8",
+          "claude-opus-4-7",
+          "claude-opus-4-6",
+          "claude-sonnet-4-6",
+          "claude-haiku-4-5",
+          "claude-haiku-4-5-20251001",
+          "claude-opus-4-5",
+          "claude-opus-4-5-20251101"
+        ]
+      },
+      "openai-chat": {
+        "provider": "github-copilot",
+        "members": ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"]
+      },
+      "copilot-responses": {
+        "provider": "github-copilot",
+        "members": [
+          "gemini-4-argon",
+          "gemini-3.8-flash",
+          "gemini-3.7-flash",
+          "gemini-3.6-flash",
+          "gemini-3.5-flash",
+          "gemini-3.1-flash-lite",
+          "gemini-3.1-pro",
+          "gemini-3.1-pro-preview"
+        ]
+      },
+      "openai-responses": {
+        "provider": "openai",
+        "members": [
+          "gpt-6.3-astra",
+          "gpt-6.2-astra",
+          "gpt-6.2-sol",
+          "gpt-6.1-sol",
+          "gpt-6.1-terra",
+          "gpt-6-astra",
+          "gpt-6-luna",
+          "gpt-6-sol",
+          "gpt-5.6-luna",
+          "gpt-5.6-sol",
+          "gpt-5.6-terra",
+          "gpt-5.5"
+        ]
+      }
     }
   }
 }

@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { omit, pick } from "es-toolkit";
+import { attemptAsync, omit, pick } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import {
   type AtifTrajectory,
@@ -24,6 +24,7 @@ import {
   type TrajectoryWithSteps,
   to,
   UnsupportedFieldsError,
+  UnwritableDocumentError,
   WriteAfterDropError,
 } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
@@ -32,7 +33,11 @@ import type { ApiRequestRow } from "../../../src/harnesses/claude-code/harness/r
 import { readSession } from "../../../src/harnesses/claude-code/session/read.ts";
 import { readRows } from "../../../src/harnesses/claude-code/store/rows.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
+import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
+import { OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
+import { probeDigest } from "../../../src/profile/build/build.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
+import { underModel } from "../../../src/profile/probe/suite/util.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
@@ -41,6 +46,7 @@ import {
   profileWithControl,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
+import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { rejection } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
@@ -588,4 +594,146 @@ test("a document whose agent names an empty model writes under the probe name's 
 
   expect(result.harness).toEqual({ name: "example", version: "1.0.0" });
   expect(result.paths).toHaveLength(1);
+});
+
+// The after-compaction member's compaction step, the path the codex writer refuses under the openai profile.
+const COMPACTION_STEP = "steps[7].compaction";
+
+// `to` reads the profile under the provider the session runs under, the rule `request` and `verify` read by
+// (sessionProvider): a trajectory naming a provider the example declares reads the key under it (none stored here
+// and no binary to build one, so the refusal names the key), one naming an identity it does not declare reads the
+// launcher's own, the built one, and writes.
+test("to reads the profile under the provider the session runs under: the declared provider's key, the launcher's own for an undeclared name", async () => {
+  const document = (await readAtifFile(fx.atif("fresh"))).document;
+  const naming = (provider: string): SessionDocument => ({
+    trajectory: underModel(document, "probe-model", provider),
+    blobs: new Map(),
+  });
+  const settled: ResolvedHarness = { ...example, binary: undefined };
+
+  const [declared] = await attemptAsync(() =>
+    to({
+      harness: settled,
+      atif: naming("example-provider"),
+      home: join(fx.work, "home-declared"),
+    }),
+  );
+  expect(declared).toBeInstanceOf(MissingProfileError);
+  expect((declared as MissingProfileError).key).toEqual({
+    harness: { name: example.name, version: example.version },
+    model: "probe-model",
+    provider: "example-provider",
+  });
+  expect(existsSync(join(fx.work, "home-declared"))).toBe(false);
+
+  const own = await to({
+    harness: settled,
+    atif: naming("other-provider"),
+    home: join(fx.work, "home-undeclared"),
+  });
+  expect(own.paths).toHaveLength(1);
+});
+
+// The plug-in's `underProviders` runs in `to` as in `request`: a root naming a model with no provider resolves to
+// the entry the catalog serves it from (`mai-code-2`, the github-copilot row's alone), so the key is that entry's;
+// one naming the launcher's own entry keys under none; an identity the launcher launches under but the plug-in
+// builds no profile under (the catalog's `google` row) is refused by name before anything is written, the home
+// taken back.
+test("to keys the profile by the entry the plug-in resolves the root under, and refuses by name an identity it builds no profile under, nothing written", async () => {
+  const id = fixtureProfile(opencode).harness;
+  const settled: ResolvedHarness = { ...id, binary: undefined };
+  // The ended document's root names the launcher's own entry; the unresolved case names none at all.
+  const rooted = (provider?: string): SessionDocument => ({
+    trajectory:
+      provider === undefined
+        ? setInUnsafe(endedDocument([]), ["trajectories", 0, "trajectory", "agent", "model"], {
+            name: "mai-code-2",
+          })
+        : underModel(endedDocument([]), "mai-code-2", provider),
+    blobs: new Map(),
+  });
+  const refusal = async (atif: SessionDocument, home: string) =>
+    (await attemptAsync(() => to({ harness: settled, atif, home })))[0];
+
+  const resolved = await refusal(rooted(), join(fx.work, "home-opencode-resolved"));
+  expect(resolved).toBeInstanceOf(MissingProfileError);
+  expect((resolved as MissingProfileError).key).toEqual({
+    harness: id,
+    model: "mai-code-2",
+    provider: "github-copilot",
+  });
+  const own = await refusal(rooted(OWN_PROVIDER), join(fx.work, "home-opencode-own"));
+  expect(own).toBeInstanceOf(MissingProfileError);
+  expect((own as MissingProfileError).key).toEqual({ harness: id, model: "mai-code-2" });
+  const home = join(fx.work, "home-opencode-unbuilt");
+  const unbuilt = await refusal(rooted("google"), home);
+  expect(unbuilt).toBeInstanceOf(UnwritableDocumentError);
+  expect((unbuilt as UnwritableDocumentError).path).toBe("agent.model.provider");
+  expect((unbuilt as UnwritableDocumentError).why).toBe(
+    "the session runs under google, which opencode builds no profile under; the request has no shape to derive",
+  );
+  expect(existsSync(home)).toBe(false);
+});
+
+// `to` lays no request tree, so the cwd a session records is not read for the project file: a recorded cwd holding
+// an opencode.json that sets a model, which a derive refuses under a laid tree (GAPS opencode `wire`), writes all
+// the same.
+test("to writes an opencode session whose recorded cwd holds a project file setting a model, since to lays no request tree", async () => {
+  await writeProfile(cacheRoot(process.env), fixtureProfile(opencode));
+  const cwd = join(fx.work, "recorded-cwd");
+  mkdirSync(cwd, { recursive: true });
+  await writeFile(join(cwd, "opencode.json"), JSON.stringify({ model: "openai/gpt-5" }));
+  const fresh = (await readAtifFile(fx.atif("fresh"))).document;
+
+  const written = await to({
+    harness: { ...fixtureProfile(opencode).harness, binary: undefined },
+    atif: {
+      trajectory: withRecordedCwd(underModel(fresh, "probe-model", OWN_PROVIDER), cwd),
+      blobs: new Map(),
+    },
+    home: join(fx.work, "home-project-file"),
+    dropUnsupported: true,
+  });
+
+  expect(written.workspace).toEqual({ source: "trajectory", path: cwd });
+  expect(written.paths.length).toBeGreaterThan(0);
+});
+
+// Under `openai` codex's profile holds no compacted record (the recorder answers no remote compaction), so `to` of a
+// compaction step under it meets the writer's refusal by name, as `request` does (GAPS codex `remote-compaction`),
+// and a drop removes the step's compaction; under the launcher's own the record is held, and the drop removes the
+// member's other refused fields alone.
+test("to of a compaction step under codex's openai profile drops the step's compaction by name; the launcher's own profile keeps it", async () => {
+  using cache = cacheScope();
+  const authored = fixtureProfile(codex);
+  await writeProfile(cache.root, authored);
+  // The authored profile under the provider's key, less the record the recorder cannot answer there.
+  await writeProfile(cache.root, {
+    ...authored,
+    provider: "openai",
+    probe_digest: probeDigest(codex, authored.model, "openai"),
+    exemplars: omit(authored.exemplars, ["compacted"]),
+  });
+  const document = (await readAtifFile(fx.atif("after-compaction"))).document;
+  const under: SessionDocument = {
+    trajectory: underModel(document, authored.model, "openai"),
+    blobs: new Map(),
+  };
+  const dropped = async (atif: string | SessionDocument, home: string) =>
+    (await to({ harness: CODEX, atif, home, dropUnsupported: true })).dropped;
+
+  // The own profile drops the compaction's fields the store has no column for, the openai one the compaction whole.
+  const own = await dropped(fx.atif("after-compaction"), join(fx.work, "home-codex-own"));
+  const openai = await dropped(under, join(fx.work, "home-codex-openai"));
+  const ownPaths = own.map((field) => field.path);
+  expect(ownPaths).not.toContain(COMPACTION_STEP);
+  expect(openai.map((field) => field.path).toSorted()).toEqual(
+    [
+      ...ownPaths.filter((path) => !path.startsWith(`${COMPACTION_STEP}.`)),
+      COMPACTION_STEP,
+    ].toSorted(),
+  );
+  expect(openai.find((field) => field.path === COMPACTION_STEP)?.why).toContain(
+    "remote-compaction",
+  );
 });

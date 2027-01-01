@@ -3,11 +3,11 @@
 // step's output file), must write what the script prints for the committed pins file, and the e2e job's env must
 // bind each cell key to the variable the tier reads it from; a moved pins path, a renamed script, a redirect the
 // step gets wrong, or a selector bound to another key or variable (which leaves every provider job on the launcher's
-// route in silence) shows nowhere else before a release. The script
-// itself is held on planted files, one plug-in declaring a provider and one declaring none: a good one prints the two
-// lines (the probe name first per harness, then each family's release string, or every string, each string once
-// under the launcher's own route and once under each declared provider) and the fan-out on stderr, one off the
-// grammar refuses by name under its path, and a wrong call prints the usage.
+// route in silence) shows nowhere else before a release. The script itself is held on planted files, one plug-in
+// with a family under a declared provider and one with families under the launcher's own route alone: a good one
+// prints the two lines (the probe name first per harness, then each family's release string, or every string, each
+// under its family's route) and the fan-out on stderr, one off the grammar refuses by name under its path, and a
+// wrong call prints the usage.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,15 +30,24 @@ const MATRIX_STEP = "pins";
 const E2E_JOB = "e2e";
 // The expression the e2e job's env reads a cell's key with; the key is what it captures.
 const MATRIX_KEY = /^\$\{\{\s*matrix\.([a-z]+)\s*\}\}$/;
-// The opencode plug-in declares no provider, the example one (`example-provider`), so the example's strings fan out
-// per route and opencode's do not.
+// The example plug-in's second family runs under the provider it declares (`example-provider`), the rest under each
+// launcher's own route, so the example's strings stand in two cells and opencode's in one.
 const PROVIDER = "example-provider";
 const PLANTED = JSON.stringify({
   opencode: {
     version: "2.6.7",
-    models: { claude: ["claude-opus-5", "claude-sonnet-5"], gpt: ["gpt-6"] },
+    models: {
+      claude: { members: ["claude-opus-5", "claude-sonnet-5"] },
+      gpt: { members: ["gpt-6"] },
+    },
   },
-  example: { version: "1.0.0", models: { example: ["example-string", "example-other"] } },
+  example: {
+    version: "1.0.0",
+    models: {
+      own: { members: ["example-string", "example-other"] },
+      routed: { provider: PROVIDER, members: ["example-string", "example-other"] },
+    },
+  },
 });
 const PLANTED_RELEASE = [
   { harness: "opencode", model: PROBE_MODEL },
@@ -55,8 +64,8 @@ const PLANTED_CATALOG = [
   { harness: "opencode", model: "gpt-6" },
   { harness: "example", model: PROBE_MODEL },
   { harness: "example", model: "example-string" },
-  { harness: "example", model: "example-string", provider: PROVIDER },
   { harness: "example", model: "example-other" },
+  { harness: "example", model: "example-string", provider: PROVIDER },
   { harness: "example", model: "example-other", provider: PROVIDER },
 ];
 const PLANTED_FAN_OUT =
@@ -86,7 +95,7 @@ function matrix(...args: string[]): Promise<Collected> {
   });
 }
 
-test("a planted file prints the release cells and the catalog cells, one key each, in the file's order, each string once per route, and the fan-out per matrix and harness on stderr", async () => {
+test("a planted file prints the release cells and the catalog cells, one key each, in the file's order, each family's under its route, and the fan-out per matrix and harness on stderr", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-pins-matrix-"));
   const file = join(scratch.path, "pins.json");
   writeFileSync(file, PLANTED);

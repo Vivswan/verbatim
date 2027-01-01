@@ -11,7 +11,13 @@ import { omit } from "es-toolkit";
 import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
 import { CHILD_CAP, CLI_CAP } from "../../helpers/host/constants.ts";
-import { CELL_VARIABLES, type Cell, cellsOf, pinnedModels } from "../../helpers/repo/pins.ts";
+import {
+  allMembers,
+  CELL_VARIABLES,
+  type Cell,
+  cellsOf,
+  pinnedModels,
+} from "../../helpers/repo/pins.ts";
 import { PINS } from "./tier.ts";
 
 setDefaultTimeout(CHILD_CAP);
@@ -42,11 +48,13 @@ function loaded(env: Readonly<Record<string, string>>): Promise<Collected> {
 function everyCell(name: string): Cell[] {
   const pin = PINS.find((entry) => entry.plugin.name === name);
 
-  return pin === undefined ? [] : cellsOf(pin, pinnedModels(pin));
+  return pin === undefined ? [] : cellsOf(pin, allMembers);
 }
 
-// The pinned harness whose plug-in declares a provider, so its unfiltered run fans out per route.
-const ROUTED = PINS.find((entry) => (entry.plugin.providers ?? []).length > 0)?.plugin.name ?? "";
+// The pinned harness with a family under a provider identity, so its unfiltered run has a routed cell.
+const ROUTED =
+  PINS.find((entry) => entry.families.some((family) => family.provider !== undefined))?.plugin
+    .name ?? "";
 
 test(
   "a subject the pins do not name refuses at load naming the pins file; a pinned one and an empty variable settle, every cell of the pin to run, a declared provider's among them",
@@ -118,12 +126,21 @@ test(
 test(
   "a provider the subject's plug-in declares settles with a listed string's run, that one cell to run; one the plug-in does not declare, one beside the probe name, and one with no string's run refuse at load; an empty one reads as the launcher's route",
   async () => {
-    const pin = PINS.find(
-      (entry) => (entry.plugin.providers ?? []).length > 0 && pinnedModels(entry).length > 0,
+    // A string its pin lists under a provider's route and under the launcher's own, so both settle for it.
+    const pin = PINS.find((entry) =>
+      entry.families.some(
+        (family) =>
+          family.provider !== undefined &&
+          entry.families.some(
+            (other) => other.provider === undefined && other.members.includes(family.members[0]),
+          ),
+      ),
     );
+    const routed = pin?.families.find((family) => family.provider !== undefined);
     const subject = pin?.plugin.name ?? "";
-    const listed = pin === undefined ? "" : (pinnedModels(pin)[0] ?? "");
-    const provider = pin?.plugin.providers?.[0]?.id ?? "";
+    const listed = routed?.members[0] ?? "";
+    const provider = routed?.provider ?? "";
+    const declares = (pin?.plugin.providers ?? []).map((entry) => entry.id).join(", ");
     const under = { VERBATIM_E2E_HARNESS: subject, VERBATIM_E2E_MODEL: listed };
     const [declared, undeclared, probe, orphan, empty] = await Promise.all([
       loaded({ ...under, VERBATIM_E2E_PROVIDER: provider }),
@@ -142,7 +159,7 @@ test(
     ]);
     expect(undeclared.code).not.toBe(0);
     expect(undeclared.stderr).toContain(
-      `VERBATIM_E2E_PROVIDER: ${subject} declares no provider nope to build a profile under; it declares ${provider}`,
+      `VERBATIM_E2E_PROVIDER: ${subject} declares no provider nope to build a profile under; it declares ${declares}`,
     );
     expect(probe.code).not.toBe(0);
     expect(probe.stderr).toContain(
@@ -159,6 +176,43 @@ test(
       null,
       [{ harness: subject, model: listed }],
     ]);
+  },
+  CLI_CAP,
+);
+
+// A string its pin lists under a provider's route alone: the variable absent or empty reads as the launcher's own
+// route, which no family listing the string runs under, so the run refuses at load as the cache key does, never
+// running the string under a route the pins do not name.
+test(
+  "a listed string under a provider's route alone refuses at load with the provider variable absent or empty, naming the route",
+  async () => {
+    const routedOnly = PINS.flatMap((entry) =>
+      entry.families
+        .filter(
+          (family) =>
+            family.provider !== undefined &&
+            !entry.families.some(
+              (other) => other.provider === undefined && other.members.includes(family.members[0]),
+            ),
+        )
+        .map((family) => ({ subject: entry.plugin.name, family })),
+    )[0];
+    const subject = routedOnly?.subject ?? "";
+    const listed = routedOnly?.family.members[0] ?? "";
+    const provider = routedOnly?.family.provider ?? "";
+    const under = { VERBATIM_E2E_HARNESS: subject, VERBATIM_E2E_MODEL: listed };
+    const [absent, empty] = await Promise.all([
+      loaded(under),
+      loaded({ ...under, VERBATIM_E2E_PROVIDER: "" }),
+    ]);
+
+    expect(routedOnly).toBeDefined();
+    for (const run of [absent, empty]) {
+      expect(run.code).not.toBe(0);
+      expect(run.stderr).toContain(
+        `VERBATIM_E2E_PROVIDER: ${subject}'s ${JSON.stringify(listed)} runs under ${provider}, not the launcher's own route`,
+      );
+    }
   },
   CLI_CAP,
 );

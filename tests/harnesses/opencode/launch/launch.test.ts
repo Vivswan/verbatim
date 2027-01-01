@@ -548,7 +548,7 @@ test("env refuses a laid package other than the catalog's before the run, reads 
   // A laid key the derive does not read is refused by name before the run, as the derive refuses it after.
   writeFileSync(laid, JSON.stringify({ instructions: ["laid.md"] }));
   await expect(launch.env(input("example-responses-model"))).rejects.toThrow(
-    `${laid} sets instructions, which the derive does not read; drop it or run --live`,
+    `${laid} sets instructions, which the derive does not read`,
   );
 
   writeFileSync(

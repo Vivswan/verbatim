@@ -4,7 +4,7 @@
 // drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
 // result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
 // `request` writes by too.
-import { modelOf, rootModelProvider, rootTrajectory } from "../../atif/document/model.ts";
+import { modelOf, rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { writeSession } from "../../harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../harnesses/contract/records/records.ts";
@@ -18,12 +18,13 @@ import {
   bindHarness,
   harnessId,
   type Notice,
-  namedProvider,
   profileFor,
   profilesUnder,
   type ResolvedHarness,
   reducedForProvider,
   SILENT,
+  sessionProvider,
+  underCaller,
 } from "../profile/harnesses.ts";
 import { sessionOf } from "./atif.ts";
 
@@ -107,17 +108,26 @@ async function written(
         }
       : chosen;
   const placement = { home, userHome: home, workspace: workspace.path, tree: workspace.path };
-  // The profile under the provider the session names as the store will write it (a provider the walk drops names
-  // none) and as the profile key reads it (none for the launcher's own or an undeclared name), so `request`, verify's
-  // ensure and this step consume one key; the store spells any provider as given.
+  // The profile under the provider the session runs under, read on the document as the store will write it (a
+  // provider the walk drops names none) the way `request` and verify's ensure read it (sessionProvider: the plug-in
+  // resolves the root as its launcher would launch it, and an identity it builds no profile under refuses here,
+  // before anything is written), so the three consume one key; the store spells any provider as given. The
+  // resolution reads the placement's homes and workspace and no tree: `to` lays no request tree, and the cwd a
+  // session records is not read for it. A refusal on the reduction is named in the caller's coordinates.
   const reduced = reducedForProvider(
     harness.plugin,
     session,
     placement,
     options.dropUnsupported === true,
   );
-  const named = rootModelProvider(reduced.document.trajectory)?.provider;
-  const provider = namedProvider(harness.plugin, named === "" ? undefined : named);
+  const { provider } = underCaller(session, reduced, () =>
+    sessionProvider(
+      harness.plugin,
+      reduced.document,
+      { home, userHome: home, workspace: workspace.path },
+      undefined,
+    ),
+  );
   const profile = await profileFor(harness, model, fence, notice, "record", provider);
   const under = profilesUnder(harness, profile, fence, notice, "record", provider);
   const { written: files, dropped } = await writeSession(

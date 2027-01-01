@@ -1,8 +1,8 @@
 # Runs this repository's release acceptance tier: the release tier's tests, each harness tests/e2e/release/pins.json
 # names proved against its real binary, one job for the harness's own run under the probe name (each other pinned
-# harness's session converted into it, tests/e2e/release/harness.test.ts) and one job per model string and route the
-# run proves beyond it: each family's release string, or under `catalog` every string the pins list, each under the
-# launcher's own route and once more under each provider identity the plug-in declares. The managed ci.yml calls it
+# harness's session converted into it, tests/e2e/release/harness.test.ts) and one job per model string the run
+# proves beyond it: each family's release string, or under `catalog` every member, each under its family's route (the
+# provider identity the family names, else the launcher's own). The managed ci.yml calls it
 # on the release PR and on a dispatch, where all-green blocks on it; the nightly calls it on the schedule, at the pinned
 # versions and again at latest, and post-green.yml calls it once per pins file (docs/all-green.md, "The release-gate
 # hook").
