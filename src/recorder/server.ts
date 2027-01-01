@@ -10,6 +10,8 @@ import { mkdir } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
+import { Schema } from "effect";
+import { Sse } from "effect/encoding";
 import { parseCount } from "../request/anthropic.ts";
 import {
   type DialectName,
@@ -54,7 +56,16 @@ const SSE_TYPE = "text/event-stream; charset=utf-8";
 // RFC 9110 has a 426 name the protocol it takes (section 15.5.22) and carry the Upgrade connection option (7.8).
 const UPGRADE_REFUSED_HEADERS = { Upgrade: "HTTP/1.1", Connection: "Upgrade" };
 
-const LINE_BREAK = /\r\n|\r|\n/;
+// An event as the encoder takes it, from its name and data alone: effect's own transformation tags it and fills
+// the grammar's default name, `message`, the one name the encoder writes no `event:` line for.
+const taggedEvent = Schema.encodeSync(
+  Sse.Event.pipe(
+    Schema.decodeTo(
+      Schema.Struct({ event: Schema.optional(Schema.String), data: Schema.String }),
+      Sse.transformEvent,
+    ),
+  ),
+);
 const VOICES: { readonly [N in DialectName]: Voice<N> } = {
   anthropic: anthropicVoice,
   "openai-responses": openaiResponsesVoice,
@@ -191,10 +202,8 @@ function json(status: number, body: JsonObject, contentType = JSON_TYPE): Reply 
 // A payload with line breaks goes out as one `data:` line per line, which a consumer joins back with newlines.
 function frame({ event, data }: SseEvent): string {
   const payload = typeof data === "string" ? data : JSON.stringify(data);
-  const lines = payload.split(LINE_BREAK).map((part) => `data: ${part}`);
-  if (event !== undefined) lines.unshift(`event: ${event}`);
 
-  return `${lines.join("\n")}\n\n`;
+  return Sse.encoder.write(taggedEvent({ event, data: payload }));
 }
 
 function sse(events: readonly SseEvent[]): Reply {
