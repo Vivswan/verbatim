@@ -1354,8 +1354,8 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   return withoutDescendants(document, out);
 }
 
-/** One pass of the walk: the fields it names, and the document as admitted (session/admitted.ts) on the pass that names none; none on a pass that names a field, whose document no reader takes (the last pass is the readers', session/write.ts admitted). */
-export type Admission = WalkResult<AdmittedDocument | undefined>;
+/** One pass of the walk: the fields it names, and the document as admitted (session/admitted.ts), settled by the contract's admit on the pass that names none (session/write.ts admitted). */
+export type Admission = WalkResult<AdmittedDocument>;
 
 // A shape the rules refuse, met on the pass that named nothing: the walk's own invariant, never a reader's guard.
 function unreachable(what: string, at: readonly FieldKey[], why: string): never {
@@ -1560,14 +1560,16 @@ function admittedOf(document: AtifTrajectory, blobs: Blobs): AdmittedDocument {
 
 /**
  * One pass of the store's walk over the document and its blobs: every field it names (unsupportedFields), and
- * the document as admitted when it names none, the one shape the rows and the derivation build from.
+ * the document as admitted, the one shape the rows and the derivation build from, settled only on the pass that
+ * names none.
  *
- * @throws as `unsupportedFields`
+ * @throws as `unsupportedFields`; `settle` as the rows' own spelling (a session model the store holds no row for)
  */
 export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
-  const fields = unsupportedFields(document, blobs);
-
-  return { fields, settled: fields.length === 0 ? admittedOf(document, blobs) : undefined };
+  return {
+    fields: unsupportedFields(document, blobs),
+    settle: () => admittedOf(document, blobs),
+  };
 }
 
 /** The store's walk: this plug-in's rules over the document and its blobs. */

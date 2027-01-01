@@ -806,6 +806,6 @@ export function admitByWalk(
 ): void {
   admit(harness, document.trajectory, (reduced) => ({
     fields: walk({ ...document, trajectory: reduced }, target),
-    settled: undefined,
+    settle: () => undefined,
   }));
 }

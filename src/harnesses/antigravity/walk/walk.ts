@@ -1557,7 +1557,7 @@ export function admission(document: AtifTrajectory): Admission {
   const left = rootTrajectory(withoutFolded(document, out)).trajectory;
   const start = left.start_time === undefined ? undefined : isoToTimestamp(left.start_time);
 
-  return { fields: out, settled: { root, steps, start, kept } };
+  return { fields: out, settle: () => ({ root, steps, start, kept }) };
 }
 
 /** Every field of the document agy's store has no home for, in document order: the pass's refusals alone. */

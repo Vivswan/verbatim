@@ -1260,15 +1260,9 @@ function writeSession(
  *   agent step naming no model, a blob that does not hash to its digest)
  */
 export function admitted(document: SessionDocument): AdmittedDocument {
-  const settled = admitWalk(HARNESS_NAME, document.trajectory, (reduced) =>
+  return admitWalk(HARNESS_NAME, document.trajectory, (reduced) =>
     admission(reduced, document.blobs),
   );
-  // The last pass names nothing, so it settled the document; the contract returns that pass's value.
-  if (settled === undefined) {
-    throw new Error(`the ${HARNESS_NAME} walk's last pass named no field and admitted no document`);
-  }
-
-  return settled;
 }
 
 /**

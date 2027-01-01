@@ -1557,6 +1557,18 @@ test("the derivation refuses what the writer refuses: a forged blob key as the w
     ["steps[1]"],
   );
 
+  // The walk's refusal comes first whatever the rows' own spelling of the session model would throw once the walk
+  // names nothing (here an agent model the wire routes nowhere, with no response of its own to spell).
+  expectRefused(
+    () =>
+      wire(
+        withAgentModel(withSteps(place.document, [user, bare]), { name: "text-embedding-3-small" }),
+        { type: "user", text: "x" },
+        place,
+      ),
+    ["steps[1]"],
+  );
+
   const userCompaction: Step = {
     ...user,
     compaction: { trigger: "auto", summary: "## Objective\n- x" },

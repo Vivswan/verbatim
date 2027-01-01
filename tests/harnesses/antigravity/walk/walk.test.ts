@@ -1658,8 +1658,8 @@ test("admission settles the root's start when a child trajectory listed before t
     const settled = admission(childFirst);
 
     expect(unsupportedFields(childFirst).map((field) => field.path)).toContain("trajectories[0]");
-    expect(settled.settled.start).toEqual(alone.settled.start);
-    expect(settled.settled.start).toBeDefined();
+    expect(settled.settle().start).toEqual(alone.settle().start);
+    expect(settled.settle().start).toBeDefined();
 
     // A child with a start of its own, one second past the root's, listed first: the start settled is still the
     // root's, never the child's.
@@ -1668,7 +1668,7 @@ test("admission settles the root's start when a child trajectory listed before t
       ...childFirst,
       trajectories: [{ ...child, trajectory: { ...child.trajectory, start_time: later } }, root],
     };
-    expect(admission(dated).settled.start).toEqual(alone.settled.start);
+    expect(admission(dated).settle().start).toEqual(alone.settle().start);
   });
 });
 

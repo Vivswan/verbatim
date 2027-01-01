@@ -1337,15 +1337,16 @@ export function withoutFolded(
   );
 }
 
-/** What one pass of a store's walk returns: the fields it named, and what the writer reads from the pass. */
+/** What one pass of a store's walk returns: the fields it named, and what the writer builds from, settled only when no pass named a field. */
 export interface WalkResult<Settled> {
   readonly fields: UnsupportedField[];
-  readonly settled: Settled;
+  readonly settle: () => Settled;
 }
 
 /**
- * The writer's fixed point over a store's pass: refusalOf over the pass's fields, the refusal thrown, the last
- * pass's settled value returned (the pass on the document the drops leave, the one the writer builds from).
+ * The writer's fixed point over a store's pass: refusalOf over the pass's fields, the refusal thrown, else the one
+ * pass's value settled and returned. A pass that names nothing after a refusal settles nothing: what the writer's
+ * own rules throw on the reduced document (a model the rows cannot spell) never stands in the refusal's place.
  *
  * @throws {UnsupportedFieldsError} a pass named a field, after the fixed point ran on the reduced document
  */
@@ -1354,18 +1355,17 @@ export function admit<Settled>(
   trajectory: AtifTrajectory,
   pass: (reduced: AtifTrajectory) => WalkResult<Settled>,
 ): Settled {
-  const passes: Settled[] = [];
+  let last: WalkResult<Settled> | undefined;
   const refusal = refusalOf(harness, trajectory, (reduced) => {
-    const result = pass(reduced);
-    passes.push(result.settled);
+    last = pass(reduced);
 
-    return result.fields;
+    return last.fields;
   });
   if (refusal !== undefined) throw refusal;
-  if (passes.length === 0)
+  if (last === undefined)
     throw new Error(`the ${harness} walk ran no pass, which refusalOf never does`);
 
-  return passes[passes.length - 1] as Settled;
+  return last.settle();
 }
 
 /**

@@ -1895,9 +1895,12 @@ test("the read-back word survives the error's one entry per path where every wor
   ]);
 });
 
-test("admit runs the pass to the fixed point: a first pass that names a field is followed by one on the reduced document before the refusal is thrown, and a walk that names nothing returns its one pass's settled value", () => {
+// The reduced pass settles nothing, so whatever a writer's own rule would throw on the reduced document never
+// stands in the refusal's way; a walk that names nothing settles its one pass.
+test("admit runs the pass to the fixed point: a first pass that names a field is followed by one on the reduced document, which settles nothing, before the refusal is thrown; a walk that names nothing settles and returns its one pass's value", () => {
   const document = twoTrajectories();
   const seen: number[] = [];
+  const settled: number[] = [];
   const childSteps = (left: AtifTrajectory) =>
     (left.trajectories[0] as TrajectoryWithSteps).steps.length;
   const pass = (left: AtifTrajectory) => {
@@ -1907,13 +1910,19 @@ test("admit runs the pass to the fixed point: a first pass that names a field is
     return {
       fields:
         steps === 1 ? [{ path: fieldPath("trajectories", 0, "steps", 0), why: "no step" }] : [],
-      settled: steps,
+      settle: () => {
+        settled.push(steps);
+
+        return steps;
+      },
     };
   };
 
   expect(() => admit("example", document, pass)).toThrow(UnsupportedFieldsError);
   expect(seen).toEqual([1, 0]);
+  expect(settled).toEqual([]);
   expect(
     admit("example", withoutFields(document, [fieldPath("trajectories", 0, "steps", 0)]), pass),
   ).toBe(0);
+  expect(settled).toEqual([0]);
 });

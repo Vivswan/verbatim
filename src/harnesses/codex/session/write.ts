@@ -1113,7 +1113,7 @@ export function admitted(document: SessionDocument, profile: Profile, now: strin
         noRecord === undefined
           ? pass.fields
           : [...pass.fields, ...unwritableCompactions(reduced, noRecord)],
-      settled: pass,
+      settle: () => pass,
     };
   });
 }
