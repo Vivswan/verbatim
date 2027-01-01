@@ -22,8 +22,10 @@ import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import {
   type ActionExtension,
   CODEX_VERSION,
+  type CompactedLine,
   type CompactionExtension,
   type PartExtension,
+  type RolloutLine,
   type StepExtension,
   type TrajectoryExtension,
   type TurnContextLine,
@@ -867,11 +869,16 @@ test("two text responses in a row are two agent steps, each with its own usage r
   expect(steps[3]?.metrics?.response_id).toBe("resp_0002");
 });
 
-// Codex records the compaction's summary reply as an assistant message with its usage record before the
-// `compacted` line naming that response (GAPS `compaction-usage`): the reply is the agent step before the
-// compaction step, its response id the compaction's.
+// A local compaction in any phase but post-turn records its summary reply as an assistant message with its usage
+// record before the `compacted` line naming that response (GAPS `compaction-usage`; the post-turn case, its reply
+// unrecorded, is write-one-pass.test.ts's): the reply is the agent step before the compaction step, its response id
+// the compaction's, and the compaction step carries the line's message and replacement history whole.
 test("a compaction is a system step with the summary, its replacement history kept whole, after the agent step of its summary reply", async () => {
   const { steps, data } = await readFixture("compaction.jsonl");
+  const recorded = jsonl
+    .parse<RolloutLine>(readFileSync(join(FIXTURES, "compaction.jsonl"), "utf8"))
+    .find((line): line is CompactedLine => line.type === "compacted");
+  if (recorded === undefined) throw new Error("the fixture keeps no compacted line");
 
   expect(steps.map((step) => step.source)).toEqual([
     "system",
@@ -888,7 +895,7 @@ test("a compaction is a system step with the summary, its replacement history ke
   expect(ext<StepExtension>(steps[4])?.items[0]?.line.metadata).toMatchObject({
     compaction_output: true,
   });
-  expect(steps[5]?.compaction?.summary).toMatch(/^Another language model started/);
+  expect(steps[5]?.compaction?.summary).toBe(recorded.payload.message);
   expect(steps[5]?.content).toBeUndefined();
   expect(ext<CompactionExtension>(steps[5])).toMatchObject({
     compacted: {
@@ -896,11 +903,13 @@ test("a compaction is a system step with the summary, its replacement history ke
       payload: {
         window_number: 1,
         compaction_response_id: "resp_0002",
-        message: expect.stringMatching(/^Another language model started/),
+        message: recorded.payload.message,
       },
     },
   });
-  expect(ext<CompactionExtension>(steps[5]).compacted.payload.replacement_history).toHaveLength(4);
+  expect(ext<CompactionExtension>(steps[5]).compacted.payload.replacement_history).toEqual(
+    recorded.payload.replacement_history,
+  );
   expect(data.rollout.lines.map((line) => line.ordinal)).toEqual([2, 3, 5, 11, 13, 14]);
 });
 

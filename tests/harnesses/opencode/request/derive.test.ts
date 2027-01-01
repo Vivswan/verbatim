@@ -3707,6 +3707,12 @@ test("a stored model off the selection's variant derives the launch's move: the 
   expect(back.body.output_config).toEqual({ effort: "high" });
   expect(back.body.thinking).toBeUndefined();
   expect(back.request.headers["anthropic-beta"]).toBe(betas);
+  // The two sources apart: a `low` row moved to the bare pin asks low of the request, the note the default high still.
+  const lowered = rendered(stored({ ...opus, variant: "low" }), opus.id).body;
+  expect(lowered.messages).toHaveLength(plain.length + 1);
+  expect((lowered.messages as JsonObject[]).at(-2)).toEqual(note);
+  expect(lowered.output_config).toEqual({ effort: "low" });
+  expect(lowered.thinking).toBeUndefined();
 
   const kept = rendered(stored({ ...opus, variant: "high" }), selected, high).body;
   expect(kept.messages).toHaveLength(plain.length);
@@ -3747,6 +3753,7 @@ test("a stored model off the selection's variant derives the launch's move: the 
     (compacted.messages as JsonObject[]).filter((message) => message.role === "system"),
   ).toEqual([]);
   expect(compacted.output_config).toEqual({ effort: "high" });
+  expect(compacted.thinking).toEqual({ type: "adaptive", display: "summarized" });
 
   // The compact route resolves the session as it stands first (runner/model.ts select): the row's column is
   // required, so a variant its row lacks (model-resolver.ts withVariant) or a model no row serves fails the

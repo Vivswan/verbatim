@@ -905,6 +905,7 @@ test(
       "body.tools[2]",
     ]);
     expect(checked.gaps.map((gap) => gap.kind)).toEqual(["tools"]);
+    expect(checked).toMatchObject({ launcherOwned: [], reordered: [] });
     expect(declaring.request.tools).toEqual(offered);
   },
   BUILD_CAP,

@@ -1017,13 +1017,14 @@ test("a held text update goes out natively by the response's last block on the w
 });
 
 // The compiler keeps the window's note (the model takes notes, the last asks the live body's effort, none) and asks
-// its previous effort of the request itself (resolveEffortUpdates); the options rule compares the effort after
-// that move, as the harness's own move of a `high` row to a bare pin measured it.
+// its previous effort of the request (resolveEffortUpdates); the options rule compares the effort after that move,
+// as the harness's move of a `high` row to a bare pin measured it. A `low` previous keeps the two sources apart
+// from the default `high` the note lowers to (defaultClaudeEffort).
 test("a first effort note naming a previous effort makes the compiler ask that effort of the request itself, the note lowered as the model's default effort, and the derive follows the move", async () => {
   using place = await scratch();
   const window: JsonObject[] = [
     { role: "user", content: [{ type: "text", text: "retained" }] },
-    { role: "system", content: [{ type: "effort", previous: "high" }] },
+    { role: "system", content: [{ type: "effort", previous: "low" }] },
     { role: "assistant", content: [{ type: "text", text: "ok" }] },
   ];
   const { document } = laid(
@@ -1036,7 +1037,7 @@ test("a first effort note naming a previous effort makes the compiler ask that e
   });
   const messages = body.messages as JsonObject[];
 
-  expect(body.output_config).toEqual({ effort: "high" });
+  expect(body.output_config).toEqual({ effort: "low" });
   expect(messages[1]).toEqual({ role: "system", content: [], output_config: { effort: "high" } });
 });
 

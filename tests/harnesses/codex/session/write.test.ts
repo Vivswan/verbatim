@@ -236,27 +236,46 @@ test("a start the name cannot spell on the first step is judged on the first ste
   });
 });
 
+// The recorded rollout `name` as a write for `workspace` lays it: the header's cwd and each root that was the
+// recorded cwd moved there, every turn context's cwd too, nothing else.
+function claimedAt(name: string, workspace: string): Line[] {
+  return linesOf(join(FIXTURES, name)).map((line) => {
+    if (line.type === "session_meta") {
+      const roots = line.payload.runtime_workspace_roots as string[];
+
+      return {
+        ...line,
+        payload: {
+          ...line.payload,
+          cwd: workspace,
+          runtime_workspace_roots: roots.map((root) => (root === WORKSPACE ? workspace : root)),
+        },
+      };
+    }
+    if (line.type === "turn_context") {
+      return { ...line, payload: { ...line.payload, cwd: workspace } };
+    }
+
+    return line;
+  });
+}
+
 // `to` claims the cwd the trajectory's environment records (src/api/session/to.ts), so a document moved to another
-// workspace claims it there too; the file then says the claim everywhere and reads it back as the environment.
+// workspace claims it there too; the file then says the claim everywhere and reads it back as the environment. The
+// file is compared whole with the recorded one moved (the identity case above holds the unmoved bytes), so anything
+// else moving fails it.
 test("a rollout written for another workspace, which its environment claims, changes the cwd of session_meta, the root that was it, and every turn_context, nothing else, and reads the claim back", async () => {
+  const elsewhere = "/home/example/elsewhere";
   const document = withRoot(await readFixtureDocument("second-turn.jsonl"), (own) => ({
     ...own,
-    trajectory: { ...own.trajectory, environments: [{ cwd: "/home/example/elsewhere" }] },
+    trajectory: { ...own.trajectory, environments: [{ cwd: elsewhere }] },
   }));
   await withHome(async (home) => {
-    const { lines, path } = await writeInto(home, document, "/home/example/elsewhere");
-    const original = linesOf(join(FIXTURES, "second-turn.jsonl"));
+    const { lines, path } = await writeInto(home, document, elsewhere);
 
-    expect(
-      lines.filter((line) => line.type === "turn_context").map((line) => line.payload.cwd),
-    ).toEqual(["/home/example/elsewhere", "/home/example/elsewhere"]);
-    expect(lines[0]?.payload).toMatchObject({
-      cwd: "/home/example/elsewhere",
-      runtime_workspace_roots: ["/home/example/elsewhere", "/home/example/shared"],
-    });
-    expect(items(lines)).toEqual(items(original));
+    expect(lines).toEqual(claimedAt("second-turn.jsonl", elsewhere));
     expect((await read(path)).trajectory.trajectories[0]?.trajectory.environments).toEqual([
-      { cwd: "/home/example/elsewhere" },
+      { cwd: elsewhere },
     ]);
   });
 });
@@ -292,17 +311,25 @@ test("an environment and a placement both spelling the workspace with a trailing
 // A caller placing the write at a workspace the environment does not claim meets the cwd by its path, nothing
 // else; the refusal names the one-key environment whole, as the shared fold names every container a drop would
 // empty, and the drop leaves the file claiming the placement's, which reads back as the environment.
-test("a document whose environment claims a cwd other than the workspace written for is refused by that path alone, folded to the environment", async () => {
+test("a document whose environment claims a cwd other than the workspace written for is refused by that path alone, folded to the environment; written with it dropped, the file claims the placement's", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const elsewhere = "/home/example/elsewhere";
+  const conflicting = unsupportedFields(document.trajectory, elsewhere, document.blobs).map(
+    (field) => field.path,
+  );
 
-  expect(
-    unsupportedFields(document.trajectory, elsewhere, document.blobs).map((field) => field.path),
-  ).toEqual(["environments[0].cwd"]);
+  expect(conflicting).toEqual(["environments[0].cwd"]);
   await withHome(async (home) => {
     await expect(write(document, PROFILE, placedAt(home, elsewhere))).rejects.toMatchObject({
       paths: ["environments"],
     });
+    const reduced = { ...document, trajectory: withoutFields(document.trajectory, conflicting) };
+    const { lines, path } = await writeInto(home, reduced, elsewhere);
+
+    expect(lines).toEqual(claimedAt("text-turn.jsonl", elsewhere));
+    expect((await read(path)).trajectory.trajectories[0]?.trajectory.environments).toEqual([
+      { cwd: elsewhere },
+    ]);
   });
 });
 
@@ -331,7 +358,9 @@ test("a kept item's passthrough metadata goes back as read, its turn id and crea
   });
 });
 
-// Codex resumes in the cwd of the last settings event before session_meta's, so a kept one moves with the session.
+// Codex resumes in the cwd of the newest settings event the thread owns and its decoder takes, the header's without
+// one (read.test.ts holds the skipped and other-thread events; another thread's later event still displaces the
+// provider, the next test), so a kept own event moves with the session.
 test("a kept thread_settings_applied event moves its cwd and the root that was it to the other workspace, and names the trajectory's provider", async () => {
   // The document claims the other workspace, as `to` places one there (the environment is the claim).
   const document = withRoot(await readFixtureDocument("second-turn.jsonl"), (own) => ({

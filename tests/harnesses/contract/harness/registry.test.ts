@@ -293,8 +293,9 @@ function versionDisagreements(documents: Documents): string[] {
 }
 
 // A pinned harness's authored fixture profiles under `root`, each against the store's own reading (a fixture the
-// store cannot read proves nothing of what a test plants or derives from it), then against the plug-in's version:
-// one line per file that differs, by its path from the root, in name order; nothing where every one agrees.
+// store cannot read proves nothing of what a test plants or derives from it), then against the plug-in's name and
+// version (the store reads a planted profile under a key naming both): one line per file that differs, by its path
+// from the root, in name order; nothing where every one agrees.
 function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
   return pins.flatMap(({ plugin }) =>
     authoredProfilePaths(root, plugin.name).flatMap((file) => {
@@ -302,12 +303,16 @@ function fixtureDisagreements(root: string, pins: readonly Pin[]): string[] {
       const why = profileMalformation(parsed);
       if (why !== undefined) return [`${plugin.name}: ${relative(root, file)} ${why}`];
 
-      const profile = parsed as { harness: { version: string } };
-      const named = profile.harness.version;
-      if (named === plugin.lines.current) return [];
+      const { harness } = parsed as { harness: { name: string; version: string } };
+      if (harness.name !== plugin.name) {
+        return [
+          `${plugin.name}: ${relative(root, file)} names the harness ${harness.name}; the folder is ${plugin.name}'s`,
+        ];
+      }
+      if (harness.version === plugin.lines.current) return [];
 
       return [
-        `${plugin.name}: ${relative(root, file)} names ${named}; the plug-in is verified at ${plugin.lines.current}`,
+        `${plugin.name}: ${relative(root, file)} names ${harness.version}; the plug-in is verified at ${plugin.lines.current}`,
       ];
     }),
   );
@@ -834,17 +839,17 @@ test("the controls: a pin, a cell, or a row at another version, a cell or a row 
   ]);
 });
 
-test("every authored fixture profile of a pinned harness is a profile the store reads and names the version the plug-in's record is verified at, so a cache planted from it serves the verified reference", () => {
+test("every authored fixture profile of a pinned harness is a profile the store reads and names its plug-in at the version the plug-in's record is verified at, so a cache planted from it serves the verified reference", () => {
   const pins = pinsOf(readFileSync(join(REPO_ROOT, PINS_FILE), "utf8"));
 
   expect(fixtureDisagreements(REPO_ROOT, pins)).toEqual([]);
 });
 
 // A scratch fixture tree over registered names: a profile at the plug-in's version, a stem at another, a stem
-// that is no profile the store reads, a file that is no authored profile at another version (counting for
-// nothing), and a plug-in with no folder (nothing to name). The profiles are the repository's authored one under
-// another version, so the version alone differs.
-test("the controls: a stem at another version is named by its path, a stem the store cannot read by the store's reason, a file that is no profile and a plug-in without a folder count for nothing", () => {
+// naming another harness, a stem the store cannot read, a file that is no authored profile at another version
+// (counting for nothing), and a plug-in with no folder (nothing to name). The profiles are the repository's
+// authored one under another version or name, so that alone differs.
+test("the controls: a stem at another version is named by its path, one naming another harness by that name, a stem the store cannot read by the store's reason, a file that is no profile and a plug-in without a folder count for nothing", () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-fixtures-"));
   const pins = pinsOf(
     JSON.stringify({
@@ -867,6 +872,10 @@ test("the controls: a stem at another version is named by its path, a stem the s
     JSON.stringify({ ...authored, harness: { name: "codex", version: "0.0.1" } }),
   );
   writeFileSync(
+    join(folder, "profile-foreign.json"),
+    JSON.stringify({ ...authored, harness: { name: "opencode", version: verified } }),
+  );
+  writeFileSync(
     join(folder, "profile-bare.json"),
     JSON.stringify({ harness: { name: "codex", version: verified } }),
   );
@@ -877,6 +886,7 @@ test("the controls: a stem at another version is named by its path, a stem the s
 
   expect(fixtureDisagreements(root.path, pins)).toEqual([
     "codex: tests/fixtures/sessions/codex/profile-bare.json is not a profile: must have required property 'model'",
+    "codex: tests/fixtures/sessions/codex/profile-foreign.json names the harness opencode; the folder is codex's",
     `codex: tests/fixtures/sessions/codex/profile-lite.json names 0.0.1; the plug-in is verified at ${verified}`,
   ]);
 });
