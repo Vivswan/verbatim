@@ -105,7 +105,7 @@ function accountName(account: () => { readonly username: string }): string | und
 }
 
 /**
- * The caller's account name as a harness reads it (agy for a repository's `{user}`, the discovery page's order):
+ * The caller's account name as a harness reads it for a repository's `{user}` (the order gaps/antigravity.md records):
  * `env`'s USER (USERNAME on Windows), an empty one read as unset, else the operating system's account name; none
  * where neither names one, which leaves a harness its own reading. Resolved on the host alone: once per run for the
  * fence, which gets the value in its input file and resolves none of its own, and once per `{user}` the derive fills.
