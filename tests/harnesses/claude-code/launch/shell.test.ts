@@ -1,4 +1,4 @@
-// An external fact: how Claude Code 2.1.353 names its shell in the environment piece (GAPS `shell`). The cases
+// An external fact: how Claude Code names its shell in the environment piece (GAPS `shell`). The cases
 // are hand-authored and exercise each branch of the reading: the override where it is there and where it is not,
 // the login shell, the default, the login-shell note, and each settings file's env block over the process's variable.
 
@@ -100,6 +100,8 @@ function binWith(tree: string, ...names: readonly string[]): string {
   return bin;
 }
 
+// The default zsh is the fixture's executable one, through the seam, so the cases read the same on a machine
+// without /bin/zsh.
 test.each(CASES)("%s", async (_name, env, line) => {
   await withScratch((scratch) => {
     const { placement } = settingsPlacement(scratch);
@@ -107,10 +109,9 @@ test.each(CASES)("%s", async (_name, env, line) => {
     const placed = Object.fromEntries(
       Object.entries(env).map(([name, value]) => [name, value.replaceAll(BIN, bin)]),
     );
+    const inputs = { ...INPUTS, home: placement.home, tree: placement.tree, env: placed };
 
-    expect(shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env: placed })).toBe(
-      line,
-    );
+    expect(shellLine(inputs, join(bin, "zsh"))).toBe(line);
   });
 });
 
@@ -121,7 +122,7 @@ test("a settings file's env block sets either variable over the process's, a lat
     const bash = join(bin, "bash");
     const zsh = join(bin, "zsh");
     const line = (env: Record<string, string>): string =>
-      shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env });
+      shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env }, zsh);
 
     set(files.user, { env: { CLAUDE_CODE_SHELL: bash } });
     expect(line({})).toBe("bash");
@@ -155,7 +156,7 @@ test("a bare override is found on a settings file's env.PATH before the process'
     const { placement, files, set } = settingsPlacement(scratch);
     const bin = binWith(placement.tree, "zsh");
     const line = (env: Record<string, string>): string =>
-      shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env });
+      shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env }, join(bin, "zsh"));
 
     expect(line({ PATH: "/nonexistent", SHELL: "/bin/bash", CLAUDE_CODE_SHELL: "zsh" })).toBe(
       "bash",
@@ -163,6 +164,50 @@ test("a bare override is found on a settings file's env.PATH before the process'
     set(files.user, { env: { PATH: bin } });
     expect(line({ PATH: "/nonexistent", SHELL: "/bin/bash", CLAUDE_CODE_SHELL: "zsh" })).toBe(
       "zsh (login shell: bash)",
+    );
+  });
+});
+
+// An empty PATH entry is not the harness's working directory: a bare override on a PATH of one empty entry beside
+// a bash at the tree's root fell back to zsh, where a relative entry naming the tree's `bin` found it (two fenced
+// checks at 2.1.358 under bwrap, GAPS `shell`).
+test("a bare override finds nothing through an empty PATH entry, and the tree's bash through a relative one", async () => {
+  await withScratch((scratch) => {
+    const { placement } = settingsPlacement(scratch);
+    const bin = binWith(placement.tree, "bash", "zsh");
+    writeFileSync(join(placement.tree, "bash"), "");
+    chmodSync(join(placement.tree, "bash"), 0o755);
+    const line = (env: Record<string, string>): string =>
+      shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env }, join(bin, "zsh"));
+
+    expect(line({ PATH: ":/nonexistent", SHELL: "/usr/bin/fish", CLAUDE_CODE_SHELL: "bash" })).toBe(
+      "zsh (login shell: fish)",
+    );
+    expect(line({ PATH: "bin", SHELL: "/usr/bin/fish", CLAUDE_CODE_SHELL: "bash" })).toBe(
+      "bash (login shell: fish)",
+    );
+  });
+});
+
+// The default shell with no zsh: the container fence's image, which has none, drew bash with SHELL unset and under a
+// fish login shell at 2.1.358, a zsh on the settings file's env.PATH changing nothing. The test names a zsh path that
+// is not there, since the machine's own /bin/zsh cannot be removed.
+test("with no variable naming a shell the line reads bash where no zsh stands at the harness's path, zsh where one does", async () => {
+  await withScratch((scratch) => {
+    const { placement, files, set } = settingsPlacement(scratch);
+    const bin = binWith(placement.tree, "zsh");
+    const line = (env: Record<string, string>, zshAt: string): string =>
+      shellLine({ ...INPUTS, home: placement.home, tree: placement.tree, env }, zshAt);
+
+    expect(line({}, join(bin, "zsh"))).toBe("zsh");
+    expect(line({}, join(bin, "nonexistent", "zsh"))).toBe("bash");
+    expect(line({ SHELL: "/usr/bin/fish" }, join(bin, "nonexistent", "zsh"))).toBe(
+      "bash (login shell: fish)",
+    );
+    expect(line({ SHELL: "/bin/zsh" }, join(bin, "nonexistent", "zsh"))).toBe("zsh");
+    set(files.user, { env: { PATH: bin } });
+    expect(line({ SHELL: "/usr/bin/fish" }, join(bin, "nonexistent", "zsh"))).toBe(
+      "bash (login shell: fish)",
     );
   });
 });
