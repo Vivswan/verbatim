@@ -3,17 +3,28 @@
 // left a WAL sidecar behind, or a pick of a child session would each break the probe before its first turn. The
 // registry test holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home); here the
 // by-id members' own grammar, the pick of the only root, a store without the session, and the file list.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Slug } from "@opencode/core/util/slug";
+import { Identifier } from "@opencode/schema/identifier";
 import { files, holds, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
-import { mint, mintSlug } from "../../../../src/harnesses/opencode/session/write.ts";
+import { mint, write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./store.ts";
+import { FRESH, WORKSPACE } from "./foreign.ts";
+import {
+  buildStore,
+  fixture,
+  PROFILE,
+  type RowsFixture,
+  type SchemaFixture,
+  tableRows,
+} from "./store.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -31,10 +42,28 @@ test("mint gives an id with the harness's prefix, the time in hex, and a random 
   expect(mint()).toMatch(SESSION_ID);
 });
 
-// The tails come from randomInt, which samples each alphabet evenly; the shape is what the store's own slugs have,
-// pinned on several draws (two valid draws may coincide, so no draw is held unequal to another).
-test("a minted slug is the writer's prefix and six lowercase letters on every draw", () => {
-  for (let draw = 0; draw < 8; draw++) expect(mintSlug()).toMatch(/^verbatim-[a-z]{6}$/);
+// 2.7.0 mints a message id as Identifier.ascending (@opencode/schema/identifier): the instant's low bits and a
+// counter packed into twelve hex digits, then fourteen random characters. A slug is an adjective and a noun off
+// its lists (@opencode/core/util/slug, by Math.random). The writer mints both the same way, the id given the row's
+// creation time, so the store holds nothing the harness could not have written.
+test("a message row minted for a step from elsewhere spells its creation as the harness's id does, and a minted slug is the harness's own", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-identity-"));
+  using random = spyOn(Math, "random").mockReturnValue(0);
+  const database = (await write(FRESH, PROFILE, placedAt(home.path, WORKSPACE))).paths[0] ?? "";
+  const [session] = tableRows(database, "session_v2", "id");
+  const messages = tableRows(database, "session_message", "seq");
+  const ids = messages.map((row) => String(row.id));
+
+  expect(random).toHaveBeenCalled();
+  expect(session?.slug).toBe(Slug.create());
+  expect(ids).toHaveLength(FRESH.trajectory.trajectories[0]?.steps.length ?? 0);
+  expect(ids).toEqual([...ids].sort());
+  for (const row of messages) {
+    expect(row.id).toMatch(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    expect(String(row.id).slice(4, 13)).toBe(
+      Identifier.create(false, Number(row.time_created)).slice(0, 9),
+    );
+  }
 });
 
 test("a home with no store holds nothing, and a store without the session reads as none yet with no files; the fixture root reads back with its database", async () => {

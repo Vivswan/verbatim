@@ -20,11 +20,13 @@
 // with its summary; a session's model variant with its model. A row's annotations the store binds to nothing (its
 // metadata, agents, skills) ride on any edit. Identity (ids, times, ordinals) always comes from the record.
 
-import { createHash, randomInt } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { Slug } from "@opencode/core/util/slug";
+import { Identifier } from "@opencode/schema/identifier";
 import { Session } from "@opencode/schema/session";
 import { omit } from "es-toolkit";
 import type {
@@ -91,10 +93,9 @@ import { type ProjectRoots, projectIdOf } from "./project.ts";
 import { checkSchema, databasePath } from "./util.ts";
 
 const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-const ID_RANDOM_LENGTH = 14;
+const ID_TAIL_LENGTH = 14;
+const ID_TIME_BYTES = 6;
 const SESSION_ID_PREFIX = "ses_";
-const SLUG_PREFIX = "verbatim-";
-const SLUG_LENGTH = 6;
 // The raw finish the harness records beside each of its finish words, where it differs.
 const RAW_FINISH: ReadonlyMap<string, string> = new Map([
   ["stop", "end_turn"],
@@ -205,27 +206,14 @@ class Sequence {
   }
 }
 
-// Each character drawn by randomInt, which samples its range evenly; a byte taken modulo the alphabet would not.
-function mintId(prefix: string, at: number): string {
-  let tail = "";
-  for (let index = 0; index < ID_RANDOM_LENGTH; index++) {
-    tail += ID_ALPHABET[randomInt(ID_ALPHABET.length)];
-  }
-
-  return `${prefix}${at.toString(16).padStart(12, "0")}${tail}`;
-}
-
-// The bytes of an id's digest a session id is spelled from, so one trajectory id gives one session id on every
-// write and the derive names the same session in its headers.
-const ID_TIME_BYTES = 6;
-
-// A session id's two parts from `seed`'s digest: the time as its first bytes, the tail as the next ones read into the
-// alphabet (a byte's remainder is as even as an id needs).
+// A session id's two parts from `seed`'s digest, so the writer and the derive spell one session id for one
+// trajectory. The harness's Identifier.create draws random bytes and a process counter and cannot. A byte's
+// remainder into the alphabet is as even as an id needs.
 function derivedParts(seed: string): { readonly time: number; readonly tail: string } {
   const digest = createHash("sha256").update(seed).digest();
   const time = digest.subarray(0, ID_TIME_BYTES).readUIntBE(0, ID_TIME_BYTES);
   let tail = "";
-  for (let index = 0; index < ID_RANDOM_LENGTH; index++) {
+  for (let index = 0; index < ID_TAIL_LENGTH; index++) {
     tail += ID_ALPHABET[(digest[ID_TIME_BYTES + index] ?? 0) % ID_ALPHABET.length];
   }
 
@@ -247,14 +235,6 @@ export function sessionIdOf(entry: TrajectoryWithSteps): string {
   const created = ms(start, parts.time);
 
   return `${SESSION_ID_PREFIX}${created.toString(16).padStart(12, "0")}${parts.tail}`;
-}
-
-/** A fresh session slug: the writer's prefix and six lowercase letters, each drawn evenly. */
-export function mintSlug(): string {
-  let tail = "";
-  for (let index = 0; index < SLUG_LENGTH; index++) tail += ID_ALPHABET[randomInt(26) + 36];
-
-  return `${SLUG_PREFIX}${tail}`;
 }
 
 // The instant the columns count, by the text's digits through the ATIF parser: Date.parse reads a fraction past three
@@ -593,6 +573,7 @@ function idleTimes(record: JsonObject): RowTimes {
 }
 
 // A message row: the id and the sequence from the record where it has them, the times as the caller settled them.
+// A minted id is the harness's own ascending one, given the row's creation time rather than the write's.
 function messageRow(
   record: JsonObject,
   sessionId: string,
@@ -602,7 +583,7 @@ function messageRow(
   sequence: Sequence,
 ): MessageRow {
   return {
-    id: recordedIdOf(record) ?? mintId(MESSAGE_ID_PREFIX, times.created),
+    id: recordedIdOf(record) ?? `${MESSAGE_ID_PREFIX}${Identifier.create(false, times.created)}`,
     session_id: sessionId,
     type,
     seq: sequence.next(record.seq),
@@ -1076,7 +1057,7 @@ function sessionRow(
     ...(passthrough as unknown as Pick<SessionRow, (typeof SESSION_PASSTHROUGH)[number]>),
     id: ids.get(entry.trajectory_id) ?? entry.trajectory_id,
     project_id: project.id,
-    slug: String(record.slug ?? exemplar.slug ?? mintSlug()),
+    slug: String(record.slug ?? exemplar.slug ?? Slug.create()),
     parent_id: parent === undefined ? null : (ids.get(parent) ?? parent),
     directory: target.workspace,
     title: trajectory.title ?? SESSION_TITLE,
