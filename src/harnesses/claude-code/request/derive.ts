@@ -3,7 +3,7 @@
 // conversation replaced by the one the steps compose with the turn, the file-quoting reminders and the git status regenerated from the placement, the
 // billing header's suffix recomputed for the conversation's first message, the messages sent in the forms the
 // harness gives them, and the HTTP head (the query, the headers with their betas) as the probe sent it under the
-// string, less the advanced-tool-use beta under a resume with tool search off (GAPS `beta-header`). The
+// string, less the advanced-tool-use beta under a resume with tool search off (GAPS `request-head`). The
 // profile was built under the model string the request names, so what it shows is what that model
 // draws: where the context pieces go (a system turn, bare or each piece in a reminder, or wrapped blocks of the user message), whether a token
 // budget reminder rides with every turn, whether the task reminder fires, whether an auto-mode note goes out with
@@ -1454,8 +1454,8 @@ function contextPieces(
 
 // The order the harness writes a turn's reminder rows in: the context pieces when the session opens, the task
 // reminder when due, the token budget and the auto-mode note as the profile's system turn orders them (the note
-// first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task's place against the note is
-// unmeasured), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
+// first under claude-fable-5-1, one of the two alone under the 5-5 strings; the task reminder follows the note
+// where a string draws both, GAPS `task-reminder`), the instruction and memory reminders, the date, then the attribution and whatever else the probe's
 // first message carried, the attribution as a settings file's strings leave it; a turn on a session the harness
 // wrote gets the task reminder and the budget alone. On a later turn `announced` adds the context pieces, the withdrawals, the note, and the user-side reminders its rows
 // have not announced, each where the opening puts it (GAPS `model-switch`, `listings`, `listing-withdrawal`), and

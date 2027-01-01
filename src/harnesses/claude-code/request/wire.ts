@@ -156,7 +156,7 @@ const EXIT_COMMITTED = "exitCommitted";
 // The key the store writes on a tool_use block (`{type: "direct"}`), which goes out under tool search alone (GAPS `tool-caller`).
 const CALLER_KEY = "caller";
 
-// The header the betas ride in, and the one a resume with tool search off leaves out of it (GAPS `beta-header`).
+// The header the betas ride in, and the one a resume with tool search off leaves out of it (GAPS `request-head`).
 const BETA_HEADER = "anthropic-beta";
 const ADVANCED_TOOL_USE_BETA = "advanced-tool-use-2025-11-20";
 
@@ -495,7 +495,7 @@ export function withoutCallers(messages: readonly ComposedMessage[]): ComposedMe
   });
 }
 
-/** The head's betas without the advanced-tool-use beta, which a resume with tool search off leaves out (fable and sonnet-5-5, GAPS `beta-header`); a head without the header is sent as measured. */
+/** The head's betas without the advanced-tool-use beta, which a resume with tool search off leaves out (fable and sonnet-5-5, GAPS `request-head`); a head without the header is sent as measured. */
 export function withoutAdvancedToolUse(headers: Head["headers"]): Head["headers"] {
   const betas = headers[BETA_HEADER];
   if (betas === undefined) return headers;

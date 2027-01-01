@@ -303,9 +303,25 @@ export async function firstSpelling<Source extends SpellingSource>(
   );
 }
 
-/** The ids a Claude Code binary's text spells, each once, sorted: the candidates the binary is then asked about. */
+/**
+ * The ids a Claude Code binary's text spells, each once, sorted: the candidates the binary is then asked about. A
+ * text spelling any must carry each of the four start lines the runs are sorted by, else the reading refuses
+ * naming the first missing: a binary whose wording moved would otherwise list an unrecognized, retired or remapped
+ * id as accepted, its run showing no line the reader knows (GAPS `model-catalog`). A text spelling none (a launcher
+ * script) is passed over.
+ *
+ * @throws {Error} the text spells an id and lacks a start line the reader sorts by
+ */
 export function claudeCandidates(text: string): string[] {
-  return uniq(text.match(CLAUDE_ID) ?? []).toSorted();
+  const candidates = uniq(text.match(CLAUDE_ID) ?? []).toSorted();
+  const missing = CLAUDE_SAYINGS.find((saying) => !text.includes(saying.says));
+  if (candidates.length > 0 && missing !== undefined) {
+    throw new Error(
+      `the binary's text spells ${candidates.length} model ids and lacks the start line "${missing.says}", which sorts a ${missing.line} id; the reader's lines stand in 2.1.358's text`,
+    );
+  }
+
+  return candidates;
 }
 
 /** The line a run's output carries about the id; `accepted` where it carries none and the run reached the endpoint; nothing where the run shows neither, or was cut at its bound before saying anything, which is no reading. */

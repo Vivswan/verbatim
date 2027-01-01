@@ -33,6 +33,10 @@ const CODEX_CATALOG = {
 // What a run prints once it reached the dead endpoint, in the two spellings the errors page names.
 const REFUSED = "API Error: Connection refused (ECONNREFUSED)\n";
 const REFUSED_TOO = "API Error: ConnectionRefused\n";
+// The four start lines the reader sorts an id by, as the binary's text spells them at 2.1.358.
+const CLAUDE_SAYINGS =
+  "doesn't recognize the model was retired on. Consider switching to a newer model.will be retired on is automatically remapped to";
+
 const CLAUDE_RUNS = [
   { model: "claude-opus-9", code: 1, output: REFUSED },
   { model: "claude-opus-9-1", code: 1, output: `\n${REFUSED_TOO}` },
@@ -164,7 +168,10 @@ test("opencode lists the source harnesses' strings once each, newest first, unde
 
 test("the candidates come from the first source that spells any, a launcher script spelling none read past to the package behind it, a later source left unread, and none anywhere a refusal naming them all", async () => {
   const launcher = { name: "launcher", read: async () => "#!/usr/bin/env node\nrequire('claude')" };
-  const binary = { name: "package", read: async () => "claude-opus-9\u0000claude-opus-8" };
+  const binary = {
+    name: "package",
+    read: async () => `claude-opus-9\u0000claude-opus-8${CLAUDE_SAYINGS}`,
+  };
   let reads = 0;
   const counted = {
     name: "counted",
@@ -193,9 +200,20 @@ test(
   () => {
     expect(
       claudeCandidates(
-        "xclaude-opus-9-1AWS_IDclaude-opus-9-1claude-haiku-2-20300101zclaude-code-2",
+        `xclaude-opus-9-1AWS_IDclaude-opus-9-1claude-haiku-2-20300101zclaude-code-2${CLAUDE_SAYINGS}`,
       ),
     ).toEqual(["claude-code-2", "claude-haiku-2-20300101", "claude-opus-9-1"]);
+    // The four lines the runs are sorted by stand in the binary's text, or the reading refuses naming the missing
+    // one: a binary whose wording moved would otherwise list a retired id as accepted (GAPS `model-catalog`).
+    expect(() =>
+      claudeCandidates(
+        "claude-opus-9doesn't recognize the modelwill be retired onis automatically remapped to",
+      ),
+    ).toThrow("was retired on");
+    expect(() =>
+      claudeCandidates("claude-opus-9was retired onwill be retired onis automatically remapped to"),
+    ).toThrow("doesn't recognize the model");
+    expect(claudeCandidates("a launcher script spelling no id")).toEqual([]);
     expect(claudeStrings(CLAUDE_RUNS)).toEqual({
       listed: [
         { model: "claude-opus-9-1", mark: "accepted" },
