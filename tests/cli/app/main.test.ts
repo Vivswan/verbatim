@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import manifest from "../../../package.json" with { type: "json" };
 import { ancestry, labelOf, tree } from "../../../src/cli/app/help.ts";
 import { program } from "../../../src/cli/app/program.ts";
+import { EXIT_DRIFT, EXIT_OK, EXIT_USAGE } from "../../../src/cli/app/records.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { nonsenseClaude } from "./nonsense-claude.ts";
@@ -71,7 +72,17 @@ test("--help lists every leaf under its group with its exit codes, and no comman
   expect(helped.stderr).toBe("");
   expect(helped.stdout).toMatch(/^Session:\n {2}to <harness> {2,}/m);
   expect(helped.stdout).toMatch(/^Profile:\n(.*\n)* {2}profile check <harness> {2,}/m);
-  expect(helped.stdout).toMatch(/^Exit codes:\n {2}0 {2}done\n {2}1 {2}.*\n {2}2 {2}.*\n$/m);
+  // The exit-code lines say the code's rule (src/cli/app/util.ts): a fault of the input, the store's or the asked
+  // shape's refusal of fields included, exits EXIT_DRIFT; a usage error or any other refusal exits EXIT_USAGE.
+  expect(helped.stdout).toContain(
+    [
+      "Exit codes:",
+      `  ${EXIT_OK}  done`,
+      `  ${EXIT_DRIFT}  the input is at fault: a check found drift or a remainder, a verify row failed, the store or the shape asked for has no place for some of its fields, or the store cannot write it`,
+      `  ${EXIT_USAGE}  a usage error or any other refusal, the reason on stderr`,
+      "",
+    ].join("\n"),
+  );
   expect(bare).toEqual({ code: 2, stdout: "", stderr: helped.stdout });
 });
 

@@ -4,6 +4,8 @@
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
+import { omit } from "es-toolkit";
+import { sessionOf } from "../../../../src/api/session/atif.ts";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -37,6 +39,7 @@ import {
   refuseLeaves,
   refuseReadBack,
   refuseUnwrittenNamespace,
+  type StoreViewOf,
   UNSPELLED_ID,
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
@@ -71,10 +74,27 @@ test("the refusal names every field once, a path two rules named with both reaso
   expect(error.message.split("\n")).toHaveLength(3);
 });
 
+/** Every derived field `refuseDerived` names on `document`, as `path: why`, under the store view given. */
+function derivedReasons(document: AtifTrajectory, viewOf?: StoreViewOf): string[] {
+  const out: UnsupportedField[] = [];
+  refuseDerived(out, document, viewOf);
+
+  return out.map((field) => `${field.path}: ${field.why}`);
+}
+
+/** The reasons on the retry a refusal's way out names: `document` read in memory, hydrated before the store sees it. */
+async function retried(document: AtifTrajectory, viewOf?: StoreViewOf): Promise<string[]> {
+  const read = await sessionOf({ trajectory: document, blobs: new Map() });
+
+  return derivedReasons(read.trajectory, viewOf);
+}
+
 // The derived header fields, judged by the spec's rule stated here by hand: a trajectory whose last step stopped as
 // completed and reported one usage derives status completed and a rollup of two steps and one call; once the
-// other refusals drop that stop reason, the derivation says running, and a declared completed goes with it.
-test("the refusal says one field in the singular, and a derived header field is judged on the document the other drops leave", () => {
+// other refusals drop that stop reason, the derivation says running, and a declared completed goes with it. A
+// writer working from the spec alone declares the status, so the refusal names the value given, the value the
+// file derives, and the way out.
+test("the refusal says one field in the singular, and a derived header field is judged on the document the other drops leave, naming both values of a status", async () => {
   const single = new UnsupportedFieldsError("codex", [{ path: "status", why: "no field" }]);
   expect(single.message).toBe(
     "codex has no place for one field of the trajectory:\n  status: no field",
@@ -95,7 +115,7 @@ test("the refusal says one field in the singular, and a derived header field is 
     total_input_tokens: 1,
     total_output_tokens: 2,
   };
-  const declaring = (header: Record<string, unknown>): AtifTrajectory => ({
+  const declaring = (header: Record<string, unknown>, own: Step[] = steps): AtifTrajectory => ({
     meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
     sessions: [],
     trajectories: [
@@ -103,7 +123,7 @@ test("the refusal says one field in the singular, and a derived header field is 
         type: "trajectory",
         trajectory_id: "root",
         trajectory: { agent: { name: "a" }, ...header },
-        steps,
+        steps: own,
       },
     ],
     extensions: [],
@@ -124,6 +144,39 @@ test("the refusal says one field in the singular, and a derived header field is 
     "steps[1].stop_reason",
     "status",
   ]);
+
+  expect(derivedReasons(declaring({ status: "running" }))).toEqual([
+    'status: "running" where the file derives "completed" from the steps; omit status or write "completed"',
+  ]);
+  expect(await retried(declaring({}))).toEqual([]);
+  expect(derivedReasons(declaring({ final_metrics: { ...rollup, total_steps: 9 } }))).toEqual([
+    "final_metrics: the file derives it from the steps, and this value differs; omit final_metrics or write the derived value",
+  ]);
+  // A store whose kept end state settles the status holds the declared value to that; omission is a way out only
+  // where hydration fills the same, since a document hydrated before the store sees it carries the steps' status.
+  const settled: StoreViewOf = () => ({ header: { status: "cancelled" } });
+  expect(derivedReasons(declaring({ status: "completed" }), settled)).toEqual([
+    'status: "completed" where the store\'s kept end state says "cancelled"; write "cancelled"',
+  ]);
+  const agreeing: StoreViewOf = () => ({ header: { status: "completed" } });
+  expect(derivedReasons(declaring({ status: "failed" }), agreeing)).toEqual([
+    'status: "failed" where the store\'s kept end state says "completed"; omit status or write "completed"',
+  ]);
+  // The store's projection of the steps can move the derivation too (a stop reason the store fills on a reply
+  // that declares none), and hydration of the document's own steps would not follow it.
+  const unstopped = steps.map((step) => omit(step, ["stop_reason"]));
+  const projecting: StoreViewOf = () => ({ steps });
+  expect(derivedReasons(declaring({ status: "failed" }, unstopped), projecting)).toEqual([
+    'status: "failed" where the file derives "completed" from the steps; write "completed"',
+  ]);
+  expect(await retried(declaring({}, unstopped), projecting)).toEqual([
+    'status: "running" where the file derives "completed" from the steps; write "completed"',
+  ]);
+  expect(await retried(declaring({ status: "completed" }, unstopped), projecting)).toEqual([]);
+  // No step carries metrics, so the file derives no rollup, and a declared one has omission alone.
+  expect(
+    derivedReasons(declaring({ final_metrics: { total_steps: 1 } }, steps.slice(0, 1))),
+  ).toEqual(["final_metrics: the file derives none from the steps; omit final_metrics"]);
 });
 
 /** The document with every trajectory record in session `sessionId`. */
@@ -1452,7 +1505,7 @@ test("refuseDocumentRecords names every session record but the root's whole, the
 // and ending at 02:00:02 with one metered call gives the session that span, a rollup of two steps and one call,
 // and a duration of two seconds. A time is judged by its instant, a dropped step moves the derivation, a record
 // refused whole is not looked at, and a record no trajectory names derives nothing, so what it declares goes.
-test("refuseDerived holds a session record's start, end, and rollup to the trajectories that name it, a time by its instant", () => {
+test("refuseDerived holds a session record's start, end, and rollup to the trajectories that name it, a time by its instant", async () => {
   const steps: Step[] = [
     {
       source: "user",
@@ -1524,6 +1577,46 @@ test("refuseDerived holds a session record's start, end, and rollup to the traje
   const two = naming([record(span), record({ start_time: "2026-03-05T02:00:00.000Z" }, "other")]);
   expect(paths(two, ["sessions[1]"])).toEqual(["sessions[1]"]);
   expect(paths(two)).toEqual(["sessions[1].session.start_time"]);
+  expect(derivedReasons(naming([record({ start_time: "2026-03-05T01:59:00.000Z" })]))).toEqual([
+    'sessions[0].session.start_time: "2026-03-05T01:59:00.000Z" where the file derives "2026-03-05T02:00:00.000Z" from the trajectories that name the session; omit start_time or write "2026-03-05T02:00:00.000Z"',
+  ]);
+  expect(derivedReasons(two)).toEqual([
+    "sessions[1].session.start_time: the file derives none from the trajectories that name the session; omit start_time",
+  ]);
+
+  // A trajectory's declared end is the store's to replace (OWN_HEADER), yet hydration fills the session's end from
+  // it, so a retry that omits the session's end refuses again: the way out names the value given back alone, and
+  // where none is, the fill and the declared end it comes from.
+  const late = "2026-03-05T02:00:03.000Z";
+  const ending = (document: AtifTrajectory): AtifTrajectory =>
+    setInUnsafe(document, ["trajectories", 0, "trajectory", "end_time"], late);
+  expect(derivedReasons(ending(naming([record({ end_time: late })])))).toEqual([
+    `sessions[0].session.end_time: "${late}" where the file derives "2026-03-05T02:00:02.000Z" from the trajectories that name the session; write "2026-03-05T02:00:02.000Z"`,
+  ]);
+  // The retry fills every rollup's duration from that declared end too, so those go with it; the session's end
+  // written as given back passes, and the trajectory's rollup alone remains.
+  const rollupWhy =
+    "the file derives it from the steps, and this value differs; write the derived value";
+  expect(await retried(ending(naming([record({})])))).toEqual([
+    `final_metrics: ${rollupWhy}`,
+    `sessions[0].session.end_time: "${late}" where the file derives "2026-03-05T02:00:02.000Z" from the trajectories that name the session; write "2026-03-05T02:00:02.000Z"`,
+    "sessions[0].session.final_metrics: the file derives it from the trajectories that name the session, and this value differs; write the derived value",
+  ]);
+  expect(await retried(ending(naming([record({ end_time: "2026-03-05T02:00:02.000Z" })])))).toEqual(
+    [`final_metrics: ${rollupWhy}`],
+  );
+  const untimed: Step[] = [{ source: "user", content: [{ type: "text", text: "go" }] }];
+  const onlyEnd: AtifTrajectory = setInUnsafe(
+    ending(naming([record({ end_time: late })])),
+    ["trajectories", 0, "steps"],
+    untimed,
+  );
+  expect(derivedReasons(onlyEnd)).toEqual([
+    `sessions[0].session.end_time: the file derives none from the trajectories that name the session, while hydration fills "${late}" from a trajectory's declared end_time`,
+  ]);
+  expect(await retried({ ...onlyEnd, sessions: [record({})] })).toEqual([
+    `sessions[0].session.end_time: the file derives none from the trajectories that name the session, while hydration fills "${late}" from a trajectory's declared end_time`,
+  ]);
 });
 
 // A session record's fields are walked for what the store's encoding would give back changed; its own id is

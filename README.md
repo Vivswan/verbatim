@@ -288,4 +288,6 @@ A harness that sends another request shape under one of its own provider identit
 
 A derived request is refused by name too when the trajectory's agent declares a tool the request does not offer (a session whose harness offered more tools than the profile's probe home, a deferred tool it discovered among them): `--live` runs the binary with its own tool list, and each harness's `declared-tools` row in GAPS.md says where its store carries the declaration.
 
-ATIF v2.0 is read and written; v1.8 is read. [GAPS.md](GAPS.md) says, per harness, what is filled by rule, what varies run to run, what is open, and what no run has verified. [CONTRIBUTING.md](https://github.com/Vivswan/verbatim/blob/main/CONTRIBUTING.md) says how to work in the repository and how a harness is added.
+ATIF v2.0 is read and written; v1.8 is read. A trajectory's `status` is derived from its last step's stop reason, as the spec's reference derives it, unless the store's kept end state settles it (codex's end event); `to` and `request` refuse a declared value other than the one the session gives back, naming both values and the way out.
+
+[GAPS.md](GAPS.md) says, per harness, what is filled by rule, what varies run to run, what is open, and what no run has verified. [CONTRIBUTING.md](https://github.com/Vivswan/verbatim/blob/main/CONTRIBUTING.md) says how to work in the repository and how a harness is added.

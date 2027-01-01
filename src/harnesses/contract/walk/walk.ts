@@ -4,7 +4,7 @@
 // paths.ts; the plug-in contract is harness.ts, which imports this module and never the other way.
 
 import { isDeepStrictEqual } from "node:util";
-import { deleteInUnsafe } from "@thi.ng/paths";
+import { deleteInUnsafe, getInUnsafe } from "@thi.ng/paths";
 import { fromUnixTime } from "date-fns";
 import { difference, isEmptyObject, omit, pick, remove, uniq } from "es-toolkit";
 import { type Visit, visit } from "neotraverse/safe";
@@ -20,7 +20,12 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
-import { compareTimestamps, isTimestamp, parseTimestamp } from "../../../atif/document/util.ts";
+import {
+  compareTimestamps,
+  isTimestamp,
+  parseTimestamp,
+  shown,
+} from "../../../atif/document/util.ts";
 import type { SchemaKind } from "../../../atif/schema/position.ts";
 import { hydrate } from "../../../atif/v2/hydrate.ts";
 import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -124,9 +129,6 @@ export const RECORD_KEYS: readonly FieldKey[] = [
   VERBATIM_EXTENSION_NAMESPACE,
   RECORD_KEY,
 ];
-
-const DERIVED =
-  "the file derives it (a header's from its kept end state or its steps, a session's from the trajectories that name it), and this value differs from that derivation";
 
 const ENCODED_NUMBER =
   "a number no store's encoding gives back as given: not finite, a negative zero, or an integer past 2^53 - 1";
@@ -822,20 +824,83 @@ export function refuseDerived(
   const derived = derivedDocument(readBack);
   for (const [index, entry] of kept.trajectories.entries()) {
     const [, given] = before([TRAJECTORIES, index]);
-    const expected = { ...derived.trajectories[index]?.trajectory, ...views[index]?.header };
+    const header = views[index]?.header ?? {};
     refuseDerivedFields(out, document, trajectoryKeys(document, given as number), {
       declared: entry.trajectory,
-      expected,
+      expected: { ...derived.trajectories[index]?.trajectory, ...header },
+      settled: Object.keys(header),
       keys: DERIVED_HEADER,
+      from: "the steps",
     });
   }
   for (const [index, record] of kept.sessions.entries()) {
     refuseDerivedFields(out, document, [...before([SESSIONS, index]), SESSION], {
       declared: record.session,
       expected: derived.sessions[index]?.session ?? {},
+      settled: [],
       keys: SESSION_DERIVED,
+      from: "the trajectories that name the session",
     });
   }
+}
+
+/** One record's derived fields as the walk judges them. */
+interface DerivedRecord<K extends string> {
+  /** The record as the document declares it. */
+  readonly declared: Partial<Record<K, unknown>>;
+
+  /** The record as the written session gives it back: derived over the store's view, under what its kept end state settles. */
+  readonly expected: Partial<Record<K, unknown>>;
+
+  /** The keys the store's kept end state settled. */
+  readonly settled: readonly string[];
+
+  /** The derived fields judged. */
+  readonly keys: readonly K[];
+
+  /** What the file derives the fields from, in the refusal's words. */
+  readonly from: string;
+}
+
+// The difference a refusal names: both values where they are words (a status, a time), else that they differ.
+function derivedDifference<K extends string>(record: DerivedRecord<K>, key: K): string {
+  const declared = shown(record.declared[key]);
+  const derived = shown(record.expected[key]);
+  if (record.settled.includes(key)) {
+    return `${declared} where the store's kept end state says ${derived}`;
+  }
+  if (typeof record.declared[key] === "string" && typeof record.expected[key] === "string") {
+    return `${declared} where the file derives ${derived} from ${record.from}`;
+  }
+
+  return `the file derives it from ${record.from}, and this value differs`;
+}
+
+// What a retry with the field at `at` left out would carry there: a document read in memory is hydrated before the
+// store sees it, and the fill comes from the document's own steps and declared times, not from the store's view.
+function hydrationFill(document: AtifTrajectory, at: readonly FieldKey[]): unknown {
+  const path = fieldPath(...at);
+  const { document: without } = stripFields(document, [path]);
+
+  return getInUnsafe(hydrate(without), documentKeys(document, path));
+}
+
+// A writer working from the spec alone declares what the file derives, so the refusal names the difference and the
+// way out, computed as the retry would go: omission where the fill passes, the value shown where one is given
+// back, and where neither holds the fill and the declared time it comes from, which the store replaces.
+function derivedWhy<K extends string>(record: DerivedRecord<K>, key: K, fill: unknown): string {
+  const derived = record.expected[key];
+  const omittable = derivedAlike(fill, derived);
+  if (derived === undefined && omittable)
+    return `the file derives none from ${record.from}; omit ${key}`;
+  if (derived === undefined) {
+    return `the file derives none from ${record.from}, while hydration fills ${shown(fill)} from a trajectory's declared ${key}`;
+  }
+
+  const value = typeof derived === "string" ? shown(derived) : "the derived value";
+  const omission = omittable ? `omit ${key} or ` : "";
+
+  return `${derivedDifference(record, key)}; ${omission}write ${value}`;
 }
 
 /** One record's derived fields: each `keys` member `declared` carries with another value than `expected` holds, named whole under `at`. */
@@ -843,17 +908,14 @@ function refuseDerivedFields<K extends string>(
   out: UnsupportedField[],
   document: AtifTrajectory,
   at: readonly FieldKey[],
-  record: {
-    readonly declared: Partial<Record<K, unknown>>;
-    readonly expected: Partial<Record<K, unknown>>;
-    readonly keys: readonly K[];
-  },
+  record: DerivedRecord<K>,
 ): void {
   for (const key of record.keys) {
     const declared = record.declared[key];
-    if (declared !== undefined && !derivedAlike(declared, record.expected[key])) {
-      refuseAbove(out, document, [...at, key], DERIVED);
-    }
+    if (declared === undefined || derivedAlike(declared, record.expected[key])) continue;
+
+    const fill = hydrationFill(document, [...at, key]);
+    refuseAbove(out, document, [...at, key], derivedWhy(record, key, fill));
   }
 }
 

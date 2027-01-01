@@ -11,6 +11,7 @@ import { fromCommand } from "../session/from.ts";
 import { toCommand } from "../session/to.ts";
 import { verifyCommand } from "../session/verify.ts";
 import { helpConfiguration, labelOf, pagesBelow, title, tree } from "./help.ts";
+import { EXIT_DRIFT, EXIT_OK, EXIT_USAGE } from "./records.ts";
 import { refuseFlagValues } from "./util.ts";
 import { VERSION } from "./version.ts";
 
@@ -19,9 +20,9 @@ const DESCRIPTION =
 const AFTER = [
   "",
   title("Exit codes:"),
-  "  0  done",
-  "  1  a check found drift or a remainder, the store cannot write the document, or a verify row failed",
-  "  2  a usage error or a refusal, the reason on stderr",
+  `  ${EXIT_OK}  done`,
+  `  ${EXIT_DRIFT}  the input is at fault: a check found drift or a remainder, a verify row failed, the store or the shape asked for has no place for some of its fields, or the store cannot write it`,
+  `  ${EXIT_USAGE}  a usage error or any other refusal, the reason on stderr`,
 ].join("\n");
 
 function profileBranch(): CommandUnknownOpts {
