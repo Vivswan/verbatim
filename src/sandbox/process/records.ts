@@ -161,7 +161,7 @@ export const commandInputFile: FileCodec<CommandInput> = fileCodec(CommandInputS
 /** The command program's result file. */
 export const commandResultFile: FileCodec<CommandResult> = fileCodec(CommandResultSchema);
 
-/** The owner marker a sandbox root holds. */
+/** The owner marker a sandbox root, and its runtime directory, holds. */
 export const rootOwnerFile: FileCodec<RootOwner> = fileCodec(RootOwnerSchema);
 
 /** One protocol file of the sandbox's: the text a record is written as, the file's fields alone, and the record a text reads as, or nothing where the text is not one. */
@@ -246,9 +246,11 @@ export interface SandboxOptions extends PickedSandboxOptions {
 
 /**
  * The temp tree a sandbox owns: one root, removed whole when the sandbox is disposed, holding the placement's
- * three roots and the harness's temp directory, and a short runtime directory beside it, removed with it. The
- * workspace's files are laid at `tree`, under the root; `workspace` is the path the harness has them at, the claim
- * when the run made one, else the tree itself.
+ * three roots and the harness's temp directory, and a short runtime directory beside it, removed with it; the root
+ * and the runtime directory each hold the owner marker the next open's sweep reads.
+ *
+ * The workspace's files are laid at `tree`, under the root; `workspace` is the path the harness has them at, the
+ * claim when the run made one, else the tree itself.
  */
 export interface SandboxPaths extends Placement {
   /** The canonical mkdtemp root the homes, the tree, and the temp directory are under. */
@@ -264,7 +266,16 @@ export interface SandboxPaths extends Placement {
   readonly runtimeDir: string;
 }
 
-/** The process that opened a sandbox root, as the root's owner marker records it, which the next open's sweep reads. */
+/** A kind of temp root a sandbox owns, which the next open's sweep tells a sibling of each by. */
+export interface RootKind {
+  /** The prefix the kind's names open with, mkdtemp's characters after it. */
+  readonly prefix: string;
+
+  /** The noun a removal is named under on stderr. */
+  readonly noun: string;
+}
+
+/** The process that opened a sandbox's temp root, the sandbox root or the runtime directory, as the root's owner marker records it, which the next open's sweep reads. */
 export interface RootOwner {
   /** The pid that opened the root. */
   readonly pid: number;

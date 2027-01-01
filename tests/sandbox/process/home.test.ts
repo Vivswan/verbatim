@@ -20,7 +20,7 @@ import { pathToFileURL } from "node:url";
 import type { Placement } from "../../../src/harnesses/contract/records/records.ts";
 import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
-import { makeHome, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
+import { makeHome, OWNER_FILE, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
@@ -57,7 +57,7 @@ function configDirUnder(userHome: string): string {
 }
 
 // The runtime directory is pointed into the scope through XDG_RUNTIME_DIR, so the scope's leftovers cover it too.
-test("placement files land under the root each names, the harness home under the user home, the harness's temp directory empty beside them, the runtime directory empty under the user's, inside trees that dispose removes whole", async () => {
+test("placement files land under the root each names, the harness home under the user home, the temp directory empty beside them, the runtime directory under the user's holding its marker alone, inside trees that dispose removes whole", async () => {
   using tmp = tmpdirScope("verbatim-home-test-");
   const home = await withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
     makeHome("default", configDirUnder, () => FILES),
@@ -70,7 +70,7 @@ test("placement files land under the root each names, the harness home under the
   expect(readdirSync(home.paths.tempDir)).toEqual([]);
   expect(dirname(home.paths.runtimeDir)).toBe(realpathSync(tmp.path));
   expect(basename(home.paths.runtimeDir).startsWith(RUNTIME_PREFIX)).toBe(true);
-  expect(readdirSync(home.paths.runtimeDir)).toEqual([]);
+  expect(readdirSync(home.paths.runtimeDir)).toEqual([OWNER_FILE]);
   expect(existsSync(home.paths.workspace)).toBe(true);
   expect(readFileSync(join(home.paths.workspace, "AGENTS.md"), "utf8")).toBe(
     "Keep answers short.\n",

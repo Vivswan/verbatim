@@ -15,6 +15,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   symlinkSync,
@@ -389,9 +390,9 @@ test("SIGTERM to a process with a turn in flight ends the harness, removes the t
   expect(existsSync(finished)).toBe(false);
 });
 
-// A root of the sandbox's family planted beside the test's own, with the owner its marker names, or no marker.
-function plantedRoot(parent: string, name: string, owner?: RootOwner): string {
-  const root = join(parent, `verbatim-sandbox-${name}`);
+// A temp root of a sandbox's kind planted where the open's own goes, with the owner its marker names, or no marker.
+function planted(parent: string, name: string, owner?: RootOwner): string {
+  const root = join(parent, name);
   mkdirSync(root);
   if (owner !== undefined) writeFileSync(join(root, OWNER_FILE), rootOwnerFile.write(owner));
 
@@ -406,16 +407,16 @@ test("at open, the root made is claimed, and a sibling root whose owner is gone 
   using tmp = tmpdirScope("verbatim-run-test-");
   const exited = Bun.spawn([process.execPath, "--version"], { stdout: "ignore" });
   await exited.exited;
-  const dead = plantedRoot(tmp.path, "dead", { pid: exited.pid, start: null });
-  const live = plantedRoot(tmp.path, "live");
-  await claimRoot(live);
+  const dead = planted(tmp.path, "verbatim-sandbox-dead", { pid: exited.pid, start: null });
+  const live = planted(tmp.path, "verbatim-sandbox-live");
+  claimRoot(live);
   const own = rootOwnerFile.read(readFileSync(join(live, OWNER_FILE), "utf8"));
-  const unread = plantedRoot(tmp.path, "unread", { pid: process.pid, start: null });
-  const reused = plantedRoot(tmp.path, "reused", {
+  const unread = planted(tmp.path, "verbatim-sandbox-unread", { pid: process.pid, start: null });
+  const reused = planted(tmp.path, "verbatim-sandbox-reused", {
     pid: process.pid,
     start: (own?.start ?? 0) + 1,
   });
-  const bare = plantedRoot(tmp.path, "bare");
+  const bare = planted(tmp.path, "verbatim-sandbox-bare");
   using write = spyOn(process.stderr, "write").mockReturnValue(true);
 
   await using sandbox = await openSandbox(options("none", []));
@@ -430,6 +431,55 @@ test("at open, the root made is claimed, and a sibling root whose owner is gone 
     `sandbox root ${reused} removed: its owner, pid ${process.pid}, is gone\n`,
   ]);
 });
+
+// The runtime directory often sits under another parent than the root (the user's runtime directory against the
+// temp directory), so a sweep of the root's parent alone would never see one left behind: a parent of its own is
+// the case the sweep exists for, and the root's own parent is the control, where both sweeps read one directory
+// and neither takes the other's kind. Either parent is under the scope, so the planted runtime directories go with it.
+const RUNTIME_PARENTS: readonly [parent: string, under: (tmp: string) => string][] = [
+  ["the root's own parent", (tmp) => tmp],
+  [
+    "a parent of its own",
+    (tmp) => {
+      const parent = join(tmp, "runtime");
+      mkdirSync(parent);
+
+      return parent;
+    },
+  ],
+];
+
+test.each(RUNTIME_PARENTS)(
+  "at open, the runtime directory made under %s is claimed, and a sibling runtime directory whose owner is gone is removed and named on stderr; one whose owner runs and one without a marker stay",
+  async (_parent, under) => {
+    using tmp = tmpdirScope("verbatim-run-test-");
+    const parent = under(tmp.path);
+    const exited = Bun.spawn([process.execPath, "--version"], { stdout: "ignore" });
+    await exited.exited;
+    const dead = planted(parent, "vs-dead", { pid: exited.pid, start: null });
+    const live = planted(parent, "vs-live", { pid: process.pid, start: null });
+    const bare = planted(parent, "vs-bare");
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    await using sandbox = await withVariable("XDG_RUNTIME_DIR", parent, () =>
+      openSandbox(options("none", [])),
+    );
+
+    expect(dirname(sandbox.root)).toBe(realpathSync(tmp.path));
+    expect(dirname(sandbox.runtimeDir)).toBe(realpathSync(parent));
+    expect(rootOwnerFile.read(readFileSync(join(sandbox.runtimeDir, OWNER_FILE), "utf8"))).toEqual(
+      rootOwnerFile.read(readFileSync(join(sandbox.root, OWNER_FILE), "utf8")),
+    );
+    expect(
+      readdirSync(parent)
+        .filter((name) => name.startsWith("vs-"))
+        .sort(),
+    ).toEqual([basename(bare), basename(live), basename(sandbox.runtimeDir)].sort());
+    expect(write.mock.calls.map(([line]) => line)).toEqual([
+      `sandbox runtime directory ${dead} removed: its owner, pid ${exited.pid}, is gone\n`,
+    ]);
+  },
+);
 
 // Hand-written result records, read as the inner program's file would hold them.
 const RECORDER = { url: "http://127.0.0.1:1", log: "/recorder/requests.jsonl" };

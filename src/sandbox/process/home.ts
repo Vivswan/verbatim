@@ -5,12 +5,22 @@
 // path derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
 // laying fails.
 //
-// The root holds an owner marker, this process's pid and start time, and every open removes the sibling roots whose
-// owner is gone, since an uncatchable stop (SIGKILL, a crash) reaches no handler of the temp module. No library
-// owns a directory this way: proper-lockfile's staleness is an mtime heartbeat, which reads a stopped but living
-// owner as gone, and pidusage reads a pid's liveness without owning anything.
+// The root and the runtime directory each hold an owner marker, this process's pid and start time, and every open
+// removes the siblings of each whose owner is gone, since an uncatchable stop (SIGKILL, a crash) reaches no handler
+// of the temp module. The runtime directory's marker sits inside it (its name stays short for the socket path)
+// rather than as a line in the root's: the pick's stand-in has no root, and a runtime directory whose root is
+// already gone would need its own marker anyway, so one marker and one sweep serve both. No library owns a
+// directory this way: proper-lockfile's staleness is an mtime heartbeat, which reads a stopped but living owner as
+// gone, and pidusage reads a pid's liveness without owning anything; a second directory of the same kind changes
+// neither.
 
-import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs";
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -20,6 +30,7 @@ import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../shared/
 import {
   type HomeLayout,
   type Laid,
+  type RootKind,
   type RootOwner,
   rootOwnerFile,
   type SandboxPaths,
@@ -39,8 +50,12 @@ const START_FIELD = 19;
 /** The prefix of a sandbox's runtime directory, short so a socket path under it fits; the release tier watches its parent for one left behind. */
 export const RUNTIME_PREFIX = "vs-";
 
-/** The owner marker's name under a sandbox root. */
+/** The owner marker's name under a sandbox root and under a runtime directory. */
 export const OWNER_FILE = "owner.json";
+
+// The two kinds of temp root a sandbox owns, which the sweep tells a sibling of each by.
+const SANDBOX_ROOT: RootKind = { prefix: ROOT_PREFIX, noun: "sandbox root" };
+const SANDBOX_RUNTIME: RootKind = { prefix: RUNTIME_PREFIX, noun: "sandbox runtime directory" };
 
 /** An open temp tree: its paths, and a dispose that removes it whole, the runtime directory with it. */
 export interface SandboxHome extends AsyncDisposable {
@@ -53,13 +68,6 @@ export function runtimeParent(): string | undefined {
   if (runtime !== undefined && isAbsolute(runtime)) return runtime;
 
   return existsSync(RUNTIME_PARENT_FALLBACK) ? RUNTIME_PARENT_FALLBACK : undefined;
-}
-
-/** A runtime directory of the sandbox's kind under the runtime parent, owned until disposed: the sandbox's own, or the pick's stand-in for it. */
-export function runtimeRoot(): TempRoot {
-  const parent = runtimeParent();
-
-  return parent === undefined ? tempRoot(RUNTIME_PREFIX) : tempRootUnder(parent, RUNTIME_PREFIX);
 }
 
 /** The placement a sandbox's paths make: its three roots and the tree, and nothing of the sandbox's own. */
@@ -165,10 +173,20 @@ function startOf(pid: number): number | null {
   return Number.isInteger(start) ? start : null;
 }
 
-/** Claim `root` for this process: its owner marker written, naming this pid and its start time, for the next open's sweep. */
-export async function claimRoot(root: string): Promise<void> {
+/** Claim the temp root at `root` for this process: its owner marker written, naming this pid and its start time, for the next open's sweep. */
+export function claimRoot(root: string): void {
   const owner: RootOwner = { pid: process.pid, start: startOf(process.pid) };
-  await writeFile(join(root, OWNER_FILE), rootOwnerFile.write(owner));
+  writeFileSync(join(root, OWNER_FILE), rootOwnerFile.write(owner));
+}
+
+/** A runtime directory of the sandbox's kind under the runtime parent, claimed for this process and owned until disposed: the sandbox's own, or the pick's stand-in for it. */
+export function runtimeRoot(): TempRoot {
+  const parent = runtimeParent();
+  const runtime =
+    parent === undefined ? tempRoot(RUNTIME_PREFIX) : tempRootUnder(parent, RUNTIME_PREFIX);
+  claimRoot(runtime.path);
+
+  return runtime;
 }
 
 // The owner a root's marker names; none for a root without one (an older shape, or a run mid-creation), or with a
@@ -191,25 +209,25 @@ function isGone(owner: RootOwner): boolean {
   return owner.start !== null && startOf(owner.pid) !== owner.start;
 }
 
-// The roots beside `root` whose owner is gone, each removed and named once on stderr; one whose owner runs, `root`
-// itself among them once claimed, and one without a marker, stay.
-async function sweepStale(root: string): Promise<void> {
+// The temp roots of `kind` beside `root` whose owner is gone, each removed and named once on stderr; one whose
+// owner runs, `root` itself among them once claimed, and one without a marker, stay.
+async function sweepStale(root: string, kind: RootKind): Promise<void> {
   const parent = dirname(root);
   for (const name of await readdir(parent)) {
-    if (!name.startsWith(ROOT_PREFIX)) continue;
+    if (!name.startsWith(kind.prefix)) continue;
 
     const sibling = join(parent, name);
     const owner = await ownerOf(sibling);
     if (owner === undefined || !isGone(owner)) continue;
 
     await rm(sibling, { recursive: true, force: true });
-    process.stderr.write(`sandbox root ${sibling} removed: its owner, pid ${owner.pid}, is gone\n`);
+    process.stderr.write(`${kind.noun} ${sibling} removed: its owner, pid ${owner.pid}, is gone\n`);
   }
 }
 
 /**
- * Make the temp tree with the placement files in place, claimed for this process, the sibling roots whose owner is
- * gone removed on the way.
+ * Make the temp tree with the placement files in place, its root and runtime directory claimed for this process, the
+ * sibling roots and runtime directories whose owner is gone removed on the way.
  *
  * @param layout - whether the harness home is the plug-in's default under the user home or a directory apart
  * @param homeUnder - the plug-in's rule for the harness home under an user home
@@ -218,8 +236,8 @@ async function sweepStale(root: string): Promise<void> {
  *   (a memory file under the tree's own project root)
  * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
  * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, a
- *   copy's source is gone since the walk listed it, the tree, its marker, or the runtime directory could not be
- *   made, or a root an earlier run left could not be removed; nothing is left behind
+ *   copy's source is gone since the walk listed it, the tree, the runtime directory, or a marker could not be made,
+ *   or a root or runtime directory an earlier run left could not be removed; nothing is left behind
  */
 export async function makeHome(
   layout: HomeLayout,
@@ -229,9 +247,10 @@ export async function makeHome(
 ): Promise<SandboxHome> {
   await using stack = new AsyncDisposableStack();
   const root = stack.use(tempRoot(ROOT_PREFIX));
-  await claimRoot(root.path);
-  await sweepStale(root.path);
+  claimRoot(root.path);
+  await sweepStale(root.path, SANDBOX_ROOT);
   const runtime = stack.use(runtimeRoot());
+  await sweepStale(runtime.path, SANDBOX_RUNTIME);
 
   const paths = pathsUnder(root.path, runtime.path, layout, homeUnder, claim);
   await mkdir(paths.configDir, { recursive: true });
