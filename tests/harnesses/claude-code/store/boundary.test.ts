@@ -13,13 +13,14 @@
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   COMPACT_BOUNDARY,
   NOTICE_SUBTYPES,
   STORE_VERSION,
+  SUBAGENTS_DIR,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { composeMessages } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
@@ -39,6 +40,7 @@ import {
   resultBlock,
   row,
   UUIDS,
+  uuid,
   withSession,
 } from "../harness/lines.ts";
 import { walkPaths } from "../harness/refusal-cases.ts";
@@ -146,23 +148,57 @@ test.each([
   });
 });
 
-test("a tool result that answers no call is refused with the call id", async () => {
-  const result = row({
+// A result row answering a call no row made: in the session file, hung from the prompt; as a sidechain file's
+// first row, hung from a row no file holds and stamped by another version, the shape a field session's in-process
+// teammate transcripts took (GAPS `orphan-result`). The refusal names that file, its line, and the row's version.
+function orphanResult(over: Record<string, unknown>): string {
+  return row({
     uuid: UUIDS[1],
     parentUuid: UUIDS[0],
     message: {
       role: "user",
       content: [{ tool_use_id: "toolu_404", type: "tool_result", content: "x" }],
     },
+    ...over,
   });
-  await withSession([row({}), result], async (path) => {
-    await expect(readSession(path)).rejects.toMatchObject({
-      name: "StoreError",
-      where: { line: 2 },
-      refusal: { rule: "unknown-call", call: "toolu_404" },
+}
+
+test.each([
+  [
+    "in the session file",
+    [row({}), orphanResult({})],
+    (path: string) => Promise.resolve({ file: path, line: 2, version: STORE_VERSION }),
+  ],
+  [
+    "as a sidechain file's first row",
+    [row({})],
+    async (path: string) => {
+      const file = join(dirname(path), OTHER_ID, SUBAGENTS_DIR, "agent-x.jsonl");
+      const head = orphanResult({
+        parentUuid: uuid(99),
+        isSidechain: true,
+        agentId: "x",
+        sourceToolAssistantUUID: uuid(98),
+        version: "2.1.300",
+      });
+      await plantLines(file, [`${head}\n`]);
+
+      return { file, line: 1, version: "2.1.300" };
+    },
+  ],
+])(
+  "a tool result that answers no call %s is refused at its file, line, and version with the call id",
+  async (_where, lines, plant) => {
+    await withSession(lines, async (path) => {
+      const where = await plant(path);
+      await expect(readSession(path)).rejects.toMatchObject({
+        name: "StoreError",
+        where,
+        refusal: { rule: "unknown-call", call: "toolu_404" },
+      });
     });
-  });
-});
+  },
+);
 
 test("an attachment whose rendered field is not a fragment list is refused", async () => {
   const attachment = row({

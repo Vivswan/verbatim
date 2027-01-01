@@ -520,9 +520,10 @@ class Builder {
     if (rest.length > 0) this.#addTurn(row, rest, tailExtension(row), line);
   }
 
-  // The response a result answers, with the call it names: the one that made the call, not yet answered. A second
-  // result for the call on the chain is refused at its row: a block of the same row, or a later row of the chain
-  // (a second result row off the chain never reaches here: it rides as a dead row, GAPS forked-chain).
+  // The response a result answers by the call it names: the one that made it, not yet answered. A second result
+  // for a call on the chain refuses at its row, same row or later; a second result row off the chain is dead and
+  // never reaches here (GAPS forked-chain). A head result on the chain for a call no row made refuses here too
+  // (GAPS orphan-result).
   #answered(where: Where, block: Block): { readonly draft: AgentDraft; readonly id: string } {
     const id = block.tool_use_id;
     if (typeof id !== "string") throw new StoreError(where, { rule: "result-no-id" });
