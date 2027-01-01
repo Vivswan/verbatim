@@ -225,6 +225,98 @@ export function withTwinCall(fixture: Conversation): Conversation {
   );
 }
 
+/** The fixture with its parallel pair's result steps in call order (the payloads of rows 11 and 12 swapped), so agy's cursor replays both calls. */
+export function withPairInCallOrder(fixture: Conversation): Conversation {
+  const first = Arr.getUnsafe(fixture.steps, 11);
+  const second = Arr.getUnsafe(fixture.steps, 12);
+  const moved = (record: Conversation["steps"][number], to: Conversation["steps"][number]) => ({
+    columns: to.columns,
+    payload: {
+      ...record.payload,
+      metadata: {
+        ...record.payload.metadata,
+        source_trajectory_step_info: {
+          ...record.payload.metadata?.source_trajectory_step_info,
+          step_index: to.columns.idx,
+        },
+      },
+    },
+  });
+
+  return {
+    ...fixture,
+    steps: [...fixture.steps.slice(0, 11), moved(second, first), moved(first, second)],
+  };
+}
+
+/**
+ * The fixture's parallel pair grown to three calls, the third reading `other.txt`, with the three result steps
+ * stored at rows 11 to 13 in `order`, each named by its call id (`call_5`, `call_6`, `call_7`).
+ */
+export function withParallelTriple(fixture: Conversation, order: readonly string[]): Conversation {
+  const planner = Arr.getUnsafe(fixture.steps, 10);
+  const calls = planner.payload.planner_response?.tool_calls ?? [];
+  const third = {
+    id: "call_7",
+    name: "read_file",
+    arguments_json: '{"Path":"/home/user/project/other.txt"}',
+  };
+  const fifth = Arr.getUnsafe(fixture.steps, 12);
+  const results: Record<string, Conversation["steps"][number]> = {
+    call_6: Arr.getUnsafe(fixture.steps, 11),
+    call_5: fifth,
+    call_7: {
+      ...fifth,
+      payload: {
+        ...fifth.payload,
+        metadata: { ...fifth.payload.metadata, tool_call: third },
+        generic: {
+          args: { Path: "/home/user/project/other.txt" },
+          result: { result: "Showing lines 1-1 of 1\nother line" },
+        },
+      },
+    },
+  };
+  const stored = order.map((id, at) => {
+    const record = results[id];
+    if (record === undefined) throw new Error(`no result for ${id}`);
+    const idx = 11 + at;
+    const info = record.payload.metadata?.source_trajectory_step_info;
+
+    return {
+      columns: { ...record.columns, idx },
+      payload: {
+        ...record.payload,
+        metadata: {
+          ...record.payload.metadata,
+          source_trajectory_step_info: { ...info, step_index: idx },
+        },
+      },
+    };
+  });
+
+  return {
+    ...fixture,
+    steps: [
+      ...fixture.steps.slice(0, 10),
+      setInUnsafe(planner, ["payload", "planner_response", "tool_calls"], [...calls, third]),
+      ...stored,
+    ],
+  };
+}
+
+/** The fixture with its first call's result step carrying `media` beside the text agy stores for a read image, or beside `text`. */
+export function withMediaResult(
+  fixture: Conversation,
+  media: readonly JsonObject[],
+  text = "Showing binary file of type image/png (MediaResolution=high)",
+): Conversation {
+  return setInUnsafe(fixture, ["steps", 2, "payload", "generic", "result"], {
+    ...(text === "" ? {} : { result: text }),
+    media,
+  });
+}
+
 /** The action without a result or a trace of running (its output, times and extensions), so its call is left unanswered. */
 export function unanswered(action: Action): Action {
   return omit(action, ["output", "start_time", "end_time", "extensions"]);

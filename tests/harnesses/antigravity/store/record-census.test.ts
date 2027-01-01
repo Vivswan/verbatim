@@ -11,7 +11,7 @@
 // dereferenced. No proto message has a required field, so each is valid empty, while the record, row and table
 // wrappers the schema adds require theirs.
 //
-// The census is of the 41 kinds the reader or writer dereferences (31 under a step record, 10 under the header's),
+// The census is of the 43 kinds the reader or writer dereferences (33 under a step record, 10 under the header's),
 // all reached.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
@@ -79,6 +79,8 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
     "payload.generic",
     "payload.generic.args",
     "payload.generic.result",
+    "payload.generic.result.media[]",
+    "payload.generic.result.media[].intrinsic_metadata",
     "payload.system_message",
     "payload.error_message",
     "payload.error_message.error",
@@ -105,7 +107,7 @@ const READER_OBJECTS: Readonly<Record<"step" | "header", readonly string[]>> = {
  * Hand-authored instances of the kinds no fixture holds, planted on the fixture conversation's records before the
  * census: a workspace entry (its folder URI the placement's, which the writer restamps), the three side tables the
  * fixtures leave empty, a model_info on the model's first step (ModelInfo's max_tokens, an int32), the background
- * task a command's result step keeps on the first call's result, and the last configuration a user step compares
+ * task a command's result step keeps on the first call's result with an image the result carries, and the last configuration a user step compares
  * its own with on the first user step (the same as its own, the pair agy writes a conversation's later steps with).
  */
 const PLANTED_HEADER: JsonObject = {
@@ -120,6 +122,18 @@ const PLANTED_MODEL_INFO: JsonObject = { max_tokens: 4096 };
 const PLANTED_LAST_CONFIG: JsonObject = {
   planner_config: { plan_model: "MODEL_PLACEHOLDER_M341" },
 };
+// An image a result step carries, as agy stores one read under a catalog id (GAPS `media`), planted on the first
+// call's result beside its task details.
+const PLANTED_MEDIA: JsonObject[] = [
+  {
+    mime_type: "image/png",
+    display_name: "pic.png",
+    source_uri: "file:///home/user/project/pic.png",
+    uri: "/home/user/.gemini/antigravity-cli/brain/c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/.tempmediaStorage/media_1.png",
+    media_resolution: "MEDIA_RESOLUTION_HIGH",
+    intrinsic_metadata: { size_bytes: "70", width_px: 1, height_px: 1 },
+  },
+];
 const PLANTED_TASK_DETAILS: JsonObject = {
   id: "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0/task-2",
   log_uri:
@@ -278,9 +292,17 @@ function withInstances(session: SessionDocument): SessionDocument {
     },
   });
 
+  const resultPayload = isJsonObject(result.payload) ? result.payload : {};
+  const generic = isJsonObject(resultPayload.generic) ? resultPayload.generic : {};
+  const outcome = isJsonObject(generic.result) ? generic.result : {};
+
   return planted(withStep, keys.result, {
     ...result,
-    payload: { ...(result.payload as JsonObject), task_details: PLANTED_TASK_DETAILS },
+    payload: {
+      ...resultPayload,
+      task_details: PLANTED_TASK_DETAILS,
+      generic: { ...generic, result: { ...outcome, media: PLANTED_MEDIA } },
+    },
   });
 }
 

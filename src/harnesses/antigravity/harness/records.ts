@@ -196,10 +196,18 @@ export interface TaskDetails {
   readonly log_uri?: string;
 }
 
-/** A tool's run: its arguments as agy stringified them, and its result text. */
+/** A medium a result carries (`GenericStepResult.media`): an image agy read, by its type, name, size and source, its bytes in the brain's media store (measured on 1.6.7 under a catalog id). */
+export interface MediaEntry {
+  readonly mime_type?: string;
+  readonly display_name?: string;
+  readonly source_uri?: string;
+  readonly intrinsic_metadata?: { readonly size_bytes?: string };
+}
+
+/** A tool's run: its arguments as agy stringified them, its result text, and the media the result carries. */
 export interface GenericStep {
   readonly args?: Readonly<Record<string, string>>;
-  readonly result?: { readonly result?: string };
+  readonly result?: { readonly result?: string; readonly media?: readonly MediaEntry[] };
 }
 
 /** A message agy injects on its own behalf; `message` is the text the model sees. */

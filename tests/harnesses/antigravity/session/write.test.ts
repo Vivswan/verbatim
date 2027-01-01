@@ -1329,7 +1329,7 @@ test("a retained copy carrying a foreign extension goes whole, nothing named und
 });
 
 // The fixture's first result as a bare record: the call's id, no result body, no times, status done; hand-authored
-// to exercise the reader's folding (whether agy stores such a step is unmeasured, GAPS `bare-results`).
+// to exercise the reader's folding (agy replays such a step as an empty output, GAPS `bare-results`).
 function bareResult(fixture: Conversation): Conversation["steps"][number] {
   const result = fixture.steps[2];
   if (result?.payload.type !== "CORTEX_STEP_TYPE_GENERIC") {

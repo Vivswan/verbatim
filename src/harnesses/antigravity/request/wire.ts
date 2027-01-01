@@ -26,7 +26,7 @@ import {
 import { joinedText, type StampedText, stampedPart, stampedText } from "../../../request/util.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { byUtf8Bytes, isJsonObject } from "../../../shared/json.ts";
-import { fieldPath } from "../../contract/walk/paths.ts";
+import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   HARNESS_NAME,
@@ -38,7 +38,13 @@ import {
 } from "../harness/records.ts";
 import type { AdmittedStep, AdmittedTrajectory } from "../session/admitted.ts";
 import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
-import { capturedOf, exemplarRecord, writtenResultsOf } from "../session/retained.ts";
+import {
+  capturedOf,
+  exemplarRecord,
+  type Kept,
+  type WrittenResult,
+  writtenResultsOf,
+} from "../session/retained.ts";
 
 const SYSTEM_MESSAGE_PREAMBLE =
   "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n";
@@ -116,6 +122,13 @@ const TOOL_ERROR_PREFIX = "Encountered error in tool execution: ";
 // agy's answer for a replayed call whose result step was canceled or still running, a text or none (1.6.5).
 const CANCELED_RESULT = "Tool execution was canceled";
 
+// What agy says of a kept image under a chat-completions gateway, and the units it counts the file's bytes in.
+const IMAGE_OMITTED = "omitted: unsupported in tool results by this model";
+const IMAGE_TYPES = "image/";
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
+const BYTE_STEP = 1024;
+const BYTE_COUNT = /^(?:0|[1-9]\d*)$/;
+
 // agy lists the scope items a user step's record mentions beside its text, in the item order; a slash command is
 // listed by its name with the text agy shows the model for it (measured on 1.6.5 with one and two commands).
 const MENTIONS_HEADER =
@@ -189,10 +202,11 @@ interface Snapshot {
   readonly last: string | undefined;
 }
 
-/** A call agy sends, with the result record the written step keeps for it on a step kept as read; a rendered step keeps none. */
+/** A call agy sends, with the result record the written step keeps for it on a step kept as read (a rendered step keeps none) and that record's path on the document, the action's or, for a tool step standing alone, the step's own. */
 interface SentCall {
   readonly action: Action;
   readonly record: StoredStep | undefined;
+  readonly path: readonly FieldKey[];
 }
 
 /** A step as the writer writes it, from the writer's own retention decision: kept as read, or rendered anew from the ATIF. */
@@ -200,7 +214,7 @@ export interface WrittenStep {
   /** The ATIF step itself. */
   readonly step: Step;
 
-  /** The calls agy sends, in order: one per stored id on a kept step (the first under a repeated id), each call that ran on a rendered one. */
+  /** The calls agy sends, in order: on a kept step the calls whose results rise in call order from the first stored (`cursored`), the first call under a repeated id; on a rendered step each call that ran. */
   readonly calls: readonly SentCall[];
 
   /** A canceled task among every record the written step keeps, its own and its calls', sent or not. */
@@ -484,27 +498,74 @@ function taskOf(record: StoredStep | undefined): BackgroundTask | undefined {
   };
 }
 
+// agy replays a kept reply's calls by a cursor over them: the result steps in stored order each answer the first
+// call at or past the cursor under their id, which moves past it, and a result whose call lies behind the cursor
+// goes with its call, so the calls sent are those whose results rise in call order from the first stored (measured
+// on 1.6.7 with three calls in every stored order; a pair on 1.6.5 and 1.6.6: the call whose result stood first
+// alone). The pairing is the reader's, by id in stored order, so a repeated id whose results stand out of order
+// around another call is unmeasured. A step written anew writes its results in call order, so every call stands; a
+// tool step standing alone is its one call.
+function cursored(
+  results: readonly WrittenResult[],
+  retained: Kept | undefined,
+): readonly WrittenResult[] {
+  if (retained === undefined || retained.placing.head.kind !== "reply") return results;
+
+  const kept: WrittenResult[] = [];
+  let cursor = 0;
+  for (const record of retained.records.slice(1)) {
+    const at = results.findIndex(
+      (result, index) => index >= cursor && result.kind === "retained" && result.record === record,
+    );
+    if (at === -1) continue;
+
+    kept.push(results[at] as WrittenResult);
+    cursor = at + 1;
+  }
+
+  return kept;
+}
+
 // Each step as the writer writes it, from the writer's one placement of it (`place`: its retained records where
 // kept as read, its written records): what the derive reads of a step comes from here and never from a raw record,
 // so a record the writer discards, rewrites or renumbers is never sent. agy replays the first call stored under
 // an id and its result alone (measured on 1.6.5 with two calls under one id), so an action the reader named by its
 // ordinal is left out of an unchanged step; a changed step is written as its actions name their calls, each id its
 // own. The steps stand in written order, so which of two records the written conversation holds later is their
-// steps' order.
-function writtenStep(admitted: AdmittedStep, place: WrittenPlace | undefined): WrittenStep {
+// steps' order. Each sent call names its record's place on the document, the step at `index`, for a refusal to name.
+function writtenStep(
+  admitted: AdmittedStep,
+  place: WrittenPlace | undefined,
+  index: number,
+): WrittenStep {
   const { step } = admitted;
   const retained = place?.retained;
-  const calls = uniqBy(writtenResultsOf(admitted, retained), (result) => result.id).flatMap(
-    (result) =>
-      result.kind === "unanswered"
-        ? []
-        : [
-            {
-              action: result.action,
-              record: result.kind === "retained" ? result.record : undefined,
-            },
-          ],
-  );
+  const results = uniqBy(writtenResultsOf(admitted, retained), (result) => result.id);
+  const own = retained?.placing.head.kind === "orphan";
+  const calls = cursored(results, retained).flatMap((result): SentCall[] => {
+    if (result.kind === "unanswered") return [];
+
+    // The record's owner is the action that retained it, which the reader may have paired with another action's
+    // call (a repeated id whose first action lost its record); the call's own action where no action holds it.
+    const holder = admitted.actions.findIndex(
+      (entry) => result.kind === "retained" && entry.record === result.record,
+    );
+    const at =
+      holder === -1
+        ? (step.actions ?? []).findIndex((action) => action.action_id === result.action.action_id)
+        : holder;
+    const path: FieldKey[] = own
+      ? ["steps", index, ...RECORD_KEYS]
+      : ["steps", index, "actions", at, ...RECORD_KEYS];
+
+    return [
+      {
+        action: result.action,
+        record: result.kind === "retained" ? result.record : undefined,
+        path,
+      },
+    ];
+  });
 
   return {
     step,
@@ -650,21 +711,90 @@ function shortErrorOf(action: Action, record: StoredStep | undefined): string {
   return action.error?.message ?? "";
 }
 
-// What a result's message says, each as agy replays it from the written step (`background-task`, `unanswered-call`).
-function resultBody(action: Action, record: StoredStep | undefined): JsonObject {
+// A byte count as agy prints one after an image's type: whole bytes under a kibibyte, else one decimal of the next
+// unit, rounded as Go's %.1f rounds, a tie to the even digit (measured on 1.6.7: 70 bytes as `70 B`, 2,084 as
+// `2.0 KB`, 1,280 as `1.2 KB` and 1,310,720 as `1.2 MB`, the two ties rounded to even, 1,500,084 as `1.4 MB`).
+function humanBytes(bytes: number): string {
+  let unit = 0;
+  while (unit < BYTE_UNITS.length - 1 && bytes >= BYTE_STEP ** (unit + 1)) unit += 1;
+  if (unit === 0) return `${bytes} B`;
+
+  // Twenty times the value is exact where the division by a power of two terminates, so a tie is an odd count of
+  // twentieths, settled to the even tenth; anything else is nearer one tenth than the other.
+  const scale = BYTE_STEP ** unit;
+  const twentieths = (bytes * 20) / scale;
+  const lower = (twentieths - 1) / 2;
+  const tenths =
+    Number.isInteger(twentieths) && twentieths % 2 === 1
+      ? lower + (lower % 2)
+      : Math.round((bytes * 10) / scale);
+
+  return `${(tenths / 10).toFixed(1)} ${BYTE_UNITS[unit]}`;
+}
+
+// The line agy appends to a kept image result's text under a chat-completions gateway, where the image itself is
+// not sent: the record's one media entry by its name, type, size and source (measured on 1.6.7 under three catalog
+// ids with one PNG per read). A second entry, a medium that is no image, or a size that is no byte count is
+// unmeasured and refuses by the record's media path on the document.
+function mediaLine(record: StoredStep, path: readonly FieldKey[]): string | undefined {
+  const media = record.payload.generic?.result?.media;
+  if (media === undefined || media.length === 0) return undefined;
+
+  const at = {
+    harness: HARNESS_NAME,
+    path: fieldPath(...path, "payload", "generic", "result", "media"),
+  };
+  const [entry, ...more] = media;
+  const types = media.map((item) => item.mime_type ?? "");
+  if (more.length > 0 || entry === undefined || !(entry.mime_type ?? "").startsWith(IMAGE_TYPES)) {
+    throw new UnwritableDocumentError(
+      `the result step carries ${media.length} media entries (${types.join(", ")}), and agy's replay is measured for one image alone; run with --live`,
+      at,
+    );
+  }
+
+  const size = entry.intrinsic_metadata?.size_bytes;
+  const bytes = size === undefined ? Number.NaN : Number(size);
+  if (!BYTE_COUNT.test(size ?? "") || !Number.isSafeInteger(bytes)) {
+    throw new UnwritableDocumentError(
+      `the image's size_bytes ${JSON.stringify(size)} is no byte count agy prints; run with --live`,
+      at,
+    );
+  }
+
+  return `[image ${JSON.stringify(entry.display_name ?? "")} (${entry.mime_type}, ${humanBytes(bytes)}) at ${entry.source_uri ?? ""}; ${IMAGE_OMITTED}]`;
+}
+
+// What a result's message says, each as agy replays it from the written step (`background-task`, `unanswered-call`,
+// `media`); a kept image result carries agy's own text before the image line, so one without refuses by its path.
+function resultBody(
+  action: Action,
+  record: StoredStep | undefined,
+  path: readonly FieldKey[],
+): JsonObject {
   const task = taskOf(record);
   if (task !== undefined) return { output: taskOutput(task) };
   if (stopped(record)) return { error: CANCELED_RESULT };
   if (action.errored === true)
     return { error: `${TOOL_ERROR_PREFIX}${shortErrorOf(action, record)}` };
 
-  return { output: textOf(action.output) };
+  const image = record === undefined ? undefined : mediaLine(record, path);
+  const text = textOf(action.output);
+  if (image === undefined) return { output: text };
+  if (text === "") {
+    throw new UnwritableDocumentError(
+      "the image result carries no text, where agy writes its own line before the image's; run with --live",
+      { harness: HARNESS_NAME, path: fieldPath(...path, "payload", "generic", "result") },
+    );
+  }
+
+  return { output: `${text}\n\n${image}` };
 }
 
 // Each result is a user message of its own, the call's, its body spelled as agy's Go marshals it (`messages`); the
 // body's texts are well-formed as they stand, since the writer refuses one the wire's UTF-8 cannot carry.
-function toolResult(action: Action, stepId: number, record: StoredStep | undefined): Message {
-  const body = resultBody(action, record);
+function toolResult(action: Action, stepId: number, sent: SentCall): Message {
+  const body = resultBody(action, sent.record, sent.path);
 
   return {
     role: "user",
@@ -710,7 +840,7 @@ function assistantMessages(
 
   const ids = calls.map(({ action }) => action.action_id);
   // Every sent call has its result step, and agy answers each with a message (`unanswered-call`).
-  const results = calls.map(({ action, record }) => toolResult(action, stepId, record));
+  const results = calls.map((sent) => toolResult(sent.action, stepId, sent));
 
   return [
     { role: "assistant", parts, origin: callsOrigin(stepId, ids, reply === "" ? 0 : 1) },
@@ -779,7 +909,7 @@ function addStep(
 ): void {
   const { step } = admitted;
   const origin: Origin = { from: "step", step: stepId };
-  const written = writtenStep(admitted, history.places[index]);
+  const written = writtenStep(admitted, history.places[index], index);
   history.written.push(written);
   refuseCanceled(written);
   // The checkpoint's record as the writer places it carries the list: a kept one's as stored, a rendered one's by

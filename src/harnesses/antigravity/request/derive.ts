@@ -524,8 +524,9 @@ function baseOf(bodies: ParsedRequests, turn: Turn): Request {
  *
  * @throws {UnsupportedFieldsError} the document carries a field the store has no home for, every one named (the
  *   walk admits the document first, as the writer does)
- * @throws {UnwritableDocumentError} the document holds no trajectory, or a kept user step's record holds a scope
- *   item that is no slash command, named by the item's path
+ * @throws {UnwritableDocumentError} the document holds no trajectory; a kept user step's record holds a scope item
+ *   that is no slash command, named by the item's path; a kept result step's record carries media past one image,
+ *   a size that is no byte count, or no text beside the image, named by the record's path
  * @throws {ExternalRunError} the placement names a hook whose output enters the first model call, an MCP server, or
  *   a plug-in, which agy would start outside the process and the derive never does
  * @throws {Error} the harness home is not the user home, no model is named by the slots or the trajectory, the date

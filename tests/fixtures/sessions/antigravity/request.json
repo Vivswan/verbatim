@@ -185,19 +185,6 @@
         },
         {
           "type": "tool_call",
-          "id": "call_5",
-          "name": "read_file",
-          "arguments": {
-            "Path": "/home/user/project/notes.txt"
-          },
-          "extras": {
-            "function": {
-              "arguments": "{\"Path\":\"/home/user/project/notes.txt\"}"
-            }
-          }
-        },
-        {
-          "type": "tool_call",
           "id": "call_6",
           "name": "read_file",
           "arguments": {
@@ -213,26 +200,6 @@
       "origin": {
         "from": "step",
         "step": 9
-      }
-    },
-    {
-      "role": "user",
-      "parts": [
-        {
-          "type": "tool_result",
-          "call_id": "call_5",
-          "parts": [
-            {
-              "type": "text",
-              "text": "{\"output\":\"Showing lines 1-1 of 1\\nalpha line\"}"
-            }
-          ]
-        }
-      ],
-      "origin": {
-        "from": "action",
-        "step": 9,
-        "action": "call_5"
       }
     },
     {
@@ -261,7 +228,13 @@
         {
           "type": "text",
           "text": "<USER_REQUEST>\nSay hello.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>",
-          "stamps": [{ "start": 91, "end": 111, "kind": "timestamp" }]
+          "stamps": [
+            {
+              "start": 91,
+              "end": 111,
+              "kind": "timestamp"
+            }
+          ]
         }
       ],
       "origin": {
@@ -274,7 +247,13 @@
         {
           "type": "text",
           "text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp={utc} sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] All your subagents and background tasks have been stopped due to server restart. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.\n</SYSTEM_MESSAGE>",
-          "stamps": [{ "start": 180, "end": 200, "kind": "timestamp" }]
+          "stamps": [
+            {
+              "start": 180,
+              "end": 200,
+              "kind": "timestamp"
+            }
+          ]
         }
       ],
       "origin": {

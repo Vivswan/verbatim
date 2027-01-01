@@ -40,6 +40,7 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
+import { fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import {
   RECORD_KEYS,
   UnsupportedFieldsError,
@@ -75,6 +76,9 @@ import {
   type RowModel,
   requestFor,
   withBodiedCompact,
+  withMediaResult,
+  withPairInCallOrder,
+  withParallelTriple,
   withScratch,
   withSteps,
   withStoredCompact,
@@ -2167,7 +2171,10 @@ test("a replayed call carries what the profile's own calls carry at its position
   ]);
   await withScratch(async (dir) => {
     const placement = placementIn(dir, false);
-    const document = await readTrajectory(fixtureDb(dir));
+    // The pair's results in call order, so agy's cursor replays both calls (`parallel-results`).
+    const ordered = join(dir, "ordered.db");
+    writeConversation(ordered, withPairInCallOrder(readFixture(CONVERSATION)));
+    const document = await readTrajectory(ordered);
     const extrasOf = (profileValue: Profile) => {
       const { profile, values } = filledFor(profileValue, document, placement);
       const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
@@ -3044,5 +3051,192 @@ test("a compaction step's summary carries no stamp when the step has a start tim
       type: "text",
       stamps: [{ start: 162, end: 182, kind: "timestamp" }],
     });
+  });
+});
+
+// agy replays a kept reply's calls by a cursor over them (GAPS `parallel-results`): measured on 1.6.7 with three
+// calls in every stored order, each result step answering the first call at or past the cursor, a result whose call
+// lies behind it dropped with its call; the fixture's pair, stored out of call order, replayed its first-stored call
+// alone on 1.6.5 and 1.6.6. A changed step is written anew in call order, so every call that ran is sent.
+test("a kept reply's results out of call order replay by agy's cursor, the calls whose results rise in call order from the first stored; a changed step sends every call that ran", async () => {
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const sentOf = async (
+      name: string,
+      conversation: Conversation,
+      edit?: (document: SessionDocument) => SessionDocument,
+    ) => {
+      const path = join(dir, `${name}.db`);
+      writeConversation(path, conversation);
+      const read = await readTrajectory(path);
+      const document = edit === undefined ? read : edit(read);
+      const { profile, values } = filledFor(profileFixture(), document, placement);
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+      const messages = request.messages ?? [];
+      const last = messages.findLastIndex((message) => message.role === "assistant");
+      const calls = (messages[last]?.parts ?? []).flatMap((part) =>
+        part.type === "tool_call" ? [part.id] : [],
+      );
+      const results = messages
+        .slice(last + 1)
+        .flatMap((message) =>
+          message.parts.flatMap((part) => (part.type === "tool_result" ? [part.call_id] : [])),
+        );
+
+      return { calls, results };
+    };
+    const cases: readonly (readonly [readonly string[], readonly string[]])[] = [
+      [
+        ["call_5", "call_6", "call_7"],
+        ["call_5", "call_6", "call_7"],
+      ],
+      [
+        ["call_6", "call_5", "call_7"],
+        ["call_6", "call_7"],
+      ],
+      [
+        ["call_5", "call_7", "call_6"],
+        ["call_5", "call_7"],
+      ],
+      [["call_7", "call_6", "call_5"], ["call_7"]],
+      [
+        ["call_6", "call_7", "call_5"],
+        ["call_6", "call_7"],
+      ],
+      [["call_7", "call_5", "call_6"], ["call_7"]],
+    ];
+    for (const [order, sent] of cases) {
+      const label = order.map((id) => id.slice(-1)).join("");
+      const fixture = withParallelTriple(readFixture(CONVERSATION), order);
+      expect(await sentOf(`triple-${label}`, fixture), label).toEqual({
+        calls: [...sent],
+        results: [...sent],
+      });
+    }
+
+    // The fixture's own pair stands as rows 11 and 12: call_6's result first.
+    expect(await sentOf("pair", readFixture(CONVERSATION))).toEqual({
+      calls: ["call_6"],
+      results: ["call_6"],
+    });
+
+    // The same store, its reply's text edited: rendered anew, in call order, nothing dropped.
+    const retyped = (document: SessionDocument): SessionDocument =>
+      withSteps(document, (steps) => {
+        const at = steps.findIndex((step) => (step.actions ?? []).length === 3);
+        const step = steps[at];
+        if (step === undefined) throw new Error("the triple is not there");
+        const content = (step.content ?? []).map((part) =>
+          part.type === "text" ? { ...part, text: "All three at once." } : part,
+        );
+
+        return steps.toSpliced(at, 1, { ...step, content });
+      });
+    const shuffled = withParallelTriple(readFixture(CONVERSATION), ["call_7", "call_5", "call_6"]);
+    expect(await sentOf("retyped", shuffled, retyped)).toEqual({
+      calls: ["call_5", "call_6", "call_7"],
+      results: ["call_5", "call_6", "call_7"],
+    });
+  });
+});
+
+// Under a chat-completions gateway agy sends no image: a kept result step carrying one media entry replays its
+// stored text and a line naming the image, its type, its size as agy counts it (a tie rounded to even, as Go
+// prints it), and its source (GAPS `media`, measured on 1.6.7 under three catalog ids). Past the measured shape the
+// derive refuses by the record's path on the caller's document, as a refusal of a kept record does.
+test("a kept image result replays its stored text and agy's omitted-image line, the byte count in agy's units with a tie rounded to even; two entries, another medium, a size that is no count, or no text refuse by the record's path", async () => {
+  const entry = (overrides: JsonObject = {}): JsonObject => ({
+    mime_type: "image/png",
+    display_name: "pic.png",
+    source_uri: "file:///home/user/project/pic.png",
+    uri: "/home/user/.gemini/antigravity-cli/brain/x/.tempmediaStorage/media_1.png",
+    intrinsic_metadata: { size_bytes: "70", width_px: 1, height_px: 1 },
+    ...overrides,
+  });
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const outputOf = async (name: string, media: readonly JsonObject[], stored?: string) => {
+      const path = join(dir, `${name}.db`);
+      writeConversation(path, withMediaResult(readFixture(CONVERSATION), media, stored));
+      const document = await readTrajectory(path);
+      const { profile, values } = filledFor(profileFixture(), document, placement);
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+      const result = (request.messages ?? [])
+        .flatMap((message) => message.parts)
+        .find((part) => part.type === "tool_result" && part.call_id === "call_1");
+      const text =
+        result?.type === "tool_result"
+          ? (result.parts ?? [])
+              .flatMap((part) => (part.type === "text" ? [part.text] : []))
+              .join("")
+          : "";
+
+      return (JSON.parse(text) as { output: string }).output;
+    };
+    const line = (size: string) =>
+      `Showing binary file of type image/png (MediaResolution=high)\n\n[image "pic.png" (image/png, ${size}) at file:///home/user/project/pic.png; omitted: unsupported in tool results by this model]`;
+
+    const sized = (size_bytes: string) => [entry({ intrinsic_metadata: { size_bytes } })];
+    expect(await outputOf("bytes", [entry()])).toBe(line("70 B"));
+    expect(await outputOf("kilo", sized("2084"))).toBe(line("2.0 KB"));
+    expect(await outputOf("kilo-tie", sized("1280"))).toBe(line("1.2 KB"));
+    expect(await outputOf("kilo-odd-tie", sized("1792"))).toBe(line("1.8 KB"));
+    expect(await outputOf("mega", sized("1500084"))).toBe(line("1.4 MB"));
+    expect(await outputOf("mega-tie", sized("1310720"))).toBe(line("1.2 MB"));
+    expect(await outputOf("giga", sized("5368709120"))).toBe(line("5.0 GB"));
+
+    // The record's path on the caller's document heads each refusal, under the action the result belongs to.
+    const at = fieldPath("steps", 1, "actions", 0, ...RECORD_KEYS, "payload", "generic", "result");
+    const refusal = (name: string, media: readonly JsonObject[]) =>
+      expect(outputOf(name, media)).rejects.toMatchObject({
+        name: "UnwritableDocumentError",
+        harness: "antigravity",
+        path: `${at}.media`,
+      });
+    await refusal("two", [entry(), entry()]);
+    await expect(outputOf("two-again", [entry(), entry()])).rejects.toThrow(
+      "2 media entries (image/png, image/png)",
+    );
+    await refusal("audio", [entry({ mime_type: "audio/wav", display_name: "clip.wav" })]);
+    await refusal("unsized", [entry({ intrinsic_metadata: {} })]);
+    await refusal("negative", sized("-1"));
+    await expect(outputOf("no-text", [entry()], "")).rejects.toMatchObject({
+      name: "UnwritableDocumentError",
+      path: at,
+    });
+
+    // The refusal names the action holding the record, which the reader pairs with another action's call where
+    // the records stand exchanged: the pair's second call keeps the loaded record that now sits on the first action.
+    const exchanged = join(dir, "exchanged.db");
+    writeConversation(exchanged, readFixture(CONVERSATION));
+    const read = await readTrajectory(exchanged);
+    const steps = read.trajectory.trajectories[0]?.steps ?? [];
+    const pairAt = steps.findIndex((step) => (step.actions ?? []).length === 2);
+    const [first, second] = steps[pairAt]?.actions ?? [];
+    if (first === undefined || second === undefined) throw new Error("the fixture changed shape");
+    const loaded = setInUnsafe(
+      second,
+      [...RECORD_KEYS, "payload", "generic", "result", "media"],
+      [entry(), entry()],
+    ) as Action;
+    const document = withSteps(read, (list) =>
+      setInUnsafe(
+        list,
+        [pairAt, "actions"],
+        [
+          { ...first, extensions: loaded.extensions },
+          { ...second, extensions: first.extensions },
+        ],
+      ),
+    );
+    const { profile, values } = filledFor(profileFixture(), document, placement);
+    expect(() =>
+      deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values),
+    ).toThrow(
+      expect.objectContaining({
+        name: "UnwritableDocumentError",
+        path: `${fieldPath("steps", pairAt, "actions", 0, ...RECORD_KEYS, "payload", "generic", "result")}.media`,
+      }),
+    );
   });
 });
