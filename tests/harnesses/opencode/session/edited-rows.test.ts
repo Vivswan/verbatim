@@ -19,17 +19,12 @@ import {
 import { writeLessRefused } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
-import {
-  RECORD_KEYS,
-  type UnsupportedFieldsError,
-} from "../../../../src/harnesses/contract/walk/walk.ts";
+import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { fieldPath, type JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { edited, keysTo } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, PIXEL, WORKSPACE } from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -1168,13 +1163,7 @@ test("a model-switched row a moved resume stored reads back, rides on the step b
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-switched-"));
   const rows = fixture<RowsFixture>("session.json");
   const switched = switchedRow("ses_example000000000000000000root", 29);
-  const seeded = {
-    ...rows,
-    session_message: (rows.session_message ?? []).flatMap((row) =>
-      row.id === U2 ? [switched, row] : [row],
-    ),
-  };
-  const { source, target } = await rewritten(seeded, root.path);
+  const { source, target } = await rewritten(seededRows(switched, U2), root.path);
   expectSameRows(source, target);
 
   const document = await readStore(join(root.path, "source"));
@@ -1197,6 +1186,18 @@ test("a model-switched row a moved resume stored reads back, rides on the step b
 const U1 = "msg_example0000000000000000u1";
 const isSwitch = (row: JsonObject): boolean => row.type === "model-switched";
 
+// The fixture's rows with `switched` seeded before the message `before`.
+function seededRows(switched: Record<string, unknown>, before: string): RowsFixture {
+  const rows = fixture<RowsFixture>("session.json");
+
+  return {
+    ...rows,
+    session_message: (rows.session_message ?? []).flatMap((row) =>
+      row.id === before ? [switched, row] : [row],
+    ),
+  };
+}
+
 // The store seeded with `switched` before the message `before`, built and read: the document, the step the row
 // rides on (-1 for the header's leading rows) and the row's position among that holder's idle rows.
 async function switchedDocument(
@@ -1204,14 +1205,7 @@ async function switchedDocument(
   switched: Record<string, unknown>,
   before: string = U2,
 ): Promise<{ document: SessionDocument; holder: number; position: number }> {
-  const rows = fixture<RowsFixture>("session.json");
-  const seeded = {
-    ...rows,
-    session_message: (rows.session_message ?? []).flatMap((row) =>
-      row.id === before ? [switched, row] : [row],
-    ),
-  };
-  buildStore(home, fixture<SchemaFixture>("schema.json"), seeded);
+  buildStore(home, fixture<SchemaFixture>("schema.json"), seededRows(switched, before));
   const document = await readStore(home);
   const entry = document.trajectory.trajectories[0];
   const idleOf = (owner: unknown, key: string): JsonObject[] =>
@@ -1225,13 +1219,6 @@ async function switchedDocument(
   return { document, holder, position: held.findIndex(isSwitch) };
 }
 
-// The path of the switched row on `holder` at `position`: a step's idle row, or the header's leading row.
-function switchPath(holder: number, position: number): string {
-  return holder === -1
-    ? fieldPath("extensions", NS, "record", "leading_idle", position)
-    : fieldPath("steps", holder, "extensions", NS, "record", "idle", position);
-}
-
 // The seeded switched row, switching from `previous` to `model`.
 function switchedTo(model: JsonObject, previous: JsonObject): Record<string, unknown> {
   const row = switchedRow("ses_example000000000000000000root", 29);
@@ -1239,134 +1226,65 @@ function switchedTo(model: JsonObject, previous: JsonObject): Record<string, unk
   return { ...row, data: { ...(row.data as JsonObject), model, previous } };
 }
 
-// The document with the switched row on `holder` (-1, the header) switching from `previous` to `model`, under
-// `id` where one is given.
-function switching(
-  document: SessionDocument,
-  holder: number,
-  model: JsonObject,
-  previous: JsonObject,
-  id?: string,
-): SessionDocument {
-  const swap = (rows: JsonObject[]): JsonObject[] =>
-    rows.map((row) =>
-      isSwitch(row) ? { ...row, ...(id === undefined ? {} : { id }), model, previous } : row,
-    );
-  const paths = keysTo(RECORD_KEYS);
-
-  return edited(
-    document,
-    holder === -1 ? paths.header("leading_idle") : paths.step(holder, "idle"),
-    swap,
-  );
-}
-
 const PROBE = { id: "probe-model", providerID: "anthropic" };
 const SWITCHED = switchedRow("ses_example000000000000000000root", 29);
-// The same row sequenced before the first prompt (the store orders rows by seq), so it leads the session.
-const LEADING = { ...SWITCHED, seq: 4, time_created: 1736935200900, time_updated: 1736935200900 };
-// Each shape a model-switched row takes, and whether the plug-in refuses it: a switch of provider or of model is
-// kept (2.7.0 replays it as nothing); one within a model, its variant changed or kept, is refused.
+// Each shape a model-switched row takes: a switch of provider or of model, which 2.7.0 replays as nothing, and one
+// within a model, its variant changed, kept, or a word 2.7.0 does not know, which it replays by the variants
+// (`switched-variant`); the store holds each as read.
 const SWITCHES = [
-  { name: "a switch of provider", row: SWITCHED, refused: false },
+  { name: "a switch of provider", row: SWITCHED },
   {
     name: "a switch of model under one provider",
     row: switchedTo(PROBE, { ...PROBE, id: "other-model" }),
-    refused: false,
   },
   {
     name: "a switch within one model, the variant changed",
     row: switchedTo({ ...PROBE, variant: "low" }, { ...PROBE, variant: "high" }),
-    refused: true,
   },
   {
     name: "a switch within one model, the variant kept",
     row: switchedTo({ ...PROBE, variant: "default" }, { ...PROBE, variant: "default" }),
-    refused: true,
+  },
+  {
+    name: "a switch within one model, to a variant 2.7.0 does not know",
+    row: switchedTo({ ...PROBE, variant: "turbo" }, PROBE),
   },
 ];
 
-// A model-switched row within one provider and model is one the reader refuses (2.7.0 replays it as an effort
-// note this plug-in has no step for), so the walk names it by its path with the reader's reason and `to` drops
-// the row alone, never writing one the reader would refuse back: beside a surviving idle row on a step; as the
-// header's only leading row, where the drop leaves the list empty, as the reader writes it with no leading row;
-// and under another row's id, which the dropped row then reserves for no one.
-test("a within-model switch is refused by its path through `to`, and the store writes once the row is dropped", async () => {
-  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-within-"));
-  const low = { ...PROBE, variant: "low" };
-  const high = { ...PROBE, variant: "high" };
-  const writes = async (
-    document: SessionDocument,
-    paths: string[],
-    name: string,
-  ): Promise<void> => {
-    const less = { ...document, trajectory: withoutFields(document.trajectory, paths) };
-    expect(await refusalOf(less, join(root.path, name))).toBeUndefined();
-  };
-
-  const onStep = await switchedDocument(join(root.path, "step"), SWITCHED);
-  expect(onStep.holder).toBeGreaterThan(-1);
-  const within = switching(onStep.document, onStep.holder, low, high);
-  const error = await refusalOf(within, join(root.path, "within"));
-  const path = switchPath(onStep.holder, onStep.position);
-  expect(refusedPaths(error)).toEqual([path]);
-  expect((error as UnsupportedFieldsError).fields.map((field) => field.why)).toEqual([
-    `the row ${WITHIN_MODEL_SWITCH}`,
-  ]);
-  await writes(within, [path], "within-dropped");
-
-  // The switch as the step's only idle row: the reader gives a step its idle list only where a row stands, so the
-  // drop of the row alone would lose the list in silence; the list goes whole.
-  const lone = edited(
-    onStep.document,
-    keysTo(RECORD_KEYS).step(onStep.holder, "idle"),
-    (rows: JsonObject[]) => rows.filter(isSwitch),
-  );
-  const only = switching(lone, onStep.holder, low, high);
-  const list = [fieldPath("steps", onStep.holder, "extensions", NS, "record", "idle")];
-  expect(refusedPaths(await refusalOf(only, join(root.path, "only")))).toEqual(list);
-  await writes(only, list, "only-dropped");
-  // A list refused whole reserves none of its rows' ids, as a refused row does: the switch sharing the second
-  // prompt's id leaves that prompt's own id unnamed.
-  const onlyClashing = switching(lone, onStep.holder, low, high, U2);
-  expect(refusedPaths(await refusalOf(onlyClashing, join(root.path, "only-clash")))).toEqual(list);
-
-  const leading = await switchedDocument(join(root.path, "leading"), LEADING, U1);
-  expect([leading.holder, leading.position]).toEqual([-1, 0]);
-  const alone = switching(leading.document, -1, low, high);
-  const leadingPath = [fieldPath("extensions", NS, "record", "leading_idle", 0)];
-  expect(refusedPaths(await refusalOf(alone, join(root.path, "alone")))).toEqual(leadingPath);
-  await writes(alone, leadingPath, "alone-dropped");
-
-  const clashing = switching(onStep.document, onStep.holder, low, high, U2);
-  expect(refusedPaths(await refusalOf(clashing, join(root.path, "clash")))).toEqual([path]);
-});
-
-// The reader and the walk read a model-switched row by one rule (switchesWithinModel), so each shape the row
-// takes is refused by both or by neither; a read that fails for any other reason fails the case.
-test("the reader and the walk refuse the same model-switched rows", async () => {
-  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-agree-"));
-  const kept = await switchedDocument(join(root.path, "kept"), SWITCHED);
+// Every shape of a model-switched row is a turn row: 2.7.0 replays a switch within one model by its variants
+// (`switched-variant`), which the derive builds, so the reader keeps the row on the step before it, the walk
+// names nothing on it, and the writer gives it back byte for byte; before the second prompt and leading the
+// session. A reader or a walk refusing the within-model shapes, as they once did, shows here.
+test("every shape of a model-switched row reads back on the step before it, is refused by neither the reader nor the walk, and rewrites as read", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-switches-"));
+  const steps = (await fixtureDocument()).trajectory.trajectories[0]?.steps ?? [];
+  const secondPrompt = steps.findIndex((step, index) => step.source === "user" && index > 0);
   const verdicts = [];
   for (const [i, { name, row }] of SWITCHES.entries()) {
-    const byRead = await switchedDocument(join(root.path, `read-${i}`), row).then(
-      () => false,
-      (thrown: unknown) => {
-        if (!String(thrown).includes(`message ${String(row.id)} ${WITHIN_MODEL_SWITCH}`))
-          throw thrown;
-
-        return true;
-      },
-    );
-    const data = row.data as JsonObject;
-    const error = await refusalOf(
-      switching(kept.document, kept.holder, data.model as JsonObject, data.previous as JsonObject),
-      join(root.path, `home-${i}`),
-    );
-    verdicts.push({ name, byRead, byWalk: error === undefined ? [] : refusedPaths(error) });
+    const onStep = await switchedDocument(join(root.path, `step-${i}`), row);
+    const leading = await switchedDocument(join(root.path, `leading-${i}`), { ...row, seq: 4 }, U1);
+    verdicts.push({
+      name,
+      holders: [onStep.holder, leading.holder, leading.position],
+      refused: [
+        await refusalOf(onStep.document, join(root.path, `walk-step-${i}`)),
+        await refusalOf(leading.document, join(root.path, `walk-leading-${i}`)),
+      ],
+    });
+    for (const [label, before] of [
+      ["rewrite-step", U2],
+      ["rewrite-leading", U1],
+    ] as const) {
+      const rows = seededRows(label === "rewrite-step" ? row : { ...row, seq: 4 }, before);
+      const { source, target } = await rewritten(rows, join(root.path, `${label}-${i}`));
+      expectSameRows(source, target);
+    }
   }
-  const path = switchPath(kept.holder, kept.position);
   expect(verdicts).toEqual(
-    SWITCHES.map(({ name, refused }) => ({ name, byRead: refused, byWalk: refused ? [path] : [] })),
+    SWITCHES.map(({ name }) => ({
+      name,
+      holders: [secondPrompt - 1, -1, 0],
+      refused: [undefined, undefined],
+    })),
   );
 });

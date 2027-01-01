@@ -23,6 +23,7 @@ import {
   Media,
   type MediaPart as MediaPartInput,
   Message,
+  ReasoningEfforts,
   type ReasoningPart,
   type TextPart,
   type ToolCallPart,
@@ -53,6 +54,9 @@ const IMAGE_TOKENS = 1_500;
 const PDF_TOKENS = 2_000;
 const VIDEO_BASE64_PER_TOKEN = 500;
 const AUDIO_BASE64_PER_TOKEN = 650;
+
+// The variants 2.7.0 replays as an effort note of their own name (runner/to-llm-message.ts EFFORT_VARIANTS).
+const EFFORT_VARIANTS: ReadonlySet<string> = new Set(ReasoningEfforts);
 
 const PDF_MIME = "application/pdf";
 const TEXT_MIME = "text/plain";
@@ -490,6 +494,43 @@ export function textBuilt(value: string, origin: Origin): Built {
     estimate: estimateTokens(value),
     naming: { fixed: origin },
   };
+}
+
+// The effort a variant asks in a note (runner/to-llm-message.ts variantEffort): the model's default for none or
+// `default`, reasoning off for `persistent`, a reasoning effort as itself; any other word makes no note.
+function variantEffort(variant: unknown): { readonly effort: string | undefined } | undefined {
+  if (variant === undefined || variant === "default") return { effort: undefined };
+  if (variant === "persistent") return { effort: "disabled" };
+  if (typeof variant === "string" && EFFORT_VARIANTS.has(variant)) return { effort: variant };
+
+  return undefined;
+}
+
+/**
+ * A model-switched row as the harness replays it (runner/to-llm-message.ts modelSwitched): one system message of
+ * an effort part where the row's model and its previous both name the request's model (`model` under the entry
+ * `pinned`) and both variants ask an effort; nothing for a switch of provider or model, a previous absent, or a
+ * variant the harness has no effort for, and nothing for any other row.
+ */
+export function switchedBuilt(
+  row: JsonObject,
+  model: string,
+  pinned: string,
+  origin: Origin,
+): Built | undefined {
+  const { model: to, previous: from } = row;
+  if (row.type !== "model-switched" || !isJsonObject(to) || !isJsonObject(from)) return undefined;
+  const same = (ref: JsonObject): boolean => ref.providerID === pinned && ref.id === model;
+  if (!same(to) || !same(from)) return undefined;
+
+  const effort = variantEffort(to.variant);
+  const previous = variantEffort(from.variant);
+  if (effort === undefined || previous === undefined) return undefined;
+
+  return canonicalBuilt(
+    Message.effort({ effort: effort.effort, previous: previous.effort }),
+    origin,
+  );
 }
 
 // A call the harness counts as run (runner/to-llm-message.ts ranTool): one with a start, or completed.

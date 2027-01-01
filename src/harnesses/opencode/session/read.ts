@@ -48,13 +48,11 @@ import {
   type PartRow,
   type ProjectRow,
   type SessionRow,
-  switchesWithinModel,
   type TextPartData,
   type ToolPartData,
   type ToolResultItem,
   type UserFile,
   type UserMessageData,
-  WITHIN_MODEL_SWITCH,
 } from "../harness/records.ts";
 import { inlineItemFault } from "../store/record-schema.ts";
 import { databasePath, openStoreCopy } from "./util.ts";
@@ -410,15 +408,11 @@ function messagesUsage(rows: readonly MessageRow[]): JsonObject {
 }
 
 // A turn row's record: the row's identity and data; a switch row carries its type, since an idle row is the kind
-// the list is named for. A switch within one provider and model (switchesWithinModel, the walk's rule too) is
-// refused as the kinds not read are: 2.7.0 replays it as a system message with an effort part this plug-in does
-// not derive, where a switch of provider or model, or of agent, replays as nothing.
+// the list is named for. Every switch row is kept: 2.7.0 replays a switch of provider, model or agent as nothing
+// and one within a model as an effort note the derive builds (render.ts switchedBuilt).
 function turnRowRecord(row: MessageRow): JsonObject {
   const data = JSON.parse(row.data) as JsonObject;
   if (!isSwitchRowType(row.type)) return { ...rowIdentity(row), ...data };
-  if (row.type === "model-switched" && switchesWithinModel(data)) {
-    throw new Error(`message ${row.id} ${WITHIN_MODEL_SWITCH}`);
-  }
 
   return { ...rowIdentity(row), type: row.type, ...data };
 }

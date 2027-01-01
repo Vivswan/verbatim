@@ -301,8 +301,8 @@ export const isSwitchRowType: (type: unknown) => type is SwitchRowType = Schema.
 
 /**
  * The message kinds a session holds that the reader maps: `idle` closes each turn, `compaction` records a summary
- * or its failure, and a switch row marks a resume under another model or another agent; the reader keeps the idle
- * and switch rows as turn rows on the step before them, a switch within one model refused as the kinds not read are.
+ * or its failure, and a switch row marks a resume under another model, another variant of it, or another agent;
+ * the reader keeps the idle and switch rows as turn rows on the step before them, every switch among them.
  */
 export type MessageType = "user" | "assistant" | "compaction" | "idle" | SwitchRowType;
 
@@ -853,7 +853,7 @@ function spelledIdOf(record: JsonObject): string | undefined {
 }
 
 /** An idle entry of a trajectory's records with its keys: a leading row of the header's or a trailing row of a step's. */
-export interface IdleEntry {
+interface IdleEntry {
   readonly record: JsonObject;
   readonly keys: readonly FieldKey[];
 }
@@ -873,52 +873,6 @@ function idleIds(records: unknown, keys: readonly FieldKey[]): RecordedMessageId
     return id === undefined ? [] : [{ id, keys: [...at, "id"] }];
   });
 }
-
-/**
- * Every idle entry the trajectory's records hold, with its keys from the trajectory: the header's leading rows,
- * then each step's trailing rows; the walk holds each to the rule the record schema cannot say.
- */
-export function idleRecords(entry: TrajectoryWithSteps): IdleEntry[] {
-  const header = verbatimExtension("trajectory", entry.trajectory)?.record;
-
-  return [
-    ...idleEntries(isJsonObject(header) ? header.leading_idle : undefined, [
-      ...RECORD_KEYS,
-      "leading_idle",
-    ]),
-    ...entry.steps.flatMap((step, index) =>
-      idleEntries(verbatimExtension("step", step)?.record?.idle, [
-        "steps",
-        index,
-        ...RECORD_KEYS,
-        "idle",
-      ]),
-    ),
-  ];
-}
-
-/**
- * Whether a model-switched row switches within one provider and model: the one switch 2.7.0 replays by its
- * variants (an effort note where the session resumes on that model and both variants are ones it knows, absent,
- * default, persistent or a named effort, else nothing; modelSwitched in runner/to-llm-message.ts), where a switch
- * of provider or model replays as nothing.
- */
-export function switchesWithinModel(data: JsonObject): boolean {
-  const { model, previous } = data;
-
-  return (
-    isJsonObject(model) &&
-    isJsonObject(previous) &&
-    model.providerID === previous.providerID &&
-    model.id === previous.id
-  );
-}
-
-/** Why a model-switched row within one provider and model is refused, after its subject (the message, the row). */
-export const WITHIN_MODEL_SWITCH =
-  `switches within one provider and model, which ${OPENCODE_VERSION} replays as a system message ` +
-  "carrying an effort part where the session resumes on that model and both variants are ones it " +
-  "knows; this plug-in has no step for the note";
 
 /**
  * Every message row id the trajectory's records spell, an empty one included, in the order the writer inserts the

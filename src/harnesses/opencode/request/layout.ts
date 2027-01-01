@@ -12,6 +12,7 @@ import {
   type Origin,
   type Part,
 } from "../../../request/records.ts";
+import { PACKAGES } from "../harness/provider.ts";
 import { isHostedItem, PERSISTENT_ITEMS } from "./hosted.ts";
 import type { Built, Naming } from "./render.ts";
 
@@ -79,6 +80,15 @@ interface RouteModel {
 
   /** The model entry's own word on whether it takes a system update natively, where it has one. */
   readonly systemUpdates: boolean | undefined;
+
+  /** The @opencode/ai entrypoint the entry names, whose protocol decides what the entry leaves unsaid. */
+  readonly entrypoint: string;
+
+  /** The effort the live body asks of the model, the request's own, which the last effort note must match to replay. */
+  readonly effort: string | undefined;
+
+  /** Whether the model's own options switch effort notes off under the entrypoint before any capability is read: pro or persistent reasoning or context management under OpenAI's own Responses, thinking off under Messages. */
+  readonly notesOff: boolean;
 
   /** The model entry's own word on whether it takes an effort note mid-conversation, where it has one. */
   readonly effortUpdates: boolean | undefined;
@@ -162,12 +172,16 @@ function systemUpdateOf(message: Canonical): SystemUpdate {
 }
 
 // Effort notes replay only where the protocol takes them for the model (effort-updates.ts applyEffortUpdates,
-// each protocol's supportsEffortUpdates) and while the last one asks what the request asks
-// (resolveEffortUpdates); the derive asks no effort, so they replay only when the last asks none, else every note
-// is stripped before the lowering. A first note that names a previous effort makes the compiler ask that effort of
-// the request itself, an option the live body does not carry, so the request is refused as unmeasured by the
-// options rule (wire.ts assertOptionsMeasured) before any shape is predicted.
-function effortNotesKept(history: readonly Built[], supported: boolean): boolean {
+// each protocol's supportsEffortUpdates) and while the last one asks what the request asks of its own, the effort
+// the live body carries (resolveEffortUpdates); else every note is stripped before the lowering. A kept first note
+// makes the compiler ask its previous effort of the request itself, which the options rule (wire.ts
+// assertOptionsMeasured) refuses where the compiled options then differ from the live body's, before any shape is
+// predicted.
+function effortNotesKept(
+  history: readonly Built[],
+  supported: boolean,
+  current: string | undefined,
+): boolean {
   if (!supported) return false;
 
   const last = history.findLast(
@@ -175,12 +189,13 @@ function effortNotesKept(history: readonly Built[], supported: boolean): boolean
   );
   const update = last === undefined ? undefined : systemUpdateOf(last.message);
 
-  return update === undefined || (update.kind === "effort" && update.effort === undefined);
+  return update === undefined || (update.kind === "effort" && update.effort === current);
 }
 
-// Whether Messages takes an effort note (anthropic-messages.ts supportsEffortUpdates): the entry's own word, else
-// a claude opus of version 5 or later, or any claude from 5.1.
+// Whether Messages takes an effort note (anthropic-messages.ts supportsEffortUpdates): none with thinking off; else
+// the entry's own word, else a claude opus of version 5 or later, or any claude from 5.1.
 function takesEffortNotes(model: RouteModel): boolean {
+  if (model.notesOff) return false;
   if (model.effortUpdates !== undefined) return model.effortUpdates;
 
   const match = CLAUDE_VERSION.exec(model.id.toLowerCase())?.groups;
@@ -192,11 +207,14 @@ function takesEffortNotes(model: RouteModel): boolean {
   return (match.family === "opus" && major >= 5) || major > 5 || (major === 5 && minor >= 1);
 }
 
-// Whether Responses takes an effort note (openai-responses.ts supportsEffortUpdates): the entry's own word, else a
-// gpt of version 6 or later; the request options that switch it off (context management, persistent or pro
-// reasoning) are none a profile here carries.
+// Whether Responses takes an effort note: none under OpenAI's own entrypoint with pro or persistent reasoning or
+// context management (openai-responses.ts supportsEffortUpdates, before the entry's word; a pro row's body carries
+// the mode); else the entry's own word, the one rule of a compatible host's protocol (open-responses.ts); under
+// OpenAI's own entrypoint, else a gpt of version 6 or later.
 function takesResponsesEffortNotes(model: RouteModel): boolean {
+  if (model.notesOff) return false;
   if (model.effortUpdates !== undefined) return model.effortUpdates;
+  if (model.entrypoint !== PACKAGES.responses) return false;
   const match = GPT_VERSION.exec(model.id);
 
   return match !== null && Number(match[1]) >= 6;
@@ -479,7 +497,7 @@ function userShaped(built: Built, blankTexts: boolean, mediaKind: MediaKind): Sh
 function anthropicLayout(history: readonly Built[], route: Route): Shaped[] {
   const out: Shaped[] = [];
   const held: Built[] = [];
-  const effortKept = effortNotesKept(history, takesEffortNotes(route.model));
+  const effortKept = effortNotesKept(history, takesEffortNotes(route.model), route.model.effort);
   const holding = holdsSystemUpdates(route.model);
   // Held text updates go out before the next response and at the end (releaseHeld): as a system message of their
   // texts after a person's message or a response ending in a provider-run call (acceptsNativeSystemAfter), else
@@ -703,7 +721,11 @@ function reasoningRenders(
 // of its content; each result a function_call_output item.
 function responsesLayout(history: readonly Built[], route: Route): Shaped[] {
   const out: Shaped[] = prompt(route);
-  const effortKept = effortNotesKept(history, takesResponsesEffortNotes(route.model));
+  const effortKept = effortNotesKept(
+    history,
+    takesResponsesEffortNotes(route.model),
+    route.model.effort,
+  );
   for (const built of history) {
     const { message } = built;
     if (message.role === "system") {

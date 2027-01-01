@@ -31,6 +31,7 @@ import type {
   SlotValues,
 } from "../../../profile/store/records.ts";
 import { DIALECTS } from "../../../request/dialects.ts";
+import type { Origin } from "../../../request/records.ts";
 import {
   type DialectName,
   type FunctionTool,
@@ -59,6 +60,7 @@ import {
 import {
   CONTEXT_LIMIT,
   HARNESS_NAME,
+  type MessageModel,
   OUTPUT_LIMIT,
   refusal,
   tokensOf,
@@ -76,6 +78,7 @@ import {
   compactionRetained,
   exemplarOf,
   recentRow,
+  sessionModelColumn,
   writtenProjectId,
 } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
@@ -87,6 +90,7 @@ import {
   prepared,
   type RowDefaults,
   replayOf,
+  switchedBuilt,
   type Takes,
   textBuilt,
   userBuilt,
@@ -242,8 +246,12 @@ interface Frame {
   readonly tools: readonly FunctionTool[];
 }
 
-/** What a rendered message is to its step: a response's `reply`, the one its usage counted; the step's `own` message otherwise (a person's, a checkpoint, the turn's); or a tool `result`. A compaction's kept tail starts at a reply or an own message. */
-type RenderedKind = "reply" | "own" | "result";
+/**
+ * What a rendered message is to its step: a response's `reply`, the one its usage counted; the step's `own` message
+ * otherwise (a person's, a checkpoint, the turn's); a tool `result`; or a switch row's `note`, no message of the
+ * step's. A compaction's kept tail starts at a reply or an own message.
+ */
+type RenderedKind = "reply" | "own" | "result" | "note";
 
 /** One built message with the step it renders and what it is to that step. */
 interface Rendered {
@@ -681,14 +689,41 @@ interface History {
   readonly boundary: Boundary | undefined;
 }
 
+// The effort notes of a holder's switch rows (switchedBuilt), in the rows' order, each on `step` under `origin`.
+function switchedNotes(
+  rows: unknown,
+  input: HistoryInput,
+  step: number,
+  origin: Origin,
+): Rendered[] {
+  if (!Array.isArray(rows)) return [];
+
+  return rows.flatMap((row): Rendered[] => {
+    const built = isJsonObject(row)
+      ? switchedBuilt(row, input.model, input.defaults.pinned, origin)
+      : undefined;
+
+    return built === undefined ? [] : [{ step, built, kind: "note" }];
+  });
+}
+
 /** The messages as the harness builds them: a completed compaction that renders folds everything before it into its checkpoint and is the boundary; one that is skipped is no boundary and leaves the earlier messages. */
-function renderHistory(input: HistoryInput): History {
+export function renderHistory(input: HistoryInput): History {
   const { root, model, key, defaults, profile } = input;
   const exemplar = exemplarOf(profile, "part.tool");
-  let rendered: Rendered[] = [];
+  const header = verbatimExtension("trajectory", root.entry.trajectory)?.record;
+  // The rows replay in the store's order (history.ts): the header's leading switch rows before every step, a
+  // step's after its own messages.
+  let rendered: Rendered[] = switchedNotes(
+    isJsonObject(header) ? header.leading_idle : undefined,
+    input,
+    -1,
+    { from: "injected", kind: "model-switched" },
+  );
   let boundary: Boundary | undefined;
   root.steps.forEach((step, index) => {
     const stepId = stepIdAt(root.entry, index);
+    const notes = switchedNotes(step.record.idle, input, index, { from: "step", step: stepId });
     switch (step.kind) {
       case "compaction": {
         const checkpoint = compactionEntries(input, step, index, stepId);
@@ -696,12 +731,14 @@ function renderHistory(input: HistoryInput): History {
           rendered = checkpoint.entries;
           boundary = { index, native: checkpoint.native };
         }
+        rendered.push(...notes);
 
         return;
       }
       case "user": {
         const built = userBuilt(step, stepId);
         if (built !== undefined) rendered.push({ step: index, built, kind: "own" });
+        rendered.push(...notes);
 
         return;
       }
@@ -712,6 +749,7 @@ function renderHistory(input: HistoryInput): History {
           rendered.push({ step: index, built: assistant, kind: "reply" });
         }
         for (const built of results) rendered.push({ step: index, built, kind: "result" });
+        rendered.push(...notes);
 
         return;
       }
@@ -890,12 +928,14 @@ function compactionHistory(input: CompactionInput, prompt: string): CompactionPl
 
   const previousKept = from >= 0 && keptText(rows, from) !== "";
   const keep = entries[keptStart(entries, previousKept)];
-  // The tail is cut before the kept step's own message (compaction.ts withoutTail); a step that renders none
-  // leaves the history uncut.
+  // The tail is cut before the kept step's own message (compaction.ts withoutTail); a step that renders none, a
+  // switch row's note standing for none, leaves the history uncut.
   const cut =
     keep === undefined
       ? -1
-      : bounded.findIndex((entry) => entry.step === keep.step && entry.kind !== "result");
+      : bounded.findIndex(
+          (entry) => entry.step === keep.step && (entry.kind === "own" || entry.kind === "reply"),
+        );
   const history = cut < 0 ? bounded : bounded.slice(0, cut);
   const shorter = estimateFrame(frame) + estimateEntries(history);
   if (shorter <= cap - overhead) {
@@ -1051,6 +1091,47 @@ function frameOf(live: Cloned): Frame {
   };
 }
 
+/** The model a resume continues on, as the written store reads: the model, and the path of the record it comes from. */
+interface ResumeModel {
+  readonly model: MessageModel;
+  readonly path: string;
+}
+
+// The model the harness resumes on, as the launcher reads the written store (locate.ts standing, runner/model.ts
+// select): the session row's model where the writer writes the column (sessionModelColumn), else the newest
+// response's as the walk admitted it, the variant kept where the record's model is the response's. The resolver
+// reads the session agent's configured model between the two; the launch configures a model for the title, summary
+// and compaction agents alone, so a session's agent names none and that step is skipped here. The paths are the
+// root's own, as every refusal of this derive is.
+function resumeModelOf(root: AdmittedSession): ResumeModel | undefined {
+  const column = sessionModelColumn(root);
+  if (column !== null) return { model: column, path: fieldPath(...RECORD_KEYS, "model") };
+
+  const index = root.steps.findLastIndex((step) => step.kind === "agent");
+  const step = root.steps[index];
+  if (step === undefined || step.kind !== "agent") return undefined;
+
+  return { model: step.model, path: fieldPath("steps", index, ...RECORD_KEYS, "model") };
+}
+
+// A resume on the request's model under a variant other than none or `default` asks that variant's options
+// (runner/model.ts select; the launch passes no `--model` for a row on the pin), which no profile measured, so the
+// request refuses by the variant's path; `--live` runs the harness under it, which fails on a variant the model's
+// configuration lacks before any request (model-resolver.ts withVariant, VariantUnavailableError).
+function refuseResumeVariant(root: AdmittedSession, model: string, provider: string): void {
+  const resume = resumeModelOf(root);
+  if (resume === undefined || resume.model.id !== model || resume.model.providerID !== provider) {
+    return;
+  }
+  const { variant } = resume.model;
+  if (variant === undefined || variant === "default") return;
+
+  throw refusal(
+    `${resume.path}.variant`,
+    `the session resumes under the variant ${JSON.stringify(variant)} of its model, whose request options no profile measured; --live runs the harness under it, which refuses a variant the model's configuration lacks before any request`,
+  );
+}
+
 /** The entry a request runs under: its provider, the entry itself, the model the compiler builds on it, and the dialect that model speaks. */
 interface EntryUnder {
   readonly provider: string;
@@ -1164,6 +1245,7 @@ export function deriveRequest(
     configuration,
   );
   const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
+  refuseResumeVariant(root, model, provider);
   const key = metadataKeyOf(languageModel);
   const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
@@ -1182,7 +1264,13 @@ export function deriveRequest(
     slots: values,
   });
   const ids = sessionIdsOf(root.entry);
-  const body = compile(chosen, languageModel, history, cacheAffinityOf(ids.affinity), maxTokens);
+  const { body, headers } = compile(
+    chosen,
+    languageModel,
+    history,
+    cacheAffinityOf(ids.affinity),
+    maxTokens,
+  );
   const head = headOf(
     chosen.head,
     ids,
@@ -1191,6 +1279,7 @@ export function deriveRequest(
       provider,
       api: languageModel.api.name,
       body,
+      headers,
       kind: chosen.kind,
     },
   );
@@ -1201,7 +1290,7 @@ export function deriveRequest(
     {
       system: (parsed.system ?? []).map(() => ({ from: "prompt" }) as const),
       messages: layoutOrigins(
-        routeOf(dialect, languageModel, key, chosen),
+        routeOf(dialect, languageModel, entry, key, chosen),
         history,
         parsed.messages ?? [],
       ),

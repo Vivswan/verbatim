@@ -30,15 +30,10 @@ import {
   OWN_PROVIDER,
   providerEntryOf,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
-import {
-  agentBuilt,
-  prepared,
-  replayOf,
-  userBuilt,
-} from "../../../../src/harnesses/opencode/request/render.ts";
+import { deriveRequest, renderHistory } from "../../../../src/harnesses/opencode/request/derive.ts";
+import { prepared } from "../../../../src/harnesses/opencode/request/render.ts";
 import { languageModelOf } from "../../../../src/harnesses/opencode/request/wire.ts";
-import { admitted, exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { admitted, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
@@ -509,32 +504,22 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
   const takes = { input: resolved.input, api: languageModelOf(resolved).api.name };
   const key = ORACLE_KEYS[dialect] ?? dialect;
   const { rows, back } = await oracleRows(stored(entry.document), workspace);
-  const exemplar = exemplarOf(PROFILE, "part.tool");
-  // The steps as the walk admitted them, the one shape the derive builds from; a compaction row is none of
-  // core's history either.
-  const built = (document: SessionDocument) =>
-    prepared(
-      admitted(document).root.steps.flatMap((step, index) => {
-        switch (step.kind) {
-          case "user": {
-            const made = userBuilt(step, index + 1);
+  // Ours is the production history over the document as the walk admitted it (renderHistory), prepared as every
+  // request's is; theirs the package's own over the written rows, so an ordering fault in the derive cannot stay green.
+  const built = (document: SessionDocument) => {
+    const { rendered } = renderHistory({
+      root: admitted(document).root,
+      model: entry.model,
+      key,
+      defaults: { agent: undefined, pinned: provider },
+      profile: PROFILE,
+    });
 
-            return made === undefined ? [] : [made];
-          }
-          case "agent": {
-            const replay = replayOf(step, entry.model, { agent: undefined, pinned: provider });
-            const { assistant, results } = agentBuilt(step, index + 1, replay, key, exemplar);
-
-            return [...(assistant === undefined ? [] : [assistant]), ...results];
-          }
-          case "compaction":
-            return [];
-          default:
-            return step satisfies never;
-        }
-      }),
+    return prepared(
+      rendered.map((made) => made.built),
       takes,
     );
+  };
   const theirs = coreBoundMedia(
     unsupportedParts(
       toLLMMessages(rows as never, { providerID: provider, id: entry.model } as never, key),

@@ -934,13 +934,13 @@ test("under github-copilot a configured model's package and modalities overlay t
     },
   });
 
-  expect(providerEntryOf(COPILOT_PROVIDER, "gemini-4-neon", configuration)).toEqual({
+  expect(providerEntryOf(COPILOT_PROVIDER, "gemini-4-neon", configuration)).toMatchObject({
     id: COPILOT_PROVIDER,
     package: PACKAGES.anthropic,
     modelID: "gemini-4-neon",
     input: ["text", "pdf"],
   });
-  expect(providerEntryOf(COPILOT_PROVIDER, "example-chat-model", configuration)).toEqual({
+  expect(providerEntryOf(COPILOT_PROVIDER, "example-chat-model", configuration)).toMatchObject({
     id: COPILOT_PROVIDER,
     package: PACKAGES.responses,
     modelID: "example-chat-model",
@@ -949,7 +949,7 @@ test("under github-copilot a configured model's package and modalities overlay t
   expect(providerEntryOf(COPILOT_PROVIDER, "grok-4.7", configuration).package).toBe(
     PACKAGES.compatibleResponses,
   );
-  expect(providerEntryOf("example-alias", "example-model", configuration)).toEqual({
+  expect(providerEntryOf("example-alias", "example-model", configuration)).toMatchObject({
     id: "example-alias",
     package: PACKAGES.responses,
     modelID: "example-model",

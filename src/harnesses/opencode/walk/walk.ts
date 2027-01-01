@@ -76,9 +76,7 @@ import {
   FLAG_FALSE_WITH_ERROR,
   FLAG_WITHOUT_ERROR,
   HARNESS_NAME,
-  type IdleEntry,
   INLINE_PART,
-  idleRecords,
   isAttachment,
   isRefused,
   MESSAGE_ID_PREFIX,
@@ -97,12 +95,10 @@ import {
   storedErrorOf,
   storedToolState,
   summaryOutcome,
-  switchesWithinModel,
   type ToolError,
   UNFINISHED_STATES,
   uncarriedValue,
   unfinishedAs,
-  WITHIN_MODEL_SWITCH,
   ZERO_AS_ABSENT,
 } from "../harness/records.ts";
 import type {
@@ -204,8 +200,6 @@ const NATIVE_BOUND =
   "the row's native replay data describes the text the row had; beside another text it would stand in for that text's";
 const MEDIA_REF_UNMEASURED =
   "the store's media reference to its blob directory is unmeasured in a default run; without it the attachment is written inline, its bytes in the row";
-const IDLE_LIST_EMPTIED =
-  "a step's idle list none of whose rows stands: the reader gives a step its list only where a row stands, so it goes whole";
 const NO_BLOB =
   "the store holds an attachment by its bytes, and the document carries no blob under its digest";
 const NO_MODEL_NAME =
@@ -1143,8 +1137,7 @@ export function reachable(document: AtifTrajectory): Reach {
 // The store keys a message row by its id and brands it with msg_ (2.7.0); the ids a trajectory's records name
 // (a step's, its idle rows', the header's leading idle rows') are the ones the writer inserts, in its order
 // (recordedMessageIds), so one another row already carries, or one opening otherwise, is refused by its path (an
-// edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath,
-// and a row already refused by its path (heldSwitches, before this pass) reserves no id.
+// edited id is a document edit; without it the writer mints one); a step refused whole gets nothing named beneath.
 function knownMessageIds(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
   const skip = skipNamed(out, document);
   const seen = new Set<string>();
@@ -1179,53 +1172,6 @@ function namedAt(
   keys: readonly FieldKey[],
 ): boolean {
   return skip(documentKeys(document, fieldPath(...at, ...keys)));
-}
-
-// One idle list's switched rows (`switched`, of its `rows`): each by its path, or a step's list whole where
-// every row of it goes, with what took each row.
-function refuseSwitchedList(
-  out: Out,
-  at: readonly FieldKey[],
-  rows: readonly IdleEntry[],
-  switched: readonly IdleEntry[],
-): void {
-  const [first] = switched;
-  if (first === undefined) return;
-
-  const list = first.keys.slice(0, -1);
-  if (list[0] !== "steps" || switched.length < rows.length) {
-    for (const { keys } of switched)
-      refuseField(out, [...at, ...keys], `the row ${WITHIN_MODEL_SWITCH}`);
-    return;
-  }
-
-  const taken = switched.map(
-    ({ keys }) => `${fieldPath(keys.at(-1) as FieldKey)}: the row ${WITHIN_MODEL_SWITCH}`,
-  );
-  refuseField(out, [...at, ...list], `${IDLE_LIST_EMPTIED} (${taken.join("; ")})`);
-}
-
-// A model-switched row within one provider and model (switchesWithinModel) is refused by its path with the
-// reader's reason, so the writer gives back nothing the reader refuses and `to` drops the row alone; a step's idle
-// list every row of which so goes is named whole instead, since the reader gives a step its list only where a row
-// stands (the header's leading list it writes empty); nothing is named beneath a step or a record refused whole.
-function heldSwitches(out: Out, document: AtifTrajectory, walked: ReadonlySet<number>): void {
-  const skip = skipNamed(out, document);
-  for (const [index, entry] of document.trajectories.entries()) {
-    if (!walked.has(index)) continue;
-
-    const at = trajectoryKeys(document, index);
-    const lists = Map.groupBy(idleRecords(entry), ({ keys }) => fieldPath(...keys.slice(0, -1)));
-    for (const rows of lists.values()) {
-      const switched = rows.filter(
-        ({ record, keys }) =>
-          record.type === "model-switched" &&
-          switchesWithinModel(record) &&
-          !namedAt(skip, document, at, keys),
-      );
-      refuseSwitchedList(out, at, rows, switched);
-    }
-  }
 }
 
 /** A part's holder in a step, with its keys: the part itself, or the action a marker names. */
@@ -1372,7 +1318,6 @@ function walkPass(given: AtifTrajectory, blobs: Blobs, configuration?: Configura
       knownStep(out, step, [...at, "steps", position], blobs, entry.trajectory.agent.model);
     }
   }
-  heldSwitches(out, document, walked);
   knownMessageIds(out, document, walked);
   checkSessionTitle(out, document, root);
   refuseDocumentRecords(out, document, { session: ["title"] });

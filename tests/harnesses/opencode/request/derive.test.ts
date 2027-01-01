@@ -44,7 +44,11 @@ import type {
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
-import { OWN_PROVIDER } from "../../../../src/harnesses/opencode/harness/provider.ts";
+import {
+  CONFIG_PATH,
+  OWN_PROVIDER,
+  PACKAGES,
+} from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { deriveRequest, slotSite } from "../../../../src/harnesses/opencode/request/derive.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots, localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
@@ -53,7 +57,12 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { within } from "../../../../src/shared/fs.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import {
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
@@ -90,8 +99,11 @@ import {
   CHAT_MODEL,
   chatMessages,
   derive,
+  expectLaidOut,
+  expectOracle,
   iso,
   MEMORY,
+  type OracleCase,
   PLACEMENT,
   RESPONSES_MODEL,
   ROW_TIME,
@@ -2628,4 +2640,331 @@ test("a document whose agent names one provider is refused under a profile built
       values,
     ),
   ).toThrow("the session runs under anthropic while the profile was built under openai");
+});
+
+// A model-switched row as the reader keeps one (read.ts turnRowRecord), switching from `previous` to `model`.
+function switchRow(seq: number, model: JsonObject, previous?: JsonObject): JsonObject {
+  const created = ROW_TIME + seq;
+
+  return {
+    id: `msg_example00000000000000sw${String(seq).padStart(2, "0")}`,
+    seq,
+    time_created: created,
+    time_updated: created,
+    type: "model-switched",
+    time: { created },
+    model,
+    ...(previous === undefined ? {} : { previous }),
+  };
+}
+
+// The fixture's steps before its compaction, each row of `placed` appended to the idle list of the step at its index.
+function withSwitches(
+  document: SessionDocument,
+  placed: readonly { readonly index: number; readonly row: JsonObject }[],
+): SessionDocument {
+  const [root] = document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+
+  const steps = root.steps.slice(0, 6).map((step, index) => {
+    const rows = placed.filter((entry) => entry.index === index).map((entry) => entry.row);
+    if (rows.length === 0) return step;
+
+    return updateInUnsafe(
+      step,
+      ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "idle"],
+      (idle: JsonObject[] | undefined) => [...(idle ?? []), ...rows],
+    ) as Step;
+  });
+
+  return withSteps(document, steps);
+}
+
+// 2.7.0 replays a model-switched row within one model as a system message of an effort part
+// (runner/to-llm-message.ts modelSwitched), kept where the protocol takes notes for the model and the last note asks
+// what the request asks (effort-updates.ts); the derive builds the note from the row (render.ts switchedBuilt) and
+// the package's own compiler spells it. A derive dropping the row, or placing it off the store's order, shows here.
+test("a switch within one model replays as the harness's effort note: under a claude id that takes notes, a system message of no blocks with output_config in the store's order; under a model that takes none, stripped", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "More." } as const;
+  const opus = { id: "claude-opus-5", providerID: OWN_PROVIDER };
+  const noted = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...opus, variant: "high" }, opus) },
+    { index: 5, row: switchRow(39, opus, { ...opus, variant: "high" }) },
+  ]);
+  const request = derive(noted, turn, place, { model: opus.id });
+  const body = DIALECTS.anthropic.render(request);
+  const messages = body.messages as JsonObject[];
+  expect(shapes(messages)).toEqual([
+    "user:text",
+    "assistant:text+tool_use",
+    "user:tool_result",
+    "assistant:tool_use+tool_use",
+    "user:tool_result+tool_result",
+    "assistant:text",
+    "system:",
+    "user:text+image",
+    "assistant:text",
+    "system:",
+    "user:text",
+  ]);
+  // The effort the note asks; the model's own default where the switch went back to none (anthropic-messages.ts
+  // defaultClaudeEffort); the request asks none of its own, as the live body does.
+  expect(messages.filter((message) => message.role === "system")).toEqual([
+    { role: "system", content: [], output_config: { effort: "high" } },
+    { role: "system", content: [], output_config: { effort: "high" } },
+  ]);
+  expect(body.output_config).toBeUndefined();
+  // The betas follow the compiled body (anthropic-messages.ts requiredBetaHeaders), not the measured head.
+  expect(request.headers["anthropic-beta"]).toBe(
+    "interleaved-thinking-2025-05-14,mid-conversation-output-config-2026-07-01",
+  );
+
+  const example = { id: "example-model", providerID: OWN_PROVIDER };
+  const stripped = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...example, variant: "high" }, example) },
+    { index: 5, row: switchRow(39, example, { ...example, variant: "high" }) },
+  ]);
+  const plainRequest = derive(stripped, turn, place);
+  const plain = DIALECTS.anthropic.render(plainRequest).messages as JsonObject[];
+  expect(plain.filter((message) => message.role === "system")).toEqual([]);
+  expect(plain).toHaveLength(9);
+  expect(plainRequest.headers["anthropic-beta"]).toBe("interleaved-thinking-2025-05-14");
+});
+
+// Under Responses a kept note is a configuration_update item (open-responses.ts lowerConversation), the protocol's
+// default effort where the switch went back to none; the layout predicts the item as an opaque assistant item.
+test("under the openai entry a kept effort note is a configuration_update item in the store's order, the effort the note's or the protocol's default", async () => {
+  using place = await scratch();
+  const provider = RESPONSES_PROFILE.provider ?? OWN_PROVIDER;
+  const gpt = { id: "gpt-6.3-astra", providerID: provider };
+  const document = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...gpt, variant: "high" }, gpt) },
+    { index: 5, row: switchRow(39, gpt, { ...gpt, variant: "high" }) },
+  ]);
+  const request = derive(
+    document,
+    { type: "user", text: "More." },
+    place,
+    { model: gpt.id },
+    RESPONSES_PROFILE,
+  );
+  const input = DIALECTS["openai-responses"].render(request).input as JsonObject[];
+  const users = input.flatMap((item, index) => (item.role === "user" ? [index] : []));
+  const updates = input.flatMap((item, index) =>
+    item.type === "configuration_update" ? [{ index, item }] : [],
+  );
+  // One note right before the second prompt, one right before the turn.
+  expect(updates.map(({ index }) => index)).toEqual([(users[1] ?? 0) - 1, (users[2] ?? 0) - 1]);
+  expect(updates.map(({ item }) => item)).toEqual([
+    { type: "configuration_update", reasoning: { effort: "high" } },
+    { type: "configuration_update", reasoning: { effort: "medium" } },
+  ]);
+});
+
+// Where the live body asks an effort of its own (gpt-5's medium default, openai-options.ts gpt5DefaultOptions), a
+// chain of notes ending on that effort replays, since the compiler weighs the last note against the request's own
+// (effort-updates.ts resolveEffortUpdates); one ending elsewhere, as under a body asking none, is stripped whole.
+test("a chain of effort notes ending on the effort the live body asks replays under Responses; one ending off it is stripped", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "More." } as const;
+  const provider = RESPONSES_PROFILE.provider ?? OWN_PROVIDER;
+  const sol = { id: "gpt-5.6-sol", providerID: provider };
+  const asking = setInUnsafe(RESPONSES_PROFILE, ["request", "turn", "body", "reasoning"], {
+    effort: "medium",
+    summary: "auto",
+  }) as Profile;
+  const chain = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...sol, variant: "high" }, { ...sol, variant: "medium" }) },
+    { index: 5, row: switchRow(39, { ...sol, variant: "medium" }, { ...sol, variant: "high" }) },
+  ]);
+  const body = DIALECTS["openai-responses"].render(
+    derive(chain, turn, place, { model: sol.id }, asking),
+  );
+  const input = body.input as JsonObject[];
+  expect(input.filter((item) => item.type === "configuration_update")).toEqual([
+    { type: "configuration_update", reasoning: { effort: "high" } },
+    { type: "configuration_update", reasoning: { effort: "medium" } },
+  ]);
+  expect(body.reasoning).toEqual({ effort: "medium", summary: "auto" });
+
+  // The same chain under a model whose body asks no effort ends off the request's own, so every note goes.
+  const gpt = { id: "gpt-6.3-astra", providerID: provider };
+  const off = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...gpt, variant: "high" }, { ...gpt, variant: "medium" }) },
+    { index: 5, row: switchRow(39, { ...gpt, variant: "medium" }, { ...gpt, variant: "high" }) },
+  ]);
+  const plain = DIALECTS["openai-responses"].render(
+    derive(off, turn, place, { model: gpt.id }, RESPONSES_PROFILE),
+  ).input as JsonObject[];
+  expect(plain.filter((item) => item.type === "configuration_update")).toEqual([]);
+});
+
+// A pro alias whose body sets `reasoning.mode: pro` (openai's gpt-6.1-sol-pro; the predicate reads the options and
+// the body, never the suffix) switches effort notes off before any capability is read (openai-responses.ts
+// supportsEffortUpdates), so a chain under it is stripped whole though the row takes notes; the alias compiles under
+// its wire model with the row's body.
+test("under an openai pro row the effort notes are stripped whatever the row's capability says, and the request names the alias's wire model with the row's body", async () => {
+  using place = await scratch();
+  const provider = RESPONSES_PROFILE.provider ?? OWN_PROVIDER;
+  const pro = { id: "gpt-6.1-sol-pro", providerID: provider };
+  const measured = setInUnsafe(
+    setInUnsafe(RESPONSES_PROFILE, ["request", "turn", "body", "reasoning"], { mode: "pro" }),
+    ["request", "turn", "body", "model"],
+    "gpt-6.1-sol",
+  ) as Profile;
+  const chain = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...pro, variant: "high" }, pro) },
+    { index: 5, row: switchRow(39, pro, { ...pro, variant: "high" }) },
+  ]);
+  const body = DIALECTS["openai-responses"].render(
+    derive(chain, { type: "user", text: "More." }, place, { model: pro.id }, measured),
+  );
+  expect(
+    (body.input as JsonObject[]).filter((item) => item.type === "configuration_update"),
+  ).toEqual([]);
+  expect([body.model, body.reasoning]).toEqual(["gpt-6.1-sol", { mode: "pro" }]);
+});
+
+// The launch writes its own configuration file over the laid one, naming the entry with the package and the
+// modalities alone, so the fenced run resolves the model against the provider's own catalog row whatever `canonical`
+// the laid configuration names; the derive compiles that row (provider.ts providerEntryOf). A derive following the
+// canonical row shows here: vivgrid lists gpt-5.6-sol under the Responses package without the effort-update word,
+// and no pro alias at all.
+test("under a configuration naming a canonical provider the derive compiles the provider's own row's model, as the fenced run does: the effort chain and the pro alias's body stand", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "More." } as const;
+  const provider = RESPONSES_PROFILE.provider ?? OWN_PROVIDER;
+  const sol = { id: "gpt-5.6-sol", providerID: provider };
+  const chain = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...sol, variant: "high" }, { ...sol, variant: "medium" }) },
+    { index: 5, row: switchRow(39, { ...sol, variant: "medium" }, { ...sol, variant: "high" }) },
+  ]);
+  const asking = setInUnsafe(RESPONSES_PROFILE, ["request", "turn", "body", "reasoning"], {
+    effort: "medium",
+    summary: "auto",
+  }) as Profile;
+  const pro = { id: "gpt-6.1-sol-pro", providerID: provider };
+  const proChain = withSwitches(place.document, [
+    { index: 3, row: switchRow(29, { ...pro, variant: "high" }, pro) },
+  ]);
+  const measured = setInUnsafe(
+    setInUnsafe(RESPONSES_PROFILE, ["request", "turn", "body", "reasoning"], { mode: "pro" }),
+    ["request", "turn", "body", "model"],
+    "gpt-6.1-sol",
+  ) as Profile;
+  const render = DIALECTS["openai-responses"].render;
+  const plainChain = render(derive(chain, turn, place, { model: sol.id }, asking));
+  const plainPro = render(derive(proChain, turn, place, { model: pro.id }, measured));
+  expect(
+    (plainChain.input as JsonObject[]).filter((item) => item.type === "configuration_update"),
+  ).toHaveLength(2);
+  expect([plainPro.model, plainPro.reasoning]).toEqual(["gpt-6.1-sol", { mode: "pro" }]);
+
+  writeFileSync(
+    join(place.userHome, CONFIG_PATH),
+    JSON.stringify({
+      providers: {
+        [provider]: {
+          canonical: "vivgrid",
+          package: PACKAGES.responses,
+          models: { [pro.id]: { capabilities: { input: ["text", "image", "pdf"] } } },
+        },
+      },
+    }),
+  );
+  expect(render(derive(chain, turn, place, { model: sol.id }, asking))).toEqual(plainChain);
+  expect(render(derive(proChain, turn, place, { model: pro.id }, measured))).toEqual(plainPro);
+});
+
+// A session row on the request's model under a variant resumes under it (runner/model.ts select), asking options no
+// profile measured; a row under `default` or none, or off the request's model (a moved resume drops the variant), derives.
+test("a session row on the request's model under a variant other than none or default is refused by the variant's path; default, none, and a row off the model derive", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "More." } as const;
+  const rowModel = (model: JsonObject): SessionDocument =>
+    setInUnsafe(
+      place.document,
+      ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS, "model"],
+      model,
+    ) as SessionDocument;
+  const example = { id: "example-model", providerID: OWN_PROVIDER };
+  const path = fieldPath(...RECORD_KEYS, "model", "variant");
+  expectUnwritable(() => wire(rowModel({ ...example, variant: "high" }), turn, place), path);
+  expectUnwritable(() => wire(rowModel({ ...example, variant: "persistent" }), turn, place), path);
+  const plain = wire(place.document, turn, place).messages;
+  expect(wire(rowModel({ ...example, variant: "default" }), turn, place).messages).toEqual(plain);
+  expect(wire(rowModel(example), turn, place).messages).toEqual(plain);
+  const moved = { id: "other-model", providerID: OWN_PROVIDER, variant: "high" };
+  expect(wire(rowModel(moved), turn, place).messages).toEqual(plain);
+
+  // The agent's model edited to another name: the writer writes that name, the launcher moves the session to the
+  // pin with --model, and the live resume carries no variant, so the record's variant refuses nothing.
+  const renamed = setInUnsafe(
+    rowModel({ ...example, variant: "high" }),
+    ["trajectory", "trajectories", 0, "trajectory", "agent", "model", "name"],
+    "other-model",
+  ) as SessionDocument;
+  expect(wire(renamed, turn, place, { model: example.id }).messages).toEqual(plain);
+
+  // A null column (the record kept no model, the agent's is the newest response's) resumes on that response's
+  // model, variant included (locate.ts standing), so its variant refuses by the response record's path.
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+  const steps = root.steps.slice(0, 6);
+  const newest = steps.findLastIndex((step) => step.source === "agent");
+  const columnless = withSteps(
+    updateInUnsafe(
+      place.document,
+      ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS],
+      (record: JsonObject) => omit(record, ["model"]),
+    ) as SessionDocument,
+    setInUnsafe(steps, [newest, ...RECORD_KEYS, "model", "variant"], "high") as Step[],
+  );
+  expectUnwritable(
+    () => wire(columnless, turn, place),
+    fieldPath("steps", newest, ...RECORD_KEYS, "model", "variant"),
+  );
+});
+
+// Every shape of the row, built by the derive and replayed by @opencode/core over the written rows: a switch within
+// the model, one between two defaults leading the session, one to a variant the harness has no effort for, one with
+// no previous, one off `persistent`, one off the request's model.
+test("the notes the derive builds equal toLLMMessages over the written rows for every shape of a model-switched row", async () => {
+  using place = await scratch();
+  const provider = PROFILE.provider ?? OWN_PROVIDER;
+  const example = { id: "example-model", providerID: provider };
+  const leading = switchRow(
+    4,
+    { ...example, variant: "default" },
+    { ...example, variant: "default" },
+  );
+  const document = setInUnsafe(
+    withSwitches(place.document, [
+      { index: 1, row: switchRow(7, { ...example, variant: "high" }, example) },
+      {
+        index: 2,
+        row: switchRow(15, { ...example, variant: "turbo" }, { ...example, variant: "high" }),
+      },
+      { index: 3, row: switchRow(29, example) },
+      {
+        index: 5,
+        row: switchRow(
+          39,
+          { ...example, variant: "default" },
+          { ...example, variant: "persistent" },
+        ),
+      },
+      { index: 5, row: switchRow(40, example, { id: "other-model", providerID: provider }) },
+    ]),
+    ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS, "leading_idle"],
+    [leading],
+  ) as SessionDocument;
+  const entry: OracleCase = {
+    name: "model-switched rows of every shape",
+    document,
+    model: example.id,
+  };
+  await expectOracle(entry, place.workspace);
+  expectLaidOut(entry, place);
 });

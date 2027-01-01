@@ -8,20 +8,31 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { ToolDefinition } from "@opencode/ai";
+import type { Model as AIModel } from "@opencode/ai/effect";
 import { AI, ai } from "@opencode/ai/effect";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
 import { model as responsesModel } from "@opencode/ai/providers/openai/responses";
 import { model as compatibleModel } from "@opencode/ai/providers/openai-compatible";
 import { model as compatibleResponsesModel } from "@opencode/ai/providers/openai-compatible/responses";
+import type { Info as ModelInfo } from "@opencode/core/model";
 import { SessionAffinity } from "@opencode/core/session/affinity";
+import { Settings as ProviderSettings } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
 import { SessionFork } from "@opencode/schema/session-fork";
+import { getInUnsafe } from "@thi.ng/paths";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
 import { HttpClient, HttpTraceContext } from "effect/http";
-import { mapValues } from "es-toolkit";
+import { mapValues, omit } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
-import type { DialectName, Head, Message, Request, SystemBlock } from "../../../request/records.ts";
+import type {
+  DialectName,
+  Head,
+  Message,
+  Params,
+  Request,
+  SystemBlock,
+} from "../../../request/records.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import { COPILOT_PROVIDER, PACKAGES, type ProviderEntry } from "../harness/provider.ts";
@@ -34,6 +45,7 @@ import type { Built } from "./render.ts";
 // id in one, in three the session the provider's cache follows (session/affinity.ts), and the project's id in one;
 // the derive fills each with the writer's own id, where the probe's head carries it. Under the github-copilot entry
 // the integration's request hook adds a fourth carrying the same affinity (GithubCopilotPlugin, `X-Interaction-Id`).
+const BETA_HEADER = "anthropic-beta";
 const SESSION_HEADER = "x-opencode-session-id";
 const AFFINITY_HEADERS = [
   "x-session-affinity",
@@ -71,10 +83,6 @@ const AFFINITY_HEX = /^ses_[0-9a-f]{64}$/;
 const COMPILE_ENDPOINT = "http://127.0.0.1";
 const COMPILE_KEY = "verbatim";
 const COMPILE_SETTINGS = { baseURL: `${COMPILE_ENDPOINT}/v1`, apiKey: COMPILE_KEY };
-/** The settings an entrypoint is built with: the compile's endpoint, and the entry's body overlay where it has one (the entrypoint lays it on the request's `http.body`, which the transport merges over the JSON body). */
-type CompileSettings = typeof COMPILE_SETTINGS & {
-  readonly body?: Readonly<Record<string, unknown>>;
-};
 // The entrypoints the derive compiles through, by the package a provider entry names: the catalog's anthropic and
 // openai rows and the copilot route's three; a package outside them is unmeasured and refused by name.
 const COMPILERS: Readonly<
@@ -85,6 +93,22 @@ const COMPILERS: Readonly<
   [PACKAGES.compatible]: (model, settings) => compatibleModel(model, settings),
   [PACKAGES.compatibleResponses]: (model, settings) => compatibleResponsesModel(model, settings),
 };
+// The compatibility words the resolver folds into a model's capabilities and takes out of its compatibility
+// (model-resolver.ts CAPABILITY_KEYS), and the explicit cache targets per cache format (ANTHROPIC_TARGETS, QWEN_TARGETS).
+const CAPABILITY_KEYS = [
+  "supportsPromptCacheKey",
+  "streamUsage",
+  "supportsEffortUpdates",
+  "supportsSystemUpdates",
+  "supportsToolUpdates",
+  "supportsThinkingBlockBinding",
+  "cacheFormat",
+] as const;
+const ANTHROPIC_TARGETS = ["tools", "system", "messages"] as const;
+const QWEN_TARGETS = ["system", "messages"] as const;
+// The settings keys the harness reads for itself and keeps from an entrypoint (provider.ts nativeSettings); a row's
+// other keys (its `provider` word) go through to the entrypoint, which reads them for the provider's quirks.
+const OWN_SETTINGS_KEYS = Object.keys(ProviderSettings.schema.fields);
 // The dialect that parses each language API the entrypoints speak, by the name @opencode/ai gives the API.
 const API_DIALECTS: Readonly<Record<string, DialectName>> = {
   messages: "anthropic",
@@ -117,12 +141,18 @@ export interface Cloned {
 }
 
 /** The model the body is compiled for, as the entry's entrypoint builds it. */
-export type LanguageModel = ReturnType<
-  | typeof anthropicModel
-  | typeof responsesModel
-  | typeof compatibleModel
-  | typeof compatibleResponsesModel
->;
+export type LanguageModel = AIModel<"language">;
+type Capabilities = NonNullable<LanguageModel["capabilities"]>;
+type Compatibility = NonNullable<ModelInfo["compatibility"]>;
+
+/** What an entrypoint builds a model under: the compile's endpoint and key, the row's own headers and body where it carries them, and under the index the row's other settings the harness passes on (its `provider` word). */
+type CompileSettings = {
+  readonly baseURL: string;
+  readonly apiKey: string;
+  readonly headers?: ModelInfo["headers"];
+  readonly body?: ModelInfo["body"];
+  readonly [setting: string]: unknown;
+};
 
 // The trace context the harness sends with every request, minted as effect's HTTP client mints it (HttpClient.ts):
 // a request span under the fiber's current one, spelled by HttpTraceContext.toHeaders. A sampled span under a
@@ -180,23 +210,43 @@ function forkBoundary(column: unknown): SessionFork.Boundary | null {
   return decoded.value;
 }
 
-/** What the copilot plug-in's two hooks read of a request: the entry it runs under, the API the body is in, the body, and the kind of the body sent (a compaction's whichever turn opened it). */
-export interface HookRequest {
+/** What the compile yields: the body as the package spelled it, and the headers its transport set over the request. */
+export interface Compiled {
+  readonly body: JsonObject;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** The compile's output as the head and the copilot plug-in's two hooks read it: with the entry it runs under, the API the body is in, and the kind of the body sent (a compaction's whichever turn opened it). */
+export interface CompiledRequest extends Compiled {
   readonly provider: string;
   readonly api: string;
-  readonly body: JsonObject;
   readonly kind: Cloned["kind"];
 }
 
-// The probe's head with the session's and the project's own ids where the harness names them, and a trace context
-// of this request's own where it sends one; a header the probe's head lacks is never added, but for the two the
-// copilot plug-in's hooks set from the request itself under its entry (copilotHeaders).
+// The betas follow the body the package compiled (anthropic-messages.ts requiredBetaHeaders: an effort note's
+// output_config, a compaction, inline tools, fast mode, the thinking display), so where the head carries the header
+// the compile's own value stands; a measured head carries the probe's betas, which a note the probe never sent
+// would miss.
+function withBetas(
+  headers: Record<string, string>,
+  request: CompiledRequest | undefined,
+): Record<string, string> {
+  const betas = request?.headers[BETA_HEADER];
+  if (betas === undefined || headers[BETA_HEADER] === undefined) return headers;
+
+  return { ...headers, [BETA_HEADER]: betas };
+}
+
+// The probe's head with the session's and the project's own ids where the harness names them, a trace context of
+// this request's own where it sends one, and the betas the compile asks (withBetas); a header the probe's head
+// lacks is never added, but for the two the copilot plug-in's hooks set from the request itself under its entry
+// (copilotHeaders).
 
 export function headOf(
   live: Head,
   ids: SessionIds,
   projectId: string,
-  request?: HookRequest,
+  request?: CompiledRequest,
 ): Head {
   const filled: Record<string, string> = {
     [SESSION_HEADER]: ids.session,
@@ -204,7 +254,10 @@ export function headOf(
     [PROJECT_HEADER]: projectId,
     ...mintedTrace(),
   };
-  const headers = mapValues(live.headers, (value, name) => filled[name] ?? value);
+  const headers = withBetas(
+    mapValues(live.headers, (value, name) => filled[name] ?? value),
+    request,
+  );
 
   return {
     query: live.query,
@@ -219,7 +272,7 @@ export function headOf(
 // carries an image.
 function copilotHeaders(
   headers: Record<string, string>,
-  request: HookRequest,
+  request: CompiledRequest,
 ): Record<string, string> {
   const metadata = requestMetadata(request.api, request.body);
   const initiator =
@@ -293,9 +346,89 @@ export function cacheAffinityOf(affinity: string): string {
   return AFFINITY_HEX.test(affinity) ? affinity.slice(4) : affinity;
 }
 
+// The row's compatibility folded into the entrypoint's capabilities as the harness's resolver folds it
+// (model-resolver.ts capabilities): the cache format's targets and the prompt-cache affinity, the usage streaming,
+// the effort-update and thinking-binding words under reasoning, the system and tool updates; a word present on the
+// row lands even unset, as the resolver reads presence.
+function foldedCapabilities(
+  base: Capabilities | undefined,
+  compatibility: Compatibility,
+): Capabilities {
+  const explicit =
+    compatibility.cacheFormat === undefined
+      ? {}
+      : {
+          explicit: {
+            targets: compatibility.cacheFormat === "alibaba" ? QWEN_TARGETS : ANTHROPIC_TARGETS,
+          },
+        };
+  const affinity =
+    "supportsPromptCacheKey" in compatibility && base?.cache !== false
+      ? { affinity: compatibility.supportsPromptCacheKey }
+      : {};
+  const reasoning = {
+    ...("supportsEffortUpdates" in compatibility
+      ? { updates: compatibility.supportsEffortUpdates }
+      : {}),
+    ...("supportsThinkingBlockBinding" in compatibility
+      ? { blockBinding: compatibility.supportsThinkingBlockBinding }
+      : {}),
+  };
+  const cache = base?.cache === false ? {} : base?.cache;
+
+  return {
+    ...base,
+    ...(compatibility.cacheFormat !== undefined || "affinity" in affinity
+      ? { cache: { ...cache, ...affinity, ...explicit } }
+      : {}),
+    ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
+    ...(Object.keys(reasoning).length > 0
+      ? { reasoning: { ...base?.reasoning, ...reasoning } }
+      : {}),
+    ...("supportsSystemUpdates" in compatibility
+      ? { systemUpdates: compatibility.supportsSystemUpdates }
+      : {}),
+    ...("supportsToolUpdates" in compatibility
+      ? { tools: { ...base?.tools, updates: compatibility.supportsToolUpdates } }
+      : {}),
+  };
+}
+
+// The model as the harness's resolver hands it to the compiler (model-resolver.ts resolveCatalogModel, then
+// resolveModel with the `tool_updates` flag off, a release build's default): the row's compatibility folded into the
+// entrypoint's capabilities, the row's freeform tools and temperature, the tool updates taken out again. The
+// resolver's own module stays out of src: its import graph carries the harness's run-time package installer and
+// the @parcel/watcher native addon, neither of which the Node 24 bundle runs; wire.test.ts holds this fold to it.
+function resolvedModel(built: LanguageModel, row: ModelInfo): LanguageModel {
+  const { compatibility } = row;
+  const base =
+    compatibility === undefined
+      ? built.capabilities
+      : foldedCapabilities(built.capabilities, compatibility);
+  const { updates: _, ...tools } = { ...base?.tools, freeform: row.capabilities.freeform ?? [] };
+
+  return {
+    ...built,
+    capabilities: {
+      ...base,
+      tools,
+      ...(row.capabilities.temperature === undefined
+        ? {}
+        : { temperature: row.capabilities.temperature }),
+    },
+    compatibility:
+      compatibility === undefined
+        ? built.compatibility
+        : { ...built.compatibility, ...omit(compatibility, [...CAPABILITY_KEYS]) },
+  };
+}
+
 /**
- * The model the body is compiled for, built by the entrypoint the entry's package names under the entry's wire id
- * and body overlay, as the launch writes them into the provider entry.
+ * The model the body is compiled for, as the harness resolves a catalog model (model-resolver.ts
+ * loadCatalogPackage, constructPackageModel): the entrypoint the entry's package names, the one the launch writes
+ * into the provider entry, builds the row's wire model (`modelID`, else the row's id) under the compile's endpoint
+ * with the row's own settings, headers and body, and the row resolves over it (resolvedModel), so the protocols read
+ * the row's capabilities, an effort note's replay among them.
  *
  * @throws {Error} the package is not one the derive compiles through
  */
@@ -307,10 +440,15 @@ export function languageModelOf(entry: ProviderEntry): LanguageModel {
     );
   }
 
-  return compile(entry.modelID, {
+  const row = entry.model;
+  const built = compile(row.modelID ?? row.id, {
+    ...omit(row.settings ?? {}, OWN_SETTINGS_KEYS),
     ...COMPILE_SETTINGS,
-    ...(entry.body === undefined ? {} : { body: entry.body }),
+    headers: row.headers,
+    body: row.body,
   });
+
+  return resolvedModel(built, row);
 }
 
 /**
@@ -364,13 +502,19 @@ function promptTexts(live: Cloned): string[] {
   );
 }
 
-/** What the compile's transport received: the request's serialized body, once one reached it. */
-interface Captured {
-  body?: string;
+/** The one request the compile's transport received: its body as the package serialized it, and its headers. */
+interface CapturedRequest {
+  readonly body: string;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
-// The transport the compile runs under: it keeps the first request's body and ends the run as a defect the compile
-// reads, so no request is ever answered or sent. The body arrives as the bytes the package serialized.
+interface Captured {
+  request?: CapturedRequest;
+}
+
+// The transport the compile runs under: it keeps the first request's body and headers and ends the run as a
+// defect the compile reads, so no request is ever answered or sent. The body arrives as the bytes the package
+// serialized; the headers as its transport prepared them, the betas the body asks for among them.
 function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClient> {
   return Layer.succeed(
     HttpClient.HttpClient,
@@ -384,7 +528,10 @@ function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClie
         );
       }
 
-      captured.body = new TextDecoder().decode(body.body);
+      captured.request = {
+        body: new TextDecoder().decode(body.body),
+        headers: Object.fromEntries(Object.entries(request.headers)),
+      };
 
       return Effect.die(new Error(CAPTURE_END));
     }),
@@ -407,7 +554,7 @@ export function compile(
   history: readonly Built[],
   affinity: string,
   maxTokens: number | undefined,
-): JsonObject {
+): Compiled {
   const system = systemOf(live).map((text) => ({ type: "text" as const, text }));
   const { params } = live.request;
   const text = params.extras?.[TEXT_OPTION];
@@ -426,16 +573,16 @@ export function compile(
       })
       .pipe(Effect.provide(AI.layerWith(capturingTransport(captured)))),
   );
-  if (captured.body === undefined) {
+  if (captured.request === undefined) {
     if (Exit.isFailure(exit)) throw Cause.squash(exit.cause);
 
     throw new Error("the compile ran to its end with no request reaching the transport");
   }
 
-  const body = JSON.parse(captured.body) as JsonObject;
+  const body = JSON.parse(captured.request.body) as JsonObject;
   assertOptionsMeasured(live.body, body);
 
-  return body;
+  return { body, headers: captured.request.headers };
 }
 
 // The top-level options of the live body and the compiled body, the lists, the output limit and the session's own
@@ -462,12 +609,53 @@ function assertOptionsMeasured(live: JsonObject, compiled: JsonObject): void {
   );
 }
 
-// What the protocols read off the compile: the dialect, the model's metadata key, the model as the entrypoint built
-// it, and whether Responses leads with the prompt as a developer item, which it does while the joined system text is
-// non-empty (open-responses.ts lowerConversation).
+// The request options that switch effort notes off under the entrypoint before any capability is read, carried by
+// the row's body and native options, each protocol's its own: under OpenAI's own Responses, context management and
+// persistent or pro reasoning (openai-responses.ts supportsEffortUpdates); under Messages, thinking disabled or
+// between tools (anthropic-messages.ts isThinkingOff); a compatible host's protocols read the capability alone.
+function notesOff(entrypoint: string, model: LanguageModel): boolean {
+  const native: unknown = model.options?.native;
+  if (entrypoint === PACKAGES.anthropic) {
+    const thinking = isJsonObject(native) ? native.thinking : undefined;
+
+    return (
+      isJsonObject(thinking) && (thinking.type === "disabled" || thinking.type === "between_tools")
+    );
+  }
+  if (entrypoint !== PACKAGES.responses) return false;
+  const body: unknown = model.options?.http?.body;
+  const reasoning = isJsonObject(body) ? body.reasoning : undefined;
+  const experimental = isJsonObject(native) ? native.experimental : undefined;
+
+  return (
+    (isJsonObject(native) && native.contextManagement !== undefined) ||
+    (isJsonObject(experimental) && experimental.persistentReasoning !== undefined) ||
+    (isJsonObject(native) && native.reasoningMode === "pro") ||
+    (isJsonObject(reasoning) && reasoning.mode === "pro")
+  );
+}
+
+// The effort the live body asks of the model, the request's own (effort-updates.ts resolveEffortUpdates weighs the
+// last note against it): the neutral reasoning effort the OpenAI dialects parse, Messages' `output_config.effort`
+// among its extras; none where the body carries none.
+function liveEffort(dialect: DialectName, params: Params): string | undefined {
+  const value =
+    dialect === "anthropic"
+      ? getInUnsafe(params.extras, ["output_config", "effort"])
+      : params.reasoning?.effort;
+
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * What the protocols read off the compile: the dialect, the model's metadata key, the model as the entry resolves
+ * it with the effort the live body asks, and whether Responses leads with the prompt as a developer item, which it
+ * does while the joined system text is non-empty (open-responses.ts lowerConversation).
+ */
 export function routeOf(
   dialect: DialectName,
   model: LanguageModel,
+  entry: ProviderEntry,
   key: string,
   live: Cloned,
 ): Route {
@@ -481,6 +669,9 @@ export function routeOf(
       requireSignature: model.compatibility?.requireSignature,
       systemUpdates: model.capabilities?.systemUpdates,
       effortUpdates: model.capabilities?.reasoning?.updates,
+      entrypoint: entry.package,
+      effort: liveEffort(dialect, live.request.params),
+      notesOff: notesOff(entry.package, model),
     },
     prompt: dialect === "openai-responses" && systemOf(live).join("\n") !== "",
   };

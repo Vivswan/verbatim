@@ -3,9 +3,13 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
+import { PACKAGES } from "../../../../src/harnesses/opencode/harness/provider.ts";
 import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { layoutOrigins, type Route } from "../../../../src/harnesses/opencode/request/layout.ts";
+import { switchedBuilt, textBuilt } from "../../../../src/harnesses/opencode/request/render.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
+import type { Message, Origin } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
@@ -454,3 +458,49 @@ test(
     expect(kinds(under(bare(kimi), "kimi-k2"))).toEqual(["reasoning", "text"]);
   },
 );
+
+// The Responses effort-note fallback is OpenAI's own entrypoint's (openai-responses.ts supportsEffortUpdates: a gpt
+// of version 6 or later); a compatible host's protocol takes a note on the entry's word alone (open-responses.ts),
+// so under it the compiler strips the note, and a layout predicting it kept would throw the shape check. The split
+// applies wherever the entry leaves the capability unset, a listed row without `supportsEffortUpdates` included; no
+// profile fixture derives under a compatible Responses entry, so the routes are built by hand here.
+test("a gpt effort note is predicted kept under OpenAI's own Responses entrypoint and stripped under a compatible host's, the entry's word winning over both", () => {
+  const gpt = { id: "gpt-6.3-astra", providerID: "example-provider" };
+  const row = { type: "model-switched", model: gpt, previous: { ...gpt, variant: "high" } };
+  const note = switchedBuilt(row, gpt.id, gpt.providerID, { from: "step", step: 1 });
+  if (note === undefined) throw new Error("the row makes no note");
+  const history = [note, textBuilt("More.", { from: "turn" })];
+  const route = (entrypoint: string, effortUpdates: boolean | undefined): Route => ({
+    dialect: "openai-responses",
+    key: "openai",
+    prompt: false,
+    model: {
+      id: gpt.id,
+      provider: gpt.providerID,
+      baseURL: "",
+      requireSignature: undefined,
+      systemUpdates: undefined,
+      effortUpdates,
+      entrypoint,
+      effort: undefined,
+      notesOff: false,
+    },
+  });
+  const turn: Message = { role: "user", parts: [{ type: "text", text: "More." }] };
+  const item: Message = {
+    role: "assistant",
+    parts: [{ type: "opaque", body: { type: "configuration_update" } }],
+  };
+  const kept: Origin[] = [{ from: "step", step: 1 }, { from: "turn" }];
+
+  expect(layoutOrigins(route(PACKAGES.responses, undefined), history, [item, turn])).toEqual(kept);
+  expect(layoutOrigins(route(PACKAGES.compatibleResponses, undefined), history, [turn])).toEqual([
+    { from: "turn" },
+  ]);
+  expect(layoutOrigins(route(PACKAGES.compatibleResponses, true), history, [item, turn])).toEqual(
+    kept,
+  );
+  expect(layoutOrigins(route(PACKAGES.responses, false), history, [turn])).toEqual([
+    { from: "turn" },
+  ]);
+});

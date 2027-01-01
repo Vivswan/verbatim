@@ -6,7 +6,15 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Message } from "@opencode/ai";
 import { AI, ai } from "@opencode/ai/effect";
+import * as anthropicEntry from "@opencode/ai/providers/anthropic";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
+import * as responsesEntry from "@opencode/ai/providers/openai/responses";
+import * as compatibleEntry from "@opencode/ai/providers/openai-compatible";
+import * as compatibleResponsesEntry from "@opencode/ai/providers/openai-compatible/responses";
+import { supportsText } from "@opencode/core/model";
+import { fromCatalogModel, withoutToolUpdates } from "@opencode/core/model-resolver";
+import { decodeCompiledSnapshot } from "@opencode/core/models-dev";
+import { bundled } from "@opencode/core/models-dev/bundled";
 import { Session } from "@opencode/schema/session";
 import { Hash } from "@opencode/util/hash";
 import { Effect, Option, Schema } from "effect";
@@ -16,13 +24,20 @@ import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
-import { headOf } from "../../../../src/harnesses/opencode/request/wire.ts";
+import {
+  BEDROCK_PROFILE_ONLY_IDS,
+  PACKAGES,
+  providerEntryOf,
+  providerFor,
+  registeredRows,
+} from "../../../../src/harnesses/opencode/harness/provider.ts";
+import { headOf, languageModelOf } from "../../../../src/harnesses/opencode/request/wire.ts";
 import { sessionIdOf } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Head } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
-import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { expectUnwritable } from "../harness/refusals.ts";
 import { PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
@@ -58,6 +73,9 @@ test("the head names the written session in four headers and the project in one,
   expect(derive(place.document, turn, place).query).toBe("beta=true");
   expect(fixed).toEqual({
     ...omit(PROFILE.request.turn.headers, ["b3", "traceparent"]),
+    // The betas follow the body the package compiled (anthropic-messages.ts requiredBetaHeaders), so the profile's
+    // measured value yields to the compile's.
+    "anthropic-beta": "interleaved-thinking-2025-05-14",
     "x-opencode-session": sessionId,
     "x-opencode-session-id": sessionId,
     "x-session-affinity": sessionId,
@@ -113,7 +131,7 @@ test("under github-copilot the head carries x-initiator by the body's last messa
     body: JsonObject,
     provider = "github-copilot",
     kind: "user" | "compact" = "user",
-  ) => headOf(live, ids, "project", { provider, api, body, kind }).headers;
+  ) => headOf(live, ids, "project", { provider, api, body, headers: {}, kind }).headers;
   const user = { role: "user", content: [{ type: "input_text", text: "hi" }] };
   const image = { role: "user", content: [{ type: "input_image", image_url: "data:" }] };
 
@@ -183,6 +201,7 @@ test("under github-copilot the head carries x-initiator by the body's last messa
       provider: "github-copilot",
       api: "messages",
       body: { messages: [] },
+      headers: {},
       kind: "user",
     }).headers,
   ).toEqual({ "x-initiator": "agent" });
@@ -331,4 +350,162 @@ test("a live option the compile sets differently is refused by name, nested valu
       including,
     ),
   ).toThrow('["include"] differ in value');
+});
+
+// The fold of a row into the entrypoint's model (wire.ts languageModelOf, resolvedModel) is the resolver's own
+// (model-resolver.ts loadCatalogPackage, constructPackageModel, resolveCatalogModel, then resolveModel's strip), held
+// here over every catalog model the entrypoints serve, the whole built model but the provider name (the resolver
+// canonicalizes it; the four served entrypoints keep their own), the api (its base URL is the settings') and the
+// transport settings, so a change of the vendor's fold or a row field the port drops fails here. The vendor module
+// runs under bun in this test alone: its import graph carries the harness's package installer and a native addon the
+// Node bundle cannot carry, so src ports the fold instead.
+test(
+  "the resolved model equals the resolver's over every catalog model the entrypoints serve, the alias rows' wire id, body and headers included, and the openai gpt row takes effort notes",
+  () => {
+    // What a provider entry refuses by name for a catalog row no request runs under: a model typed outside chat, and
+    // a package that is no @opencode/ai entrypoint. Any other refusal is a defect of the census and fails the test.
+    const OUTSIDE_A_REQUEST =
+      /which no session's request takes|is no @opencode\/ai provider entrypoint/;
+    // The transport settings the resolver adds and the compile's capturing transport never reads.
+    const TRANSPORT_KEYS = ["timeout", "tls", "encoding"] as const;
+    const settings = { baseURL: "http://127.0.0.1:9/v1", apiKey: "compile-key" };
+    const entrypoints: Readonly<Record<string, unknown>> = {
+      [PACKAGES.anthropic]: anthropicEntry,
+      [PACKAGES.responses]: responsesEntry,
+      [PACKAGES.compatible]: compatibleEntry,
+      [PACKAGES.compatibleResponses]: compatibleResponsesEntry,
+    };
+    const entryOf = (provider: string, model: string) => {
+      try {
+        return providerEntryOf(provider, model);
+      } catch (error) {
+        if (OUTSIDE_A_REQUEST.test(String(error))) return undefined;
+        throw error;
+      }
+    };
+    // The resolver always sets the transport settings, so a row without headers or body leaves an empty http record
+    // where the entrypoint set none: both read as none.
+    const comparable = (model: object, http: Readonly<Record<string, unknown>> | undefined) => {
+      const rest = http === undefined ? {} : omit(http, [...TRANSPORT_KEYS]);
+
+      return {
+        ...omit(model as Record<string, unknown>, ["provider", "api", "auth"]),
+        options: {
+          ...(model as { options?: Record<string, unknown> }).options,
+          http: Object.keys(rest).length === 0 ? undefined : rest,
+        },
+      };
+    };
+    const served: string[] = [];
+    // The rows as the harness registers them (registeredRows), which the test below holds to the raw snapshot.
+    for (const row of registeredRows().values()) {
+      for (const listed of row.models.values()) {
+        const entry = entryOf(row.provider.id, listed.id);
+        const module = entry === undefined ? undefined : entrypoints[entry.package];
+        if (entry === undefined || module === undefined) continue;
+
+        const theirs = withoutToolUpdates(
+          Effect.runSync(
+            fromCatalogModel(
+              // The row's own settings under the compile's endpoint, as loadCatalogPackage hands them on.
+              {
+                ...listed,
+                package: entry.package,
+                settings: { ...listed.settings, ...settings },
+              } as never,
+              undefined,
+              { loadPackage: () => Effect.succeed(module as never) },
+            ),
+          ),
+        );
+        const ours = languageModelOf(entry);
+        expect(
+          comparable(ours, ours.options?.http as Record<string, unknown> | undefined),
+          `${row.provider.id}/${listed.id}`,
+        ).toEqual(comparable(theirs, theirs.options?.http as Record<string, unknown> | undefined));
+        served.push(`${row.provider.id}/${listed.id}`);
+      }
+    }
+    // The rows the derive compiles through, and an alias row with a body and a header, are among the served: the
+    // control on the loop above.
+    expect(served).toEqual(
+      expect.arrayContaining([
+        "anthropic/claude-opus-5",
+        "anthropic/claude-opus-5-fast",
+        "openai/gpt-6.3-astra",
+        "openai/gpt-6.1-sol-pro",
+        "github-copilot/gpt-6.3-astra",
+      ]),
+    );
+    // The catalog's word the layout relies on: a listed gpt row takes an effort note (its supportsEffortUpdates).
+    expect(
+      languageModelOf(providerEntryOf("openai", "gpt-6.3-astra")).capabilities?.reasoning?.updates,
+    ).toBe(true);
+    expect(
+      languageModelOf(providerEntryOf("anthropic", "probe-model")).capabilities?.reasoning?.updates,
+    ).toBeUndefined();
+  },
+  scaled(60_000),
+);
+
+// The catalog registers as the harness does (plugin/models-dev.ts snapshots, provider.ts index): a deprecated listing
+// and a bedrock listing served through an inference profile alone are dropped, so a configured model the catalog then
+// lacks starts from the vendor's default row and no provider is inferred from a dropped listing, and the last listing
+// of a doubly listed id stands for it; the raw snapshot, decoded by the vendor's own decoder, is the independent source.
+test("the catalog registers as the harness does: a deprecated alias falls to the default row, a bedrock profile-only id infers no provider, a doubly listed id resolves to its last listing", async () => {
+  if (typeof bundled === "string") throw new Error("the bundled catalog is a bare string");
+  const raw = await Effect.runPromise(decodeCompiledSnapshot(bundled));
+  const listings = (provider: string, id: string) =>
+    (raw.find((row) => row.info.id === provider)?.models ?? []).filter((model) => model.id === id);
+
+  // openai/gpt-4o-fast is a deprecated alias of gpt-4o with a priority tier: the harness registers none, and a
+  // session naming it compiles gpt-4o-fast itself with no tier.
+  expect(
+    listings("openai", "gpt-4o-fast").map((model) => [model.status, String(model.modelID)]),
+  ).toEqual([["deprecated", "gpt-4o"]]);
+  const fallen = languageModelOf(providerEntryOf("openai", "gpt-4o-fast"));
+  expect(String(fallen.id)).toBe("gpt-4o-fast");
+  expect(fallen.options?.http?.body).toBeUndefined();
+
+  // amazon-bedrock/anthropic.claude-opus-5 is an active listing the harness drops (BEDROCK_PROFILE_ONLY_IDS), so a
+  // document naming the id under no provider is refused, not inferred as bedrock's.
+  expect(
+    listings("amazon-bedrock", "anthropic.claude-opus-5").map((model) => model.status),
+  ).toEqual(["active"]);
+  expect(registeredRows().get("amazon-bedrock")?.models.has("anthropic.claude-opus-5")).toBe(false);
+  expect(() => providerFor("anthropic.claude-opus-5", "agent.model")).toThrow(
+    'no provider entry lists "anthropic.claude-opus-5"',
+  );
+
+  // Every registered row keeps exactly the active listings the vendor's own text predicate admits (model.ts
+  // supportsText, run here under bun), a chat listing the catalog types otherwise kept as is, the bedrock row's
+  // profile-only listings gone, filtered before the last listing of an id is taken, as the harness filters and
+  // then indexes; the ported bedrock list names seven listings of this snapshot, each dropped.
+  const profileOnly = (row: string, model: { id: unknown; modelID?: unknown }) =>
+    row === "amazon-bedrock" && BEDROCK_PROFILE_ONLY_IDS.has(String(model.modelID ?? model.id));
+  for (const row of raw) {
+    const kept = registeredRows().get(row.info.id);
+    if (kept === undefined) continue;
+    const admitted = row.models.filter(
+      (model) =>
+        model.status !== "deprecated" &&
+        ((model.type ?? "chat") !== "chat" || supportsText(model)) &&
+        !profileOnly(row.info.id, model),
+    );
+    const expected = [...new Map(admitted.map((model) => [model.id, model])).values()];
+    expect([...kept.models.keys()]).toEqual(expected.map((model) => model.id));
+  }
+  const bedrock = raw.find((row) => row.info.id === "amazon-bedrock")?.models ?? [];
+  expect(bedrock.filter((model) => profileOnly("amazon-bedrock", model))).toHaveLength(7);
+
+  // superbot-gg/superbot-fast is listed twice, the plain listing last, which the harness's index keeps.
+  expect(
+    listings("superbot-gg", "superbot-fast").map((model) => [String(model.modelID), model.body]),
+  ).toEqual([
+    ["superbot", { service_tier: "priority" }],
+    ["superbot-fast", undefined],
+  ]);
+  const last = languageModelOf(providerEntryOf("superbot-gg", "superbot-fast"));
+  expect(String(last.id)).toBe("superbot-fast");
+  expect(last.options?.http?.body).toBeUndefined();
 });

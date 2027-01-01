@@ -89,6 +89,7 @@ import {
   usageAsRead,
 } from "../harness/records.ts";
 import { hostProjectId } from "../launch/project.ts";
+import { isMessageModel } from "../store/record-schema.ts";
 import { admission, reachable } from "../walk/walk.ts";
 import type {
   AdmittedAgentStep,
@@ -1025,8 +1026,8 @@ function sessionUsage(steps: readonly Step[], record: JsonObject): SessionUsage 
 function sessionModel(
   spelled: Pick<MessageModel, "id" | "providerID">,
   record: JsonObject,
-): Record<string, unknown> {
-  const kept = isJsonObject(record.model) ? record.model : undefined;
+): MessageModel {
+  const kept = isMessageModel(record.model) ? record.model : undefined;
   if (kept !== undefined && kept.id === spelled.id && kept.providerID === spelled.providerID) {
     return kept;
   }
@@ -1052,6 +1053,24 @@ function inferredColumn(session: AdmittedSession, record: JsonObject, fromStore:
   );
 }
 
+/**
+ * The session row's model column as the writer writes it: null where the column is inferred (inferredColumn) or the
+ * agent names no model, else the session's model as the row spells it (sessionModel), its variant included where
+ * the record kept one; what the harness resumes on where the column is set (runner/model.ts select).
+ */
+export function sessionModelColumn(session: AdmittedSession): MessageModel | null {
+  const retained = verbatimExtension("trajectory", session.entry.trajectory);
+  const record = (retained?.record ?? {}) as JsonObject;
+  if (
+    session.model === undefined ||
+    inferredColumn(session, record, isJsonObject(retained?.record))
+  ) {
+    return null;
+  }
+
+  return sessionModel(session.model, record);
+}
+
 function sessionRow(
   session: AdmittedSession,
   ids: ReadonlyMap<string, string>,
@@ -1063,6 +1082,7 @@ function sessionRow(
   const exemplar = exemplarOf(profile, "session");
   const retained = verbatimExtension("trajectory", entry.trajectory);
   const record = (retained?.record ?? {}) as JsonObject;
+  const column = sessionModelColumn(session);
   // The row's own version rides on the trajectory's mark, so a round trip writes it back; a fresh write stamps the
   // profile's.
   const version =
@@ -1093,10 +1113,7 @@ function sessionRow(
     directory: target.workspace,
     title: trajectory.title ?? SESSION_TITLE,
     version,
-    model:
-      session.model === undefined || inferredColumn(session, record, isJsonObject(retained?.record))
-        ? null
-        : JSON.stringify(sessionModel(session.model, record)),
+    model: column === null ? null : JSON.stringify(column),
     time_created: created,
     time_updated: Math.max(updated, created),
     ...sessionUsage(entry.steps, record),

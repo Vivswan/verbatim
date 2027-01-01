@@ -220,6 +220,14 @@ export interface ProviderEntry {
   readonly modelID: string;
   readonly input: readonly string[];
   readonly body?: Readonly<Record<string, unknown>>;
+
+  /**
+   * The listing the fenced run resolves the model to: the provider's own registered row's, the default listing for a
+   * model outside it (schema/model.ts Info.default), since the launch forwards the package, the wire id, the body and
+   * the modalities alone and no `canonical`; the compile resolves it as the harness resolves a catalog model (wire.ts
+   * languageModelOf).
+   */
+  readonly model: Listing;
 }
 
 type ConfiguredModel = NonNullable<ConfiguredEntry["models"]>[string];
@@ -227,7 +235,7 @@ type ConfiguredCapabilities = NonNullable<ConfiguredModel["capabilities"]>;
 /** A row's model, the vendor's own record (schema/model.ts Info), as the catalog lists it or the fold leaves it. */
 type Listing = Snapshot["models"][number];
 /** A provider row as the fold reads and writes it: the vendor's provider record and its models by id (core provider.ts Definition). */
-interface Row {
+export interface Row {
   provider: DeepMutable<Snapshot["info"]>;
   readonly models: Map<string, Listing>;
 }
@@ -539,7 +547,7 @@ function registers(row: string, listing: Listing): boolean {
  * plug-in leaves out (plugin/models-dev.ts snapshots), each row's models a map built from its list (a repeated id
  * reads as its last listing, as core's provider.ts index builds it), the copilot row's models routed by their plug-in.
  */
-function registeredRows(): ReadonlyMap<string, Row> {
+export function registeredRows(): ReadonlyMap<string, Row> {
   if (registered !== undefined) return registered;
 
   const rows = new Map<string, Row>();
@@ -795,6 +803,7 @@ export function providerEntryOf(
     modelID: found.modelID,
     input: found.capabilities.input,
     ...(body === undefined ? {} : { body }),
+    model: registeredRows().get(provider)?.models.get(model) ?? defaultListing(provider, model),
   };
 }
 
