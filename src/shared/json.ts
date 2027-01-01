@@ -213,7 +213,7 @@ export function byUtf8Bytes(a: string, b: string): number {
 }
 
 /** The keys from a value's root down to one of its leaves: an object's key, a list's index. */
-export type JsonKeys = readonly (string | number)[];
+export type JsonKeys = readonly FieldKey[];
 
 /**
  * `value` with every string leaf replaced by `map` of it and its keys from the root (an index as a number, a key as
