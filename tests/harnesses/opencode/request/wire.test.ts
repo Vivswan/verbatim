@@ -119,7 +119,8 @@ test("the b3 and traceparent headers decode to one sampled span, the b3 tail ano
 // route/client.ts prepareRequest, send.ts), so the head gains it where the measured head lacks the name, with the
 // value the compile's transport set, under the transport's lowercase name; a configured name the measured head
 // carries is unmeasured and refused by name; a configured name the compile did not set is a defect named. The
-// compile itself carries the entry's headers under the listing's own (languageModelOf), so the transport sets them.
+// compile itself lays the entry's configured headers over the listing's own (languageModelOf merges the row's under
+// the entry's, as core provider.ts mergeHeaders does), so the transport sets both.
 test("the head gains a configured header the measured head lacks from the compile's headers, and refuses one the head carries", () => {
   const ids = {
     session: sessionId("ses_0000000000000000000000000a"),
@@ -158,6 +159,17 @@ test("the head gains a configured header the measured head lacks from the compil
   const laid = languageModelOf({ ...entry, headers: { "X-Example-Gateway": "1" } });
   expect(laid.options?.http?.headers).toEqual({ "X-Example-Gateway": "1" });
   expect(languageModelOf(entry).options?.http?.headers).toBeUndefined();
+  // Over a listing with headers of its own (a speed alias's betas), the configured headers ride over them: a
+  // configured name replaces the listing's same name whatever its case.
+  const fast = providerEntryOf(OWN_PROVIDER, "claude-opus-5-fast");
+  expect(fast.model.headers).toEqual({ "anthropic-beta": "fast-mode-2026-02-01" });
+  expect(
+    languageModelOf({ ...fast, headers: { "X-Example-Gateway": "1" } }).options?.http?.headers,
+  ).toEqual({ "anthropic-beta": "fast-mode-2026-02-01", "X-Example-Gateway": "1" });
+  expect(
+    languageModelOf({ ...fast, headers: { "Anthropic-Beta": "example-beta" } }).options?.http
+      ?.headers,
+  ).toEqual({ "Anthropic-Beta": "example-beta" });
 });
 
 // The copilot plug-in's request hook reads two headers off the body (plugin/provider/github-copilot.ts requestMetadata
@@ -403,11 +415,12 @@ test("a live option the compile sets differently is refused by name, nested valu
 
 // The fold of a row into the entrypoint's model (wire.ts languageModelOf, resolvedModel) is the resolver's own
 // (model-resolver.ts loadCatalogPackage, constructPackageModel, resolveCatalogModel, then resolveModel's strip), held
-// here over every catalog model the entrypoints serve, the whole built model but the provider name (the resolver
-// canonicalizes it; the four served entrypoints keep their own), the api (its base URL is the settings') and the
-// transport settings, so a change of the vendor's fold or a row field the port drops fails here. The vendor module
-// runs under bun in this test alone: its import graph carries the harness's package installer and a native addon the
-// Node bundle cannot carry, so src ports the fold instead.
+// here over every catalog model the entrypoints serve: the whole built model less the provider name (the resolver
+// sets its canonical one, the port the entry's canonical or the entry id), the api (its base URL is the settings'),
+// the auth (both carry the compile settings' type and key) and the transport settings, so a change of the vendor's
+// fold or a row field the port drops fails here. The vendor module runs under bun in this test alone: its import
+// graph carries the harness's package installer and a native addon the Node bundle cannot carry, so src ports the
+// fold instead.
 test(
   "the resolved model equals the resolver's over every catalog model the entrypoints serve, the alias rows' wire id, body and headers included, and the openai gpt row takes effort notes",
   () => {

@@ -264,17 +264,20 @@ test.concurrent(
 
 // A bare reference means the verified version from the cache, whatever PATH holds: the probe never runs, and the
 // binary is fetched at the first build that needs it, as a named version is, into the cache's binaries folder, which
-// the outcome names.
+// the outcome names. The probe is counted, since a probe whose throw is swallowed (versionOnPath) builds the same as
+// none: the count alone tells the two apart.
 test(
   "a bare reference builds the verified version from the cache's fetched binary, the binary on PATH never probed",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    let probes = 0;
     const unprobed: Harness = {
       ...example,
       launch: {
         ...example.launch,
         binary: async () => {
+          probes += 1;
           throw new Error("no probe was expected");
         },
       },
@@ -294,6 +297,7 @@ test(
       built: true,
       fetched: folder,
     });
+    expect(probes).toBe(0);
     expect(lines[0]).toBe(`fetching example@1.0.0 into ${folder}`);
   },
   BUILD_CAP,
