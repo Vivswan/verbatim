@@ -99,6 +99,7 @@ import {
   texts,
   turnTexts,
   UNFINISHED,
+  unplaced,
   WORKSPACE,
   wireMessagesOf,
   withRows,
@@ -472,9 +473,9 @@ test("a workspace spelling a git line in its path keeps the launch's directories
     const dirs = launchingWith(home, ({ alpha }) => [alpha]);
     const cwd = "/project/\n - Is a git repository: false\n/sub";
     const opening = placed(home, cwd, NO_FILES);
-    const piece = tail(derivedAt(foreignDocument(), opening, { git: "false" })).system?.[0]?.split(
-      "\n\n",
-    )[0];
+    const piece = tail(
+      derivedAt(unplaced(foreignDocument()), opening, { git: "false" }),
+    ).system?.[0]?.split("\n\n")[0];
 
     expect(piece).toContain(
       ` - Primary working directory: ${cwd}\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
@@ -486,7 +487,7 @@ test("a workspace spelling a git line in its path keeps the launch's directories
     const linked = placed(home, spelled, NO_FILES);
     initRepository(linked.tree, home);
     const worktree = tail(
-      derivedAt(foreignDocument(), linked, { git: "true", worktree: "true" }),
+      derivedAt(unplaced(foreignDocument()), linked, { git: "true", worktree: "true" }),
     ).system?.[0]?.split("\n\n")[0];
     expect(worktree).toContain(
       ` - Primary working directory: ${spelled}\n${WORKTREE_LINE}\n${STASH_LINE}\n - Is a git repository: true\n - Additional working directories:\n  - ${dirs.alpha}\n - Platform: linux`,
@@ -502,7 +503,8 @@ test("the environment piece lists the launch's directories after its git line, a
     const dirs = launchingWith(home, ({ beta, alpha }) => [beta, alpha]);
     const listed = `\n - Is a git repository: false\n - Additional working directories:\n  - ${dirs.beta}\n  - ${dirs.alpha}\n - Platform: linux`;
     const opening = placed(home, WORKSPACE, NO_FILES);
-    const openingTurn = tail(derivedAt(foreignDocument(), opening, { git: "false" })).system?.[0];
+    const openingTurn = tail(derivedAt(unplaced(foreignDocument()), opening, { git: "false" }))
+      .system?.[0];
     expect(openingTurn?.split("\n\n")[0]).toBe(
       `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${listed}\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
     );
@@ -598,7 +600,8 @@ test("the environment piece carries the worktree lines before its git line, at a
   await withScratch(async (home) => {
     const opening = placed(home, WORKSPACE, NO_FILES);
     initRepository(opening.tree, home);
-    const openingTurn = tail(derivedAt(foreignDocument(), opening, inWorktree)).system?.[0];
+    const openingTurn = tail(derivedAt(unplaced(foreignDocument()), opening, inWorktree))
+      .system?.[0];
     expect(openingTurn?.split("\n\n")[0]).toBe(
       `# Environment\nYou have been invoked in the following environment: \n - Primary working directory: ${WORKSPACE}${worktreeLines}\n - Platform: linux\n - Shell: bash\n - OS Version: Linux 6.6.0-example`,
     );
@@ -981,7 +984,7 @@ test("the memory file is keyed by the project slot's root: a stored AutoMem path
       `Instructions no longer present: ${memory}`,
     );
 
-    const opening = tail(derivedAt(foreignDocument(), placement, { project: root }));
+    const opening = tail(derivedAt(unplaced(foreignDocument()), placement, { project: root }));
     expect(opening.user.find((text) => text.includes("Auto-memory"))).toContain(
       `Contents of ${memory} (user's auto-memory, persists across conversations):`,
     );
@@ -1205,7 +1208,7 @@ test("an opening quotes the config directory's CLAUDE.md before the workspace's 
   await withScratch((home) => {
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
     outputFileSync(join(home, "CLAUDE.md"), USER_CONTENT);
-    const opening = derive(foreignDocument(), TURN, placement, FULL_SLOTS);
+    const opening = derive(unplaced(foreignDocument()), TURN, placement, FULL_SLOTS);
     const [instructions] = turnTexts(opening);
 
     expect(instructions).toBe(
@@ -1393,7 +1396,7 @@ test("a compaction turn announces nothing: the request elsewhere on a later day 
 });
 
 test("a reminder for a file the placement lacks is left out rather than quoted empty", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch((scratch) => {
     const request = derive(
       foreign,
@@ -1416,7 +1419,7 @@ test("the memory reminder quotes the first 200 lines of the memory file, frontma
       `---\ntitle: memory\n---\n<!-- a note to the maintainer -->\n# Memory\n\n${lines.join("\n")}\n`,
     );
     const request = derive(
-      foreignDocument(),
+      unplaced(foreignDocument()),
       { type: "user", text: "Next." },
       placementsUnder(home).fixturePlacement,
     );
@@ -1457,7 +1460,7 @@ test("a block-level HTML comment leaves the instruction reminder with the blank 
       ].join("\n"),
     );
     const request = derive(
-      foreignDocument(),
+      unplaced(foreignDocument()),
       { type: "user", text: "Next." },
       placedAt(home, workspace),
     );
@@ -1490,7 +1493,7 @@ test("a code fence closes only on its own character, at least its length, with n
       ].join("\n"),
     );
     const request = derive(
-      foreignDocument(),
+      unplaced(foreignDocument()),
       { type: "user", text: "Next." },
       placedAt(home, workspace),
     );
@@ -1518,7 +1521,7 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
       `# Memory\n- The probe likes short answers.\n${lines.join("\n")}\n- the final line\n`,
     );
     const request = derive(
-      foreignDocument(),
+      unplaced(foreignDocument()),
       { type: "user", text: "Next." },
       placementsUnder(home).fixturePlacement,
     );
@@ -1552,7 +1555,7 @@ test("the instruction reminder reads CLAUDE.md under the tree and names it under
 // Measured on 2.1.353 with HOME and CLAUDE_CONFIG_DIR apart: the skills, the memory file, and the config file holding
 // the device id all come from the config directory, and nothing under the user home's `.claude` is read.
 test("a real placement: the skills, the memory reminder, and the device id come from the config directory, and the same files under the user home's .claude are not read", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (userHome) => {
     const { placement, files } = settingsPlacement(userHome);
     const { home, workspace } = placement;
@@ -1679,7 +1682,7 @@ test("the memory file's path follows the resolved project root: a trailing slash
 // Measured on 2.1.353 in the default layout, the variable unset: the binary keeps `.claude.json` beside the config
 // directory under HOME, where a default install has it, not inside the config directory.
 test("a default install's placement, the config directory at its place under the user home: the device id comes from the user home's .claude.json, and one inside the config directory is not read", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch((userHome) => {
     const home = join(userHome, ".claude");
     const workspace = join(userHome, "work");
@@ -1768,7 +1771,7 @@ function authoredRepository(scratch: string): Placement {
 test(
   "a document from elsewhere opened in a repository carries the git status after the files and before the attribution: the branch, the remote's default branch, the user, the short status, and the last commits",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch((scratch) => {
       const placement = authoredRepository(scratch);
       const request = derive(foreign, { type: "user", text: "Next." }, placement, {});
@@ -1841,7 +1844,7 @@ test(
 test(
   "the git status of a detached, clean, unnamed checkout, and of an unborn branch over 250 untracked files, cut at the measured place",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch((scratch) => {
       const placement = oneCommitRepository(scratch, "detached");
       git(placement.tree, scratch, ["checkout", "-q", "74d0105"]);
@@ -1893,7 +1896,7 @@ test(
 test(
   "a .gitconfig under the user home names the user and shapes the status as the harness's git reads it; one under the harness home changes nothing; a broken one under the user home refuses by name",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch((scratch) => {
       const placement = oneCommitRepository(scratch);
       writeFileSync(join(placement.tree, "loose.txt"), "loose\n");
@@ -1938,7 +1941,7 @@ test(
 test(
   "the derive rewrites no index: a touched tracked file leaves .git/index byte for byte",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch(async (scratch) => {
       const placement = authoredRepository(scratch);
       const index = join(placement.tree, ".git", "index");
@@ -1960,7 +1963,7 @@ test(
 test(
   "a tracked change a clean filter hides shows with the filters off and the harness's note; a status git refuses and a configuration with an include, plain or conditional, read as unavailable before the commits",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch((scratch) => {
       const unavailable = "\nStatus:\n(unavailable)\n\nRecent commits:\n74d0105 add notes\n";
 
@@ -2045,7 +2048,7 @@ test(
 test(
   "a dirty submodule reads clean, forced color leaves no escapes, a signature and encoding setting leave the log plain, and the user's name is trimmed or omitted",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch((scratch) => {
       // The submodule as `git submodule add` leaves it: a gitlink in the parent's index and the child's own
       // checkout under it, laid directly since that command is a shell script wanting more of PATH than a test has.
@@ -2243,7 +2246,7 @@ test(
 
       // A session holding a boundary words the status for the compaction, one the harness never opened too.
       const compactedStatus = turnTexts(
-        derive(answeredForeign(), { type: "compact" }, placement, {}),
+        derive(unplaced(answeredForeign()), { type: "compact" }, placement, {}),
       ).find((text) => text.startsWith(GIT_STATUS_OPENING));
       expect(compactedStatus).toStartWith(
         `${GIT_STATUS_OPENING}\nThis is the git status after the conversation was compacted.`,

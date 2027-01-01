@@ -32,7 +32,7 @@
 import { resolve } from "node:path";
 import { projectPathToHash } from "cc-session-io";
 import { difference, partition, union, uniqBy } from "es-toolkit";
-import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
+import { markedContent, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { userGitPaths } from "../../../git/config.ts";
 import { repositoryAt } from "../../../git/repository.ts";
@@ -83,8 +83,9 @@ import {
   nameOfEntry,
   withSkillListing,
 } from "../listings/skills.ts";
+import type { AdmittedDocument, AdmittedTrajectory } from "../session/admitted.ts";
 import { sessionIdOf } from "../session/locate.ts";
-import { type FileRows, mainFileRows } from "../session/write.ts";
+import { admitted, type FileRows, mainFileRows } from "../session/write.ts";
 import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
 import { firstChainRow, lastRowEffort } from "../store/rows.ts";
 import { strings } from "../store/tasks.ts";
@@ -483,8 +484,10 @@ interface TurnInputs {
   readonly turn: Turn;
   readonly situation: Situation;
   readonly model: string;
-  readonly document: SessionDocument;
   readonly trajectory: TrajectoryWithSteps;
+
+  /** The session's trajectory as the walk admitted it (session/admitted.ts), which the messages compose from. */
+  readonly admitted: AdmittedTrajectory;
   readonly opened: Opened;
 
   /** The steps since the session's last compaction boundary, all of them with none: a turn after the boundary reads its pieces against their attachment rows (GAPS `reopening-rows`). */
@@ -1144,15 +1147,12 @@ function taskReminderText(messages: readonly WireMessage[]): string | undefined 
 // task call (that call's row excluded, the blocks after it counted) reach the count at a prompt or after a batch
 // of results. In a history one process wrote (`inHistory`) the derive's own reminders stand where the harness's
 // rows would, each restarting the count; otherwise the rows alone do, and only the turn is asked.
-function taskFiresOf(
-  trajectory: TrajectoryWithSteps,
-  blobs: SessionDocument["blobs"],
-  inHistory: boolean,
-): TaskFires {
+function taskFiresOf(trajectory: AdmittedTrajectory, inHistory: boolean): TaskFires {
   const turns = new Set<number>();
   const results = new Set<number>();
   let rows = 0;
-  for (const [index, step] of trajectory.steps.entries()) {
+  for (const [index, walked] of trajectory.steps.entries()) {
+    const { step } = walked;
     if (restartsTaskCount(step)) {
       rows = 0;
       continue;
@@ -1168,9 +1168,9 @@ function taskFiresOf(
       turns.add(index);
       rows = 0;
     }
-    if (step.source !== "agent") continue;
+    if (walked.kind !== "response") continue;
 
-    rows = rowsAfterResponse(rows, step, blobs);
+    rows = rowsAfterResponse(rows, walked);
     if (inHistory && answersCalls(step) && rows >= TASK_REMINDER_ROWS) {
       results.add(index);
       rows = 0;
@@ -1939,23 +1939,20 @@ function withPrompt(
 }
 
 // A response's reasoning parts go out as stored under the response row's own model string and not under another
-// (GAPS `thinking-on-resume`). The row's model is the step's, else the trajectory's agent's, as the writer writes
-// it (a document naming neither the writer refuses).
-function withOwnThinking(trajectory: TrajectoryWithSteps, model: string): TrajectoryWithSteps {
+// (GAPS `thinking-on-resume`): the thinking blocks of a response the walk admitted under another model go, each
+// block standing for the part at its place in the rows' order (responseBlocks).
+function withOwnThinking(trajectory: AdmittedTrajectory, model: string): AdmittedTrajectory {
   return {
     ...trajectory,
     steps: trajectory.steps.map((step) => {
-      const own = step.model?.name ?? trajectory.trajectory.agent.model?.name;
-      if (
-        step.source !== "agent" ||
-        own === undefined ||
-        own === model ||
-        step.content === undefined
-      ) {
-        return step;
-      }
+      if (step.kind !== "response" || step.model === model) return step;
 
-      return { ...step, content: step.content.filter((part) => part.type !== "reasoning") };
+      const parts = markedContent(step.step);
+
+      return {
+        ...step,
+        blocks: step.blocks.filter((_block, index) => parts[index]?.type !== "reasoning"),
+      };
     }),
   };
 }
@@ -2214,18 +2211,22 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
  * fixed ones among them, which a resume compares the session's rows against; an image's bytes come from the
  * document's blobs.
  *
+ * @throws {UnsupportedFieldsError} the document carries a field no row of the store has a place for, every one
+ *   named by path (the walk's refusal, as the writer's; an image naming a blob the document lacks among them)
+ * @throws {UnwritableDocumentError} the walk refuses the document whole: no trajectory, the root's id not well
+ *   formed, or a response naming no model with its trajectory naming none (a session with no step yet is not
+ *   refused here: its first turn derives over an empty history)
  * @throws {ExternalRunError} a settings file names a hook handler whose output the harness adds as context, a
  *   plug-in the files leave switched on, or an MCP server the session's rows cannot stand for (the local or
  *   project scope, or a user-scope server with no tool in the latest snapshot row or the deferred listing): a run
  *   outside the process the derive never makes
- * @throws {Error} no main trajectory, a compaction request with no prompt or whose history holds no response, a
- *   compacted session under a compaction prompt of another wording, an image naming a blob the document lacks,
- *   rows recording auto mode, a snapshot or deferred-tool row refused by name (a tool it lacks with tool search
- *   off, on a compaction turn, or under the reminders or wrapped-system-turns layout, and one the session also
- *   loaded through ToolSearch, among them), an MCP tool of a plugin's server or beside a loaded tool the listing
- *   lacks, a withdrawal
- *   with no listing to place it in or on the turn after the harness's own compaction, a settings file out of
- *   shape or unmeasured, or under the continuous history a compaction step or a response without metrics
+ * @throws {Error} a compaction request with no prompt or whose history holds no response, a compacted session
+ *   under a compaction prompt of another wording, rows recording auto mode, a snapshot or deferred-tool row refused
+ *   by name (a tool it lacks with tool search off, on a compaction turn, or under the reminders or
+ *   wrapped-system-turns layout, and one the session also loaded through ToolSearch, among them), an MCP tool of a
+ *   plugin's server or beside a loaded tool the listing lacks, a withdrawal with no listing to place it in or on
+ *   the turn after the harness's own compaction, a settings file out of shape or unmeasured, or under the
+ *   continuous history a compaction step or a response without metrics
  */
 // biome-ignore lint/complexity/useMaxParams: the plug-in contract's positional shape, its seventh parameter the check's result order
 export function deriveRequest(
@@ -2279,7 +2280,7 @@ interface StagedTurn {
 
 function requestOf(staged: StagedTurn, profile: Profile): Request {
   const { inputs, live, file, snapshot, answers } = staged;
-  const { turn, model, placement, settings, deferred, layout, document } = inputs;
+  const { turn, model, placement, settings, deferred, layout } = inputs;
   const main = inputs.trajectory;
   const { body } = live;
   const values = metadataValuesOf(file.rows, body, placement);
@@ -2288,20 +2289,14 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
   const tools = toolsOf(staged.tools, inputs);
   const available = toolSetOf(tools, deferred);
 
-  const composition = composeMessages(
-    withOwnThinking(main, model),
-    document.blobs,
-    layout,
-    available,
-    {
-      turnOf: (history) => turnItemsOf(inputs, history),
-      answers,
-      launches: launchedRows(file.rows),
-      controls,
-      history: compositionOf(inputs),
-      resultOrders: inputs.resultOrders,
-    },
-  );
+  const composition = composeMessages(withOwnThinking(inputs.admitted, model), layout, available, {
+    turnOf: (history) => turnItemsOf(inputs, history),
+    answers,
+    launches: launchedRows(file.rows),
+    controls,
+    history: compositionOf(inputs),
+    resultOrders: inputs.resultOrders,
+  });
   const messages = withTurnBreakpoint(
     inputs.inline ? withoutCallers(composition.messages) : composition.messages,
     turn,
@@ -2335,6 +2330,16 @@ interface Asked {
   readonly resultOrders: ResultOrders;
 }
 
+// A document of one trajectory with no step yet: the session the derive's first turn starts from, which the
+// writer refuses (a session file holds at least one row), so nothing stands to admit; its history is empty.
+function openingOf(document: SessionDocument): AdmittedDocument | undefined {
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined || rest.length > 0 || root.steps.length > 0) return undefined;
+  if (root.trajectory.parent_trajectory_id !== undefined) return undefined;
+
+  return { main: { entry: root, steps: [] }, sidechains: [] };
+}
+
 function composeRequest(
   document: SessionDocument,
   profile: Profile,
@@ -2343,11 +2348,15 @@ function composeRequest(
   slots: SlotValues,
   { history, resultOrders }: Asked,
 ): Request {
-  const main = rootTrajectory(document.trajectory);
+  // The walk admits the document first, as the writer does: the file's rows and the messages are built from the
+  // session's trajectory as admitted; a session with no step yet, which the writer refuses, opens over an empty
+  // history.
+  const walked = openingOf(document) ?? admitted(document, placement.workspace);
+  const main = walked.main.entry;
   refuseAutoMode(main);
 
   const filled = fillProfile(profile, slots, slotSite, RULES);
-  const written = mainFileRows(document, filled, placement);
+  const written = mainFileRows(walked, filled, placement);
   const answers = firstAnswers(written.rows);
   const opened = openedAt(main, history);
 
@@ -2378,7 +2387,7 @@ function composeRequest(
   // The tools the session loaded through ToolSearch, a dropped MCP tool among them refusing, and the tools the
   // resume sends under the row, the inline-tools member supplying the binary's own definitions with tool search
   // off.
-  const loaded = loadedToolsUnder(loadedToolsOf(main), settings.mcpServers);
+  const loaded = loadedToolsUnder(loadedToolsOf(walked.main), settings.mcpServers);
   refuseDroppedLoaded(snapshot, loaded.all);
   const resume = toolListOf(body.tools, snapshot, inline, loaded, deferred, exemplars.members);
   refuseAdditionUnmeasured(resume.added, turn, layout);
@@ -2390,8 +2399,8 @@ function composeRequest(
     inline: inline !== undefined,
     switched: modelSwitched(main.steps, model),
     model,
-    document,
     trajectory: main,
+    admitted: walked.main,
     opened,
     exemplars,
     messages: turnMessages,
@@ -2404,7 +2413,7 @@ function composeRequest(
     settings,
     loaded,
     written: written.rows,
-    fires: taskFiresOf(main, document.blobs, opened === "first-step"),
+    fires: taskFiresOf(walked.main, opened === "first-step"),
     resultOrders,
   };
 

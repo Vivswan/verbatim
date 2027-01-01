@@ -32,6 +32,7 @@ import {
   foreignDocument,
   profile,
   rowsOf,
+  unplaced,
   WORKSPACE,
   withScratch,
 } from "./fixtures.ts";
@@ -126,7 +127,7 @@ test("cli prints at all three sites with the user-agent's tail kept; a headless 
     );
     const own = placedAt(scratch, scratch);
     const foreign = deriveRequest(
-      foreignDocument(),
+      unplaced(foreignDocument()),
       ownProfile(profile()),
       turn,
       own,

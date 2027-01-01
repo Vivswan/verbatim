@@ -64,7 +64,7 @@ A leaf the launcher owns (the harness's `launcher-owned` row in [GAPS.md](GAPS.m
 
 `verbatim to <harness> --atif run.atif.jsonl --home H --drop-unsupported` drops exactly those fields, writes the session, and lists each dropped path on stderr. Each harness's `atif-fields` row in [GAPS.md](GAPS.md) names what it cannot carry, and its `cross-harness` row counts what it drops of each other harness's fixture session on the way through ATIF.
 
-`request --drop-unsupported` derives from exactly the document `to` would write for the same line (the store judging it against the trajectory's recorded cwd, else the workspace given, else the process's), and `--live` and `--check` write that session, claiming the recorded cwd where the fence shows the workspace there (below); the library's `to` and `request` results carry those fields as `dropped`.
+`request --drop-unsupported` derives from exactly the document `to` would write for the same claimed workspace (the store judging it against the workspace the request claims: the trajectory's recorded cwd, else the workspace given, else the empty temp one), and `--live` and `--check` write that session, claiming the recorded cwd where the fence shows the workspace there (below); the library's `to` and `request` results carry those fields as `dropped`.
 
 Hand-written example, shortened:
 

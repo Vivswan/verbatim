@@ -33,6 +33,7 @@ import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
+  admittedMain,
   FORKED_SESSION,
   FORKED_SKILL_AGENT_ID,
   FULL_SESSION,
@@ -612,7 +613,11 @@ test("the forked home reads as the last row's chain, the parallel call's first r
   expect(unsupportedFields(forked, WORKSPACE, forkedBlobs)).toEqual([]);
   if (session === undefined) throw new Error("no session trajectory");
 
-  const { messages } = composeMessages(session, forkedBlobs, "system-turns", "all");
+  const { messages } = composeMessages(
+    admittedMain({ trajectory: forked, blobs: forkedBlobs }),
+    "system-turns",
+    "all",
+  );
   expect(
     messages.map((message) => [
       message.role,

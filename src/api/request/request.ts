@@ -105,7 +105,7 @@ import {
   SILENT,
 } from "../profile/harnesses.ts";
 import { sessionOf } from "../session/atif.ts";
-import { recordedCwd, workspaceOf } from "../session/to.ts";
+import { recordedCwd } from "../session/to.ts";
 
 // ajv-formats' full date format: four-digit year, the month's length, leap years.
 const isCalendarDay = addFormats(new Ajv2020()).compile({ type: "string", format: "date" });
@@ -1030,15 +1030,15 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
 // is written, since a derived request lays nothing in the placement's home.
 async function derivedOf(run: Prepared): Promise<Mapped> {
   const { settings, placement } = run;
-  // The document is judged against the workspace `to` claims for the same line (the trajectory's recorded cwd,
-  // else the directory given as the kernel resolves it, else the process's), so the two commands refuse and drop
-  // alike; the derive's own placement claims the recorded cwd, else its tree, and reads the files under the tree.
-  const judged = workspaceOf(settings.workspace, settings.session.trajectory).path;
+  // The document is judged against the workspace the placement claims, the one directory the derive admits it
+  // under and renders for: the trajectory's recorded cwd, else the tree the derive reads (the directory given as
+  // the kernel resolves it, else the empty temp one). `to` judges the same with a cwd recorded or a directory
+  // given; with neither it claims the process's directory, which a derived request never claims.
   const reduced = await reduceSession(
     run.harness.plugin,
     settings.session,
     run.profile,
-    { home: placement.home, workspace: judged },
+    { home: placement.home, workspace: placement.workspace },
     settings.drop,
   );
   const request = await afterDrop(reduced.dropped, async () => {

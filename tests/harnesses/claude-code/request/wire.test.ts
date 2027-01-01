@@ -10,8 +10,12 @@ import { join, relative } from "node:path";
 import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, partition } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
-import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
-import type { Action, Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
+import { stepIdAt } from "../../../../src/atif/document/model.ts";
+import {
+  type Action,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
+} from "../../../../src/atif/document/records.ts";
 import {
   type ApiRequestBlobRow,
   type ApiRequestRow,
@@ -21,7 +25,7 @@ import {
   type Row,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
-
+import { rowTimed } from "../../../../src/harnesses/claude-code/launch/suite.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import {
   type ComposedMessage,
@@ -32,9 +36,14 @@ import {
   turnControlOf,
   withAgentEntrypoint,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import type { AdmittedTrajectory } from "../../../../src/harnesses/claude-code/session/admitted.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import {
+  admitted,
+  mainFileRows,
+  writeRows,
+} from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import {
   callIdsOf,
@@ -56,9 +65,10 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/s
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { edited } from "../../census/record-contract.ts";
+import { edited, without } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
+  admittedMain,
   attachmentStep,
   boundaryStep,
   COMPACTION_PROMPT,
@@ -87,6 +97,7 @@ import {
   PNG_BLOBS,
   PNG_PART,
   pendingDocument,
+  personRow,
   placementsUnder,
   profile,
   profileWithControl,
@@ -107,7 +118,9 @@ import {
   texts,
   UNCOMMITTED_STOP,
   UNFINISHED_AGENT_NOTIFICATION,
+  unplaced,
   WORKSPACE,
+  withoutErrorDetail,
   withResultRow,
   withRowsBeforeCompaction,
   withScratch,
@@ -128,7 +141,7 @@ const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;
 const INSTRUCTIONS_REMINDER = "<system-reminder>\nCodebase and user instructions";
 
 test("an action no content part names still sends its tool_use, as the writer stores it", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   const [main] = foreign.trajectory.trajectories;
   if (main === undefined) throw new Error("the fixture lost its trajectory");
 
@@ -209,7 +222,7 @@ function withActionRows(
 // Measured on the probe's session after its own /compact: the command rows the harness writes in the user's voice
 // are user rows its resume never answers, so no synthetic response parts them from the turn.
 test("the harness's own command rows in user steps, the caveat, the command, and its output, await no response, each alone and together; a person's prompt does", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   const rows = [
     userStep(
       "<local-command-caveat>The command below was run directly in Claude Code, not sent to you as a request, and its output goes straight to the user. It's recorded here as context for later messages.</local-command-caveat>",
@@ -278,7 +291,7 @@ const PERSONS_PROMPTS: readonly Step[] = [
 // Only the command rows the probe measured are the harness's own: a tagged or image-only prompt of the person's is
 // answered before the next turn, in a plain history and in one that ends in a compaction.
 test("a person's prompt that opens with a tag or carries no text awaits a response, after a compaction too", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
     const turn: Turn = { type: "user", text: "Next." };
@@ -369,15 +382,17 @@ test("parallel calls' results follow the rows' order where the actions carry one
 // no result answers, and its compaction leaves out the response after that call.
 test("a call without a result goes without its tool_use block; the compaction after it leaves out the response that followed and sends the prompt alone", async () => {
   const carried: SessionDocument = {
-    trajectory: deleteInUnsafe(WITH_IMAGE.trajectory, [
-      "trajectories",
-      0,
-      "steps",
-      1,
-      "actions",
-      0,
-      "output",
-    ]),
+    trajectory: rowTimed(
+      deleteInUnsafe(WITH_IMAGE.trajectory, [
+        "trajectories",
+        0,
+        "steps",
+        1,
+        "actions",
+        0,
+        "output",
+      ]),
+    ),
     blobs: new Map(),
   };
   await withScratch((scratch) => {
@@ -409,7 +424,7 @@ test("in a history without a launch, the compaction request leaves out the respo
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
     const tidy = derive(
-      suiteDocument("probe-long", LONG_STEPS),
+      suiteDocument("probe-long", withoutErrorDetail(LONG_STEPS)),
       { type: "compact" },
       placement,
       {},
@@ -425,7 +440,7 @@ test("in a history without a launch, the compaction request leaves out the respo
 
     const continued = derive(
       suiteDocument("probe-long-continued", [
-        ...LONG_STEPS,
+        ...withoutErrorDetail(LONG_STEPS),
         userStep("Again."),
         agentStep("Done."),
       ]),
@@ -1037,7 +1052,7 @@ const FOLDING_KINDS = ["edited_text_file", "compact_file_reference", "example_no
 // Two Read results, then one rendered user-side row per entry of `rows`, then the response.
 function withRowsAfterResults(
   rows: readonly (readonly [kind: string, text: string])[],
-): TrajectoryWithSteps {
+): AdmittedTrajectory {
   const steps: Step[] = [
     userStep("Read both."),
     agentStep("Reading.", [
@@ -1050,7 +1065,7 @@ function withRowsAfterResults(
     agentStep("Done."),
   ];
 
-  return rootTrajectory(suiteDocument("rows-doc", steps).trajectory);
+  return admittedMain(suiteDocument("rows-doc", steps));
 }
 
 test("a rendered row after the results: under system turns a nested memory, file, or directory row and any row after it are blocks of their own and any other kind folds into the trimmed last result; under the reminders layout every kind folds", () => {
@@ -1058,12 +1073,7 @@ test("a rendered row after the results: under system turns a nested memory, file
     rows: readonly (readonly [kind: string, text: string])[],
     layout: Layout,
   ): string[] => {
-    const [, , message] = composeMessages(
-      withRowsAfterResults(rows),
-      new Map(),
-      layout,
-      "all",
-    ).messages;
+    const [, , message] = composeMessages(withRowsAfterResults(rows), layout, "all").messages;
 
     return blockTexts(message as ComposedMessage);
   };
@@ -1149,7 +1159,7 @@ function blockTexts(message: { content: readonly Block[] }): string[] {
 // rides inside that result's trimmed content, and no system message is sent; under system turns the same pieces
 // split as before.
 test("the reminders layout: one wrapped list before the text, the seam newline on its last block, a budget row folded into the result it follows, no system message; system turns split the same pieces, bare or each in a reminder", () => {
-  const main = rootTrajectory(withBudgetRow().trajectory);
+  const main = admittedMain(withBudgetRow());
   const attachment = (side: TurnAttachment["side"], text: string): TurnAttachment => ({
     side,
     blocks: [textBlock(text) as Block],
@@ -1166,7 +1176,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     ],
   });
 
-  const reminders = composeMessages(main, new Map(), "reminders", "all", { turnOf }).messages;
+  const reminders = composeMessages(main, "reminders", "all", { turnOf }).messages;
   expect(reminders.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1184,7 +1194,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
     "Next.",
   ]);
 
-  const systemTurns = composeMessages(main, new Map(), "system-turns", "all", { turnOf }).messages;
+  const systemTurns = composeMessages(main, "system-turns", "all", { turnOf }).messages;
   expect(systemTurns.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1205,7 +1215,7 @@ test("the reminders layout: one wrapped list before the text, the seam newline o
   ]);
 
   // The wrapped system turns (measured under claude-sonnet-5) carry the same pieces, each in a reminder.
-  const wrappedTurns = composeMessages(main, new Map(), "wrapped-system-turns", "all", {
+  const wrappedTurns = composeMessages(main, "wrapped-system-turns", "all", {
     turnOf,
   }).messages;
   expect(wrappedTurns.map((message) => message.role)).toEqual(
@@ -1243,7 +1253,7 @@ test("a stored system-side row under the reminders layout goes out as spelled, b
     attachmentStep("b4", budget, PIECES.budget, "system"),
     agentStep("Yes."),
   ];
-  const main = rootTrajectory(suiteDocument("stored-budget-doc", steps).trajectory);
+  const main = admittedMain(suiteDocument("stored-budget-doc", steps));
   const turnOf = () => ({
     kind: "user" as const,
     text: "Go on.",
@@ -1258,7 +1268,7 @@ test("a stored system-side row under the reminders layout goes out as spelled, b
   });
   const queuedText = "[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]\nAlso this.";
 
-  const reminders = composeMessages(main, new Map(), "reminders", "all", { turnOf }).messages;
+  const reminders = composeMessages(main, "reminders", "all", { turnOf }).messages;
   expect(reminders.map((message) => message.role)).toEqual([
     "user",
     "assistant",
@@ -1289,7 +1299,7 @@ test("a stored system-side row under the reminders layout goes out as spelled, b
 
   for (const layout of ["system-turns", "wrapped-system-turns"] as const) {
     const spelled = (text: string): string => (layout === "system-turns" ? text : wrapped(text));
-    const turns = composeMessages(main, new Map(), layout, "all", { turnOf }).messages;
+    const turns = composeMessages(main, layout, "all", { turnOf }).messages;
     expect(
       turns.map((message) => message.role),
       layout,
@@ -1325,9 +1335,9 @@ test("a stored system-side row under the reminders layout goes out as spelled, b
 test("a user row whose origin kind is task-notification goes out inside the system-notification reminder under every layout; another kind or no origin goes out as stored", () => {
   const notification = DELIVERED_NOTIFICATION(AGENT_ID);
   const notificationStep = (origin: JsonObject | undefined): Step => {
-    const row = { type: "user", uuid: "n1", ...(origin === undefined ? {} : { origin }) };
+    const row = { ...personRow("n1"), ...(origin === undefined ? {} : { origin }) };
 
-    return textStep("user", notification, kept(row as unknown as StoreRow));
+    return textStep("user", notification, kept(row));
   };
   const thirdOf = (origin: JsonObject | undefined, layout: Layout): string[] => {
     const steps: Step[] = [
@@ -1336,8 +1346,8 @@ test("a user row whose origin kind is task-notification goes out inside the syst
       notificationStep(origin),
       agentStep("The count finished."),
     ];
-    const main = rootTrajectory(suiteDocument("notification-doc", steps).trajectory);
-    const [, , third] = composeMessages(main, new Map(), layout, "all").messages;
+    const main = admittedMain(suiteDocument("notification-doc", steps));
+    const [, , third] = composeMessages(main, layout, "all").messages;
 
     return blockTexts(third as ComposedMessage);
   };
@@ -1374,11 +1384,9 @@ test("a response's results compose in the live order given, the budget folded in
     ),
     agentStep("Done."),
   ];
-  const main = rootTrajectory(suiteDocument("ordered-doc", steps).trajectory);
+  const main = admittedMain(suiteDocument("ordered-doc", steps));
   const batchUnder = (resultOrders: readonly (readonly string[])[]): string[] => {
-    const [, , results] = composeMessages(main, new Map(), "reminders", "all", {
-      resultOrders,
-    }).messages;
+    const [, , results] = composeMessages(main, "reminders", "all", { resultOrders }).messages;
 
     return blockTexts(results as ComposedMessage);
   };
@@ -1488,11 +1496,11 @@ test("a ToolSearch result goes out with the references the run has and `Tool loa
   ];
   for (const [name, actions, content] of cases) {
     const steps = [userStep("Load it."), agentStep("Searching.", actions), agentStep("Done.")];
-    const main = rootTrajectory(suiteDocument("search-doc", steps).trajectory);
-    const [, , results] = composeMessages(main, new Map(), "system-turns", RUN_TOOLS).messages;
+    const main = admittedMain(suiteDocument("search-doc", steps));
+    const [, , results] = composeMessages(main, "system-turns", RUN_TOOLS).messages;
     expect(results?.content, name).toEqual(content);
     // The message renders the step once a text rides beside its one result, as the wire's own rule reads it.
-    const step = stepIdAt(main, 1);
+    const step = stepIdAt(main.entry, 1);
     expect(results?.origin, name).toEqual(
       content.length === 1 ? { from: "action", step, action: "s1" } : { from: "step", step },
     );
@@ -1509,8 +1517,8 @@ test("a ToolSearch result goes out with the references the run has and `Tool loa
     agentStep("Searching.", [search("s1", [reference("NoSuchTool")])]),
     agentStep("Done."),
   ];
-  const main = rootTrajectory(suiteDocument("search-doc", steps).trajectory);
-  const [, , own] = composeMessages(main, new Map(), "system-turns", "all").messages;
+  const main = admittedMain(suiteDocument("search-doc", steps));
+  const [, , own] = composeMessages(main, "system-turns", "all").messages;
   expect(own?.content).toEqual([
     resultOf("s1", [referenceBlock("NoSuchTool")]),
     textBlock(TOOL_LOADED) as Block,
@@ -1518,16 +1526,14 @@ test("a ToolSearch result goes out with the references the run has and `Tool loa
 
   // Under the reminders layout a budget row after such a result rides as a wrapped block after the loaded text,
   // not inside the result (sonnet-4-5); under system turns it is the system turn after the message.
-  const withBudget = rootTrajectory(
-    withBudgetRow(search("s1", [reference("WebFetch")])).trajectory,
-  );
-  const [, , folded] = composeMessages(withBudget, new Map(), "reminders", RUN_TOOLS).messages;
+  const withBudget = admittedMain(withBudgetRow(search("s1", [reference("WebFetch")])));
+  const [, , folded] = composeMessages(withBudget, "reminders", RUN_TOOLS).messages;
   expect(folded?.content).toEqual([
     resultOf("s1", [referenceBlock("WebFetch")]),
     textBlock(TOOL_LOADED) as Block,
     textBlock(wrapped(PIECES.budget)) as Block,
   ]);
-  const [, , , turn] = composeMessages(withBudget, new Map(), "system-turns", RUN_TOOLS).messages;
+  const [, , , turn] = composeMessages(withBudget, "system-turns", RUN_TOOLS).messages;
   expect(turn?.role).toBe("system");
   expect(turn?.content).toEqual([textBlock(PIECES.budget) as Block]);
 });
@@ -1599,13 +1605,7 @@ test("a reminder ending in its own newline folds whole beside a prompt block: th
     attachments: [attachment("user", note), attachment("prompt", wrapped(PIECES.attribution))],
   });
 
-  const { messages } = composeMessages(
-    rootTrajectory(document.trajectory),
-    document.blobs,
-    "system-turns",
-    "all",
-    { turnOf },
-  );
+  const { messages } = composeMessages(admittedMain(document), "system-turns", "all", { turnOf });
   const joined = messages.at(-2);
   expect(joined?.content.map((block) => block.type)).toEqual(["tool_result", "text", "text"]);
   expect(joined?.content[0]?.content).toBe(`1\tprobe notes\n2\n\n${note}`);
@@ -1623,11 +1623,32 @@ const ROWS_MODEL = "example-model";
 
 // The derive composes the document's root trajectory, so the sidechain's turn derives from a document holding the
 // sidechain alone.
+// The sidechain as a session of its own, as the reader reads a transcript found alone: a root, hung on no call
+// (the parent fields go) and with no meta file beside it (the record's meta goes).
 function sidechainOnly(document: SessionDocument): SessionDocument {
   const [, sidechain] = document.trajectory.trajectories;
   if (sidechain === undefined) throw new Error("the fixture carries a sidechain");
 
-  return { ...document, trajectory: { ...document.trajectory, trajectories: [sidechain] } };
+  const header = omit(sidechain.trajectory, [
+    "parent_trajectory_id",
+    "parent_reason",
+    "parent_action_id",
+    "parent_step_id",
+  ]);
+  const alone = {
+    ...document,
+    trajectory: { ...document.trajectory, trajectories: [{ ...sidechain, trajectory: header }] },
+  };
+
+  return without(alone, [
+    "trajectories",
+    0,
+    "trajectory",
+    "extensions",
+    VERBATIM_EXTENSION_NAMESPACE,
+    "record",
+    "meta",
+  ]);
 }
 
 // The parts of each user message that answers a call: a result as its call's id, any other part as its kind.
@@ -2095,17 +2116,19 @@ test("the first result row in the written file answers its call: a carried row's
       );
     // Each result row the writer lays out, as the harness reads the file: its call and the text it answers with.
     const laidOut = (document: SessionDocument): [string, unknown][] =>
-      mainFileRows(document, profile(), placement).rows.flatMap((row) => {
-        const content = isJsonObject(row.message) ? row.message.content : undefined;
+      mainFileRows(admitted(document, placement.workspace), profile(), placement).rows.flatMap(
+        (row) => {
+          const content = isJsonObject(row.message) ? row.message.content : undefined;
 
-        return Array.isArray(content)
-          ? content.flatMap((block) =>
-              isJsonObject(block) && block.type === "tool_result"
-                ? [[String(block.tool_use_id), block.content] as [string, unknown]]
-                : [],
-            )
-          : [];
-      });
+          return Array.isArray(content)
+            ? content.flatMap((block) =>
+                isJsonObject(block) && block.type === "tool_result"
+                  ? [[String(block.tool_use_id), block.content] as [string, unknown]]
+                  : [],
+              )
+            : [];
+        },
+      );
 
     const before = freshPb(await session("before", [...head, twinPb, ownPa, ownPb, done]));
     expect(laidOut(before)).toEqual([
@@ -2242,17 +2265,14 @@ function withoutBatching(document: SessionDocument): SessionDocument {
 
 // The messages `document` composes to under `layout`, role and content alone, every block and nested content included.
 function composedWire(document: SessionDocument, layout: Layout): JsonObject[] {
-  return composeMessages(
-    rootTrajectory(document.trajectory),
-    document.blobs,
-    layout,
-    "all",
-  ).messages.map(({ role, content }) => ({ role, content }) as JsonObject);
+  return composeMessages(admittedMain(document), layout, "all").messages.map(
+    ({ role, content }) => ({ role, content }) as JsonObject,
+  );
 }
 
 test("the batching reminder's sent-once form and the per-turn control each hash to the session's blob, so every request's tail is answered; the derive sends the turn without the reminder", async () => {
   const document = await readSession(PER_TURN_CONTROL_SESSION);
-  const main = rootTrajectory(document.trajectory);
+  const main = admittedMain(document);
   const rows = await rowsOf<StoreRow>(PER_TURN_CONTROL_SESSION);
   const requests = rows.filter((row): row is ApiRequestRow => row.type === "api-request");
   const blobs = rows.filter((row): row is ApiRequestBlobRow => row.type === "api-request-blob");
@@ -2265,7 +2285,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   expect(afterResult).not.toBe(opening);
 
   // The two system turns after results carry the reminder once, the budget their content; no other message does.
-  const composition = composeMessages(main, document.blobs, "system-turns", "all");
+  const composition = composeMessages(main, "system-turns", "all");
   const once = composition.messages.filter((message) => message.sentOnce !== undefined);
   const texts = (message: ComposedMessage): [string[], string[]] => [
     textsOf(message.content),
@@ -2284,10 +2304,10 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   const controlled = profileWithControl({ effort: "medium" });
   const control = turnControlOf(controlled.request.turn.body);
   if (control === undefined) throw new Error("the controlled profile shows no control");
-  const composed = composeMessages(main, document.blobs, "system-turns", "all", {
+  const composed = composeMessages(main, "system-turns", "all", {
     controls: {
       control,
-      efforts: mainFileRows(document, controlled, {
+      efforts: mainFileRows(admitted(document, WORKSPACE), controlled, {
         home: PER_TURN_CONTROL_HOME,
         workspace: WORKSPACE,
       }).efforts,
@@ -2316,9 +2336,9 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
   const plain = withoutBatching(document);
   expect(composedWire(document, "reminders")).toEqual(composedWire(plain, "reminders"));
   expect(composedWire(document, "system-turns")).toEqual(composedWire(plain, "system-turns"));
-  expect(
-    composeMessages(main, document.blobs, "reminders", "all").seen.flatMap(sentForms),
-  ).toHaveLength(composeMessages(main, document.blobs, "reminders", "all").seen.length);
+  expect(composeMessages(main, "reminders", "all").seen.flatMap(sentForms)).toHaveLength(
+    composeMessages(main, "reminders", "all").seen.length,
+  );
   await withScratch(async (scratch) => {
     const placement: Placement = placedAt(scratch, WORKSPACE);
     const derived = deriveRequest(
@@ -2340,12 +2360,7 @@ test("the batching reminder's sent-once form and the per-turn control each hash 
 
   // The control: a session with no such row has one form per message.
   const full = await readSession(FULL_SESSION);
-  const fullForms = composeMessages(
-    rootTrajectory(full.trajectory),
-    full.blobs,
-    "system-turns",
-    "all",
-  ).seen;
+  const fullForms = composeMessages(admittedMain(full), "system-turns", "all").seen;
   expect(fullForms.length).toBeGreaterThan(0);
   expect(fullForms.flatMap(sentForms)).toHaveLength(fullForms.length);
 });

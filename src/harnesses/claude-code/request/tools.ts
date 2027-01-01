@@ -16,7 +16,7 @@ import type { LiveRequests } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { Turn } from "../../contract/records/records.ts";
 import { compareListedNames, INLINE_TOOLS_MEMBER } from "../harness/records.ts";
-import { resultPlanOf } from "../store/retained.ts";
+import type { AdmittedStep, AdmittedTrajectory } from "../session/admitted.ts";
 import {
   isMcpName,
   type McpName,
@@ -341,10 +341,10 @@ function referencedName(part: OutputContentPart): string | undefined {
 }
 
 // The names the session's ToolSearch results reference, each at its first reference block, the results in the
-// order their rows stand in the file, as the messages carry them.
-function referencedNames(steps: readonly Step[]): string[] {
+// order their rows stand in the file (the plans the walk admitted), as the messages carry them.
+function referencedNames(steps: readonly AdmittedStep[]): string[] {
   const parts = steps.flatMap((step) =>
-    inRowOrder(resultPlanOf(step)).flatMap((action) => action.output ?? []),
+    step.kind === "response" ? inRowOrder(step.plan).flatMap((action) => action.output ?? []) : [],
   );
   const names = parts.flatMap((part) => {
     const name = referencedName(part);
@@ -373,8 +373,8 @@ function recordedEntries(steps: readonly Step[]): Map<string, NamedTool> {
  * The tools the session loaded through ToolSearch, in the order of their first reference, each its record entry;
  * a reference no row defines names a tool the run lacks, whose reference the result drops.
  */
-export function loadedToolsOf(trajectory: TrajectoryWithSteps): NamedTool[] {
-  const entries = recordedEntries(trajectory.steps);
+export function loadedToolsOf(trajectory: AdmittedTrajectory): NamedTool[] {
+  const entries = recordedEntries(trajectory.entry.steps);
 
   return referencedNames(trajectory.steps).flatMap((name) => {
     const entry = entries.get(name);

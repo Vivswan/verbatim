@@ -6,9 +6,10 @@ import { omit } from "es-toolkit";
 import { stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { LiveRequests, Profile } from "../../../profile/store/records.ts";
-import type { SessionDocument, Turn } from "../../contract/records/records.ts";
+import type { Turn } from "../../contract/records/records.ts";
 import type { Block } from "../harness/records.ts";
-import { BUILT_KEYS, responseBlocks } from "../store/parts.ts";
+import type { AdmittedResponse } from "../session/admitted.ts";
+import { BUILT_KEYS } from "../store/parts.ts";
 import { replayTasks, TASK_TOOLS, taskList } from "../store/tasks.ts";
 import { type RequestSettings, refusedBy } from "./settings.ts";
 import { isPersonsTurn, type WireMessage } from "./wire.ts";
@@ -124,12 +125,8 @@ export function withResumedWayOut(error: unknown): unknown {
 }
 
 // The count after a response: its blocks added, or the blocks after its last task call alone.
-export function rowsAfterResponse(
-  rows: number,
-  step: Step,
-  blobs: SessionDocument["blobs"],
-): number {
-  const blocks = responseBlocks(step, blobs);
+export function rowsAfterResponse(rows: number, response: AdmittedResponse): number {
+  const { blocks } = response;
   const lastTask = blocks.findLastIndex(
     (block) =>
       block.type === "tool_use" && typeof block.name === "string" && TASK_TOOLS.has(block.name),

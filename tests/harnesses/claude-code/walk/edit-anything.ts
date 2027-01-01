@@ -36,6 +36,7 @@ import {
 import { type AtifShape, atifPaths, shaped } from "../../census/atif-schema.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
+  admittedMain,
   chained,
   FULL_SESSION,
   FULL_SIDECHAIN,
@@ -1235,8 +1236,13 @@ export function conversationOf(document: SessionDocument, live = false): unknown
   if (main === undefined) throw new Error("no main trajectory");
 
   const steps = live ? main.steps.map(withLiveRecords) : main.steps;
+  const [, ...others] = document.trajectory.trajectories;
+  const edited: SessionDocument = {
+    ...document,
+    trajectory: { ...document.trajectory, trajectories: [{ ...main, steps }, ...others] },
+  };
 
-  return composeMessages({ ...main, steps }, document.blobs, "system-turns", "all").messages;
+  return composeMessages(admittedMain(edited), "system-turns", "all").messages;
 }
 
 // The positions of the trajectories `document` differs from `base` in.

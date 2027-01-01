@@ -285,8 +285,9 @@ function textBlockOf(text: string, extras: JsonObject | undefined): Block {
 
 /**
  * The block a part writes as; `actions` resolves an action part to its tool_use, `blobs` an image or document to its
- * bytes. Audio and video have no block in the Messages API; the walk refused those parts, a marker naming no action,
- * and a media part naming no blob before any block is built, so a throw here is a defect of the walk.
+ * bytes. The walk's clean pass builds every block the rows and the derivation take (session/admitted.ts): audio
+ * and video have no block in the Messages API, and the walk refused those parts, a marker naming no action, and a
+ * media part naming no blob before it built any, so a throw here is the walk's own invariant.
  */
 export function blockOfPart(part: ContentPart, actions: readonly Action[], blobs: Blobs): Block {
   const payload = payloadOf(part);
@@ -361,6 +362,11 @@ export function contentOfParts(
   return parts.map((part) => blockOfPart(part, actions, blobs));
 }
 
+/** A message's content as blocks: a bare string as one text block, blocks as they are. */
+export function blocksOfContent(content: string | readonly Block[]): Block[] {
+  return typeof content === "string" ? [{ type: "text", text: content }] : [...content];
+}
+
 /** The injected kind a part carries, when the harness wrote it. */
 export function injectedKindOf(part: ContentPart): string | undefined {
   return payloadOf(part).injected?.kind;
@@ -403,12 +409,17 @@ export function insertAfter(
 
 /**
  * The tool_result block of `action`: the harness's own block minus its content as `template` where a record kept
- * one, `is_error` saying what the action says, present where the harness wrote it or where the action errored.
+ * one, `is_error` saying what the action says, present where the harness wrote it or where the action errored;
+ * `content` is the output's content as the walk admitted it (session/admitted.ts).
  *
  * An empty output is spelled as the template did, an empty list where the block had one and no content where it
  * had none (GAPS several-block-result-row). A fresh result, with no template, spells it as an empty list.
  */
-export function resultBlock(action: Action, template: Block | undefined, blobs: Blobs): Block {
+export function resultBlock(
+  action: Action,
+  template: Block | undefined,
+  content: string | readonly Block[],
+): Block {
   const output = action.output ?? [];
   const base: Record<string, unknown> = template ?? {
     tool_use_id: action.action_id,
@@ -420,7 +431,7 @@ export function resultBlock(action: Action, template: Block | undefined, blobs: 
   if (output.length === 0 && template !== undefined && !("content" in template))
     return named as unknown as Block;
 
-  return insertAfter(named, "type", "content", contentOfParts(output, [], blobs)) as Block;
+  return insertAfter(named, "type", "content", content) as Block;
 }
 
 /**

@@ -14,19 +14,13 @@ import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { maxBy, memoize, pickBy } from "es-toolkit";
 import { outputFileSync } from "fs-extra/esm";
-import type { Blobs } from "../../../atif/document/blobs.ts";
-import { rootTrajectory } from "../../../atif/document/model.ts";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import type { Metrics } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
-import {
-  admitByWalk,
-  type ProfilesUnder,
-  type RecordedProfiles,
-} from "../../contract/harness/harness.ts";
+import type { ProfilesUnder, RecordedProfiles } from "../../contract/harness/harness.ts";
 import {
   type HarnessRef,
   type Placement,
@@ -35,6 +29,7 @@ import {
   type SessionFiles,
   type SessionTarget,
 } from "../../contract/records/records.ts";
+import { admit as admitWalk } from "../../contract/walk/walk.ts";
 import { rowStopReasonOf, stopReasonOf } from "../harness/end-state.ts";
 import {
   type ApiRequestRow,
@@ -49,9 +44,7 @@ import {
   NOTICE_KIND,
   RESULT_CALL_FIELD,
   RESULT_SOURCE_FIELD,
-  type RenderedFragment,
   type RowEntry,
-  type RowRecord,
   referencesOf,
   SESSION_FILE_SUFFIX,
   type StoreRow,
@@ -70,17 +63,7 @@ import {
 } from "../request/wire.ts";
 import { deadLinesOf } from "../store/chain.ts";
 import { type HashedMessage, messageHash, resultDigest } from "../store/hash.ts";
-import {
-  blockIdentities,
-  blockOfPart,
-  contentOfParts,
-  fitsFragments,
-  fragmentSlots,
-  injectedOf,
-  insertAfter,
-  responseBlocks,
-  resultBlock,
-} from "../store/parts.ts";
+import { blockIdentities, blocksOfContent, insertAfter, resultBlock } from "../store/parts.ts";
 import {
   callIdsOf,
   chainUuidsOf,
@@ -89,27 +72,29 @@ import {
   noticeText,
   type RecordedBlock,
   type RestoredKind,
-  type ResultGroup,
   type ResultPlace,
-  type ResultPlan,
   type RowGroup,
   recordedBlocks,
   recordedBlocksOf,
-  recordOf,
   recordOfTrajectory,
-  resultPlanOf,
   rowKindOf,
-  sidechainDestination,
   sideRowsOf,
   stepGroups,
   type TurnRowKind,
-  tailOf,
-  turnRowOf,
 } from "../store/retained.ts";
 import { lastRowEffort } from "../store/rows.ts";
 import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
-import { isSidechainOf } from "../walk/identities.ts";
-import { walk } from "../walk/walk.ts";
+import { admission } from "../walk/walk.ts";
+import type {
+  AdmittedCompaction,
+  AdmittedDocument,
+  AdmittedResponse,
+  AdmittedResult,
+  AdmittedSidechain,
+  AdmittedStep,
+  AdmittedTrajectory,
+  AdmittedTurn,
+} from "./admitted.ts";
 import { COUNT_NAMES, type Counts, countsOf } from "./counts.ts";
 import { sessionIdOf, sessionPath } from "./locate.ts";
 
@@ -194,13 +179,10 @@ interface Context {
   readonly sessionId: string;
   readonly cwd: string;
   readonly profile: Profile;
-  readonly blobs: Blobs;
   readonly agentId: string | undefined;
-  /** The trajectory's own model, for a step that names none; the exemplar's never stands in. */
-  readonly model: string | undefined;
 
   /** The turns read from the blocks after a result row's results, by the row each names as its tail; the row takes their blocks back (resultRow). */
-  readonly tails: ReadonlyMap<string, Step>;
+  readonly tails: ReadonlyMap<string, AdmittedTurn>;
 }
 
 /** The writer's running state over one trajectory: the last row's time, for a row that brings none. */
@@ -297,73 +279,46 @@ function timed(row: StoreRow, time: string | undefined, chain: Chain): StoreRow 
 }
 
 // An attachment renders text, in strings or in text blocks, and its record keeps the fragments' form alone, which
-// the parts go back in: each fragment takes its parts, a bare string's one text as a string (the walk refused its
-// extras), a block fragment's as blocks. The walk refused content that did not fill the fragments, and the record's
-// fragments where no content was left, so a misfit here is a defect of the walk.
-function renderedAttachment(row: StoreRow, step: Step, context: Context): StoreRow {
-  const fragments = Array.isArray(row.rendered) ? (row.rendered as RenderedFragment[]) : undefined;
-  const parts = step.content ?? [];
-  if (fragments === undefined) return row;
-  if (!fitsFragments(fragments, parts)) {
-    throw new Error(
-      "an attachment's parts outside its fragments were refused by the walk before any row was built",
-    );
-  }
+// the parts go back in: each fragment filled with its parts as the walk admitted it (AdmittedTurn.fragments), a
+// bare string's one text as a string, a block fragment's as blocks; a row keeping no fragments stands as read.
+function renderedAttachment(row: StoreRow, turn: AdmittedTurn): StoreRow {
+  if (turn.fragments === undefined) return row;
 
-  const slots = fragmentSlots(fragments);
-  const rendered = fragments.map((fragment, at) => {
-    const own = parts.filter((_part, slot) => slots[slot]?.fragment === at);
-
-    return {
-      content:
-        typeof fragment.content === "string"
-          ? contentOfParts(own, [], context.blobs)
-          : own.map((part) => blockOfPart(part, [], context.blobs)),
-    };
-  });
-
-  return { ...row, rendered };
+  return { ...row, rendered: turn.fragments.map((content) => ({ content })) };
 }
 
 // A notice row with the text the step gives it (noticeText) where the row carries one; as read otherwise.
-function noticeRow(row: StoreRow, step: Step): StoreRow {
-  const content = noticeText(step, recordOf(step));
+function noticeRow(row: StoreRow, turn: AdmittedTurn): StoreRow {
+  const content = noticeText(turn.step, turn.record);
 
   return content === undefined ? row : { ...row, content };
 }
 
 // The harness's own response row with the step's parts as its blocks after `model`, where a response keeps its
-// content; its flag, model, and zero usage stand as read (GAPS synthetic-row). The walk left at least one part.
-function syntheticRow(row: StoreRow, step: Step, context: Context): StoreRow {
-  const blocks = (step.content ?? []).map((part) => blockOfPart(part, [], context.blobs));
-
-  return messageRow(row, "model", blocks);
+// content; its flag, model, and zero usage stand as read (GAPS synthetic-row).
+function syntheticRow(row: StoreRow, turn: AdmittedTurn): StoreRow {
+  return messageRow(row, "model", blocksOfContent(turn.content));
 }
 
 // A row restored as read, the step's content put back where that row keeps it: an attachment's in its fragments, a
 // notice's as its text, the harness's own response's as its blocks.
-function restoredTurnRow(
-  kind: RestoredKind,
-  row: StoreRow,
-  step: Step,
-  context: Context,
-): StoreRow {
-  if (kind === "attachment") return renderedAttachment(row, step, context);
-  if (kind === NOTICE_KIND) return noticeRow(row, step);
+function restoredTurnRow(kind: RestoredKind, row: StoreRow, turn: AdmittedTurn): StoreRow {
+  if (kind === "attachment") return renderedAttachment(row, turn);
+  if (kind === NOTICE_KIND) return noticeRow(row, turn);
 
-  return syntheticRow(row, step, context);
+  return syntheticRow(row, turn);
 }
 
 // A turn row of `kind`: the recorded row where the record holds one of that kind, the exemplar's row otherwise,
 // with the step's content after `role`.
 function turnRow(
-  step: Step,
+  turn: AdmittedTurn,
   kind: Exclude<TurnRowKind, RestoredKind>,
   entry: RowEntry | undefined,
   context: Context,
   chain: Chain,
 ): StoreRow {
-  const content = contentOfParts(step.content ?? [], [], context.blobs);
+  const { content, step } = turn;
   if (entry !== undefined) {
     return messageRow(restoredAt(entry, chain, context, step.start_time), "role", content);
   }
@@ -375,14 +330,10 @@ function turnRow(
 
 // A compaction step writes the boundary row and, when the step has a summary, the summary row after it: each is
 // the recorded row of its kind where the record has one, the exemplar's otherwise, and the step says the trigger
-// and the counts. The store writes all three on the boundary, so a step without one is refused by name. The summary
-// row keeps its own time while the boundary's stands and takes the boundary's when the step moved it.
-function compactionRows(step: Step, context: Context, chain: Chain): Emitted[] {
-  const { trigger, tokens_before, tokens_after, summary } = step.compaction ?? {};
-  if (trigger === undefined || tokens_before === undefined || tokens_after === undefined) {
-    throw new Error("a boundary short of a field was refused by the walk before any row was built");
-  }
-
+// and the counts, the three fields the store writes on every boundary (the walk admitted them). The summary row
+// keeps its own time while the boundary's stands and takes the boundary's when the step moved it.
+function compactionRows(compaction: AdmittedCompaction, context: Context, chain: Chain): Emitted[] {
+  const { step, trigger, tokensBefore, tokensAfter, summary } = compaction;
   // The boundary row's group and the summary row's (stepGroups), each placing the row written for it.
   const groups = stepGroups(step);
   const groupOf = (type: string) => groups.find((group) => group.entries[0]?.row.type === type);
@@ -401,8 +352,8 @@ function compactionRows(step: Step, context: Context, chain: Chain): Emitted[] {
     compactMetadata: {
       ...metadata,
       trigger,
-      preTokens: tokens_before,
-      postTokens: tokens_after,
+      preTokens: tokensBefore,
+      postTokens: tokensAfter,
     },
   };
   const emitted: Emitted[] = [placed(boundaryGroup, [boundary])];
@@ -417,16 +368,6 @@ function compactionRows(step: Step, context: Context, chain: Chain): Emitted[] {
   emitted.push(placed(summaryGroup, [messageRow(summaryRow, "role", summary)]));
 
   return emitted;
-}
-
-// The walk requires a model on every response before a row is built, so this names one.
-function modelOf(step: Step, context: Context): string {
-  const model = step.model?.name ?? context.model;
-  if (model === undefined) {
-    throw new Error("a response without a model was refused by the walk before any row was built");
-  }
-
-  return model;
 }
 
 function withField<T extends object>(
@@ -531,15 +472,14 @@ function rowStopWordOf(step: Step, message: JsonObject): string | null {
 }
 
 function restoredResponseRow(
-  step: Step,
+  response: AdmittedResponse,
   row: StoreRow,
   block: Block,
   id: string,
-  context: Context,
   against: UsageReading,
 ): StoreRow {
+  const { step, model } = response;
   const message = isJsonObject(row.message) ? row.message : {};
-  const model = modelOf(step, context);
   const fields = {
     ...message,
     id,
@@ -556,19 +496,19 @@ function restoredResponseRow(
 }
 
 function responseMessage(
-  step: Step,
+  response: AdmittedResponse,
   exemplar: StoreRow,
   block: Block,
   id: string,
-  context: Context,
 ): Record<string, unknown> {
+  const { step, model } = response;
   const message = isJsonObject(exemplar.message) ? exemplar.message : {};
   const metrics = step.metrics;
 
   return {
     ...message,
     id,
-    model: modelOf(step, context),
+    model,
     content: [block],
     stop_reason: step.stop_reason === undefined ? null : rowStopReasonOf(step.stop_reason),
     usage: anthropic.renderUsage({
@@ -589,17 +529,21 @@ function stepTimes(step: Step, chain: Chain): { readonly start: string; readonly
   return { start, end: step.end_time ?? start };
 }
 
-function synthesizedAssistantRows(step: Step, context: Context, chain: Chain): StoreRow[] {
+function synthesizedAssistantRows(
+  response: AdmittedResponse,
+  context: Context,
+  chain: Chain,
+): StoreRow[] {
+  const { step, model, blocks } = response;
   const exemplar = exemplarOf(context, "assistant");
   const id = responseIdOf(step);
-  const blocks = responseBlocks(step, context.blobs);
   const { start } = stepTimes(step, chain);
 
   return blocks.map((block, index) => ({
     ...identified(exemplar, context, chain, index === 0 ? start : undefined),
-    message: responseMessage(step, exemplar, block, id, context),
+    message: responseMessage(response, exemplar, block, id),
     apiBlockIndex: index,
-    requestedModel: modelOf(step, context),
+    requestedModel: model,
   }));
 }
 
@@ -613,20 +557,20 @@ function resultText(action: Action): string {
 }
 
 // The result blocks a recorded result row writes back, by the plan (resultPlan): each call the row holds
-// (`holds`, in the row's order) over the block the record kept for it.
+// (`holds`, in the row's order) over the block the record kept for it, with the result's content as the walk
+// admitted it.
 function recordedResults(
-  step: Step,
+  response: AdmittedResponse,
   holds: readonly string[],
   places: ReadonlyMap<string, ResultPlace>,
-  blobs: Blobs,
 ): Block[] {
   return holds.flatMap((id) => {
-    const answered = (step.actions ?? []).find((action) => action.action_id === id);
+    const result = response.plan.results.find(({ action }) => action.action_id === id);
     const template = places.get(id)?.template;
 
-    return answered === undefined || template === undefined
+    return result === undefined || template === undefined
       ? []
-      : [resultBlock(answered, template, blobs)];
+      : [resultBlock(result.action, template, result.content)];
   });
 }
 
@@ -635,9 +579,8 @@ function recordedResults(
 // result, `toolUseResult`, stands while the results hash as recorded and is the row's first result's text
 // otherwise. A result no record holds writes the exemplar's row around a block of its own.
 function resultRow(
-  step: Step,
-  { action, holds, entries }: ResultGroup,
-  places: ReadonlyMap<string, ResultPlace>,
+  response: AdmittedResponse,
+  { action, holds, entries, content }: AdmittedResult,
   context: Context,
   chain: Chain,
   at: string,
@@ -646,10 +589,10 @@ function resultRow(
   if (entry !== undefined) {
     const row = restored(entry, context);
     const message = isJsonObject(row.message) ? row.message : {};
-    const results = recordedResults(step, holds, places, context.blobs);
+    const results = recordedResults(response, holds, response.plan.places);
     const unchanged = entry.digest !== undefined && entry.digest === resultDigest(results);
     const tail = context.tails.get(String(row.uuid));
-    const trailing = (tail?.content ?? []).map((part) => blockOfPart(part, [], context.blobs));
+    const trailing = tail === undefined ? [] : blocksOfContent(tail.content);
 
     return {
       ...timed(row, at, chain),
@@ -663,7 +606,7 @@ function resultRow(
 
   return {
     ...identified(exemplar, context, chain, at),
-    message: { ...message, content: [resultBlock(action, undefined, context.blobs)] },
+    message: { ...message, content: [resultBlock(action, undefined, content)] },
     toolUseResult: resultText(action),
   };
 }
@@ -718,13 +661,11 @@ type ResponsePlan =
 // is asked for only on that last path, so a profile without one still restores a response whose every block has
 // its row.
 function plannedRows(
-  step: Step,
-  record: RowRecord | undefined,
+  response: AdmittedResponse,
   restored: boolean,
   exemplar: () => StoreRow,
-  blobs: Blobs,
 ): ResponsePlan {
-  const blocks = responseBlocks(step, blobs);
+  const { blocks, record } = response;
   const recorded = record === undefined ? [] : recordedBlocks(record);
   const identities = blockIdentities(blocks);
   if (restored) {
@@ -765,13 +706,14 @@ function placed(group: RowGroup | undefined, rows: readonly StoreRow[]): Emitted
 // recorded row's response fields, which keep the response's id. A reference to a recorded row follows the block it
 // was about.
 function renderedAgentRows(
-  step: Step,
+  response: AdmittedResponse,
   plan: ResponsePlan,
   groups: readonly RowGroup[],
   context: Context,
   chain: Chain,
   { reading }: ResponseReading,
 ): Emitted[] {
+  const { step } = response;
   const { recorded, identities } = plan;
   const { start } = stepTimes(step, chain);
   const id = responseIdOf(step);
@@ -784,11 +726,10 @@ function renderedAgentRows(
     return {
       ...identified(
         restoredResponseRow(
-          step,
+          response,
           template,
           block,
           id,
-          context,
           index === final ? { edited } : { reading },
         ),
         context,
@@ -817,7 +758,7 @@ function renderedAgentRows(
 // is rendered. Each group's row is restored with the block the plan gives its entry. The step's start goes to the
 // first row of the file, where the reader took it from; a later row keeps its own.
 function restoredAgentRows(
-  step: Step,
+  response: AdmittedResponse,
   plan: Extract<ResponsePlan, { restored: true }>,
   groups: readonly RowGroup[],
   context: Context,
@@ -825,8 +766,8 @@ function restoredAgentRows(
   { final, reading }: ResponseReading,
 ): Emitted[] {
   const byEntry = new Map(plan.rows.map((row) => [row.kept, row]));
-  const { start } = stepTimes(step, chain);
-  const id = responseIdOf(step);
+  const { start } = stepTimes(response.step, chain);
+  const id = responseIdOf(response.step);
 
   return groups.map((group, index) =>
     placed(
@@ -838,11 +779,10 @@ function restoredAgentRows(
           ? []
           : [
               restoredResponseRow(
-                step,
+                response,
                 timed(restored(entry, context), index === 0 ? start : undefined, chain),
                 planned.block,
                 id,
-                context,
                 entry === final ? { edited: false } : { reading },
               ),
             ];
@@ -852,31 +792,19 @@ function restoredAgentRows(
 }
 
 // A response's own rows: synthesized where no record holds any, else restored or rendered as the plan says, each
-// at its group's place (resultPlanOf).
-function responseRows(
-  step: Step,
-  { response, restored }: ResultPlan,
-  context: Context,
-  chain: Chain,
-): Emitted[] {
-  const record = recordOf(step);
+// at its group's place (the walk's plan).
+function responseRows(response: AdmittedResponse, context: Context, chain: Chain): Emitted[] {
+  const { record, plan } = response;
   if (record === undefined) {
-    return [placed(response[0], synthesizedAssistantRows(step, context, chain))];
+    return [placed(plan.response[0], synthesizedAssistantRows(response, context, chain))];
   }
 
-  const plan = plannedRows(
-    step,
-    record,
-    restored,
-    () => exemplarOf(context, "assistant"),
-    context.blobs,
-  );
+  const planned = plannedRows(response, plan.restored, () => exemplarOf(context, "assistant"));
+  const read = responseReadingOf(planned.recorded);
 
-  const read = responseReadingOf(plan.recorded);
-
-  return plan.restored
-    ? restoredAgentRows(step, plan, response, context, chain, read)
-    : renderedAgentRows(step, plan, response, context, chain, read);
+  return planned.restored
+    ? restoredAgentRows(response, planned, plan.response, context, chain, read)
+    : renderedAgentRows(response, planned, plan.response, context, chain, read);
 }
 
 // The step's rows in file order. The reader takes the step's start from the first row and its end from the last,
@@ -916,10 +844,10 @@ function endedInFileOrder(groups: readonly Emitted[], end: string, chain: Chain)
 // step list, so a row never leaves its step for the end of the file. A result without an end sits at the end of
 // the result before it, or at the step's start (the plan's times, which the walk reads the same). A result another
 // call's record row holds writes in that row.
-function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
+function agentRows(response: AdmittedResponse, context: Context, chain: Chain): Emitted[] {
+  const { step, plan } = response;
   const { start, end } = stepTimes(step, chain);
-  const plan = resultPlanOf(step);
-  const emitted = responseRows(step, plan, context, chain);
+  const emitted = responseRows(response, context, chain);
   for (const group of plan.results) {
     const { action } = group;
     const holder = plan.places.get(action.action_id)?.holder;
@@ -927,31 +855,30 @@ function agentRows(step: Step, context: Context, chain: Chain): Emitted[] {
     const rows =
       holder !== undefined && holder !== action.action_id
         ? []
-        : [resultRow(step, group, plan.places, context, chain, at)];
+        : [resultRow(response, group, context, chain, at)];
     emitted.push(placed(group, rows));
   }
 
   return endedInFileOrder(emitted, end, chain);
 }
 
-// A step whose source no longer maps to its recorded row's kind is rendered as the kind it maps to now, under a new
-// identity the references to the recorded row follow.
-function stepRows(step: Step, context: Context, chain: Chain): Emitted[] {
-  // The turn read from the blocks after a result row's results writes no row of its own: the row takes its blocks
-  // back (resultRow).
-  if (tailOf(step) !== undefined) return [];
-  if (step.source === "agent") return agentRows(step, context, chain);
-
-  if (step.compaction !== undefined) return compactionRows(step, context, chain);
+// A step's rows by the kind the walk admitted it as; a turn read from the blocks after a result row's results
+// writes no row of its own, since the row takes its blocks back (resultRow). A turn whose source no longer maps
+// to its recorded row's kind is rendered as the kind it maps to now, under a new identity the references to the
+// recorded row follow.
+function stepRows(step: AdmittedStep, context: Context, chain: Chain): Emitted[] {
+  if (step.kind === "response") return agentRows(step, context, chain);
+  if (step.kind === "compaction") return compactionRows(step, context, chain);
+  if (step.tail !== undefined) return [];
 
   // A turn's recorded row is its one group (stepGroups), which places the row written for it.
-  const [group] = stepGroups(step);
+  const [group] = stepGroups(step.step);
   const entry = group?.entries[0];
-  const mapped = turnRowOf(step, entry, injectedOf(step));
+  const mapped = step.row;
   if ("entry" in mapped) {
-    const row = restoredAt(mapped.entry, chain, context, step.start_time);
+    const row = restoredAt(mapped.entry, chain, context, step.step.start_time);
 
-    return [placed(group, [restoredTurnRow(mapped.kind, row, step, context)])];
+    return [placed(group, [restoredTurnRow(mapped.kind, row, step)])];
   }
 
   const kept = entry !== undefined && rowKindOf(entry.row) === mapped.kind ? entry : undefined;
@@ -1338,13 +1265,11 @@ function retimed(groups: readonly Emitted[], time: unknown): Emitted[] {
 }
 
 // The turns read from the blocks after a result row's results, by the row each names as its tail.
-function tailsOf(steps: readonly Step[]): Map<string, Step> {
+function tailsOf(steps: readonly AdmittedStep[]): Map<string, AdmittedTurn> {
   return new Map(
-    steps.flatMap((step) => {
-      const row = tailOf(step);
-
-      return row === undefined ? [] : [[row, step] as const];
-    }),
+    steps.flatMap((step) =>
+      step.kind === "turn" && step.tail !== undefined ? [[step.tail, step] as const] : [],
+    ),
   );
 }
 
@@ -1354,15 +1279,16 @@ export interface FileRows {
   readonly efforts: StepEfforts;
 }
 
-function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): FileRows {
-  const context: Context = { ...given, tails: tailsOf(trajectory.steps) };
+function trajectoryRows(trajectory: AdmittedTrajectory, given: Context): FileRows {
+  const { entry, steps } = trajectory;
+  const context: Context = { ...given, tails: tailsOf(steps) };
   const chain: Chain = {
-    timestamp: trajectory.trajectory.start_time ?? new Date().toISOString(),
+    timestamp: entry.trajectory.start_time ?? new Date().toISOString(),
   };
   let clock = chain.timestamp;
-  const efforts: (string | undefined)[] = trajectory.steps.map(() => undefined);
+  const efforts: (string | undefined)[] = steps.map(() => undefined);
   const emitted = emittedGroups(
-    trajectory.steps,
+    steps,
     (step, index) => {
       clock = chain.timestamp;
       const groups = stepRows(step, context, chain);
@@ -1377,11 +1303,11 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): FileRo
       chain.timestamp = clock;
       const row = before.flatMap((group) => [...liveChainRows(group)]).at(-1);
 
-      return step.start_time === undefined ? retimed(groups, row?.timestamp) : groups;
+      return step.step.start_time === undefined ? retimed(groups, row?.timestamp) : groups;
     },
   );
 
-  const record = recordOfTrajectory(trajectory.trajectory);
+  const record = recordOfTrajectory(entry.trajectory);
   const renamed = new Map(emitted.flatMap((group) => group.renamed ?? []));
   const after = record?.after ?? [];
   const dead = new Set([...emitted.flatMap((group) => group.dead ?? []), ...chainUuidsOf(after)]);
@@ -1401,8 +1327,7 @@ function trajectoryRows(trajectory: TrajectoryWithSteps, given: Context): FileRo
 // that answer it are that string's.
 function composedUnder(
   file: FileRows,
-  trajectory: TrajectoryWithSteps,
-  blobs: Blobs,
+  trajectory: AdmittedTrajectory,
   profile: Profile,
 ): Set<string> {
   const { body } = profile.request.turn;
@@ -1415,7 +1340,7 @@ function composedUnder(
           efforts: file.efforts,
           fallback: lastRowEffort(file.rows) ?? control.effort,
         };
-  const composed = composeMessages(trajectory, blobs, layoutOf(bodyMessages(body)), "all", {
+  const composed = composeMessages(trajectory, layoutOf(bodyMessages(body)), "all", {
     controls,
   })
     .seen.flatMap(sentForms)
@@ -1442,13 +1367,12 @@ function profileUnder(recorded: RecordedProfiles, model: string): Profile {
 // shapes and blobs name no row and stay. The file's own rows hash once; the forms are composed once per string.
 function prunedIndex(
   file: FileRows,
-  trajectory: TrajectoryWithSteps,
-  blobs: Blobs,
+  trajectory: AdmittedTrajectory,
   recorded: RecordedProfiles,
 ): StoreRow[] {
   const own = fileHashes(file.rows);
   const composed = memoize((model: string) =>
-    composedUnder(file, trajectory, blobs, profileUnder(recorded, model)),
+    composedUnder(file, trajectory, profileUnder(recorded, model)),
   );
   const kept = new Set<string>();
   for (const row of file.rows) {
@@ -1483,20 +1407,6 @@ export async function writeRows(path: string, rows: readonly StoreRow[]): Promis
   await writeStaged(path, framed(rows));
 }
 
-// A recorded sidechain keeps its path under the session's folder, whatever that folder is now named; one from
-// elsewhere lands directly under subagents/, both as `sidechainDestination` resolves them for the walk, which
-// refused a trajectory whose path leaves the folder before any row was built.
-function sidechainFile(trajectory: TrajectoryWithSteps, dir: string): string {
-  const destination = sidechainDestination(trajectory, recordOfTrajectory(trajectory.trajectory));
-  if (destination === undefined) {
-    throw new Error(
-      `sidechain ${trajectory.trajectory_id} names no transcript under its session folder, which the walk refuses first`,
-    );
-  }
-
-  return resolve(dir, destination);
-}
-
 // A sidechain's meta file names the call that spawned it, so the file written follows the link the walk held.
 //   a parent action                        -> the retained meta, or the exemplar, naming the action
 //   none, a retained meta naming a call    -> the retained meta (a call on a branch off the chain, GAPS forked-chain)
@@ -1521,22 +1431,19 @@ interface Pending {
   readonly write: () => Promise<void>;
 }
 
-// A sidechain's transcript and, where it has one, its meta file, built and not yet written.
+// A sidechain's transcript and, where it has one, its meta file, built and not yet written: a recorded sidechain
+// keeps its path under the session's folder, whatever that folder is now named, one from elsewhere lands directly
+// under subagents/, both as the walk admitted it (AdmittedSidechain.destination).
 function sidechainFiles(
-  trajectory: TrajectoryWithSteps,
+  sidechain: AdmittedSidechain,
   dir: string,
   context: Context,
   recorded: RecordedProfiles,
 ): Pending[] {
-  const file = sidechainFile(trajectory, dir);
-  const rows = prunedIndex(
-    trajectoryRows(trajectory, context),
-    trajectory,
-    context.blobs,
-    recorded,
-  );
+  const file = resolve(dir, sidechain.destination);
+  const rows = prunedIndex(trajectoryRows(sidechain, context), sidechain, recorded);
   const pending: Pending[] = [{ path: file, write: () => writeRows(file, rows) }];
-  const meta = sidechainMeta(trajectory, context);
+  const meta = sidechainMeta(sidechain.entry, context);
   if (meta === undefined) return pending;
 
   const metaFile = file.replace(SESSION_FILE_SUFFIX, SUBAGENT_META_SUFFIX);
@@ -1546,57 +1453,65 @@ function sidechainFiles(
 }
 
 // What every row of the session's own file shares, for the document written under `target`.
-function mainContext(document: SessionDocument, profile: Profile, target: SessionTarget): Context {
-  const main = rootTrajectory(document.trajectory);
-
+function mainContext(walked: AdmittedDocument, profile: Profile, target: SessionTarget): Context {
   return {
-    sessionId: sessionIdOf(main.trajectory_id),
+    sessionId: sessionIdOf(walked.main.entry.trajectory_id),
     cwd: target.workspace,
     profile,
-    blobs: document.blobs,
     agentId: undefined,
-    model: main.trajectory.agent.model?.name,
     tails: new Map(),
   };
 }
 
 /**
- * The rows the session's own file holds when `document` is written under `target`, built as `writeSession` builds
- * them and written nowhere, the request index whole: what the harness reads back on resume, which the derive reads
- * the same way (the file's last effort, the first result row for each call), and the index neither reads (GAPS
- * `per-turn-control`). The document is one the walk let through.
+ * The rows the session's own file holds when the admitted document (`admitted`) is written under `target`, built
+ * as `writeSession` builds them and written nowhere, the request index whole: what the harness reads back on
+ * resume, which the derive reads the same way (the file's last effort, the first result row for each call), and
+ * the index neither reads (GAPS `per-turn-control`).
  */
 export function mainFileRows(
-  document: SessionDocument,
+  walked: AdmittedDocument,
   profile: Profile,
   target: SessionTarget,
 ): FileRows {
-  return trajectoryRows(
-    rootTrajectory(document.trajectory),
-    mainContext(document, profile, target),
-  );
+  return trajectoryRows(walked.main, mainContext(walked, profile, target));
 }
 
 // The model strings the request indexes of the admitted trajectories the write lays out record (each request row's
-// `params.model`), in document order: the strings the write asks `profilesUnder` for, which reads each once, each
-// request row composed under its own.
-function recordedModels(trajectories: readonly TrajectoryWithSteps[]): readonly string[] {
-  return trajectories.flatMap((trajectory) =>
-    sideRowsOf(trajectory).flatMap((row) =>
-      row.type === "api-request" ? [(row as ApiRequestRow).params.model] : [],
-    ),
+// `params.model`), in document order, the rows laid out by the plans the walk admitted: the strings the write asks
+// `profilesUnder` for, which reads each once, each request row composed under its own.
+function recordedModels(trajectories: readonly AdmittedTrajectory[]): readonly string[] {
+  return trajectories.flatMap(({ entry, steps }) =>
+    sideRowsOf(entry, (index) => {
+      const step = steps[index];
+
+      return step?.kind === "response" ? step.plan : undefined;
+    }).flatMap((row) => (row.type === "api-request" ? [(row as ApiRequestRow).params.model] : [])),
   );
 }
 
 /**
- * Admit the document for `writeSession`, nothing created: the store's refusal, whole, the walk naming the document
- * no drop makes writable on the way.
+ * The document as the walk admits it under `workspace`, the cwd the session claims, nothing created: the store's
+ * refusal, whole, the walk naming the document no drop makes writable on the way, else the document as the last
+ * pass admitted it (admitted.ts; the contract's admit runs the passes to the fixed point), the one way to the rows
+ * for `writeSession` and to the derivation.
  *
  * @throws {UnsupportedFieldsError} the document carries a field no row has a place for, every one named by path
  * @throws {UnwritableDocumentError} no trajectory; the root's id not well formed (the file is named by its hash); a response naming no model, its trajectory none; a session left stepless
  */
+export function admitted(document: SessionDocument, workspace: string): AdmittedDocument {
+  return admitWalk(HARNESS_NAME, document.trajectory, (reduced) =>
+    admission(reduced, workspace, document.blobs),
+  );
+}
+
+/**
+ * Admit the document for `writeSession`, nothing created: the store's refusal, whole.
+ *
+ * @throws as `admitted`
+ */
 export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
-  admitByWalk(HARNESS_NAME, walk, document, target);
+  admitted(document, target.workspace);
 }
 
 /**
@@ -1605,10 +1520,9 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
  * file answers for it under the profile `profilesUnder` reads for the row's own model string.
  *
  * @returns the session id the harness resumes by and every file written
- * @throws as `admit`, before anything is built
+ * @throws as `admitted`, before anything is built
  * @throws {MissingExemplarError} a step needs an exemplar the profile lacks
- * @throws {Error} a recorded sidechain names a file outside the session folder, or a request row's string has no
- *   profile in `recorded`
+ * @throws {Error} a request row's string has no profile in `recorded`
  */
 export async function writeSession(
   document: SessionDocument,
@@ -1616,35 +1530,28 @@ export async function writeSession(
   target: Placement,
   profilesUnder: ProfilesUnder,
 ): Promise<SessionFiles> {
-  admit(document, profile, target);
+  const walked = admitted(document, target.workspace);
 
-  const main = rootTrajectory(document.trajectory);
-  const sidechains = document.trajectory.trajectories.filter((trajectory) =>
-    isSidechainOf(main, trajectory),
-  );
+  const { main, sidechains } = walked;
   const recorded = await profilesUnder(recordedModels([main, ...sidechains]));
-  const context = mainContext(document, profile, target);
+  const context = mainContext(walked, profile, target);
   const { sessionId } = context;
   const path = sessionPath(target.home, target.workspace, sessionId);
-  const rows = prunedIndex(trajectoryRows(main, context), main, context.blobs, recorded);
+  const rows = prunedIndex(trajectoryRows(main, context), main, recorded);
   const pending: Pending[] = [{ path, write: () => writeRows(path, rows) }];
   const sidechainDir = join(dirname(path), sessionId);
-  for (const trajectory of sidechains) {
+  for (const sidechain of sidechains) {
     pending.push(
       ...sidechainFiles(
-        trajectory,
+        sidechain,
         sidechainDir,
-        {
-          ...context,
-          agentId: trajectory.trajectory_id,
-          model: trajectory.trajectory.agent.model?.name ?? context.model,
-        },
+        { ...context, agentId: sidechain.entry.trajectory_id },
         recorded,
       ),
     );
   }
 
-  const tasks = taskFiles(target.home, sessionId, replayTasks(main));
+  const tasks = taskFiles(target.home, sessionId, replayTasks(main.entry));
 
   for (const file of pending) await file.write();
 

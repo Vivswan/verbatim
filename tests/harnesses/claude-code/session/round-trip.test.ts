@@ -30,7 +30,11 @@ import {
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { mainFileRows, writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import {
+  admitted,
+  mainFileRows,
+  writeRows,
+} from "../../../../src/harnesses/claude-code/session/write.ts";
 import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
@@ -2208,7 +2212,7 @@ test("the derive reads a turn's effort off the harness's own response row as the
     const read = await readSession(given);
     const written = await writeChecked(read, profile(), placedAt(join(home, "written"), WORKSPACE));
     const launcher = lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
-    const derive = mainFileRows(read, profile(), {
+    const derive = mainFileRows(admitted(read, WORKSPACE), profile(), {
       home: join(home, "derive"),
       workspace: WORKSPACE,
     }).efforts.findLast((effort) => effort !== undefined);

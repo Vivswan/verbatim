@@ -509,26 +509,30 @@ function rowsOf(step: Step): StepRows {
 /**
  * The steps' groups in the order the writer emits them: each step's after the step before's, a notice's back
  * among the step before's where its line puts it (noticePlace), as `placedBack` gives them for the groups they
- * then follow (every group emitted before the place, side-only and empty groups included).
+ * then follow (every group emitted before the place, side-only and empty groups included). `steps` are the
+ * steps with whatever rides beside each (the walk's admitted step, or the step alone).
  */
-export function emittedGroups<T extends { readonly line?: number }>(
-  steps: readonly Step[],
-  groupsOf: (step: Step, index: number) => T[],
-  placedBack: (step: Step, groups: T[], before: readonly T[]) => T[],
+export function emittedGroups<
+  S extends { readonly step: Step },
+  T extends { readonly line?: number },
+>(
+  steps: readonly S[],
+  groupsOf: (step: S, index: number) => T[],
+  placedBack: (step: S, groups: T[], before: readonly T[]) => T[],
 ): T[] {
   const emitted: T[] = [];
   // Where the step before's groups begin, so a notice can go back among them.
   let start = 0;
-  for (const [index, step] of steps.entries()) {
-    const groups = groupsOf(step, index);
-    const within = noticePlace(step, recordOf(step), groups, emitted.slice(start));
+  for (const [index, entry] of steps.entries()) {
+    const groups = groupsOf(entry, index);
+    const within = noticePlace(entry.step, recordOf(entry.step), groups, emitted.slice(start));
     if (within === -1) {
       // A step emitting no row (a tail's turn, written into its row) leaves the step before's span open.
       if (groups.length > 0) start = emitted.length;
       emitted.push(...groups);
     } else {
       const place = start + within;
-      emitted.splice(place, 0, ...placedBack(step, groups, emitted.slice(0, place)));
+      emitted.splice(place, 0, ...placedBack(entry, groups, emitted.slice(0, place)));
     }
   }
 
@@ -546,8 +550,8 @@ export function sideRowsOf(
   planAt: (index: number) => ResultPlan | undefined = () => undefined,
 ): StoreRow[] {
   const emitted = emittedGroups(
-    trajectory.steps,
-    (step, index) => {
+    trajectory.steps.map((step) => ({ step })),
+    ({ step }, index) => {
       const plan = planAt(index);
 
       return stepGroups(step, plan === undefined ? undefined : { plan });

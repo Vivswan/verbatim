@@ -47,6 +47,7 @@ import {
   without,
 } from "../../census/record-contract.ts";
 import {
+  admittedMain,
   FULL_SESSION,
   fixtureValues,
   foreignDocument,
@@ -55,6 +56,7 @@ import {
   profile,
   rowsOf,
   SESSION_ID,
+  unplaced,
   WORKSPACE,
   withScratch,
   writeChecked,
@@ -345,7 +347,7 @@ test("an edited compaction summary rewrites the summary row's content under the 
 // The system turn's agent listing is recomputed from the placement's `.claude/agents` and the config directory's
 // beside the bundled entries (GAPS `agents`), as the skill listing is from its SKILL.md files.
 test("an agent under the workspace's .claude/agents is listed in the derived system turn beside the bundled one", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -425,7 +427,7 @@ test("pruned-requests: an edited prompt drops exactly the request rows the edite
     const { back, kept, dropped } = await prunedByPromptEdit(home);
     const main = rootTrajectory(back.trajectory);
     const seen = new Set(
-      composeMessages(main, back.blobs, "system-turns", "all")
+      composeMessages(admittedMain(back), "system-turns", "all")
         .seen.flatMap(sentForms)
         .map(messageHash),
     );
@@ -655,7 +657,7 @@ test("a summary, the user row after it, and a local command's notice compose as 
   const output = textOf(main.steps[LOCAL_COMMAND]?.content?.[0]);
   expect(output).toStartWith("<local-command-stdout>");
 
-  const { messages } = composeMessages(main, document.blobs, "system-turns", "all");
+  const { messages } = composeMessages(admittedMain(document), "system-turns", "all");
   const from = messages.findIndex((message) => message.content[0]?.text === `${summary}\n`);
   expect(from).toBeGreaterThan(-1);
   expect(messages.slice(from).map(({ role, content }) => ({ role, content }))).toEqual([

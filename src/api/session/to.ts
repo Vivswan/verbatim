@@ -68,10 +68,11 @@ export function recordedCwd(document: AtifTrajectory): string | undefined {
 }
 
 /**
- * The workspace the written session claims, and the one a store judges the document against under `to` and under
- * `request` alike: the trajectory's first environment's cwd as recorded (an empty one records nothing), else the
- * caller's, else the process's. A recording names the cwd the session had, so it is kept whatever directory the
- * caller names. Nothing is resolved here; each command resolves the directory it selected.
+ * The workspace the written session claims, and the one a store judges the document against under `to`: the
+ * trajectory's first environment's cwd as recorded (an empty one records nothing), else the caller's, else the
+ * process's (`request` claims an empty temp tree instead, its placement's). A recording names the cwd the session
+ * had, so it is kept as spelled whatever directory the caller names; nothing is resolved here, and `to` resolves a
+ * directory the caller names only when it is the one selected.
  */
 export function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
   const cwd = recordedCwd(document);

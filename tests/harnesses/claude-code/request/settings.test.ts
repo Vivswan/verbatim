@@ -49,6 +49,7 @@ import {
   systemTurnsProfile,
   turnTexts,
   UNFINISHED,
+  unplaced,
   withRows,
   withRowsBeforeCompaction,
   withScratch,
@@ -1349,7 +1350,7 @@ test("an alias target variable is quiet under a request naming a full model id a
 // Measured under claude-fable-5-1 (GAPS `settings-files`): the variable moved the body's control and the new turn's
 // over rows at xhigh and took the Agent tool's `effort` parameter away, a later file's variable won.
 test("the env effort variable sets the body's control and the new turn's over the session's own, takes the Agent tool's effort parameter, and the later file wins, user, project, local", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, env, at } = lab;
@@ -1384,7 +1385,7 @@ test("the env effort variable sets the body's control and the new turn's over th
 // Measured: a cap of low alone drew low on the body and the control, and low beside a variable of high drew low;
 // the cases no capture measured refuse by file.
 test("maxEffortLevel caps the variable and the default, clamps max, leaves a lower variable, and is no cap at max; a second file's cap, a stored turn above it, and a cap under modelSettings refuse", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, env, at } = lab;
@@ -1416,7 +1417,7 @@ test("maxEffortLevel caps the variable and the default, clamps max, leaves a low
 // The betas switch loads the deferred tools' schemas inline, which no profile keeps (measured), so it refuses by
 // the file a live run lays from the config directory into the sandbox's; `0` leaves the request as it was.
 test("the betas switch refuses naming the user settings file, the one the live placement lays under the sandbox home; off, it leaves the request as it was", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, env, at, placement } = lab;
@@ -1448,7 +1449,7 @@ test("the betas switch refuses naming the user settings file, the one the live p
 // the refusal is about the run, never about the documents beside it. A handler of another documented type, or with
 // the page's other fields, refuses the same way rather than as a shape outside the measured settings.
 test("a hook handler or a project-scope MCP server refuses the derive as ExternalRunError naming the file and key and pointing at --live; the same placement without them derives with the CLAUDE.md quoted", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, at, placement } = lab;
@@ -1521,7 +1522,7 @@ test(
   "the attribution strings replace the reminder's two lines at an opening, an empty one drops its pair, both empty drop the block; a later turn " +
     "announces them where its row holds other lines, both empty the withdrawal over a row; a headless reminder refuses",
   async () => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch(async (scratch) => {
       const lab = await settingsLab(scratch);
       const { files, set, at, placement } = lab;
@@ -1643,7 +1644,7 @@ test(
 // opens made no model call, one on a session it reopens and a profile listing the tool among the deferred tools are
 // unmeasured: all three refuse by file.
 test("enableWorkflows false takes the Workflow tool out at an opening and a reopening and its skill out of every listing sent, a continued session keeping the tool; an opened or reopened session's compaction and a deferred Workflow refuse", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, at, heading } = lab;

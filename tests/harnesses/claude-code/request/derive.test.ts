@@ -51,7 +51,7 @@ import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
 import { plantLines, plantSession } from "../../../helpers/sessions/claude_code.ts";
-import { keysTo, planted } from "../../census/record-contract.ts";
+import { keysTo, planted, without } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
   AGENTS_ATTACHMENT,
@@ -79,6 +79,7 @@ import {
   LISTING_ATTACHMENTS,
   OWN_ROWS_SESSION_ID,
   PIECES,
+  personRow,
   placementsUnder,
   profile,
   remindersProfile,
@@ -97,6 +98,7 @@ import {
   texts,
   turnTexts,
   UNFINISHED,
+  unplaced,
   WORKSPACE,
   wireRoles,
   withRows,
@@ -108,7 +110,7 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { OTHER_ID, responseMessage } from "../harness/lines.ts";
+import { OTHER_ID, responseMessage, rowObject } from "../harness/lines.ts";
 import {
   recordOf as recordAsGiven,
   withRecord,
@@ -277,7 +279,7 @@ test("every message and system block names what it renders: a written session's 
     expect(messages.at(-2)?.origin).toEqual({ from: "turn" });
     expect(messages.at(-1)?.origin).toEqual({ from: "injected", kind: "system-turn" });
   });
-  const foreign = answeredForeign();
+  const foreign = unplaced(answeredForeign());
   await withScratch(async (scratch) => {
     const workspace = join(scratch, "work");
     const home = join(scratch, "home");
@@ -424,212 +426,223 @@ test("a compaction after the harness's own boundary: the reminders before the pr
 // boundary, a person's turn since it changing nothing; the rows before the boundary count for nothing unless the
 // boundary preserved them, an instructions row there storing a type the derive does not lay included, which the
 // same row since it refuses.
-test("a user turn after the harness's own boundary reads the rows since it: a piece goes again where its row is missing, the changed-date line over a date row, a snapshot row changes nothing, and a row before the boundary is read only where the boundary preserved it", async () => {
-  const stored = await readSession(AFTER_COMPACTION_SESSION);
-  const steps = stepsOf(stored);
-  const summaryAt = steps.findIndex((step) => step.compaction !== undefined);
-  const dateRow = { type: "date", date: "2026-03-04" };
-  const modelRow = {
-    type: "model",
-    identity: { modelId: SESSION_MODEL, marketingName: null, knowledgeCutoff: null },
-    text: `You are powered by the model ${SESSION_MODEL}.`,
-  };
-  const snapshotRow = { type: "prompt_snapshot", systemPrompt: ["A prompt."] };
-  // An instructions row storing a file of a type the derive does not lay (GAPS `resume-announcements`).
-  const localRow = {
-    type: "instructions",
-    files: [{ path: `${WORKSPACE}/CLAUDE.local.md`, type: "Local", content: "Be brief." }],
-  };
-  // Rows right after the summary, before the hand-written turn.
-  const afterSummary = (rows: readonly JsonObject[]): SessionDocument =>
-    withRowsBefore(stored, rows, summaryAt + 1);
-  // A row before the boundary that the boundary preserved: an automatic compaction keeps the last response and the
-  // turn that was running with its attachment rows, and the harness reads them as standing (a fenced check of a
-  // harness-compacted session at 2.1.358, GAPS `auto-compaction`).
-  const preservedBeforeCompaction = (attachment: JsonObject): SessionDocument => {
-    const uuid = "00000000-0000-4000-8000-0000000000c9";
-    const document = withStepsBefore(stored, [attachmentStep(uuid, attachment)], summaryAt);
-    const row = keysTo(["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries", 0, "row"]);
-    const preserved = (field: string) =>
-      row.step(summaryAt + 1, "compactMetadata", "preservedMessages", field);
-
-    return planted(planted(document, preserved("uuids"), [uuid]), preserved("allUuids"), [uuid]);
-  };
-  await withScratch(async (scratch) => {
-    const home = join(scratch, "home");
-    const memory = join(home, memoryPath(WORKSPACE));
-    await plantLines(memory, ["# Memory\n\n- Keep it short.\n"]);
-    const placement = placementsUnder(home).fixturePlacement;
-    // An instructions row quoting the placement's two files as the harness stores them, trimmed, so a continuing
-    // read re-reads nothing.
-    const instructionsRow = {
-      type: "instructions",
-      files: [
-        {
-          path: `${WORKSPACE}/CLAUDE.md`,
-          type: "Project",
-          content: readFileSync(join(FULL_TREE, "CLAUDE.md"), "utf8").trim(),
-        },
-        { path: memory, type: "AutoMem", content: readFileSync(memory, "utf8").trim() },
-      ],
+test(
+  "a user turn after the harness's own boundary reads the rows since it: a piece goes again where its row is missing, " +
+    "the changed-date line over a date row, a snapshot row changes nothing, and a row before the boundary is read only where the boundary preserved it",
+  async () => {
+    const stored = await readSession(AFTER_COMPACTION_SESSION);
+    const steps = stepsOf(stored);
+    const summaryAt = steps.findIndex((step) => step.compaction !== undefined);
+    const dateRow = { type: "date", date: "2026-03-04" };
+    const modelRow = {
+      type: "model",
+      identity: { modelId: SESSION_MODEL, marketingName: null, knowledgeCutoff: null },
+      text: `You are powered by the model ${SESSION_MODEL}.`,
     };
-    const cases: readonly {
-      readonly name: string;
-      readonly document: SessionDocument;
-      readonly reminders: boolean;
-      readonly date: "afresh" | "changed";
-      readonly model: boolean;
-      readonly agents: boolean;
-      readonly deferred?: boolean;
-      readonly attribution?: boolean;
-    }[] = [
-      {
-        name: "no row since",
-        document: stored,
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "an instructions row since",
-        document: withRows(stored, [instructionsRow]),
-        reminders: false,
-        date: "afresh",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "a date row since",
-        document: withRows(stored, [dateRow]),
-        reminders: true,
-        date: "changed",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "a model row after the last turn",
-        document: withRows(stored, [modelRow]),
-        reminders: true,
-        date: "afresh",
-        model: false,
-        agents: true,
-      },
-      {
-        name: "a model row before the last turn",
-        document: afterSummary([modelRow]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "an agents row since",
-        document: withRows(stored, [AGENTS_ATTACHMENT]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: false,
-      },
-      {
-        name: "an agents row before the boundary",
-        document: withRowsBeforeCompaction(stored, [AGENTS_ATTACHMENT]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "an agents row before the boundary that the boundary preserved",
-        document: preservedBeforeCompaction(AGENTS_ATTACHMENT),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: false,
-      },
-      {
-        name: "a snapshot row since",
-        document: withRows(stored, [snapshotRow]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "an instructions row storing a Local file before the boundary",
-        document: withRowsBeforeCompaction(stored, [localRow]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-      },
-      {
-        name: "a deferred row since",
-        document: withRows(stored, [DEFERRED_ATTACHMENT]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-        deferred: false,
-      },
-      {
-        name: "an attribution row since",
-        document: withRows(stored, [ATTRIBUTION_ATTACHMENT]),
-        reminders: true,
-        date: "afresh",
-        model: true,
-        agents: true,
-        attribution: false,
-      },
-    ];
-    for (const {
-      name,
-      document,
-      reminders,
-      date,
-      model,
-      agents,
-      deferred = true,
-      attribution = true,
-    } of cases) {
-      const messages =
-        derive(document, { type: "user", text: "Next." }, placement, {
+    const snapshotRow = { type: "prompt_snapshot", systemPrompt: ["A prompt."] };
+    // An instructions row storing a file of a type the derive does not lay (GAPS `resume-announcements`).
+    const localRow = {
+      type: "instructions",
+      files: [{ path: `${WORKSPACE}/CLAUDE.local.md`, type: "Local", content: "Be brief." }],
+    };
+    // Rows right after the summary, before the hand-written turn.
+    const afterSummary = (rows: readonly JsonObject[]): SessionDocument =>
+      withRowsBefore(stored, rows, summaryAt + 1);
+    // A row before the boundary that the boundary preserved: an automatic compaction keeps the last response and the
+    // turn that was running with its attachment rows, and the harness reads them as standing (a fenced check of a
+    // harness-compacted session at 2.1.358, GAPS `auto-compaction`).
+    const preservedBeforeCompaction = (attachment: JsonObject): SessionDocument => {
+      const uuid = "00000000-0000-4000-8000-0000000000c9";
+      const document = withStepsBefore(stored, [attachmentStep(uuid, attachment)], summaryAt);
+      const row = keysTo([
+        "extensions",
+        VERBATIM_EXTENSION_NAMESPACE,
+        "record",
+        "entries",
+        0,
+        "row",
+      ]);
+      const preserved = (field: string) =>
+        row.step(summaryAt + 1, "compactMetadata", "preservedMessages", field);
+
+      return planted(planted(document, preserved("uuids"), [uuid]), preserved("allUuids"), [uuid]);
+    };
+    await withScratch(async (scratch) => {
+      const home = join(scratch, "home");
+      const memory = join(home, memoryPath(WORKSPACE));
+      await plantLines(memory, ["# Memory\n\n- Keep it short.\n"]);
+      const placement = placementsUnder(home).fixturePlacement;
+      // An instructions row quoting the placement's two files as the harness stores them, trimmed, so a continuing
+      // read re-reads nothing.
+      const instructionsRow = {
+        type: "instructions",
+        files: [
+          {
+            path: `${WORKSPACE}/CLAUDE.md`,
+            type: "Project",
+            content: readFileSync(join(FULL_TREE, "CLAUDE.md"), "utf8").trim(),
+          },
+          { path: memory, type: "AutoMem", content: readFileSync(memory, "utf8").trim() },
+        ],
+      };
+      const cases: readonly {
+        readonly name: string;
+        readonly document: SessionDocument;
+        readonly reminders: boolean;
+        readonly date: "afresh" | "changed";
+        readonly model: boolean;
+        readonly agents: boolean;
+        readonly deferred?: boolean;
+        readonly attribution?: boolean;
+      }[] = [
+        {
+          name: "no row since",
+          document: stored,
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "an instructions row since",
+          document: withRows(stored, [instructionsRow]),
+          reminders: false,
+          date: "afresh",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "a date row since",
+          document: withRows(stored, [dateRow]),
+          reminders: true,
+          date: "changed",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "a model row after the last turn",
+          document: withRows(stored, [modelRow]),
+          reminders: true,
+          date: "afresh",
+          model: false,
+          agents: true,
+        },
+        {
+          name: "a model row before the last turn",
+          document: afterSummary([modelRow]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "an agents row since",
+          document: withRows(stored, [AGENTS_ATTACHMENT]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: false,
+        },
+        {
+          name: "an agents row before the boundary",
+          document: withRowsBeforeCompaction(stored, [AGENTS_ATTACHMENT]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "an agents row before the boundary that the boundary preserved",
+          document: preservedBeforeCompaction(AGENTS_ATTACHMENT),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: false,
+        },
+        {
+          name: "a snapshot row since",
+          document: withRows(stored, [snapshotRow]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "an instructions row storing a Local file before the boundary",
+          document: withRowsBeforeCompaction(stored, [localRow]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+        },
+        {
+          name: "a deferred row since",
+          document: withRows(stored, [DEFERRED_ATTACHMENT]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+          deferred: false,
+        },
+        {
+          name: "an attribution row since",
+          document: withRows(stored, [ATTRIBUTION_ATTACHMENT]),
+          reminders: true,
+          date: "afresh",
+          model: true,
+          agents: true,
+          attribution: false,
+        },
+      ];
+      for (const {
+        name,
+        document,
+        reminders,
+        date,
+        model,
+        agents,
+        deferred = true,
+        attribution = true,
+      } of cases) {
+        const messages =
+          derive(document, { type: "user", text: "Next." }, placement, {
+            model: SESSION_MODEL,
+            date: "2026-03-05",
+          }).messages ?? [];
+        const turn = texts(messages.at(-2));
+        const system = texts(messages.at(-1)).join("\n\n");
+        expect(turn.at(-1), name).toBe("Next.");
+        expect(
+          turn.some((text) => text.startsWith(INSTRUCTIONS_OPENING)),
+          name,
+        ).toBe(reminders);
+        expect(
+          turn.some((text) => text.startsWith(MEMORY_OPENING)),
+          name,
+        ).toBe(reminders);
+        expect(
+          turn.some((text) => text.startsWith("<system-reminder>\nAttribution")),
+          name,
+        ).toBe(attribution);
+        expect(system.endsWith("Today's date is 2026-03-05."), name).toBe(date === "afresh");
+        expect(system.includes("The date has changed. Today's date is now 2026-03-05."), name).toBe(
+          date === "changed",
+        );
+        expect(system.includes(`You are powered by the model ${SESSION_MODEL}.`), name).toBe(model);
+        expect(system.includes("Available agent types"), name).toBe(agents);
+        expect(system.includes("The following deferred tools are now available"), name).toBe(
+          deferred,
+        );
+      }
+      expect(() =>
+        derive(withRows(stored, [localRow]), { type: "user", text: "Next." }, placement, {
           model: SESSION_MODEL,
           date: "2026-03-05",
-        }).messages ?? [];
-      const turn = texts(messages.at(-2));
-      const system = texts(messages.at(-1)).join("\n\n");
-      expect(turn.at(-1), name).toBe("Next.");
-      expect(
-        turn.some((text) => text.startsWith(INSTRUCTIONS_OPENING)),
-        name,
-      ).toBe(reminders);
-      expect(
-        turn.some((text) => text.startsWith(MEMORY_OPENING)),
-        name,
-      ).toBe(reminders);
-      expect(
-        turn.some((text) => text.startsWith("<system-reminder>\nAttribution")),
-        name,
-      ).toBe(attribution);
-      expect(system.endsWith("Today's date is 2026-03-05."), name).toBe(date === "afresh");
-      expect(system.includes("The date has changed. Today's date is now 2026-03-05."), name).toBe(
-        date === "changed",
-      );
-      expect(system.includes(`You are powered by the model ${SESSION_MODEL}.`), name).toBe(model);
-      expect(system.includes("Available agent types"), name).toBe(agents);
-      expect(system.includes("The following deferred tools are now available"), name).toBe(
-        deferred,
-      );
-    }
-    expect(() =>
-      derive(withRows(stored, [localRow]), { type: "user", text: "Next." }, placement, {
-        model: SESSION_MODEL,
-        date: "2026-03-05",
-      }),
-    ).toThrow("stores a file of type Local");
-  });
-});
+        }),
+      ).toThrow("stores a file of type Local");
+    });
+  },
+);
 
 // Under another model string the turn after a boundary sends the environment piece whole however its rows read
 // (three fenced resumes at 2.1.358, the environment row since the boundary matching the placement); the row's
@@ -690,7 +703,7 @@ test("a compaction whose history as sent holds no response is refused by name: t
 });
 
 test("a document from elsewhere opens on the new turn: the reminders regenerated from the placement before its text, then the system turn, the unanswered prompt before it answered by the harness's own response", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const workspace = join(scratch, "work");
     const home = join(scratch, "home");
@@ -810,7 +823,7 @@ test("a session whose only attachment row is a rendered reminder opens afresh on
 });
 
 test("a slot the caller fixes wins over the rule: the date and the model as given", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch((scratch) => {
     const slots = { date: "2026-03-04", model: "other-model" };
     const request = derive(
@@ -846,7 +859,7 @@ test("a session whose last request follows the opening attachments gets one syst
 });
 
 test("a document written here and read back still opens with the reminders and the system turn", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -872,7 +885,7 @@ test("a document written here and read back still opens with the reminders and t
 });
 
 test("a system step from elsewhere is the meta row the writer gives it, which the harness never answers: the request derived before the round trip and after it are one", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -1000,7 +1013,7 @@ test("a result the boundary kept without its call is left out of the request aft
 // after it (fenced compactions of written sessions, with and without a CLAUDE.md), none of the other reminders a
 // user turn opens with; its history holds the boundary's summary, which the prompt names.
 test("a compact turn on a session the harness never opened carries the instruction files before the prompt and the date alone after it", async () => {
-  const foreign = answeredForeign();
+  const foreign = unplaced(answeredForeign());
   await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -1022,8 +1035,15 @@ test("a read session edited before its last request is derived from the edit, no
     const [main] = read.trajectory.trajectories;
     if (main === undefined) throw new Error("no main trajectory");
 
+    // A step edited to one text: a response of one row carries one time, so its end goes with the rows it had.
     const edit = (index: number, text: string) =>
-      planted(read, ["trajectories", 0, "steps", index, "content"], [textBlock(text)]);
+      without(planted(read, ["trajectories", 0, "steps", index, "content"], [textBlock(text)]), [
+        "trajectories",
+        0,
+        "steps",
+        index,
+        "end_time",
+      ]);
     const prompt = derive(
       edit(0, "An edited first prompt."),
       { type: "user", text: "Next." },
@@ -1053,25 +1073,37 @@ test("a read session edited before its last request is derived from the edit, no
   });
 });
 
-// A response row the writer restores from: its message with the usage the counts come from, around `text`.
-function responseRow(uuid: string, text: string): StoreRow {
-  return {
+// A response row as the reader keeps it under the step: the chain fields, its message with the usage the counts
+// come from and the block's identity alone (the step holds the text).
+function responseRow(uuid: string): StoreRow {
+  return rowObject({
     type: "assistant",
     uuid,
     apiBlockIndex: 0,
     message: {
-      ...responseMessage(textBlock(text)),
+      ...responseMessage({ type: "text" }),
       id: `msg_${uuid}`,
       stop_reason: "end_turn",
     },
-  };
+  }) as StoreRow;
 }
 
 test("two user turns of one text share a hash in the harness's request index, and each still names its own step", async () => {
   // The index as the harness writes it: a request before each response, naming the messages sent by hash.
   const user = messageHash({ role: "user", content: [{ type: "text", text: "continue" }] });
   const assistant = messageHash({ role: "assistant", content: [{ type: "text", text: "ok" }] });
-  const first: StoreRow = { type: "api-request", id: "r1", keep: 0, tail: [user], shapeHash: "s" };
+  const params = { model: SESSION_MODEL };
+  // The response rows' usage, which the step's metrics write.
+  const metrics = { input_tokens: 1, output_tokens: 1 };
+  const first: StoreRow = {
+    type: "api-request",
+    id: "r1",
+    keep: 0,
+    tail: [user],
+    shapeHash: "s",
+    cacheControl: [],
+    params,
+  };
   const second: StoreRow = {
     type: "api-request",
     id: "r2",
@@ -1079,21 +1111,24 @@ test("two user turns of one text share a hash in the harness's request index, an
     keep: 1,
     tail: [assistant, user],
     shapeHash: "s",
+    cacheControl: [],
+    params,
   };
   const document: SessionDocument = {
     ...foreignDocument(),
     trajectory: {
       ...foreignDocument().trajectory,
+      sessions: [],
       trajectories: [
         {
           type: "trajectory",
           trajectory_id: OTHER_ID,
           trajectory: { agent: { name: "claude-code", model: { name: SESSION_MODEL } } },
           steps: [
-            textStep("user", "continue", kept({ type: "user", uuid: "u1" })),
-            textStep("agent", "ok", kept(responseRow("a1", "ok"), [first])),
-            textStep("user", "continue", kept({ type: "user", uuid: "u2" })),
-            textStep("agent", "ok", kept(responseRow("a2", "ok"), [second])),
+            textStep("user", "continue", kept(personRow("u1"))),
+            { ...textStep("agent", "ok", kept(responseRow("a1"), [first])), metrics },
+            textStep("user", "continue", kept(personRow("u2"))),
+            { ...textStep("agent", "ok", kept(responseRow("a2"), [second])), metrics },
           ],
         },
       ],
@@ -1123,31 +1158,33 @@ test("the merged system turn names the first step that gives it a text: a system
   const picture: Step = {
     source: "system",
     content: [{ type: "image", source: { media_type: "image/png", digest } }],
-    extensions: kept({ type: "attachment", uuid: "t1", renderedRole: "system" }),
+    extensions: kept(
+      rowObject({
+        type: "attachment",
+        uuid: "t1",
+        attachment: { type: "example_picture" },
+        renderedRole: "system",
+        rendered: [{ content: [{ type: "image" }] }],
+      }) as StoreRow,
+    ),
   };
-  const environment = textStep(
-    "system",
+  const environment = attachmentStep(
+    "t2",
+    { type: "environment" },
     "# Environment\nShell: bash",
-    kept({
-      type: "attachment",
-      attachment: { type: "environment" },
-      uuid: "t2",
-      renderedRole: "system",
-    }),
+    "system",
+    "bare",
   );
   const document: SessionDocument = {
     trajectory: {
       ...foreignDocument().trajectory,
+      sessions: [],
       trajectories: [
         {
           type: "trajectory",
           trajectory_id: OWN_ROWS_SESSION_ID,
-          trajectory: { agent: { name: "claude-code", model: { name: SESSION_MODEL } } },
-          steps: [
-            picture,
-            environment,
-            textStep("user", "Hi.", kept({ type: "user", uuid: "u1" })),
-          ],
+          trajectory: { agent: { name: "claude-code" } },
+          steps: [picture, environment, textStep("user", "Hi.", kept(personRow("u1")))],
         },
       ],
     },
@@ -1180,17 +1217,26 @@ test("an image block in a reminder the user's message carries names the step and
   const reminder: Step = {
     source: "system",
     content: [{ type: "image", source: { media_type: "image/png", digest } }],
-    extensions: kept({ type: "attachment", uuid: "t1", renderedRole: "user" }),
+    extensions: kept(
+      rowObject({
+        type: "attachment",
+        uuid: "t1",
+        attachment: { type: "example_picture" },
+        renderedRole: "user",
+        rendered: [{ content: [{ type: "image" }] }],
+      }) as StoreRow,
+    ),
   };
   const document: SessionDocument = {
     trajectory: {
       ...foreignDocument().trajectory,
+      sessions: [],
       trajectories: [
         {
           type: "trajectory",
           trajectory_id: SEVERAL_BLOCK_SESSION_ID,
-          trajectory: { agent: { name: "claude-code", model: { name: SESSION_MODEL } } },
-          steps: [reminder, textStep("user", "What is this?", kept({ type: "user", uuid: "u1" }))],
+          trajectory: { agent: { name: "claude-code" } },
+          steps: [reminder, textStep("user", "What is this?", kept(personRow("u1")))],
         },
       ],
     },
@@ -1246,7 +1292,7 @@ function headerAt(profile: Profile, version: string): Profile {
 // (thirteen fenced builds at each version, every derived body exact), and the long member's first text `580` at
 // 2.1.358 (its fenced `request --check`), so the version hashes with the text.
 test("the billing header's version suffix follows the conversation's first message and the version: the measured values for texts, a short text, an empty history, and a compaction summary", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   const measured: [string, string, string][] = [
     ["2.1.353", "Say hello.", "741"],
     ["2.1.353", "Continue.", "6a5"],
@@ -1347,11 +1393,11 @@ test("a response's reasoning parts go out as stored under its row's own model st
       type: "model",
       identity: { modelId: "other-model", marketingName: "Other" },
     });
-    const own = suiteDocument("own-thinking", [
-      userStep("Think."),
-      modelRow,
-      thought(SESSION_MODEL),
-    ]);
+    const own = suiteDocument(
+      "own-thinking",
+      [userStep("Think."), modelRow, thought(SESSION_MODEL)],
+      SESSION_MODEL,
+    );
     const nameless = suiteDocument("nameless-thinking", [userStep("Think."), thought()]);
 
     expect(reasoning(own, under(SESSION_MODEL))).toEqual([1]);
@@ -1365,7 +1411,7 @@ test("a response's reasoning parts go out as stored under its row's own model st
 // Measured under `sonnet`: a file's sonnet target drew the target model's whole body, which no profile of the alias
 // serves, so the derive refuses the pair by file under the profile's model string.
 test("the derive refuses a file's alias target under a profile whose model string is that alias, and passes it under a full model id", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, at, placement } = lab;
@@ -1394,7 +1440,7 @@ test.each([
 ])(
   "a workspace spelling %j in its path leaves the system turn's pieces where they stand",
   async (opening) => {
-    const foreign = foreignDocument();
+    const foreign = unplaced(foreignDocument());
     await withScratch(async (scratch) => {
       const tree = join(scratch, "tree");
       const home = join(scratch, "home");

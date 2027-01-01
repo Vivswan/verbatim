@@ -2,7 +2,7 @@
 // shared budget's: sessions in this harness's own row shapes, which no other harness's store carries.
 
 import { upperFirst } from "es-toolkit";
-import type { Step } from "../../../atif/document/records.ts";
+import type { AtifTrajectory, Step } from "../../../atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../atif/document/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import {
@@ -139,13 +139,28 @@ function renderedRowStep(
   };
 }
 
+/**
+ * The suite's document with its steps timed as this store's rows time them: a response keeps its start and its
+ * end; any other step's row carries one time, read back as the step's start, so the member passes the walk whole
+ * (the shared builder gives every step an end).
+ */
+export function rowTimed(trajectory: AtifTrajectory): AtifTrajectory {
+  return {
+    ...trajectory,
+    trajectories: trajectory.trajectories.map((entry) => ({
+      ...entry,
+      steps: entry.steps.map(({ end_time, ...step }) =>
+        step.source === "agent" && end_time !== undefined ? { ...step, end_time } : step,
+      ),
+    })),
+  };
+}
+
 /** One exchange under a snapshot row without ToolSearch, so the profile keeps the inline-all tool list, every deferred tool's definition in it. */
 export const INLINE_TOOLS: SuiteMembers[string] = {
-  trajectory: document("probe-inline-tools", [
-    userStep("Say hello."),
-    SNAPSHOT_STEP,
-    agentStep("Hello."),
-  ]),
+  trajectory: rowTimed(
+    document("probe-inline-tools", [userStep("Say hello."), SNAPSHOT_STEP, agentStep("Hello.")]),
+  ),
   turn: { type: "user", text: "Say it again." },
 };
 
@@ -156,46 +171,48 @@ export const INLINE_TOOLS: SuiteMembers[string] = {
  * budget bare.
  */
 export const RESULT_REMINDERS: SuiteMembers[string] = {
-  trajectory: document("probe-result-reminders", [
-    userStep("Read the four notes."),
-    agentStep(
-      "Reading all four.",
-      NOTE_NAMES.map((name, index) =>
-        toolAction(
-          `call-${index + 1}`,
-          "Read",
-          { file_path: `${NOTES_DIR}/${name}.md` },
-          NOTE_RESULT(name),
+  trajectory: rowTimed(
+    document("probe-result-reminders", [
+      userStep("Read the four notes."),
+      agentStep(
+        "Reading all four.",
+        NOTE_NAMES.map((name, index) =>
+          toolAction(
+            `call-${index + 1}`,
+            "Read",
+            { file_path: `${NOTES_DIR}/${name}.md` },
+            NOTE_RESULT(name),
+          ),
         ),
       ),
-    ),
-    renderedRowStep(
-      "00000000-0000-4000-8000-0000000000b1",
-      3,
-      { type: "total_tokens_reminder", text: BUDGET_ROW_TEXT },
-      BUDGET_ROW_TEXT,
-      "system",
-    ),
-    renderedRowStep(
-      "00000000-0000-4000-8000-0000000000b2",
-      4,
-      { type: "edited_text_file", filename: EDITED_FILE, snippet: EDITED_SNIPPET },
-      EDITED_NOTICE,
-      "user",
-    ),
-    renderedRowStep(
-      "00000000-0000-4000-8000-0000000000b3",
-      5,
-      {
-        type: "nested_memory",
-        path: NESTED_FILE,
-        content: { path: NESTED_FILE, type: "Project", content: NESTED_CONTENT },
-      },
-      NESTED_MEMORY,
-      "user",
-    ),
-    agentStep("All four read."),
-  ]),
+      renderedRowStep(
+        "00000000-0000-4000-8000-0000000000b1",
+        3,
+        { type: "total_tokens_reminder", text: BUDGET_ROW_TEXT },
+        BUDGET_ROW_TEXT,
+        "system",
+      ),
+      renderedRowStep(
+        "00000000-0000-4000-8000-0000000000b2",
+        4,
+        { type: "edited_text_file", filename: EDITED_FILE, snippet: EDITED_SNIPPET },
+        EDITED_NOTICE,
+        "user",
+      ),
+      renderedRowStep(
+        "00000000-0000-4000-8000-0000000000b3",
+        5,
+        {
+          type: "nested_memory",
+          path: NESTED_FILE,
+          content: { path: NESTED_FILE, type: "Project", content: NESTED_CONTENT },
+        },
+        NESTED_MEMORY,
+        "user",
+      ),
+      agentStep("All four read."),
+    ]),
+  ),
   turn: { type: "user", text: "Which note is longest?" },
 };
 

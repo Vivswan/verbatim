@@ -64,6 +64,7 @@ import {
   TOOL_LOADED,
   texts,
   toolSearchAction,
+  unplaced,
   WORKSPACE,
   withScratch,
   withSteps,
@@ -1557,7 +1558,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
 // text, a listing already naming the family, and the switch on a later turn or a compaction (whether the stored
 // listing gains the tools) are unmeasured and refuse.
 test("the todo switch lists the four Task tools in name order, or TodoWrite beside the tasks variable off, at an opening; a due reminder, a listing already naming the family, a later turn, and a compaction refuse by file", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, env, at, heading } = lab;
@@ -1610,7 +1611,7 @@ test("the todo switch lists the four Task tools in name order, or TodoWrite besi
 // (the permissions page: exempt while another tool remains), a later turn, the compaction's request on one, an
 // effort setting on a compaction, and an emptied listing are unmeasured and refuse by file.
 test("a bare deny rule removes its tool from the tools and the listing, a command pattern leaves it; whole-tool forms, Read, ToolSearch, EndConversation, a later turn, a compaction, and an emptied listing refuse", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, env, at } = lab;
@@ -1680,7 +1681,7 @@ test("a bare deny rule removes its tool from the tools and the listing, a comman
 // deferred listing (a profile's or a stored shape's), the pair is unmeasured, so the derive refuses by file rather
 // than keeping or removing the tool.
 test("an MCP deny rule passes a request carrying no MCP tool and refuses by file one that carries an MCP tool, inline or deferred", async () => {
-  const foreign = foreignDocument();
+  const foreign = unplaced(foreignDocument());
   await withScratch(async (scratch) => {
     const lab = await settingsLab(scratch);
     const { files, set, at, placement } = lab;

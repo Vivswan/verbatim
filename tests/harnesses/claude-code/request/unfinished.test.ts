@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
@@ -43,10 +43,10 @@ import {
   OWN_ROWS_SESSION_ID,
   ownRowsWithResultOpener,
   PIECES,
-  PNG,
   PNG_BLOBS,
   PNG_PART,
   pendingDocument,
+  personRow,
   placementsUnder,
   remindersProfile,
   SESSION_ID,
@@ -66,6 +66,7 @@ import {
   withStepsBefore,
   wrapped,
 } from "../harness/fixtures.ts";
+import { rowObject } from "../harness/lines.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -84,29 +85,30 @@ const ATTRIBUTION_OPENING = /^<system-reminder>\nAttribution for git commits/;
 // The two days a resume may fall on: the one the session's date row records (no date line), and a later one.
 const RESUME_DAYS: readonly SlotValues[] = [{ date: FULL_SLOTS.date }, {}];
 
-// A reminder row the harness rendered on the user's side with a picture beside its text.
+// A reminder row the harness rendered on the user's side with a picture beside its text, as the reader keeps it:
+// the row keeps the fragment's form alone (the blocks' identities), and the text rendered as a block carries the
+// block's type in its extras.
 const MIXED_NOTE = wrapped("A note with a picture.");
 
 const MIXED_ROW: Step = {
   source: "system",
-  content: [{ type: "text", text: MIXED_NOTE }, PNG_PART],
-  extensions: kept({
-    type: "attachment",
-    uuid: "mixed-row",
-    attachment: { type: "example_note" },
-    renderedRole: "user",
-    rendered: [
-      {
-        content: [
-          textBlock(MIXED_NOTE),
-          {
-            type: "image",
-            source: { type: "base64", media_type: "image/png", data: PNG.toString("base64") },
-          },
-        ],
-      },
-    ],
-  } as unknown as StoreRow),
+  content: [
+    {
+      type: "text",
+      text: MIXED_NOTE,
+      extensions: { [VERBATIM_EXTENSION_NAMESPACE]: { extras: { type: "text" } } },
+    },
+    PNG_PART,
+  ],
+  extensions: kept(
+    rowObject({
+      type: "attachment",
+      uuid: "mixed-row",
+      attachment: { type: "example_note" },
+      renderedRole: "user",
+      rendered: [{ content: [{ type: "text" }, { type: "image" }] }],
+    }) as StoreRow,
+  ),
 };
 
 const ATTRIBUTION_ROW = attachmentStep("attribution-row", ATTRIBUTION_ATTACHMENT);
@@ -294,9 +296,7 @@ const BYTES_THEN_NOTES = [
 ].join("\n");
 // A stored notification as the reader keeps the harness's meta user row: a system step over the row's text.
 function notificationStep(text: string): Step {
-  const row = { type: "user", uuid: "notification-row", isMeta: true } as unknown as StoreRow;
-
-  return textStep("system", text, kept(row));
+  return textStep("system", text, kept({ ...personRow("notification-row"), isMeta: true }));
 }
 
 /** A row of the full fixture's file, by the fields the launches below read and copy. */

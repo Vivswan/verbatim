@@ -39,6 +39,7 @@ import {
   UNSPELLED_ID,
   type UnsupportedField,
   unspelledIds,
+  type WalkResult,
 } from "../../contract/walk/walk.ts";
 import {
   type ApiRequestShapeRow,
@@ -46,9 +47,28 @@ import {
   COMPACT_SUMMARY_KIND,
   HARNESS_NAME,
   NAMESPACE_KEYS,
+  type RenderedFragment,
   type StoreRow,
 } from "../harness/records.ts";
+import type {
+  AdmittedCompaction,
+  AdmittedContent,
+  AdmittedDocument,
+  AdmittedResponse,
+  AdmittedSidechain,
+  AdmittedStep,
+  AdmittedTrajectory,
+  AdmittedTurn,
+} from "../session/admitted.ts";
 import { environmentOf, systemInstructionsOf, toolDefinitionOf } from "../session/read.ts";
+import {
+  blockOfPart,
+  contentOfParts,
+  fitsFragments,
+  fragmentSlots,
+  injectedOf,
+  responseBlocks,
+} from "../store/parts.ts";
 import {
   callIdsOf,
   freshNameFault,
@@ -58,7 +78,12 @@ import {
   recordOf,
   recordOfTrajectory,
   resultIdsOf,
+  resultPlanOf,
+  sidechainDestination,
   sideRowsOf,
+  type TurnRow,
+  tailOf,
+  turnRowOf,
 } from "../store/retained.ts";
 import type { Faults, Walk } from "./identities.ts";
 import {
@@ -73,6 +98,7 @@ import {
 } from "./identities.ts";
 import { extrasStand, goneOf, injectedLeft, judgedParts } from "./parts.ts";
 import {
+  BOUNDARY_FIELDS,
   CARRIED_ANSWER,
   CARRIED_ANSWERS,
   type CarryingRecord,
@@ -87,6 +113,7 @@ import {
   HARNESS_KEY,
   HARNESS_VALUE,
   KEPT,
+  LAYOUT_UNFILLED,
   LIMITS,
   MAIN_META,
   META_LINK,
@@ -693,6 +720,176 @@ function judged(
   requireModels(out, document, main);
 
   return out;
+}
+
+/** One pass of the walk: the fields it names, and the document as admitted (session/admitted.ts), built when the contract's admit settles the pass that named nothing (the readers' pass, session/write.ts admitted). */
+export type Admission = WalkResult<AdmittedDocument>;
+
+// A shape the rules refuse, met on the pass that named nothing: the walk's own invariant, never a reader's guard.
+function unreachable(what: string, at: readonly FieldKey[], why: string): never {
+  throw new Error(
+    `the ${HARNESS_NAME} walk admitted ${fieldPath(...at)} and ${what} its rules refuse: ${why}`,
+  );
+}
+
+// An attachment row's fragments filled with the turn's parts, each in its fragment's form (a bare string's parts
+// as a string, a block fragment's as blocks), where the row keeps fragments; the parts fill the layout the rules
+// left (checkAttachmentContent).
+function admittedFragments(
+  row: TurnRow,
+  step: Step,
+  blobs: Blobs,
+  at: readonly FieldKey[],
+): readonly AdmittedContent[] | undefined {
+  if (row.kind !== "attachment") return undefined;
+
+  const { rendered } = row.entry.row;
+  const fragments = Array.isArray(rendered) ? (rendered as RenderedFragment[]) : undefined;
+  if (fragments === undefined) return undefined;
+
+  const parts = step.content ?? [];
+  if (!fitsFragments(fragments, parts)) unreachable("an attachment's content", at, LAYOUT_UNFILLED);
+
+  const slots = fragmentSlots(fragments);
+
+  return fragments.map((fragment, index) => {
+    const own = parts.filter((_part, slot) => slots[slot]?.fragment === index);
+
+    return typeof fragment.content === "string"
+      ? contentOfParts(own, [], blobs)
+      : own.map((part) => blockOfPart(part, [], blobs));
+  });
+}
+
+// A turn as its row restores it: the row it maps to (turnRowOf, over its first recorded row), its content, and
+// an attachment's fragments filled.
+function admittedTurn(step: Step, blobs: Blobs, at: readonly FieldKey[]): AdmittedTurn {
+  const record = recordOf(step);
+  const row = turnRowOf(step, record?.entries[0], injectedOf(step));
+
+  return {
+    kind: "turn",
+    step,
+    record,
+    tail: tailOf(step),
+    row,
+    content: contentOfParts(step.content ?? [], [], blobs),
+    fragments: admittedFragments(row, step, blobs, [...at, "content"]),
+  };
+}
+
+// A response as its rows write it: the model they name (the step's, else its trajectory's, else the session's,
+// requireModels), its blocks, and its result plan with each result group's content.
+function admittedResponse(
+  step: Step,
+  fallback: string | undefined,
+  blobs: Blobs,
+  at: readonly FieldKey[],
+): AdmittedResponse {
+  const model = step.model?.name ?? fallback;
+  if (model === undefined) unreachable("a response", at, NO_MODEL);
+
+  const plan = resultPlanOf(step);
+  const results = plan.results.map((group) => ({
+    ...group,
+    content: contentOfParts(group.action.output ?? [], [], blobs),
+  }));
+
+  return {
+    kind: "response",
+    step,
+    record: recordOf(step),
+    model,
+    blocks: responseBlocks(step, blobs),
+    plan: { ...plan, results },
+  };
+}
+
+// A compaction as its boundary row writes it: the three fields the store writes on every boundary, and the
+// summary where the step carries one.
+function admittedCompaction(step: Step, at: readonly FieldKey[]): AdmittedCompaction {
+  const { trigger, tokens_before, tokens_after, summary } = step.compaction ?? {};
+  if (trigger === undefined || tokens_before === undefined || tokens_after === undefined) {
+    unreachable("a boundary", [...at, "compaction"], BOUNDARY_FIELDS);
+  }
+
+  return {
+    kind: "compaction",
+    step,
+    trigger,
+    tokensBefore: tokens_before,
+    tokensAfter: tokens_after,
+    summary,
+  };
+}
+
+// A step by the rows it writes: a response's, a boundary's (the harness's step with a compaction; a person's is
+// refused), or a turn row's.
+function admittedStep(
+  step: Step,
+  fallback: string | undefined,
+  blobs: Blobs,
+  at: readonly FieldKey[],
+): AdmittedStep {
+  if (step.source === "agent") return admittedResponse(step, fallback, blobs, at);
+  if (step.compaction !== undefined) return admittedCompaction(step, at);
+
+  return admittedTurn(step, blobs, at);
+}
+
+// A trajectory with its steps admitted, each response naming the trajectory's agent's model where it names none,
+// the session's where the trajectory names none either (the writer's fallback).
+function admittedTrajectory(
+  document: AtifTrajectory,
+  entry: TrajectoryWithSteps,
+  index: number,
+  session: string | undefined,
+  blobs: Blobs,
+): AdmittedTrajectory {
+  const at = trajectoryKeys(document, index);
+  const fallback = entry.trajectory.agent.model?.name ?? session;
+  const steps = entry.steps.map((step, position) =>
+    admittedStep(step, fallback, blobs, [...at, "steps", position]),
+  );
+
+  return { entry, steps };
+}
+
+// The document on the pass that names nothing: the session's trajectory and its sidechains (every other record
+// the rules refused whole), each sidechain with the transcript it writes under the session folder.
+function admittedOf(document: AtifTrajectory, blobs: Blobs): AdmittedDocument {
+  const main = rootTrajectory(document);
+  const session = main.trajectory.agent.model?.name;
+  const sidechains = document.trajectories.flatMap((entry, index): AdmittedSidechain[] => {
+    if (entry === main) return [];
+
+    const at = trajectoryKeys(document, index);
+    if (!isSidechainOf(main, entry)) unreachable("a trajectory", at, NOT_SIDECHAIN);
+
+    const destination = sidechainDestination(entry, recordOfTrajectory(entry.trajectory));
+    if (destination === undefined) unreachable("a sidechain", at, NO_DESTINATION);
+
+    return [{ ...admittedTrajectory(document, entry, index, session, blobs), destination }];
+  });
+
+  return {
+    main: admittedTrajectory(document, main, rootIndex(document), session, blobs),
+    sidechains,
+  };
+}
+
+/**
+ * One pass of the store's walk over the document, the workspace the placement names, and its blobs: every field
+ * it names (unsupportedFields), and the document as admitted, built once no pass named a field, the one shape the
+ * rows and the derivation build from.
+ *
+ * @throws as `unsupportedFields`
+ */
+export function admission(document: AtifTrajectory, workspace: string, blobs: Blobs): Admission {
+  return {
+    fields: unsupportedFields(document, workspace, blobs),
+    settle: () => admittedOf(document, blobs),
+  };
 }
 
 /** The store's walk: this plug-in's rules over the document, its blobs, and the workspace the placement names. */

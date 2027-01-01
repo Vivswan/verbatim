@@ -30,6 +30,7 @@ import { versionNotice } from "../../../../src/harnesses/contract/harness/harnes
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
+  admittedMain,
   profile,
   rowsOf,
   SESSION_MODEL,
@@ -560,10 +561,7 @@ test("a notice row reads as a system step with its whole row retained, a text on
     // A local command's output reached the next request as the user's text (measured at 2.1.353), so the notice
     // composes as the user's text, merged with the adjacent user rows into one message that awaits no response;
     // the two notices without a text compose as nothing.
-    const main = document.trajectory.trajectories[0];
-    if (main === undefined) throw new Error("no main trajectory");
-
-    const { messages, awaited } = composeMessages(main, document.blobs, "system-turns", "all");
+    const { messages, awaited } = composeMessages(admittedMain(document), "system-turns", "all");
     expect(textsOf(messages)).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
     expect(awaited).toBe(false);
     const retained = steps.map((step) => recordOf(step)?.entries[0]?.row);
@@ -611,10 +609,7 @@ test("a texted notice other than a local command composes as nothing, its text k
       expect.objectContaining({ type: "text", text: "Scheduled task example fired." }),
       expect.objectContaining({ type: "text", text: LOCAL_COMMAND.content }),
     ]);
-    const main = document.trajectory.trajectories[0];
-    if (main === undefined) throw new Error("no main trajectory");
-
-    const { messages } = composeMessages(main, document.blobs, "system-turns", "all");
+    const { messages } = composeMessages(admittedMain(document), "system-turns", "all");
     expect(textsOf(messages)).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
     await withScratch(async (home) => {
       await expectWrittenByteEqual(document, path, home);
@@ -637,9 +632,7 @@ test("a texted notice other than a local command composes as nothing, its text k
       const rows = await rowsOf<{ subtype?: string; content?: string }>(written.paths[0] ?? "");
       expect(rows.find((row) => row.subtype === "informational")?.content).toBe("Edited note.");
     });
-    const editedMain = edited.trajectory.trajectories[0];
-    if (editedMain === undefined) throw new Error("no main trajectory");
-    const recomposed = composeMessages(editedMain, edited.blobs, "system-turns", "all").messages;
+    const recomposed = composeMessages(admittedMain(edited), "system-turns", "all").messages;
     expect(textsOf(recomposed)).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
   });
 });

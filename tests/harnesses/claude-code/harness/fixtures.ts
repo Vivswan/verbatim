@@ -10,7 +10,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { Array as Arr } from "effect";
 import { outputFileSync } from "fs-extra/esm";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
+import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
   type OutputContentPart,
@@ -29,10 +29,16 @@ import {
   type StoreRow,
   type UserRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
+import { rowTimed } from "../../../../src/harnesses/claude-code/launch/suite.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
+import type { AdmittedTrajectory } from "../../../../src/harnesses/claude-code/session/admitted.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
-import { writeRows, writeSession } from "../../../../src/harnesses/claude-code/session/write.ts";
+import {
+  admitted,
+  writeRows,
+  writeSession,
+} from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
 import { recordedBlocksOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
@@ -48,6 +54,7 @@ import {
   agentStep,
   document as suiteDoc,
   toolAction,
+  underModel,
   userStep,
 } from "../../../../src/profile/probe/suite/util.ts";
 import {
@@ -72,6 +79,7 @@ import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted } from "../../census/record-contract.ts";
 import { contentViolationsOf, mainSteps, violationsOf } from "../store/invariants.ts";
+import { rowObject } from "./lines.ts";
 
 const ROOT = resolve(import.meta.dir, "..", "..", "..", "fixtures", "sessions", "claude-code");
 
@@ -383,6 +391,21 @@ export const MIXED_STRINGS_SESSION = sessionPath(
 /** The foreign fixture's document as given, with no blobs, since it names no image. */
 export function foreignDocument(): SessionDocument {
   return { trajectory: parseAtifV2(readFileSync(FOREIGN_ATIF, "utf8")).document, blobs: new Map() };
+}
+
+/**
+ * `document` with no environment recorded, as a document from elsewhere that names no cwd: the cwd the placement
+ * claims stands, where a recorded one would have to be it (the walk holds the first environment to the cwd the
+ * session claims, as the reader derives it).
+ */
+export function unplaced(document: SessionDocument): SessionDocument {
+  const trajectories = document.trajectory.trajectories.map((entry) => {
+    const { environments: _recorded, ...trajectory } = entry.trajectory;
+
+    return { ...entry, trajectory };
+  });
+
+  return { ...document, trajectory: { ...document.trajectory, trajectories } };
 }
 
 /**
@@ -844,10 +867,16 @@ export function kept(
   return { [VERBATIM_EXTENSION_NAMESPACE]: { record } };
 }
 
+/** A person's row as the reader keeps it under a step: the chain fields, and its message without the content the step holds. */
+export function personRow(uuid: string): StoreRow {
+  return rowObject({ type: "user", uuid, message: { role: "user" } }) as StoreRow;
+}
+
 /**
  * A system step over the attachment row the harness wrote: rendered on `role`'s side with the text as its one part,
  * wrapped unless `spelling` is `bare` (the form a fable session stores its budget rows in), or, with no role, a row
- * the harness kept unrendered.
+ * the harness kept unrendered. The row is as the reader keeps it: the chain fields, and a rendered fragment's form
+ * alone (the empty string), the step holding the text.
  */
 export function attachmentStep(
   uuid: string,
@@ -857,12 +886,12 @@ export function attachmentStep(
   spelling: "wrapped" | "bare" = "wrapped",
 ): Step {
   const stored = spelling === "bare" ? (text ?? "") : wrapped(text ?? "");
-  const row = {
+  const row = rowObject({
     type: "attachment",
     uuid,
     attachment,
-    ...(role === undefined ? {} : { renderedRole: role, rendered: [{ content: stored }] }),
-  } as unknown as StoreRow;
+    ...(role === undefined ? {} : { renderedRole: role, rendered: [{ content: "" }] }),
+  }) as StoreRow;
 
   return {
     source: "system",
@@ -871,9 +900,57 @@ export function attachmentStep(
   };
 }
 
-/** `document` with its first trajectory's steps replaced. */
+/** `steps` with each failing call's error detail gone: the store's result block carries `is_error` alone, with no field for the detail. */
+export function withoutErrorDetail(steps: readonly Step[]): Step[] {
+  return steps.map((step) =>
+    step.actions === undefined
+      ? step
+      : { ...step, actions: step.actions.map(({ error: _detail, ...action }) => action) },
+  );
+}
+
+/** `document` with its first trajectory's steps replaced, its sidechains hung on the steps left (linkedSidechains). */
 export function withSteps(document: SessionDocument, steps: readonly Step[]): SessionDocument {
-  return planted(document, ["trajectories", 0, "steps"], [...steps]);
+  return linkedSidechains(planted(document, ["trajectories", 0, "steps"], [...steps]));
+}
+
+/**
+ * `document` with each sidechain hung on the main step that holds its parent call, as the reader derives it: a
+ * sidechain whose call an edit moved names the step's new id, and one whose call an edit removed goes, since the
+ * session makes no call that spawns it.
+ */
+function linkedSidechains(document: SessionDocument): SessionDocument {
+  const [main, ...rest] = document.trajectory.trajectories;
+  if (main === undefined) return document;
+
+  const sidechains = rest.flatMap((entry) => {
+    const { parent_action_id } = entry.trajectory;
+    if (parent_action_id === undefined) return [entry];
+
+    const at = main.steps.findIndex((step) =>
+      step.actions?.some((action) => action.action_id === parent_action_id),
+    );
+
+    return at === -1
+      ? []
+      : [{ ...entry, trajectory: { ...entry.trajectory, parent_step_id: stepIdAt(main, at) } }];
+  });
+
+  return {
+    ...document,
+    trajectory: { ...document.trajectory, trajectories: [main, ...sidechains] },
+  };
+}
+
+/**
+ * The session's trajectory as the walk admits `document` under `workspace` (session/admitted.ts), the one input
+ * the composer and the file layout take; the fixtures claim WORKSPACE unless a case lays its own.
+ */
+export function admittedMain(
+  document: SessionDocument,
+  workspace: string = WORKSPACE,
+): AdmittedTrajectory {
+  return admitted(document, workspace).main;
 }
 
 /** The main trajectory's steps, none for a document without one. */
@@ -1288,23 +1365,30 @@ export function derive(
   );
 }
 
-/** A session document of the probe suite's shape under `id`, holding `steps` as its one trajectory. */
-export function suiteDocument(id: string, steps: readonly Step[]): SessionDocument {
-  return { trajectory: suiteDoc(id, steps), blobs: new Map() };
+/**
+ * A session document of the probe suite's shape under `id`, holding `steps` as its one trajectory, timed as this
+ * store's rows time them (rowTimed); `model` names the agent's model where the last response names one other than
+ * the probe's, which the walk reads the agent's back from.
+ */
+export function suiteDocument(id: string, steps: readonly Step[], model?: string): SessionDocument {
+  const trajectory = rowTimed(suiteDoc(id, steps));
+
+  return {
+    trajectory: model === undefined ? trajectory : underModel(trajectory, model),
+    blobs: new Map(),
+  };
 }
 
-/** A compaction boundary step with every field the store's walk requires, preserving no row. */
+/** A compaction boundary step with the fields the store's boundary row writes and none the walk refuses (no boundary kind, no content beside the summary), preserving no row. */
 export function boundaryStep(): Step {
   return {
     source: "system",
     compaction: {
       trigger: "compaction",
-      boundary: "replace",
       summary: "Summary: counted.",
       tokens_before: 5000,
       tokens_after: 300,
     },
-    content: [{ type: "text", text: "Context compacted." }],
   };
 }
 
@@ -1332,12 +1416,19 @@ export function search(id: string, output: readonly OutputContentPart[]): Action
   return toolAction(id, "ToolSearch", { query: "select:WebFetch" }, output);
 }
 
-/** A ToolSearch call of one response as the reader keeps it: its result references `names` in that order, its row stored at `line`, so two calls of one response can stand in the file the other way round from their call order. */
+/**
+ * A ToolSearch call of one response as the reader keeps it: its result references `names` in that order, its
+ * result row (the chain fields, the result block's identity) stored at `line`, so two calls of one response can
+ * stand in the file the other way round from their call order.
+ */
 export function toolSearchAction(id: string, names: readonly string[], line: number): Action {
-  return {
-    ...search(id, names.map(reference)),
-    extensions: kept({ type: "user", uuid: id } as unknown as StoreRow, [], line),
-  };
+  const row = rowObject({
+    type: "user",
+    uuid: id,
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id }] },
+  }) as StoreRow;
+
+  return { ...search(id, names.map(reference)), extensions: kept(row, [], line) };
 }
 
 /** The entry a `deferred_tools_record` row defines `name` by: the description `<name>, as the record says.`, an empty object schema, `defer_loading`. */

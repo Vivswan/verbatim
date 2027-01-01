@@ -20,14 +20,8 @@
 import { constants } from "node:buffer";
 import { createHash } from "node:crypto";
 import { differenceBy, once, partition } from "es-toolkit";
-import type { Blobs } from "../../../atif/document/blobs.ts";
 import { stepIdAt } from "../../../atif/document/model.ts";
-import type {
-  Action,
-  ContentPart,
-  Step,
-  TrajectoryWithSteps,
-} from "../../../atif/document/records.ts";
+import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp } from "../../../atif/document/util.ts";
 import {
   callsOrigin,
@@ -45,19 +39,23 @@ import {
   type RenderedRole,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
+import type {
+  AdmittedCompaction,
+  AdmittedPlan,
+  AdmittedResponse,
+  AdmittedResult,
+  AdmittedStep,
+  AdmittedTrajectory,
+  AdmittedTurn,
+} from "../session/admitted.ts";
 import type { HashedMessage } from "../store/hash.ts";
-import { contentOfParts, injectedOf, responseBlocks, resultBlock } from "../store/parts.ts";
+import { blocksOfContent, resultBlock } from "../store/parts.ts";
 import {
-  isNoticeStep,
   type ResultPlan,
   recordOf,
   recordOfAction,
-  resultPlanOf,
-  rowKindOf,
   sentNoticeText,
-  type TurnRowKind,
   tailOf,
-  turnRowOf,
 } from "../store/retained.ts";
 import {
   autoModeRulesText,
@@ -1033,9 +1031,9 @@ function isTaskNotification(step: Step): boolean {
 
 // The blocks a user row sends: a task notification's one text inside the system-notification reminder, measured
 // under fable-5-1, opus-4-7, haiku-4-5 and sonnet-5 alike; any other row's as given.
-function userBlocksOf(step: Step, blobs: Blobs): Block[] {
-  const blocks = blocksOf(step.content ?? [], blobs);
-  if (!isTaskNotification(step)) return blocks;
+function userBlocksOf(turn: AdmittedTurn): Block[] {
+  const blocks = blocksOfContent(turn.content);
+  if (!isTaskNotification(turn.step)) return blocks;
 
   const [only, ...rest] = blocks;
   if (
@@ -1209,7 +1207,6 @@ function withTurnControls(
  * composed as the harness normalizes them for the API, the per-turn control placed where the layout sends one.
  */
 class Composer {
-  readonly #blobs: Blobs;
   readonly #trajectory: TrajectoryWithSteps;
   readonly #layout: Layout;
   readonly #tools: Tools;
@@ -1228,13 +1225,11 @@ class Composer {
   );
 
   constructor(
-    blobs: Blobs,
     trajectory: TrajectoryWithSteps,
     layout: Layout,
     tools: Tools,
     composing: Omit<ComposeOptions, "turnOf">,
   ) {
-    this.#blobs = blobs;
     this.#trajectory = trajectory;
     this.#layout = layout;
     this.#tools = tools;
@@ -1245,24 +1240,28 @@ class Composer {
     this.#resultOrders = composing.resultOrders ?? [];
   }
 
-  add(step: Step, index: number): void {
+  add(step: AdmittedStep, index: number): void {
     const stepId = stepIdAt(this.#trajectory, index);
-    switch (step.source) {
-      case "user": {
-        const persons = isPersonsTurn(step);
-        this.#items.push(
-          this.#item("user", null, step, stepId, persons, userBlocksOf(step, this.#blobs)),
-        );
+    switch (step.kind) {
+      case "response":
+        this.#addAgent(step, stepId, index);
+        return;
+      case "compaction":
+        this.#addCompaction(step, stepId);
+        return;
+      case "turn": {
+        if (step.step.source !== "user") {
+          this.#addSystem(step, stepId);
+          return;
+        }
+
+        const persons = isPersonsTurn(step.step);
+        this.#items.push(this.#item("user", null, step.step, stepId, persons, userBlocksOf(step)));
         if (persons) this.#addHistoryRows({ index, at: "turn" });
         return;
       }
-      case "agent":
-        this.#addAgent(step, stepId, index);
-        return;
-      case "system":
-        if (step.compaction === undefined) this.#addSystem(step, stepId);
-        else this.#addCompaction(step, stepId);
-        return;
+      default:
+        step satisfies never;
     }
   }
 
@@ -1419,14 +1418,14 @@ class Composer {
   }
 
   // A piece of step `step`: an attachment with its blocks' part origins and the flags only an attachment carries,
-  // else a message piece; `blocks` are the step's parts unless given.
+  // else a message piece; `blocks` are the step's blocks as the walk admitted them, or the ones the caller renders.
   #item(
     kind: "attachment",
     side: RenderedRole,
     step: Step,
     stepId: number,
     awaited: boolean,
-    blocks?: readonly Block[],
+    blocks: readonly Block[],
   ): AttachmentItem;
   #item(
     kind: "assistant",
@@ -1434,7 +1433,7 @@ class Composer {
     step: Step,
     stepId: number,
     awaited: boolean,
-    blocks?: readonly Block[],
+    blocks: readonly Block[],
   ): ResponseItem;
   #item(
     kind: MessageItem["kind"],
@@ -1442,7 +1441,7 @@ class Composer {
     step: Step,
     stepId: number,
     awaited: boolean,
-    blocks?: readonly Block[],
+    blocks: readonly Block[],
   ): MessageItem;
   #item(
     kind: "user" | "assistant" | "attachment",
@@ -1450,7 +1449,7 @@ class Composer {
     step: Step,
     stepId: number,
     awaited: boolean,
-    blocks: readonly Block[] = blocksOf(step.content ?? [], this.#blobs),
+    blocks: readonly Block[],
   ): MessageItem | ResponseItem | AttachmentItem {
     const fields: ItemFields = {
       side,
@@ -1479,40 +1478,42 @@ class Composer {
     };
   }
 
-  #addAgent(step: Step, stepId: number, index: number): void {
+  #addAgent(response: AdmittedResponse, stepId: number, index: number): void {
     const process = this.#composition.kind === "process" ? this.#composition : undefined;
-    const plan = resultPlanOf(step);
+    const { step, plan } = response;
     const answered =
       inLiveOrder(plan, this.#resultOrders) ??
-      (process === undefined ? inRowOrder(plan) : inCompletionOrder(plan));
+      (process === undefined ? plan.results : inCompletionOrder(plan.results));
     const actions = step.actions ?? [];
-    const own = callsLast(responseBlocks(step, this.#blobs));
+    const own = callsLast(response.blocks);
     const blocks = process === undefined ? own : own.map((block) => process.returned(block));
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
       origin: responseOrigin(stepId, blocks),
       called: actions.length > 0,
-      unanswered: differenceBy(actions, answered, (action) => action.action_id).map(
+      unanswered: differenceBy(
+        actions,
+        answered.map((result) => result.action),
         (action) => action.action_id,
-      ),
+      ).map((action) => action.action_id),
     });
     if (answered.length === 0) return;
 
     // Each result as the harness answers its call on resume, the first result row in the written file for it, else
-    // over the block its row's record kept for it, the plan the writer writes by (resultPlanOf); under one process
-    // the harness's own result fields come over it.
-    const results = answered.map((action) => {
+    // over the block its row's record kept for it, the plan the writer writes by, with the result's content as the
+    // walk admitted it; under one process the harness's own result fields come over it.
+    const resultBlocks = answered.map(({ action, content }) => {
       const block =
         this.#answers.get(action.action_id) ??
-        resultBlock(action, plan.places.get(action.action_id)?.template, this.#blobs);
+        resultBlock(action, plan.places.get(action.action_id)?.template, content);
 
       return process === undefined ? block : process.result(block, action.name);
     });
-    const rows = answered.flatMap((action) => rowUuids(action));
+    const rows = answered.flatMap(({ action }) => rowUuids(action));
     this.#items.push(
       resultsItem(
-        results,
-        responseOrigin(stepId, results),
+        resultBlocks,
+        responseOrigin(stepId, resultBlocks),
         rows,
         rows.filter((uuid) => this.#launches.has(uuid)),
       ),
@@ -1526,18 +1527,18 @@ class Composer {
   // side it renders them with the blocks it renders (one it sent once marked so), and an uncommitted stop row a
   // piece that sends nothing and marks the results before it pending; the harness's own response row goes as a
   // response of its own.
-  #addSystem(step: Step, stepId: number): void {
-    if (turnKindOf(step) === SYNTHETIC_KIND) {
-      this.#addSynthetic(step, stepId);
+  #addSystem(turn: AdmittedTurn, stepId: number): void {
+    const { step, record } = turn;
+    if (turn.row.kind === SYNTHETIC_KIND) {
+      this.#addSynthetic(turn, stepId);
       return;
     }
 
-    const record = recordOf(step);
     // A notice goes by the text the harness sends for its subtype (sentNoticeText), whatever its step's own part
     // holds: the local command's output as the user's, any other notice as nothing.
-    if (isNoticeStep(step, record)) {
+    if (turn.row.kind === NOTICE_KIND) {
       const notice = sentNoticeText(step, record);
-      if (notice !== undefined) this.#addMessageStep(step, stepId, notice);
+      if (notice !== undefined) this.#addMessageStep(turn, stepId, notice);
       return;
     }
 
@@ -1549,11 +1550,13 @@ class Composer {
     if (placement === null) return;
 
     if (placement === "message") {
-      this.#addMessageStep(step, stepId, undefined);
+      this.#addMessageStep(turn, stepId, undefined);
       return;
     }
 
-    this.#items.push(this.#item("attachment", placement, step, stepId, false));
+    this.#items.push(
+      this.#item("attachment", placement, step, stepId, false, blocksOfContent(turn.content)),
+    );
   }
 
   // A system step with no text of its own: an uncommitted stop row, or a row the harness renders at request time.
@@ -1578,11 +1581,13 @@ class Composer {
   }
 
   // A system step sent as a user message: a notice sends the text the harness sends for its subtype
-  // (sentNoticeText); a compaction summary kept as a step of its own marks the history summarized.
-  #addMessageStep(step: Step, stepId: number, notice: string | undefined): void {
-    const blocks: Block[] | undefined =
-      notice === undefined ? undefined : [{ type: TEXT, text: notice }];
-    const kind = turnKindOf(step);
+  // (sentNoticeText), any other step its own blocks; a compaction summary kept as a step of its own marks the
+  // history summarized.
+  #addMessageStep(turn: AdmittedTurn, stepId: number, notice: string | undefined): void {
+    const { step } = turn;
+    const blocks: Block[] =
+      notice === undefined ? blocksOfContent(turn.content) : [{ type: TEXT, text: notice }];
+    const { kind } = turn.row;
     if (kind === COMPACT_SUMMARY_KIND) this.#summarized = true;
 
     this.#items.push({
@@ -1595,9 +1600,10 @@ class Composer {
   // (fenced resumes of planted rows under claude-fable-5-1, GAPS synthetic-row): one flagged as an API error's
   // sends nothing, so the user turn before it merges into the next user message; one under the synthetic model
   // alone (an interrupt's) is sent as the assistant message it stores.
-  #addSynthetic(step: Step, stepId: number): void {
-    const row = recordOf(step)?.entries[0]?.row;
-    const blocks = row?.isApiErrorMessage === true ? [] : blocksOf(step.content ?? [], this.#blobs);
+  #addSynthetic(turn: AdmittedTurn, stepId: number): void {
+    const { step } = turn;
+    const row = turn.record?.entries[0]?.row;
+    const blocks = row?.isApiErrorMessage === true ? [] : blocksOfContent(turn.content);
     this.#items.push({
       ...this.#item("assistant", null, step, stepId, false, blocks),
       origin: responseOrigin(stepId, blocks),
@@ -1606,7 +1612,8 @@ class Composer {
 
   // The list restarts with the summary; the rows the boundary preserved come back right after its anchor (the
   // summary, else before it), and the turn the harness had not answered yet after them.
-  #addCompaction(step: Step, stepId: number): void {
+  #addCompaction(compaction: AdmittedCompaction, stepId: number): void {
+    const { step, summary } = compaction;
     const { preserved, anchor } = compactMetadataOf(step);
     this.#dropped.push(...this.#controlled(compose(this.#items, this.#layout, this.#tools)));
     const lastAssistant = this.#items.findLastIndex((item) => item.kind === "assistant");
@@ -1623,7 +1630,6 @@ class Composer {
       .slice(lastAssistant + 1)
       .filter((item) => item.kind !== "results" && !item.tail && !kept.includes(item));
     const summaryUuid = summaryRowUuid(step);
-    const summary = step.compaction?.summary;
     this.#summarized = summary !== undefined;
     const summaryItem: Item[] =
       summary === undefined
@@ -1661,34 +1667,33 @@ export function inRowOrder(plan: ResultPlan): Action[] {
 
 // A response's results in the order the live request showed them (ResultOrders), where an entry's ids are the
 // plan's answered calls and nothing else; none otherwise, the plan's own order then standing.
-function inLiveOrder(plan: ResultPlan, orders: ResultOrders): Action[] | undefined {
+function inLiveOrder(plan: AdmittedPlan, orders: ResultOrders): AdmittedResult[] | undefined {
   if (orders.length === 0) return undefined;
 
-  const byId = new Map(inRowOrder(plan).map((action) => [action.action_id, action] as const));
+  const byId = new Map(plan.results.map((result) => [result.action.action_id, result] as const));
   const order = orders.find(
     (entry) => entry.length === byId.size && entry.every((id) => byId.has(id)),
   );
 
   return order?.flatMap((id) => {
-    const action = byId.get(id);
+    const result = byId.get(id);
 
-    return action === undefined ? [] : [action];
+    return result === undefined ? [] : [result];
   });
 }
 
 // One process wrote a response's results as the calls finished: each answered call's `end_time`, which the reader
 // stamps from its result row, where every one carries it; the writer's order otherwise.
-function inCompletionOrder(plan: ResultPlan): Action[] {
-  const ordered = inRowOrder(plan);
-  const times = ordered.map((action) => action.end_time);
+function inCompletionOrder(results: readonly AdmittedResult[]): AdmittedResult[] {
+  const times = results.map(({ action }) => action.end_time);
   if (!times.every((time): time is string => time !== undefined && isTimestamp(time))) {
-    return ordered;
+    return [...results];
   }
 
-  return ordered
-    .map((action, at) => ({ action, time: times[at] as string }))
+  return results
+    .map((result, at) => ({ result, time: times[at] as string }))
     .toSorted((a, b) => compareTimestamps(a.time, b.time) ?? 0)
-    .map((entry) => entry.action);
+    .map((entry) => entry.result);
 }
 
 // One item per attached row, on the side its row would name, naming the kind the derive put in.
@@ -1738,20 +1743,6 @@ function summaryRowUuid(step: Step): string | undefined {
   const uuid = recordOf(step)?.entries[1]?.row.uuid;
 
   return typeof uuid === "string" ? uuid : undefined;
-}
-
-// The row kind a step is in the store: its retained row's, else the one the writer gives it (a meta row for a step
-// from elsewhere, a summary row for one whose mark says summary).
-function turnKindOf(step: Step): TurnRowKind | undefined {
-  const row = recordOf(step)?.entries[0]?.row;
-
-  return row === undefined ? turnRowOf(step, undefined, injectedOf(step)).kind : rowKindOf(row);
-}
-
-function blocksOf(parts: readonly ContentPart[], blobs: Blobs): Block[] {
-  const content = contentOfParts(parts, [], blobs);
-
-  return typeof content === "string" ? [{ type: TEXT, text: content }] : [...content];
 }
 
 // Text the harness wrote in the user's voice is a user message of its own, and so is a step from elsewhere, which
@@ -1811,16 +1802,15 @@ export interface ComposeOptions {
   readonly resultOrders?: ResultOrders;
 }
 
-/** The messages a trajectory's steps compose under `layout` with `tools` at hand, and what `options` adds to them. */
+/** The messages a trajectory's steps compose under `layout` with `tools` at hand, and what `options` adds to them; the trajectory as the walk admitted it (session/admitted.ts), its blocks built. */
 export function composeMessages(
-  trajectory: TrajectoryWithSteps,
-  blobs: Blobs,
+  trajectory: AdmittedTrajectory,
   layout: Layout,
   tools: Tools,
   options: ComposeOptions = {},
 ): Composition {
   const { turnOf, ...composing } = options;
-  const composer = new Composer(blobs, trajectory, layout, tools, composing);
+  const composer = new Composer(trajectory.entry, layout, tools, composing);
   for (const [index, step] of trajectory.steps.entries()) composer.add(step, index);
 
   return composer.finish(options.turnOf?.(composer.facts));
