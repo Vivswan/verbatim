@@ -30,6 +30,7 @@ import {
   type RowEntry,
   type RowRecord,
   type RowTail,
+  SENT_NOTICE_SUBTYPE,
   SESSION_FILE_SUFFIX,
   SESSION_SUFFIX,
   type StoreRow,
@@ -99,8 +100,8 @@ export function isNoticeStep(step: Step, record: RowRecord | undefined): boolean
 }
 
 /**
- * The text a notice step writes into its row and sends as the user's: the step's one text part where it has one,
- * else the row's own string (the part dropped); none for a notice whose row carries no text.
+ * The text a notice step writes into its row: the step's one text part where it has one, else the row's own string
+ * (the part dropped); none for a notice whose row carries no text.
  */
 export function noticeText(step: Step, record: RowRecord | undefined): string | undefined {
   const own = record?.entries[0]?.row.content;
@@ -109,6 +110,16 @@ export function noticeText(step: Step, record: RowRecord | undefined): string | 
   const [only] = step.content ?? [];
 
   return step.content?.length === 1 && only?.type === "text" ? only.text : own;
+}
+
+/**
+ * The text a notice step sends as the user's: its row's text for the one subtype the harness sends (a local
+ * command's output, SENT_NOTICE_SUBTYPE); none for any other notice, whose text stays on its row alone.
+ */
+export function sentNoticeText(step: Step, record: RowRecord | undefined): string | undefined {
+  return record?.entries[0]?.row.subtype === SENT_NOTICE_SUBTYPE
+    ? noticeText(step, record)
+    : undefined;
 }
 
 /**

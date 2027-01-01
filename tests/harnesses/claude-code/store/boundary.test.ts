@@ -29,7 +29,17 @@ import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { versionNotice } from "../../../../src/harnesses/contract/harness/harness.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
-import { SESSION_MODEL, stepsOf, textBlock, withScratch } from "../harness/fixtures.ts";
+import {
+  profile,
+  rowsOf,
+  SESSION_MODEL,
+  stepsOf,
+  textBlock,
+  WORKSPACE,
+  withScratch,
+  withSteps,
+  writeUnder,
+} from "../harness/fixtures.ts";
 import { expectWrittenByteEqual } from "../harness/hand-built.ts";
 import {
   callBlock,
@@ -509,6 +519,15 @@ const LOCAL_COMMAND = {
   content: "<local-command-stdout>Session renamed to: example</local-command-stdout>",
   level: "info",
 };
+// The text blocks of composed messages, each message's in order, trailing white space cut.
+function textsOf(messages: ReturnType<typeof composeMessages>["messages"]): string[][] {
+  return messages.map((message) =>
+    message.content.flatMap((block) =>
+      block.type === "text" ? [String(block.text).trimEnd()] : [],
+    ),
+  );
+}
+
 // The harness writes these rows between the turns; a reader that stopped at them, or sent their
 // text, would lose the session or change its request.
 test("a notice row reads as a system step with its whole row retained, a text only where its subtype carries one, the next row linked through it, and writes back byte for byte", async () => {
@@ -545,12 +564,7 @@ test("a notice row reads as a system step with its whole row retained, a text on
     if (main === undefined) throw new Error("no main trajectory");
 
     const { messages, awaited } = composeMessages(main, document.blobs, "system-turns", "all");
-    const texts = messages.map((message) =>
-      message.content.flatMap((block) =>
-        block.type === "text" ? [String(block.text).trimEnd()] : [],
-      ),
-    );
-    expect(texts).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
+    expect(textsOf(messages)).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
     expect(awaited).toBe(false);
     const retained = steps.map((step) => recordOf(step)?.entries[0]?.row);
     expect(retained.map((kept) => [kept?.subtype, kept?.content])).toEqual([
@@ -564,6 +578,69 @@ test("a notice row reads as a system step with its whole row retained, a text on
     await withScratch(async (home) => {
       await expectWrittenByteEqual(document, path, home);
     });
+  });
+});
+
+// Of the four notices that carry a text, the local command's alone reaches the next request as the user's text:
+// an informational, an away-summary and a scheduled-task notice hand-authored with the same fields sent nothing
+// (four fenced resumes at 2.1.358, GAPS `notice`); the reader still keeps each text as its step's part.
+test("a texted notice other than a local command composes as nothing, its text kept on its step", async () => {
+  const [first, note, second, away, fired, command] = UUIDS;
+  const texted = (subtype: string, uuid: string, parent: string, content: string) =>
+    notice(subtype, uuid, parent, { content, level: "info", isMeta: false });
+  const lines = [
+    row({ uuid: first }),
+    texted("informational", note, first, "An informational notice."),
+    row({ uuid: second, parentUuid: note, message: { role: "user", content: "again" } }),
+    texted("away_summary", away, second, "While you were away: one task finished."),
+    texted("scheduled_task_fire", fired, away, "Scheduled task example fired."),
+    notice("local_command", command, fired, {
+      ...LOCAL_COMMAND,
+      isMeta: false,
+      commandRun: { command: "rename", args: "example", form: "note" },
+    }),
+  ];
+  await withSession(lines, async (path) => {
+    const document = await readSession(path);
+    const steps = stepsOf(document);
+    expect(steps.map((step) => step.content?.[0])).toEqual([
+      { type: "text", text: "hello" },
+      expect.objectContaining({ type: "text", text: "An informational notice." }),
+      { type: "text", text: "again" },
+      expect.objectContaining({ type: "text", text: "While you were away: one task finished." }),
+      expect.objectContaining({ type: "text", text: "Scheduled task example fired." }),
+      expect.objectContaining({ type: "text", text: LOCAL_COMMAND.content }),
+    ]);
+    const main = document.trajectory.trajectories[0];
+    if (main === undefined) throw new Error("no main trajectory");
+
+    const { messages } = composeMessages(main, document.blobs, "system-turns", "all");
+    expect(textsOf(messages)).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
+    await withScratch(async (home) => {
+      await expectWrittenByteEqual(document, path, home);
+    });
+    // The text an edit gives an unsent notice's step writes into its row all the same, and the composer still sends
+    // nothing for it: the sending rule is the wire's, not the writer's.
+    const edited = withSteps(
+      document,
+      steps.map((step, at) =>
+        at === 1 ? { ...step, content: [{ type: "text", text: "Edited note." }] } : step,
+      ),
+    );
+    await withScratch(async (home) => {
+      const written = await writeUnder(edited, profile(), {
+        home,
+        userHome: home,
+        workspace: WORKSPACE,
+        tree: WORKSPACE,
+      });
+      const rows = await rowsOf<{ subtype?: string; content?: string }>(written.paths[0] ?? "");
+      expect(rows.find((row) => row.subtype === "informational")?.content).toBe("Edited note.");
+    });
+    const editedMain = edited.trajectory.trajectories[0];
+    if (editedMain === undefined) throw new Error("no main trajectory");
+    const recomposed = composeMessages(editedMain, edited.blobs, "system-turns", "all").messages;
+    expect(textsOf(recomposed)).toEqual([["hello", "again", LOCAL_COMMAND.content]]);
   });
 });
 
@@ -596,7 +673,7 @@ test("a notice of a subtype that carries a text is refused without it", async ()
 });
 
 // The three subtypes the probe and the census drew without a text (GAPS `notice`): a row of one with a text would
-// read as a texted notice and send that text as the user's, so the schema holds the distinction it states.
+// read as a texted notice, so the schema holds the distinction it states.
 test.each([
   ["stop_hook_summary", { ...HOOK_SUMMARY, toolUseID: UUIDS[4] }],
   ["api_error", API_ERROR],

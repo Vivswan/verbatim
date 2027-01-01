@@ -103,8 +103,9 @@ export const COMPACT_BOUNDARY = "compact_boundary";
 
 /**
  * The system row subtypes beside the boundary: notices the harness shows beside the transcript, each a chain row.
- * Four carry a `content` text (away_summary, informational, local_command, scheduled_task_fire), which goes to the
- * model as the user's (a local command's output did); the other three carry none, as the schema holds them.
+ * Four carry a `content` text (away_summary, informational, local_command, scheduled_task_fire), of which the local
+ * command's alone goes to the model as the user's (fenced resumes of hand-authored rows at 2.1.358: the other three
+ * sent nothing); the other three subtypes carry none, as the schema holds them.
  */
 export const NOTICE_SUBTYPES = [
   "api_error",
@@ -115,6 +116,9 @@ export const NOTICE_SUBTYPES = [
   "stop_hook_summary",
   "turn_duration",
 ] as const;
+
+/** The one notice whose text the harness sends as the user's on resume (GAPS `notice`). */
+export const SENT_NOTICE_SUBTYPE = "local_command" satisfies NoticeSubtype;
 
 // The link every chain row carries to the row before it.
 const CHAIN_LINKS: readonly ReferenceField[] = [{ path: "parentUuid", target: "row" }];
@@ -155,8 +159,9 @@ export const ASSISTANT_ROW_FIELDS = {
 } as const satisfies Readonly<Record<string, AssistantFieldKind>>;
 
 /**
- * Every field of every row kind that names another row, request, or call: the one table the writer repairs by and
- * the checker reads by. Tool input, text, and every other payload are opaque, whatever keys they carry.
+ * The fields of every row kind that name another row, request, or call and are repaired by the writer and read by
+ * the checker, the one table of them; a field carried as written is left out and says so. Tool input, text, and
+ * every other payload are opaque, whatever keys they carry.
  */
 export const ROW_REFERENCES: Readonly<Record<ChainKind | SideKind, readonly ReferenceField[]>> = {
   user: [...CHAIN_LINKS, { path: RESULT_SOURCE_FIELD, target: "row" }],
@@ -190,7 +195,8 @@ export const ROW_REFERENCES: Readonly<Record<ChainKind | SideKind, readonly Refe
   "agent-name": [],
   "ai-title": [],
   "custom-title": [],
-  // The file history's `messageId` fields are carried as written: whether they name a row is unmeasured (GAPS).
+  // The file history's `messageId` fields are carried as written, never repaired; each named a chain row where
+  // measured (GAPS `state-rows`).
   "file-history-delta": [],
   "file-history-snapshot": [],
   "permission-mode": [],

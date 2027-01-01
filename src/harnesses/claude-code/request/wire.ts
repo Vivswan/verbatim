@@ -44,12 +44,12 @@ import type { HashedMessage } from "../store/hash.ts";
 import { contentOfParts, injectedOf, responseBlocks, resultBlock } from "../store/parts.ts";
 import {
   isNoticeStep,
-  noticeText,
   type ResultPlan,
   recordOf,
   recordOfAction,
   resultPlanOf,
   rowKindOf,
+  sentNoticeText,
   type TurnRowKind,
   tailOf,
   turnRowOf,
@@ -1526,16 +1526,23 @@ class Composer {
     }
 
     const record = recordOf(step);
-    const notice = isNoticeStep(step, record) ? noticeText(step, record) : undefined;
+    // A notice goes by the text the harness sends for its subtype (sentNoticeText), whatever its step's own part
+    // holds: the local command's output as the user's, any other notice as nothing.
+    if (isNoticeStep(step, record)) {
+      const notice = sentNoticeText(step, record);
+      if (notice !== undefined) this.#addMessageStep(step, stepId, notice);
+      return;
+    }
+
     const placement = placementOf(step);
-    if (!hasOwnContent(step) && notice === undefined) {
+    if (!hasOwnContent(step)) {
       this.#addUnrendered(step, stepId);
       return;
     }
     if (placement === null) return;
 
     if (placement === "message") {
-      this.#addMessageStep(step, stepId, notice);
+      this.#addMessageStep(step, stepId, undefined);
       return;
     }
 
@@ -1563,8 +1570,8 @@ class Composer {
     });
   }
 
-  // A system step sent as a user message: a notice sends the text its row writes (noticeText), the row's own where
-  // the step's part was dropped; a compaction summary kept as a step of its own marks the history summarized.
+  // A system step sent as a user message: a notice sends the text the harness sends for its subtype
+  // (sentNoticeText); a compaction summary kept as a step of its own marks the history summarized.
   #addMessageStep(step: Step, stepId: number, notice: string | undefined): void {
     const blocks: Block[] | undefined =
       notice === undefined ? undefined : [{ type: TEXT, text: notice }];
@@ -1725,9 +1732,10 @@ function blocksOf(parts: readonly ContentPart[], blobs: Blobs): Block[] {
 
 // Text the harness wrote in the user's voice is a user message of its own, and so is a step from elsewhere, which
 // the writer stores as a meta row; a reminder rides in the user's message or in the system turn, as its row says.
+// A notice never comes here: `#addSystem` composes it by `sentNoticeText` first.
 function placementOf(step: Step): "message" | RenderedRole {
   const row = recordOf(step)?.entries[0]?.row;
-  if (row === undefined || row.type === "user" || rowKindOf(row) === NOTICE_KIND) return "message";
+  if (row === undefined || row.type === "user") return "message";
 
   const role = row.renderedRole;
 

@@ -617,8 +617,8 @@ class Builder {
   }
 
   // A notice (a system row of a subtype beside the boundary) rides whole. Where its subtype carries a text, the
-  // text is the harness's own in the user's voice (a local command's output reached the next request as user
-  // text, measured at 2.1.353), so it is the step's one text part, marked meta, and the row keeps it too.
+  // text is the step's one text part, marked meta, and the row keeps it too; the resume sends a local command's
+  // (measured at 2.1.353) and none of the other three (2.1.358), GAPS `notice`.
   #addSystem(row: SystemRow, line: number): void {
     if (row.subtype !== COMPACT_BOUNDARY) {
       const parts =
