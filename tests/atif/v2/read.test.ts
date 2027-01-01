@@ -134,7 +134,7 @@ test.each([
 
 // JSON.parse rounds the integer literal 9007199254740993 to ...992 and 2^63 to a float, so an integer literal
 // past 2^53 - 1 is refused with its spelling; a float spelling of such a value is a float, which an integer
-// field refuses in the schema walk. The int64 boundary literals are inside int64 and still unrepresentable.
+// field refuses through the record check's integer keyword. The int64 boundary literals are inside int64 and still unrepresentable.
 test.each([
   [
     "9007199254740993",
@@ -218,8 +218,9 @@ test("a manifest preview whose lineage fields disagree is refused; one that omit
   expect(parseAtifV2(withPreview({ trajectory_depth: 1 })).warnings).toEqual([]);
 });
 
-// ajv-formats takes an offset without minutes (+01), which RFC 3339 does not write; the walk holds every
-// Timestamp-typed field to the grammar, so the value is refused by name instead of losing every comparison.
+// ajv-formats takes an offset without minutes (+01), which RFC 3339 does not write; the record check's timestamp
+// keyword holds every Timestamp-typed field to the grammar, so the value is refused by name instead of losing
+// every comparison.
 test("a timestamp with an offset without minutes is refused by field; the same offset with minutes reads", () => {
   const at = (timestamp: string): string =>
     fixture("text-turn.atif.jsonl").replaceAll("2026-01-02T10:00:00Z", timestamp);
@@ -788,6 +789,23 @@ function edited(name: string, edit: Edit): string {
 
   return `${records.map((record) => JSON.stringify(record)).join("\n")}\n`;
 }
+
+// The namespace grammar is the spec validator's own, not RFC 3986: it takes "[" and "]" after the scheme, which an
+// RFC 3986 grammar (ajv-formats' uri) refuses, so a document the spec's validator accepts would be refused here.
+test("an extensions key with brackets after its scheme reads, as the spec's validator takes it; a bare word is refused", () => {
+  const keyed = (namespace: string): string =>
+    edited("text-turn.atif.jsonl", (records) => {
+      records[1].session.extensions = { [namespace]: { one: 1 } };
+    });
+
+  expect(parseAtifV2(keyed("https://example.com/?a[]=1")).warnings).toEqual([]);
+
+  const error = refusal(() => parseAtifV2(keyed("example")));
+  expect([error.rule, error.line]).toEqual(["schema-violation", 2]);
+  expect(error.detail).toBe(
+    'extensions key "example" is neither a reverse-DNS domain nor an RFC 3986 URI',
+  );
+});
 
 // The spec's sticky flag: an action carrying an error reads as errored whether the flag was written or left
 // off, and the written document says so.

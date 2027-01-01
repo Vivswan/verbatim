@@ -24,7 +24,7 @@ const FRACTION_MS_DECIMALS = 9;
 const SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 // The JSON spelling of every number with a fraction or an exponent, by the object or array holding it and the
 // key. JSON.parse has already made 1.00000000000000001 into 1 by the time anything else sees it, so the
-// spelling survives only here, for the schema walk to hold integer fields to.
+// spelling survives only here, for the record check's integer keyword to hold integer fields to.
 const FLOAT_LITERALS = new WeakMap<object, Map<string, string>>();
 
 /** `T` with every property writable, for building a readonly record field by field. */
