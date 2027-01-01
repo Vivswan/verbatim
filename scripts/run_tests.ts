@@ -1,23 +1,32 @@
 // Every test run goes through here, with HOME, the temp directory, and the XDG directories under a scratch directory
 // removed when it ends.
 // The unit tier's PATH is one scratch bin, so no unit test can reach a harness installed on the machine.
+//
 // A run killed outright never reaches its cleanup, so each run starts by sweeping the homes of runs that are gone:
-// the launcher's pid gone, and the lock it held beside its home for the run's whole life takeable. A sweep in a PID
-// namespace of its own reads every pid as gone; a lock refreshed within its window it still reads as held.
-// The unit tier runs in CI as groups, one per prefix GROUP_PATH_PREFIXES names (a harness's folder, or one whose builds
-// would hold the gate alone) and core for every other file; a group's files go to `bun test` as a list, so each file
-// runs in exactly one group.
-// Under VERBATIM_TEST_CAP_SCALE, bun's default per-test cap is raised by the same scale as the files' own caps. The
-// variable is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the resolved scale
-// goes to the test process under the same name, so an env file bun loads for that process cannot split the two.
+// the launcher's pid gone, and the lock it held beside its home for the run's whole life takeable.
+// A sweep in a PID namespace of its own reads every pid as gone; a lock refreshed within its window it still reads
+// as held.
+//
+// The unit tier runs in CI as groups, one per prefix GROUP_PATH_PREFIXES names (a harness's folder, or one whose
+// builds would hold the gate alone) and core for every other file.
+// A group's files go to `bun test` as a list, so each file runs in exactly one group.
+//
+// Under VERBATIM_TEST_CAP_SCALE, bun's default per-test cap is raised by the same scale as the files' own caps.
+// The variable is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the resolved
+// scale goes to the test process under the same name, so an env file bun loads for that process cannot split the two.
+//
 // The test process gets the host threads its run may use under VERBATIM_THREADS, the library's own variable: the
 // host's divided by the test runs the machine runs at once, VERBATIM_TEST_LANES in the launcher's own environment,
-// one lane when unset. A build asking no concurrency sizes its sandbox pool from it, one pool per fence in each
-// process that builds (the test process, each worker of --parallel, and by default each CLI or release binary a
-// test spawns, which a test may clear it for), so each such process holds, per fence, the run's share of the host.
+// one lane when unset.
+//
+// A build asking no concurrency sizes its sandbox pool from it, one pool per fence in each process that builds (the
+// test process, each worker of --parallel, and by default each CLI or release binary a test spawns, which a test may
+// clear it for), so each such process holds, per fence, the run's share of the host.
+//
 // XDG_RUNTIME_DIR is the run's too, a short directory under the system runtime directory, else /tmp, since a Unix
-// socket path under it has 108 bytes: rootless podman keys its pause process to it (CONTRIBUTING.md, the paragraphs
-// after the launcher's), so the home goes only once that process, identified as podman's for this directory, has.
+// socket path under it has 108 bytes.
+// Rootless podman keys its pause process to it (CONTRIBUTING.md, the paragraphs after the launcher's), so the home
+// goes only once that process, identified as podman's for this directory, has.
 
 import { randomBytes } from "node:crypto";
 import {
@@ -112,6 +121,9 @@ const LOCK_SUFFIX = ".lock";
 
 // The hold on a home for its run, its window wide enough for a launcher starved of its event loop under load.
 const HOME_LOCK = { realpath: false, stale: 60_000, update: 15_000 };
+
+// Why a home stays while its runtime directory does, in the sweep's line and the run's own.
+const RUNTIME_STAYS = "its runtime directory stays";
 
 const SEPARATOR = Buffer.from(sep);
 const GROUP_FLAG = "--group";
@@ -304,9 +316,10 @@ function pausePid(runDir: string): number | undefined {
 
 // Whether a running process is podman's pause process for the runtime directory whose pid file named it: podman's
 // marker in its environment, and the directory there when the environment still carries one (newer podman clears it
-// to the marker alone, and the file's place under the directory binds), each compared as bytes, latin1 text
-// standing for them, since a path may spell outside UTF-8. An environment that cannot be read is thrown: a process
-// that is not identified is never signalled.
+// to the marker alone, and the file's place under the directory binds).
+//
+// Each is compared as bytes, latin1 text standing for them, since a path may spell outside UTF-8.
+// An environment that cannot be read is thrown: a process that is not identified is never signalled.
 function isPauseOf(pid: number, runDir: string): boolean {
   const environment = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0");
   if (!environment.includes(PAUSE_MARK)) return false;
@@ -348,12 +361,15 @@ function stopPauseProcess(runDir: string): void {
   rmSync(join(runDir, PAUSE_PID), { force: true });
 }
 
-// rmSync refuses a directory that lost its owner's write or execute bit (a read-only-sandbox test that died
-// mid-run leaves one), so every directory under a stale home gets u+rwx on the way down, each before it is read.
-// Names stay the bytes the kernel has: one outside UTF-8 read as text is another name, of a path that is not there.
-// Not rimraf, whose POSIX removal changes no mode, nor chmodr, which reads a directory before it changes its mode:
-// each throws EACCES on a mode-000 subdirectory.
-function makeRemovable(dir: Buffer): void {
+/**
+ * Every directory under `dir` given u+rwx on the way down, each before it is read, since rmSync refuses a directory
+ * without the owner's write or execute bit (a read-only-sandbox test that died mid-run leaves one). No link under
+ * `dir` is followed. Names stay the bytes the kernel has: one outside UTF-8 read as text is another name, of a path
+ * that is not there.
+ */
+export function makeRemovable(dir: Buffer): void {
+  // Not rimraf, whose POSIX removal changes no mode, nor chmodr, which reads a directory before it changes its mode:
+  // each throws EACCES on a mode-000 subdirectory.
   chmodSync(dir, 0o700);
   for (const name of readdirSync(dir, { encoding: "buffer" })) {
     const path = Buffer.concat([dir, SEPARATOR, name]);
@@ -381,21 +397,20 @@ function leftBehind(what: string, dir: string, error: unknown): string {
   return `${what} ${dir} left behind: ${String(error)}${store}\n`;
 }
 
-// Removes each directory on its own, naming on stderr whichever stays.
-function removed(dirs: readonly (readonly [what: string, dir: string])[]): void {
-  for (const [what, dir] of dirs) {
-    try {
-      rmSync(dir, { recursive: true, force: true });
-    } catch (error) {
-      process.stderr.write(leftBehind(what, dir, error));
-    }
+// Removes the directory, naming it on stderr when it stays.
+function removed(what: string, dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (error) {
+    process.stderr.write(leftBehind(what, dir, error));
   }
 }
 
-// What a failure at `path`'s lock, or under it, means: another sweeper's (ELOCKED is a live launcher's lock, held
-// fresh where its pid read as gone; ENOENT under a path this launcher listed, while the path or its lock stands,
-// is another launcher sweeping it now, which names what it leaves), nothing standing (the path and its lock both
-// gone: nothing to clean, or another sweeper took it all meanwhile), or this sweeper's own failure, to be named.
+// What a failure at `path`'s lock, or under it, means.
+//   ELOCKED                               -> deferred: a live launcher's lock, fresh where its pid read as gone
+//   the path and its lock both gone       -> gone: nothing to clean, or another sweeper took it all
+//   ENOENT, the path or its lock standing -> deferred: another launcher sweeps it now, naming what it leaves
+//   anything else                         -> failed: this sweeper's own, to be named
 function failureAt(error: unknown, path: string): SweepOutcome {
   const code = errorCode(error);
   if (code === "ELOCKED") return "deferred";
@@ -406,10 +421,12 @@ function failureAt(error: unknown, path: string): SweepOutcome {
 }
 
 // The runtime directory of the home at `home`: the one its launcher recorded there, when the record is readable,
-// absolute, and this home's own by pid and draw (only its parent may differ); none recorded derives it under
-// `runtimeRoot` (a home killed before the record, or a runtime directory listed without its home); any other
-// record is thrown, for the home to be named and kept, since a guess would leave the real directory and its pause
-// process behind, and another run's directory is not this home's to remove.
+// absolute, and this home's own by pid and draw (only its parent may differ).
+// None recorded derives it under `runtimeRoot`: a home killed before the record, or a runtime directory listed
+// without its home.
+//
+// Any other record is thrown, for the home to be named and kept: a guess would leave the real directory and its
+// pause process behind, and another run's directory is not this home's to remove.
 function recordedRunDir(home: string, runtimeRoot: string): string {
   let text: string;
   try {
@@ -440,7 +457,7 @@ function removeStaleRuntime(runDir: string): SweepOutcome {
     if (!namespaceOwns(runDir)) return "deferred";
 
     stopPauseProcess(runDir);
-    removed([["stale runtime directory", runDir]]);
+    removed("stale runtime directory", runDir);
 
     return isThere(runDir) ? "failed" : "gone";
   } catch (error) {
@@ -453,22 +470,29 @@ function removeStaleRuntime(runDir: string): SweepOutcome {
   }
 }
 
-// A dead launcher's home: under its lock, every mode repaired and the home removed once its runtime directory is
-// gone; while that directory stays, the home is named on stderr and left untouched, since its repair would run
-// with the pause process standing. A lock with no home beside it is a launcher killed between the two; the release
-// takes it.
-function removeStaleHome(home: string, runtimeGone: boolean): void {
+// A dead launcher's run, under the home's lock from the record's read to the home's removal: the runtime directory
+// first (the one the home records, else the one under `runtimeRoot`), its pause process ended, then every mode
+// under the home repaired and the home removed.
+//
+// The lock comes before the read: a record read outside it may be one another sweeper unlinked meanwhile, whose
+// absence derives a directory under this sweeper's own runtime parent and locks beside a path that never stood.
+//
+// While the runtime directory stays, the home is named on stderr and left untouched with its record, since its
+// repair would run with the pause process standing; one that is another sweeper's waits for that sweeper.
+// A lock with no home beside it is a launcher killed between the two; the release takes it.
+function removeStaleRun(home: string, runtimeRoot: string): void {
   try {
     using _held = held(home);
-    if (!isThere(home)) return;
-    if (!runtimeGone) {
-      process.stderr.write(leftBehind("stale home", home, "its runtime directory stays"));
+    const runtime = removeStaleRuntime(recordedRunDir(home, runtimeRoot));
+    if (runtime === "deferred" || !isThere(home)) return;
+    if (runtime === "failed") {
+      process.stderr.write(leftBehind("stale home", home, RUNTIME_STAYS));
 
       return;
     }
 
     makeRemovable(Buffer.from(home));
-    removed([["stale home", home]]);
+    removed("stale home", home);
   } catch (error) {
     if (failureAt(error, home) !== "failed") return;
 
@@ -477,29 +501,21 @@ function removeStaleHome(home: string, runtimeGone: boolean): void {
 }
 
 /**
- * Removes every home under `root` whose launcher is gone: its runtime directory first (the one the home records,
- * else the one under `runtimeRoot`), then the home, so the pause process ends before any mode under the home is
- * repaired; a home whose runtime directory is another sweeper's waits for that sweeper, and whatever stays is named
- * on stderr with its error.
+ * Removes every home under `root` whose launcher is gone, and its runtime directory before it, each under the home's
+ * lock; a home whose lock another sweeper holds is that sweeper's and is left unread, and whatever stays is named on
+ * stderr with its error.
  */
 export function sweepStaleHomes(root: string, runtimeRoot: string): void {
-  for (const home of staleHomes(root, runtimeRoot)) {
-    let runDir: string;
-    try {
-      runDir = recordedRunDir(home, runtimeRoot);
-    } catch (error) {
-      process.stderr.write(leftBehind("stale home", home, error));
-      continue;
-    }
-
-    const runtime = removeStaleRuntime(runDir);
-    if (runtime !== "deferred") removeStaleHome(home, runtime === "gone");
-  }
+  for (const home of staleHomes(root, runtimeRoot)) removeStaleRun(home, runtimeRoot);
 }
 
-// The home at `path`; on dispose the pause process keyed to `runDir` ends, then the home and that directory go, and
-// whichever stays is named on stderr and left for the next sweep. Not mkdtemp, which names a home only once it
-// stands: the lock is taken on the name first, so no sweep reads a home without its lock.
+// The home at `path`; on dispose the pause process keyed to `runDir` ends, that directory goes, then the home, and
+// whichever stays is named on stderr and left for the next sweep.
+// The home goes last: while the runtime directory stays, the home keeps the record a sweep under another runtime
+// parent finds the directory by.
+//
+// Not mkdtemp, which names a home only once it stands: the lock is taken on the name first, so no sweep reads a
+// home without its lock.
 function madeHome(path: string, runDir: string): Disposable {
   mkdirSync(path, { mode: 0o700 });
 
@@ -513,10 +529,14 @@ function madeHome(path: string, runDir: string): Disposable {
         return;
       }
 
-      removed([
-        ["home", path],
-        ["runtime directory", runDir],
-      ]);
+      removed("runtime directory", runDir);
+      if (isThere(runDir)) {
+        process.stderr.write(leftBehind("home", path, RUNTIME_STAYS));
+
+        return;
+      }
+
+      removed("home", path);
     },
   };
 }

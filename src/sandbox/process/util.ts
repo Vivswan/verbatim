@@ -1,7 +1,9 @@
 // What every sandbox module spawns with and resolves scripts by: a spawn that collects both streams and the exit
-// code, the environment a git reading of a tree runs under, the package root, the sandbox's own scripts and the
-// shipped copy of any script, which is dist/ in the published package and src/ on a checkout, the first or the
-// last line of a stream for a diagnostic, and the lock a process waits for on a folder another process holds.
+// code, the environment a git reading of a tree runs under, the first or the last line of a stream for a
+// diagnostic, and the lock a process waits for on a folder another process holds.
+//
+// The package root, the sandbox's own scripts, and the shipped copy of any script: dist/ in the published package
+// and src/ on a checkout.
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
@@ -128,12 +130,11 @@ type SpawnOutcome = Result<typeof COLLECT_OPTIONS> | SyncResult<typeof COLLECT_O
 
 /**
  * A child spoken to one line at a time, as a harness reads a person's turns in headless: a line in on its stdin,
- * its lines out read as they come. `ask` writes `line` (its newline added) and resolves with the first line out that
- * `answered` accepts after it; `close` ends the input and resolves once the child exited 0. Either rejects naming
- * the exit and what the child wrote to stderr when it ends first, or ends otherwise than 0.
+ * its lines out read as they come.
+ * A rejection for a child that ended names its exit and what it wrote to stderr.
  */
 export interface LineDriven {
-  /** Writes `line` and resolves with the first stdout line `answered` takes; a child that ends first, or an `answered` that throws, ends the child and rejects; a line asked after `close` or `kill` rejects up front. */
+  /** Writes `line`, its newline added, and resolves with the first stdout line `answered` takes; a child that ends first, or an `answered` that throws, ends the child and rejects; a line asked after `close` or `kill` rejects up front. */
   ask(line: string, answered: (line: string) => boolean): Promise<string>;
   /** Ends the child's input and waits for it to exit on its own within `closeWithin`; rejects where it had to end the child (the bound, or the collector's timeout), whatever the exit, and where the exit was other than 0. */
   close(): Promise<void>;
@@ -206,13 +207,13 @@ export function shippedScript(name: string): string {
 /**
  * The three paths `GIT_DIRECTORIES_ARGS` printed to `stdout` at `cwd`, each resolved against it: git 2.13 and later
  * prints a path relative to the cwd where it can (`.git` at the main checkout's top, the common directory below
- * it) and the physical path otherwise. Only each line's terminator goes, so a trailing space in a path stays the
- * path's own. Nothing where the output is not three paths, which the caller refuses or reads as no repository by
- * its own policy.
+ * it) and the physical path otherwise.
  */
 export function gitDirectoriesOf(stdout: string, cwd: string): GitDirectories | undefined {
+  // Only each line's terminator goes, so a trailing space in a path stays the path's own.
   const lines = stdout.split(LINE_END);
   if (lines.at(-1) === "") lines.pop();
+  // Nothing where the output is not three paths; the caller refuses it or reads it as no repository by its own policy.
   if (lines.length !== 3 || lines.some((line) => line === "")) return undefined;
 
   const [own, common, top] = lines as [string, string, string];
@@ -222,14 +223,15 @@ export function gitDirectoriesOf(stdout: string, cwd: string): GitDirectories | 
 
 /**
  * The environment of a git reading a plug-in still takes through the binary (a project id and a top level; the
- * reminder and the git slots read the files in-process, src/git/): `path` to find git, `home` for a
- * `~` in the repository's own configuration, and the user's and the system's configuration files at the null
- * device, so the repository's own alone speaks; an invalid global file would fail every command under it.
+ * reminder and the git slots read the files in-process, src/git/): `path` to find git, `home` for a `~` in the
+ * repository's own configuration, and that configuration alone.
  */
 export function gitEnvironment(path: string | undefined, home: string): Record<string, string> {
   return {
     PATH: path ?? "",
     HOME: home,
+    // The user's and the system's configuration files at the null device, so the repository's own alone speaks; an
+    // invalid global file would fail every command under it.
     GIT_CONFIG_GLOBAL: devNull,
     GIT_CONFIG_SYSTEM: devNull,
     GIT_CONFIG_NOSYSTEM: "1",
@@ -318,13 +320,13 @@ export async function runCollected(
 /**
  * Start `argv` as a line-driven child (LineDriven): stdout is read line by line as it comes and never buffered
  * whole, stderr is kept for a failure's message, and the writer and the group are held as `runCollected` holds them
- * until the child has ended, on every path: a close, a kill, an ask the child ended under or one that threw. A
- * command that could not be spawned surfaces as execa's own error, the rejection of the first `ask` or `close`.
+ * until the child has ended, on every path: a close, a kill, an ask the child ended under or one that threw.
  *
  * @throws {Error} `argv` is empty
  */
 export function driveLines(argv: readonly string[], options: DriveOptions): LineDriven {
   const [command, args] = argvOf(argv, "driveLines");
+  // A command that could not be spawned surfaces as execa's own error, the rejection of the first `ask` or `close`.
   const child = execa(command, args, {
     ...spawnOptions(options),
     stdin: "pipe",

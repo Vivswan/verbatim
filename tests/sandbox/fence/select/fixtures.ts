@@ -1,9 +1,11 @@
 // A container backend whose controls answer as scripted, so a pick or a measurement is observed apart from what
 // this host can mount: the network control passes, or reads an outbound route when `holds` is false; the placement
 // control reads the tree bound at the claim and the marker when `places`, else a directory elsewhere; every command
-// it is asked to run is logged by kind. Its exits read as a runtime's: 127 absent, anything else broken. And a
-// runtime stub on PATH, a docker or podman whose subcommands exit as scripted, for the pick's and the pull's reading
-// of a client.
+// it is asked to run is logged by kind.
+//
+// Its exits read as a runtime's: 127 absent, anything else broken.
+// And a runtime stub on PATH, a docker or podman whose subcommands exit as scripted, for the pick's and the pull's
+// reading of a client.
 
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

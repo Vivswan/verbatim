@@ -1,14 +1,20 @@
 // A container with no network, one backend per runtime so the pick and the pull settle each by its control: a
-// docker whose daemon is down does not hide a podman that works. The program says what it must see (its `mounts`:
-// the temp tree, the cache, the binary's own directories, each bound at its own path, read-only or read-write as
-// asked; the launch's configured paths, each read-only at its spelling), bound as the plan's mount table orders
-// them, so every path in the inner program's input holds inside and no two binds name one target; the bundle, the
-// package root verbatim runs from, is bound read-only at its own path under the temp tree and the program is
-// started from there, so the recorder it starts is inside too. Each runtime maps the host user its own way, so the
-// files the run writes stay the host user's under a podman or a rootful docker without user namespace remapping; a
-// rootless or remapping docker maps a numbered user into its subordinate range instead. The image is never pulled
-// by a run: it is fetched before the fence, by the profile build or the release gate, and a runtime without it is
-// absent.
+// docker whose daemon is down does not hide a podman that works.
+//
+// The program says what it must see (its `mounts`: the temp tree, the cache, the binary's own directories, each
+// bound at its own path, read-only or read-write as asked; the launch's configured paths, each read-only at its
+// spelling), bound as the plan's mount table orders them, so every path in the inner program's input holds inside
+// and no two binds name one target.
+//
+// The bundle, the package root verbatim runs from, is bound read-only at its own path under the temp tree and the
+// program is started from there, so the recorder it starts is inside too.
+//
+// Each runtime maps the host user its own way, so the files the run writes stay the host user's under a podman or a
+// rootful docker without user namespace remapping; a rootless or remapping docker maps a numbered user into its
+// subordinate range instead.
+//
+// The image is never pulled by a run: it is fetched before the fence, by the profile build or the release gate, and
+// a runtime without it is absent.
 // The image is the container's root, so a plan is the tree bound at the claim and the program started there: the
 // runtime makes the mount point in that root, and nothing of the host's tree stands at the claim's ancestors.
 
