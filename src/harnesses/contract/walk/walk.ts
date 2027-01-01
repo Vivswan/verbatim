@@ -831,6 +831,10 @@ export function refuseDerived(
       settled: Object.keys(header),
       keys: DERIVED_HEADER,
       from: "the steps",
+      hydrated: {
+        status: "the last step's stop reason",
+        final_metrics: "the metrics the steps and their actions carry",
+      },
     });
   }
   for (const [index, record] of kept.sessions.entries()) {
@@ -840,6 +844,11 @@ export function refuseDerived(
       settled: [],
       keys: SESSION_DERIVED,
       from: "the trajectories that name the session",
+      hydrated: {
+        start_time: "a trajectory's declared start_time",
+        end_time: "a trajectory's declared end_time",
+        final_metrics: "the metrics the session's native steps and their actions carry",
+      },
     });
   }
 }
@@ -860,6 +869,9 @@ interface DerivedRecord<K extends string> {
 
   /** What the file derives the fields from, in the refusal's words. */
   readonly from: string;
+
+  /** What hydration fills each field from on the document as given, in the refusal's words. */
+  readonly hydrated: Readonly<Record<K, string>>;
 }
 
 // The difference a refusal names: both values where they are words (a status, a time), else that they differ.
@@ -887,14 +899,15 @@ function hydrationFill(document: AtifTrajectory, at: readonly FieldKey[]): unkno
 
 // A writer working from the spec alone declares what the file derives, so the refusal names the difference and the
 // way out, computed as the retry would go: omission where the fill passes, the value shown where one is given
-// back, and where neither holds the fill and the declared time it comes from, which the store replaces.
+// back, and where neither holds the fill and what hydration fills it from (a declared time the store replaces, a
+// step's metrics the store refused), since the retry carries the fill again.
 function derivedWhy<K extends string>(record: DerivedRecord<K>, key: K, fill: unknown): string {
   const derived = record.expected[key];
   const omittable = derivedAlike(fill, derived);
   if (derived === undefined && omittable)
     return `the file derives none from ${record.from}; omit ${key}`;
   if (derived === undefined) {
-    return `the file derives none from ${record.from}, while hydration fills ${shown(fill)} from a trajectory's declared ${key}`;
+    return `the file derives none from ${record.from}, while hydration fills ${shown(fill)} from ${record.hydrated[key]}`;
   }
 
   const value = typeof derived === "string" ? shown(derived) : "the derived value";

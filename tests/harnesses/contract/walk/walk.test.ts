@@ -1619,6 +1619,88 @@ test("refuseDerived holds a session record's start, end, and rollup to the traje
   ]);
 });
 
+// A rollup is hydration's sum over the steps' and their actions' metrics, a session's over the native steps of the
+// trajectories that name it. A step's metrics a store refuses (an input count with no output count, or a user
+// step's usage) leave the file no rollup to derive, while hydration of the document as given still sums them, so
+// a retry that omits the rollup refuses again; the refusal names the metrics the fill was summed from, not a
+// declared rollup, since the document declared none. A session a child alone names is read in the root's session
+// by the file and derives none there, while hydration fills its rollup from the child's steps.
+test("a rollup hydration sums from a refused step's metrics is refused naming the metrics, for a trajectory and for a session record", async () => {
+  const header = { meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" } } as const;
+  const metered: Step = {
+    source: "user",
+    content: [{ type: "text", text: "go" }],
+    metrics: { input_tokens: 1, output_tokens: 2 },
+  };
+  const halfMetered: Step[] = [
+    { source: "user", content: [{ type: "text", text: "go" }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "done" }],
+      stop_reason: "completed",
+      metrics: { input_tokens: 1 },
+    },
+  ];
+  const session: SessionRecord = { type: "session", session_id: "s", session: {} };
+  const named = (steps: Step[]): AtifTrajectory => ({
+    ...header,
+    sessions: [session],
+    trajectories: [
+      {
+        type: "trajectory",
+        session_id: "s",
+        trajectory_id: "root",
+        trajectory: { agent: { name: "a" } },
+        steps,
+      },
+    ],
+    extensions: [],
+  });
+  const refusedAfter = async (
+    document: AtifTrajectory,
+    before: readonly string[],
+  ): Promise<string[]> => {
+    const read = await sessionOf({ trajectory: document, blobs: new Map() });
+    const out: UnsupportedField[] = before.map((path) => ({ path, why: "elsewhere" }));
+    refuseDerived(out, read.trajectory);
+
+    return out.slice(before.length).map((field) => `${field.path}: ${field.why}`);
+  };
+  const fromSteps = "from the metrics the steps and their actions carry";
+  const fromNative = "from the metrics the session's native steps and their actions carry";
+
+  const half = '{"total_steps":2,"total_llm_calls":1,"total_input_tokens":1}';
+  expect(await refusedAfter(named(halfMetered), ["steps[1].metrics"])).toEqual([
+    `final_metrics: the file derives none from the steps, while hydration fills ${half} ${fromSteps}`,
+    `sessions[0].session.final_metrics: the file derives none from the trajectories that name the session, while hydration fills ${half} ${fromNative}`,
+  ]);
+  const one =
+    '{"total_steps":1,"total_llm_calls":1,"total_input_tokens":1,"total_output_tokens":2}';
+  expect(await refusedAfter({ ...named([metered]), sessions: [] }, ["steps[0].metrics"])).toEqual([
+    `final_metrics: the file derives none from the steps, while hydration fills ${one} ${fromSteps}`,
+  ]);
+  expect(await refusedAfter(named([metered]), [])).toEqual([]);
+
+  const root = named([{ source: "user", content: [{ type: "text", text: "go" }] }]);
+  const childNaming: AtifTrajectory = {
+    ...root,
+    sessions: [session, { ...session, session_id: "other" }],
+    trajectories: [
+      ...root.trajectories,
+      {
+        type: "trajectory",
+        session_id: "other",
+        trajectory_id: "child",
+        trajectory: { parent_trajectory_id: "root", agent: { name: "worker" } },
+        steps: [metered],
+      },
+    ],
+  };
+  expect(await refusedAfter(childNaming, [])).toEqual([
+    `sessions[1].session.final_metrics: the file derives none from the trajectories that name the session, while hydration fills ${one} ${fromNative}`,
+  ]);
+});
+
 // A session record's fields are walked for what the store's encoding would give back changed; its own id is
 // identity, which no writer's store spells, and is left alone.
 test("refuseEncoding names a session record's fields by path and leaves its id alone", () => {
