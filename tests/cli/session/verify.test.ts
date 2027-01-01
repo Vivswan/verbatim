@@ -256,9 +256,11 @@ test(
   async () => {
     const cache = cacheRoot(process.env);
     const exact = await readProfile(cache, EXAMPLE_KEY);
+    // Every profile of the version carries the listing's table; one planted under another id stands in for the
+    // rest, the probe name's own left as built, and nothing stands under the label itself.
     await writeProfile(cache, {
       ...exact,
-      model: "Example Label (High)",
+      model: "sibling-model",
       model_labels: [{ id: PROBE_MODEL, label: "Example Label (High)" }],
     });
 
@@ -276,15 +278,13 @@ test(
     expect([result?.model, result?.launchModel]).toEqual(["Example Label (High)", PROBE_MODEL]);
     expect(outcomesOf(result as VerifyResult)).toEqual(VERIFY_STEPS.map((step) => [step, "ok"]));
 
-    // An uninstalled version with its recorded and label profiles planted and the id's absent: verify builds the
-    // id's profile with the version's fetched binary before the request, which the request api, building with the
-    // installed binary alone, could not.
+    // An uninstalled version with the recorded model's profile planted, the table in it, and the id's absent: verify
+    // builds the id's profile with the version's fetched binary before the request, which the request api,
+    // building with the installed binary alone, could not.
     const uninstalled = { name: "example", version: "9.9.9" };
-    await writeProfile(cache, { ...exact, harness: uninstalled });
     await writeProfile(cache, {
       ...exact,
       harness: uninstalled,
-      model: "Listed Label (High)",
       model_labels: [{ id: "listed-model", label: "Listed Label (High)" }],
     });
     const built = await verbatim(

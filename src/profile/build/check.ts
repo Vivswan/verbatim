@@ -366,6 +366,7 @@ export async function checkProfile(input: CheckInput): Promise<Drift> {
     fence: input.fence,
     notice: input.notice,
     concurrency: input.concurrency,
+    rule: "run",
   });
 
   return profileDrift(input.stored, profile, input.plugin, varied);

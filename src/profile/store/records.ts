@@ -355,7 +355,11 @@ export interface ProfileFields extends ProfileKey {
   readonly exemplars: Exemplars;
   readonly side_calls: readonly SideCall[];
 
-  /** The names the harness shows model ids under at this version, each with its id (`Launch.modelLabels`); a session records the label, so a request asked under one runs under its id (`modelUnder`). Empty for a harness that shows ids as they are. */
+  /**
+   * The names the harness shows model ids under at this version, each with its id (`Launch.modelLabels`); a session
+   * records the label, so a build or a request asked under one runs under its id, the profile stored there
+   * (`modelUnder`). Empty for a harness that shows ids as they are.
+   */
   readonly model_labels: readonly ModelLabel[];
 
   /**
@@ -420,20 +424,55 @@ export class AmbiguousLabelError extends Error {
 }
 
 /**
- * The model string a request asked under `model` runs under, by the profile's measured labels: an id the harness
- * lists runs as itself; a label the harness shows one id under runs under that id, since the harness records the
- * label and sends the id; a string in no row runs as given.
- *
- * @throws {AmbiguousLabelError} the harness shows several ids under the label
+ * The ids a string stands for by `labels`, the names the harness shows its ids under at one version (the plug-in's
+ * listing at the build, the stored profiles' `model_labels` after): an id the harness lists stands for itself; a
+ * label for the ids the harness shows it under, in the table's order; a string in no row for itself.
  */
-export function modelUnder(profile: Profile, model: string): string {
-  const { model_labels } = profile;
-  if (model_labels.some((entry) => entry.id === model)) return model;
+export function idsUnder(
+  labels: readonly ModelLabel[],
+  model: string,
+): readonly [string, ...string[]] {
+  if (labels.some((entry) => entry.id === model)) return [model];
 
-  const ids = uniq(model_labels.filter((entry) => entry.label === model).map((entry) => entry.id));
-  if (ids.length > 1) throw new AmbiguousLabelError(profile.harness, model, ids);
+  const [first, ...rest] = uniq(
+    labels.filter((entry) => entry.label === model).map((entry) => entry.id),
+  );
 
-  return ids[0] ?? model;
+  return first === undefined ? [model] : [first, ...rest];
+}
+
+/**
+ * How a label the harness shows several ids under resolves: `run` refuses, since a build, a request or a check goes
+ * under one id and a session records the label alone; `record` takes the first, since the ids' profiles record the
+ * label alike and a writer runs nothing.
+ */
+export type LabelRule = "run" | "record";
+
+/**
+ * The model string a build or a read of the store asked under `model` goes by: the id it stands for (`idsUnder`),
+ * since the harness records a label and sends the id, the first of several under `rule`. The build stores the
+ * profile under what it gives; a read of the store under `run` asks it too, and one under `record` takes from
+ * `idsUnder` the first id whose profile is stored.
+ *
+ * @throws {AmbiguousLabelError} under `run`, the harness shows several ids under the label
+ */
+export function modelUnder(
+  harness: HarnessId,
+  labels: readonly ModelLabel[],
+  model: string,
+  rule: LabelRule,
+): string {
+  const [first, ...rest] = idsUnder(labels, model);
+  if (rest.length > 0 && rule === "run") {
+    throw new AmbiguousLabelError(harness, model, [first, ...rest]);
+  }
+
+  return first;
+}
+
+/** The notice a label's resolution prints where it moved (`modelUnder` under `run`; the first stored id under `record`), once per operation: at the build, which stores the profile under `id`, and at a read of the store, which finds it there. */
+export function labelNotice(harness: HarnessId, label: string, id: string): string {
+  return `${printHarnessRef(harness)} shows ${id} under the name ${JSON.stringify(label)}, so the model is ${id}`;
 }
 
 /** An unstable row as a person reads it: its place, then the excerpt quoted; a span with no width is a place the other run put text, named alone. */

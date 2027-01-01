@@ -10,7 +10,7 @@ import { type FileHandle, mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import { Option, Order, String as Str } from "effect";
-import { deepFreeze, xor } from "es-toolkit";
+import { deepFreeze, isEqual, uniqWith, xor } from "es-toolkit";
 import { compare, parse, type SemVer } from "semver";
 import writeFileAtomic from "write-file-atomic";
 import {
@@ -27,6 +27,7 @@ import {
   changedClause,
   keptDir,
   keyOfFileName,
+  type ModelLabel,
   type Profile,
   type ProfileKey,
   printProfileKey,
@@ -373,6 +374,30 @@ export async function storedProfiles(root: CacheRoot, name: string): Promise<Pro
   return keysUnder(dirname(dirname(profilePath(root, ANY_KEY))), name, PROFILE_SUFFIX, (entry) =>
     entry.isFile(),
   );
+}
+
+/**
+ * The names the harness shows model ids under at the version, as the cache holds them: the `model_labels` of every
+ * stored profile of the version that reads as one, each row once, since every build at a version reads the one
+ * listing; none where no profile of the version is stored. What a read of the store under an asked string resolves
+ * a label through (`modelUnder`, `idsUnder`), the build having stored the profile under the id.
+ */
+export async function storedLabels(
+  root: CacheRoot,
+  harness: HarnessId,
+): Promise<readonly ModelLabel[]> {
+  const folder = dirname(profilePath(root, { harness, model: ANY_KEY.model }));
+  const keys = await keysIn(folder, harness, PROFILE_SUFFIX, (entry) => entry.isFile());
+  const rows: ModelLabel[] = [];
+  for (const key of keys.sort(BY_KEY)) {
+    try {
+      rows.push(...(await readProfile(root, key)).model_labels);
+    } catch (error) {
+      if (!(error instanceof UnreadableProfileError)) throw error;
+    }
+  }
+
+  return uniqWith(rows, isEqual);
 }
 
 /** The keys of one harness `profile build --keep` left evidence for, sorted by version (versionsUnder's order) and model. */

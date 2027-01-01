@@ -164,3 +164,40 @@ test(
   },
   BUILD_CAP,
 );
+
+// A build asked under a label resolves it through the label table as a read of the store does (`modelUnder` under
+// `run`): the plug-in's listing shows the id, the profile is stored and reported under it, the notice says so once,
+// and a show asked under either string reads it there. The table is hand-authored on the registry's example for
+// the build alone, so the operations reach it the way the CLI does.
+test(
+  "profileBuild under a label the plug-in's listing shows an id under stores and reports the profile under the id, the notice saying so once, and profileShow asked under the label reads it there",
+  async () => {
+    using cache = cacheScope();
+    const harness = { name: "example", version: "1.0.0" };
+    const labels = [{ id: "labeled-model", label: "Labeled Model (High)" }];
+    const { launch } = harnessNamed("example");
+    const lines: string[] = [];
+    launch.modelLabels = async () => labels;
+    try {
+      const [built] = await profileBuild({
+        harness: EXAMPLE,
+        models: ["Labeled Model (High)"],
+        notice: (line) => lines.push(line),
+      });
+
+      expect(built).toMatchObject({ key: { harness, model: "labeled-model" }, built: true });
+      expect(built.profile.model_labels).toEqual(labels);
+    } finally {
+      delete launch.modelLabels;
+    }
+    // The fence pick notices beside it; the resolution's line is the one naming the label.
+    expect(lines.filter((line) => line.includes("under the name"))).toEqual([
+      'example@1.0.0 shows labeled-model under the name "Labeled Model (High)", so the model is labeled-model',
+    ]);
+    const shown = await profileShow({ harness: example, model: "Labeled Model (High)" });
+    expect(shown.model).toBe("labeled-model");
+    expect(await profileShow({ harness: example, model: "labeled-model" })).toEqual(shown);
+    void cache;
+  },
+  BUILD_CAP,
+);

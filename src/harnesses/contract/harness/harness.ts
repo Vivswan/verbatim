@@ -271,9 +271,10 @@ export interface Launch {
 
   /**
    * The names the harness shows model ids under at this version, read from the binary's own listing inside the
-   * fence and stored as the profile's `model_labels`. A session records the label, so the request path reads the
-   * profile under the asked string (building it on a cache miss), resolves a label to its id through that table
-   * (`modelUnder`), and derives or launches under the id. Absent on a harness that shows ids as they are.
+   * fence and stored as the profile's `model_labels`. A session records the label, so a build asked under one
+   * resolves it to its id through this table before its runs and stores the profile under the id (`modelUnder`),
+   * and a read of the store under either string resolves it the same way through the version's stored table and
+   * derives or launches under the id. Absent on a harness that shows ids as they are.
    *
    * @throws {Error} the listing failed, or the binary spells nothing to ask it about
    */

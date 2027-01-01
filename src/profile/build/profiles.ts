@@ -21,12 +21,15 @@ import { messageOf } from "../../shared/error.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { cachedBinary } from "../store/binaries.ts";
 import {
+  AmbiguousLabelError,
   binaryDir,
   type CacheRoot,
   keptDir,
+  type LabelRule,
   type Profile,
   type ProfileKey,
   printProfileKey,
+  profileKeyOf,
   profilePath,
 } from "../store/records.ts";
 import { writeProfile } from "../store/store.ts";
@@ -36,7 +39,8 @@ const LATEST = "latest";
 const KEPT_EVIDENCE = "evidence";
 
 /**
- * What a build runs with; `models` is each model string to build a profile under, in order, at least one,
+ * What a build runs with; `models` is each model string to build a profile under, in order, at least one, a label
+ * the plug-in's listing shows an id under building and storing under that id (under `rule`, `BuildInput.rule`),
  * `provider` the plug-in's provider identity every build runs under (the launcher's own when absent); `each` hears
  * every outcome in the models' order, each once it and the ones before it have settled, a later model that built
  * reported after an earlier one failed.
@@ -49,13 +53,14 @@ export interface BuildProfilesOptions {
   readonly rebuild: boolean;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
+  readonly rule: LabelRule;
   readonly each?: (outcome: ProfileBuildOutcome) => void;
 
   /** How many sandboxes each build runs at once, as `BuildInput.concurrency`. */
   readonly concurrency?: Concurrency;
 }
 
-/** What every outcome carries: the key, the profile's path, the profile reported, and the version the plug-in is verified at, which a line on a profile of another version names. */
+/** What every outcome carries: the key the profile stands under (the id where the string asked was a label of one), its path, the profile reported, and the version the plug-in is verified at, which a line on a profile of another version names. */
 interface OutcomeFields {
   readonly key: ProfileKey;
   readonly path: string;
@@ -141,28 +146,30 @@ async function wantedVersion(
   return installedVersion(plugin, installed);
 }
 
-// The build under one model, written to the cache, with the evidence kept beside the binary when asked.
+// The build under one model, written to the cache under the profile's own key (the id where the string asked was a
+// label of one), with the evidence kept there beside the binary when asked.
 async function buildAndKeep(
   plugin: Plugin,
   source: Source,
-  key: ProfileKey,
+  asked: ProfileKey,
   options: BuildProfilesOptions,
 ): Promise<Built> {
   await using evidence = options.keep ? tempRoot("verbatim-evidence-") : undefined;
   const profile = await buildProfile({
     plugin,
     binary: source.binary,
-    model: key.model,
-    ...(key.provider === undefined ? {} : { provider: key.provider }),
+    model: asked.model,
+    ...(asked.provider === undefined ? {} : { provider: asked.provider }),
     fence: options.fence,
     notice: options.notice,
     ...(evidence === undefined ? {} : { evidence: evidence.path }),
     concurrency: options.concurrency,
+    rule: options.rule,
   });
   await writeProfile(options.root, profile);
   if (evidence === undefined) return { profile, kept: undefined };
 
-  const kept = keptDir(options.root, key);
+  const kept = keptDir(options.root, profileKeyOf(profile));
   await keepUnder(kept, evidence.path);
 
   return { profile, kept };
@@ -183,30 +190,41 @@ async function standingProfile(
   return stored.state === "standing" ? stored.profile : undefined;
 }
 
-// One model's profile: the stored one when it stands, else built from the source; a build that fails names the
-// model it was for, the failure itself its cause.
+// One model's profile: the stored one when it stands under the string asked, else built from the source and
+// reported under the key the build stored it by; a build that fails names the string it was asked for, the failure
+// itself its cause.
 async function outcomeOf(
   plugin: Plugin,
-  key: ProfileKey,
+  asked: ProfileKey,
   options: BuildProfilesOptions,
   sourceOf: SourceOf,
 ): Promise<ProfileBuildOutcome> {
-  const path = profilePath(options.root, key);
   const verified = plugin.lines.current;
-  const standing = await standingProfile(plugin, key, options);
-  if (standing !== undefined) return { key, path, built: false, profile: standing, verified };
+  const standing = await standingProfile(plugin, asked, options);
+  if (standing !== undefined) {
+    return {
+      key: asked,
+      path: profilePath(options.root, asked),
+      built: false,
+      profile: standing,
+      verified,
+    };
+  }
 
   const source = await sourceOf();
   let built: Built;
   try {
-    built = await buildAndKeep(plugin, source, key, options);
+    built = await buildAndKeep(plugin, source, asked, options);
   } catch (error) {
-    throw new Error(`${printProfileKey(key)}: ${messageOf(error)}`, { cause: error });
+    // A label the listing shows several ids under is refused as asked, typed, never as a build that failed.
+    if (error instanceof AmbiguousLabelError) throw error;
+    throw new Error(`${printProfileKey(asked)}: ${messageOf(error)}`, { cause: error });
   }
+  const key = profileKeyOf(built.profile);
 
   return {
     key,
-    path,
+    path: profilePath(options.root, key),
     built: true,
     fetched: source.fetched,
     kept: built.kept,
@@ -258,8 +276,11 @@ export async function resolvedBinary(
  * build that runs goes under the cache's kept folder, and a profile that stands is kept as it is, nothing built for
  * it (`rebuild` builds again); the binary is copied nowhere. The models build at once, their sandboxes under the fence's shared pool, and are reported and handed
  * back in order; a version that is not installed comes from the cache's binaries folder, fetched there at the first
- * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built.
+ * build that needs it unless an earlier run did, and not at all when no wanted profile is to be built. A string the
+ * plug-in's listing shows as a label of an id builds and stores under the id, the outcome's key naming it and the
+ * notice saying so, where a read of the store under either string finds it (`modelUnder`).
  *
+ * @throws {AmbiguousLabelError} under `run`, a string is a label the plug-in's listing shows several ids under
  * @throws {Error} the reference names no version and no binary is installed (the refusal names the verified version),
  *   `latest` could not be settled, the fetch failed, or a build failed, which names its model string with its cause
  */

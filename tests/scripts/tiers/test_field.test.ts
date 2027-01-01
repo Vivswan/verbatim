@@ -643,15 +643,13 @@ test(
   async () => {
     const cache = cacheRoot(process.env);
     const exact = await readProfile(cache, EXAMPLE_KEY);
+    // Every profile of the version carries the listing's table; one planted under another id stands in for the
+    // rest, the probe name's own left as built, and nothing stands under a label itself.
     await writeProfile(cache, {
       ...exact,
-      model: "Field Label (High)",
-      model_labels: [{ id: PROBE_MODEL, label: "Field Label (High)" }],
-    });
-    await writeProfile(cache, {
-      ...exact,
-      model: "Twin Label",
+      model: "sibling-model",
       model_labels: [
+        { id: PROBE_MODEL, label: "Field Label (High)" },
         { id: PROBE_MODEL, label: "Twin Label" },
         { id: "other-model", label: "Twin Label" },
       ],

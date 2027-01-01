@@ -216,9 +216,9 @@ function providerBase(base: string): string {
 }
 
 // The gateway list names the string as given: an id agy labels it shows under Google's own label, and a label
-// handed back is a name agy does not know, sent as the body's model; the request path resolves a label to its id
-// before the requested derive or live turn, through the profile built under the label (GAPS `model-labels`,
-// `modelUnder`). The headers go as the JSON object Google documents beside
+// handed back is a name agy does not know, sent as the body's model; the build and the request path resolve a
+// label to its id before any run (`modelUnder`), the profile stored and read under the id (GAPS `model-labels`).
+// The headers go as the JSON object Google documents beside
 // `KEY: VALUE` pairs separated by commas or line breaks, since the object keeps a comma inside a value (GAPS
 // `gateway-headers`). The plug-in configures no compaction window, so the probe's window is not read.
 async function env(input: EnvInput): Promise<Record<string, string>> {

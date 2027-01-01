@@ -84,10 +84,11 @@ export function workspaceOf(given: string | undefined, document: AtifTrajectory)
   return { path: process.cwd(), source: "process" };
 }
 
-// The write proper, into the home made. The profile is the one `request` reads for the model the document names,
-// the probe name when it names none, and the store reads one under each string its request index records through
-// `under`. The workspace the caller named is resolved only when it is the one selected, so a recording's cwd is
-// never blocked by a fallback the kernel refuses.
+// The write proper, into the home made. The profile is the one under the model the document names, the probe name
+// when it names none, a label read under the first of its ids whose profile is stored, since the ids' profiles
+// record the label alike and a write runs nothing (`record`); the store reads one under each string its request
+// index records through `under`. The workspace the caller named is resolved only when it is the one selected, so a
+// recording's cwd is never blocked by a fallback the kernel refuses.
 async function written(
   options: ToOptions,
   harness: BoundHarness,
@@ -117,8 +118,8 @@ async function written(
   );
   const named = rootModelProvider(reduced.document.trajectory)?.provider;
   const provider = namedProvider(harness.plugin, named === "" ? undefined : named);
-  const profile = await profileFor(harness, model, fence, notice, provider);
-  const under = profilesUnder(harness, profile, fence, notice, provider);
+  const profile = await profileFor(harness, model, fence, notice, "record", provider);
+  const under = profilesUnder(harness, profile, fence, notice, "record", provider);
   const { written: files, dropped } = await writeSession(
     harness.plugin,
     session,
@@ -138,7 +139,8 @@ async function written(
 }
 
 /**
- * Write a trajectory as a session under a home.
+ * Write a trajectory as a session under a home. The profile is the one under the model the document names; a label
+ * the harness shows ids under reads the first of the ids whose profile is stored, the notice saying so.
  *
  * @throws {UnsupportedFieldsError} the store cannot carry a field and `dropUnsupported` is not set; nothing is written
  * @throws {UnwritableDocumentError} no drop would make the document writable for the store; nothing is written

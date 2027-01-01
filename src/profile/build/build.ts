@@ -127,11 +127,14 @@ import {
   type FirstTurnFraming,
   type Gap,
   type Gaps,
+  type LabelRule,
   type LiveRequest,
   type LiveRequests,
+  labelNotice,
   type MemberName,
   type ModelLabel,
   memberNameOf,
+  modelUnder,
   type OpenGap,
   type Profile,
   type ProfileFields,
@@ -201,7 +204,12 @@ const TRAJECTORIES_KEY = "trajectories";
 // at a loopback port nothing listens on.
 const LISTING_ENDPOINT = "http://127.0.0.1:9";
 
-/** What a build runs with; `model` is the model string every probe and writer turn asks the harness for, the profile's key, and `provider` the plug-in's provider identity every run goes under, the launcher's own when absent, the key's other half. */
+/**
+ * What a build runs with; `model` is the string asked for, which every probe and writer turn asks the harness for
+ * and the profile is keyed by, or, where the plug-in's listing shows it as a label of an id, that id (`modelUnder`
+ * under `rule`: `run` refuses a label under several ids, `record` builds the first's); `provider` is the plug-in's
+ * provider identity every run goes under, the launcher's own when absent, the key's other half.
+ */
 export interface BuildInput {
   readonly plugin: Plugin;
   readonly binary: Binary;
@@ -209,6 +217,7 @@ export interface BuildInput {
   readonly provider?: string;
   readonly fence: FenceChoice;
   readonly notice: (line: string) => void;
+  readonly rule: LabelRule;
 
   /** Where the probe's requests and session files are copied; absent keeps nothing. */
   readonly evidence?: string;
@@ -357,18 +366,17 @@ interface CapturedCompaction {
   readonly turn: AnsweredTurn;
 }
 
-/** What the probe stage captured: the two resumed runs, the continuous run's captures, and what the launch's listing read. */
+/** What the probe stage captured: the two resumed runs and the continuous run's captures. */
 interface Captured {
   readonly first: Run;
   readonly second: Run;
   readonly continuous: readonly ProbeCapture[];
-  readonly labels: readonly ModelLabel[];
-  readonly catalog: JsonObject | undefined;
 }
 
-/** What the launch's listing read in the build's own sandbox: the names the binary shows model ids under, and the model's catalog entry. */
+/** What the launch's listing read in the build's own sandbox: the names the binary shows model ids under, the model the build runs under by them (the asked string, or the id it is a label of), and that model's catalog entry. */
 interface Listings {
   readonly labels: readonly ModelLabel[];
+  readonly model: string;
   readonly catalog: JsonObject | undefined;
 }
 
@@ -851,12 +859,27 @@ function openBuildSandbox(input: BuildInput, picked: PickedFence): Promise<Sandb
   });
 }
 
+// The string the build runs under: the id a label resolves to through the listing (`modelUnder` under the build's
+// rule), the notice saying so; as asked for an id or a string in no row. Resolved before the runs, since they go
+// under the id, as the session's own run did: the profile is keyed by it, where a read of the store under either
+// string finds it (GAPS model-labels).
+function underLabels(input: BuildInput, labels: readonly ModelLabel[]): string {
+  const harness = { name: input.plugin.name, version: input.binary.version };
+  const model = modelUnder(harness, labels, input.model, input.rule);
+  if (model !== input.model) input.notice(labelNotice(harness, input.model, model));
+
+  return model;
+}
+
 // What the plug-in's launch reads of its binary's listing, in a sandbox of the build's own under the launcher's
-// variables, one leaf under the permits like a suite: the names it shows model ids under, and the model's catalog
-// entry; none where the launch reads neither, and no sandbox opens.
+// variables, one leaf under the permits like a suite: the names it shows model ids under, through which the asked
+// string resolves to the model the build runs under (`underLabels`), and that model's catalog entry; the asked
+// string itself and no sandbox where the launch reads neither.
 async function listingsOf(input: BuildInput, fenced: BuildFence): Promise<Listings> {
   const { modelLabels, catalog } = input.plugin.launch;
-  if (modelLabels === undefined && catalog === undefined) return { labels: [], catalog: undefined };
+  if (modelLabels === undefined && catalog === undefined) {
+    return { labels: [], model: input.model, catalog: undefined };
+  }
 
   return underPermit(fenced.pool, async () => {
     await using sandbox = await openBuildSandbox(input, fenced.picked);
@@ -864,11 +887,14 @@ async function listingsOf(input: BuildInput, fenced: BuildFence): Promise<Listin
       model: input.model,
       ...(input.provider === undefined ? {} : { provider: input.provider }),
     });
+    const labels = modelLabels === undefined ? [] : await modelLabels(listing);
+    const model = underLabels(input, labels);
 
     // Awaited here, so the sandbox stands until the listing's last command has run.
     return {
-      labels: modelLabels === undefined ? [] : await modelLabels(listing),
-      catalog: catalog === undefined ? undefined : await catalog(listing, input.model),
+      labels,
+      model,
+      catalog: catalog === undefined ? undefined : await catalog(listing, model),
     };
   });
 }
@@ -925,21 +951,20 @@ async function captureContinuous(
   );
 }
 
-// The two resumed runs, the continuous one and the listing at once, each a leaf under the permits; the
-// sandboxes stay open on the stack until the derive has run against them.
+// The two resumed runs and the continuous one at once, each a leaf under the permits; the sandboxes stay open on
+// the stack until the derive has run against them.
 async function captured(
   input: BuildInput,
   fenced: BuildFence,
   sandboxes: AsyncDisposableStack,
 ): Promise<Captured> {
-  const [first, second, continuous, listings] = await settledInOrder([
+  const [first, second, continuous] = await settledInOrder([
     captureRun(input, 1, fenced, sandboxes),
     captureRun(input, 2, fenced, sandboxes),
     captureContinuous(input, fenced, sandboxes),
-    listingsOf(input, fenced),
   ]);
 
-  return { first, second, continuous, ...listings };
+  return { first, second, continuous };
 }
 
 // The first turn's call, which every capture the build reads has drawn.
@@ -1846,18 +1871,23 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
 }
 
 /**
- * Build the profile of the plug-in's binary, with the wire leaves its two runs disagreed in.
+ * Build the profile of the plug-in's binary, with the wire leaves its two runs disagreed in: under the model string
+ * asked, or the id the plug-in's listing shows it as a label of, which the profile's `model` names (`modelUnder`).
  *
+ * @throws {AmbiguousLabelError} under `run`, the listing shows several ids under the string
  * @throws {Error} a probe suite failed, the plug-in's dialect is not the one the recorder saw, or the binary
  *   could not be run; every temp directory is removed either way
  */
-export async function measureProfile(input: BuildInput): Promise<Measured> {
-  await fetchForFence(input.fence, input.notice);
+export async function measureProfile(asked: BuildInput): Promise<Measured> {
+  await fetchForFence(asked.fence, asked.notice);
   // The one pick of the build, after the pull a container's control needs: it names the pool every sandbox opens under.
-  const fenced = fenceFor(await pickFence(input.fence, input.notice), input.concurrency);
+  const fenced = fenceFor(await pickFence(asked.fence, asked.notice), asked.concurrency);
+  // The listing is read before the runs, which go under the model it resolves the asked string to.
+  const { labels, model, catalog } = await listingsOf(asked, fenced);
+  const input = { ...asked, model };
   const render = rendererOf(input.plugin);
   await using sandboxes = new AsyncDisposableStack();
-  const { first, second, continuous, labels, catalog } = await captured(input, fenced, sandboxes);
+  const { first, second, continuous } = await captured(input, fenced, sandboxes);
 
   const compaction = firstCompaction(first.captures);
   const reading = wrappingOf({

@@ -127,8 +127,8 @@ test("fetch refuses a download whose sha512 is not the manifest's", async () => 
 // stores its catalog label as the configured name of the ids it labels, so a session read from the store names the
 // label, and the label handed back as a model string is a name agy does not know (a hash placeholder, the label
 // sent as the body's model). Every string goes to the gateway list as given, the label too, and env maps nothing:
-// the request path reads the profile under the asked string (building it on a cache miss, a label as given),
-// resolves a label to its id through that profile's labels (`modelUnder`), and derives or launches under the id.
+// the build and the request path resolve a label to its id (`modelUnder`) before any run, the profile stored and
+// read under the id, so what agy is handed is an id or a string in no row.
 test("env names HOME as the one home beside the gateway variables, the recorder's base as given since it ends in /v1, asks for every string as given, a label included, and refuses a placement with two homes", async () => {
   const input = {
     home: "/tmp/example-home",

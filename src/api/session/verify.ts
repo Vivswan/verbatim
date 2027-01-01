@@ -29,7 +29,7 @@ import {
 } from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
 import { leafCoverage } from "../../profile/measure/unstable.ts";
-import { AmbiguousLabelError, modelUnder } from "../../profile/store/records.ts";
+import { AmbiguousLabelError, type LabelRule } from "../../profile/store/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { firstLine } from "../../sandbox/process/util.ts";
@@ -44,6 +44,7 @@ import {
   type ResolvedHarness,
   SILENT,
   sessionProvider,
+  storedModel,
 } from "../profile/harnesses.ts";
 import { profileBuild } from "../profile/profile.ts";
 import { type RequestInputs, request, requestCheck } from "../request/request.ts";
@@ -184,8 +185,8 @@ export interface VerifyOptions {
  * What a run found: the five verdicts, where things were put, the model string the request was asked for (the
  * caller's, else the trajectory's; none when neither names one, which reads the probe profile), and `launchModel`,
  * the string the request ran under and a field run resumes the harness under: the id a label resolves to through
- * that model's profile (`modelUnder`), else the model, a failed build or lookup included; absent where none is
- * named, or the labels refused the label, which the derived row says.
+ * the version's stored table or the build's own listing (`storedModel`), else the model, a failed build or lookup
+ * included; absent where none is named, or the labels refused the label, which the derived row says.
  */
 export interface VerifyResult {
   readonly harness: HarnessId;
@@ -284,8 +285,9 @@ async function layInto(
 }
 
 /**
- * The profile `to` and `request` read, made to exist first (the binary fetched where the version is not installed),
- * so no step refuses for want of one: the model's, the probe profile where the session names none, under the
+ * The profile `to` reads, made to exist first (the binary fetched where the version is not installed), so the step
+ * never refuses for want of one: the recorded model's, the probe profile where the session names none, a label
+ * read under the first of its ids whose profile is stored (`record`, which `to` itself announces), under the
  * provider the store writes the session under as request normalizes it (the plug-in's `underProviders` through
  * namedProvider); a provider the launcher cannot launch under is this step's refusal. A built one is a no-op.
  *
@@ -309,39 +311,47 @@ async function profileUnder(
     { ...layout.target, workspace: options.workspace ?? "" },
     model,
   );
-  await ensureProfile(options, notice, recorded, provider);
+  const writes =
+    recorded === undefined
+      ? undefined
+      : await storedModel(harnessId(options.harness), recorded, SILENT, "record", provider);
+  await ensureProfile(options, notice, writes, provider, "record");
 
   return provider;
 }
 
-// The profile a step reads, under `name` and the provider the step's key carries, made to exist first, the binary
-// fetched when the version is not installed, so no step refuses for want of one; a model naming none reads the
-// probe profile. A built one is a no-op.
+// The profile a step reads, made to exist under the key the step reads it by: `model` as the step resolved it
+// through the version's stored table, or as asked where the store holds no table, which the build resolves itself
+// under `rule`; the binary is fetched when the version is not installed, so no step refuses for want of one; a
+// model naming none reads the probe profile. A profile that stands builds nothing.
 function ensureProfile(
   options: VerifyOptions,
   notice: Notice,
-  name: string | undefined,
+  model: string | undefined,
   provider: string | undefined,
+  rule: LabelRule,
 ) {
   return profileBuild({
     harness: harnessId(options.harness),
-    models: [name ?? ""],
+    models: [model ?? ""],
     ...(provider === undefined ? {} : { provider }),
     fence: options.fence,
     notice,
+    rule,
   });
 }
 
-/** The derived step's verdict, with the string the request ran under: the asked one until the labels say otherwise, none where they refused it. */
+/** The derived step's verdict, with the string the request ran under: the id the asked string resolved to, the string itself until a lookup or build has said otherwise, none where the labels refused it. */
 interface DerivedVerdict {
   readonly derived: Verdict<"derived">;
   readonly launchModel: string | undefined;
 }
 
-// The request runs under the string the asked one resolves to through its profile's labels, so that profile is
-// made to exist too, with the same binary, before the request reads both from the cache. The asked string stands
-// until the labels say otherwise, a failed build or lookup included, which a field run still resumes under; a
-// label no one id stands for leaves none, its refusal the derived row's.
+// The request runs under the id the asked string resolves to, through the version's stored table (the notice says
+// so once, and the request and the check then take the id) or, with none stored, the build's own listing: either
+// way the profile made to exist is the id's, and its own model is the string a field run resumes the harness
+// under. The asked string stands until then, a failed build or lookup included, which a field run still resumes
+// under; a label no one id stands for leaves none, its refusal the derived row's.
 async function derivedVerdict(
   options: VerifyOptions,
   notice: Notice,
@@ -351,12 +361,12 @@ async function derivedVerdict(
 ): Promise<DerivedVerdict> {
   let launchModel = model;
   try {
-    const [asked] = await ensureProfile(options, notice, model, provider);
-    if (model !== undefined) launchModel = modelUnder(asked.profile, model);
-    if (launchModel !== undefined && launchModel !== model) {
-      await ensureProfile(options, notice, launchModel, provider);
+    if (model !== undefined) {
+      launchModel = await storedModel(harnessId(options.harness), model, notice, "run", provider);
     }
-    const made = await request({ ...inputs, live: false });
+    const [asked] = await ensureProfile(options, notice, launchModel, provider, "run");
+    if (model !== undefined) launchModel = asked.profile.model;
+    const made = await request({ ...inputs, model: launchModel, live: false });
 
     return {
       derived: ok("derived", `${made.request.messages?.length ?? 0} messages`),
@@ -554,7 +564,8 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
 
   let check: CheckVerdict;
   try {
-    const remainder = await requestCheck(inputs);
+    // The check runs under the id the derived row resolved, the asked string where it resolved none.
+    const remainder = await requestCheck({ ...inputs, model: launchModel ?? override });
     check = checkVerdict(remainder, classes, options.home);
   } catch (error) {
     check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [], reordered: [] };

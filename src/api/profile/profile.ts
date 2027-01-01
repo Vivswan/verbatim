@@ -13,6 +13,7 @@ import {
 } from "../../profile/build/profiles.ts";
 import {
   cacheRoot,
+  type LabelRule,
   PROBE_MODEL,
   type Profile,
   type ProfileKey,
@@ -27,6 +28,7 @@ import {
   type Notice,
   type ResolvedHarness,
   SILENT,
+  storedModel,
 } from "./harnesses.ts";
 
 /**
@@ -48,6 +50,9 @@ export interface ProfileBuildOptions {
   /** Hears each model's outcome in the models' order, each once it and the ones before it have settled, a later model that built reported after an earlier one failed, before the whole list returns. */
   readonly each?: (outcome: ProfileBuildOutcome) => void;
 
+  /** How a string the plug-in's listing shows as a label of several ids builds: `run`, the default, refuses it; `record` builds the first id's, what `verify` asks for the writer's row. */
+  readonly rule?: LabelRule;
+
   /**
    * How many sandboxes each build runs at once, a whole number of 1 or more: the fence's pool, one per fence for the
    * process, is made with this many permits at its first use, and a build asking another size of a pool already made
@@ -56,7 +61,7 @@ export interface ProfileBuildOptions {
   readonly concurrency?: number;
 }
 
-/** What a check runs with: the settled harness whose stored profile under `model` (the probe name when absent) and `provider` (the launcher's own when absent) is rebuilt and compared. */
+/** What a check runs with: the settled harness whose stored profile under `model` (the probe name when absent; a label the version's stored table shows an id under, that id) and `provider` (the launcher's own when absent) is rebuilt and compared. */
 export interface ProfileCheckOptions {
   readonly harness: ResolvedHarness;
   readonly model?: string;
@@ -71,7 +76,7 @@ export interface ProfileCheckOptions {
 /** What a check found for the key it ran for (the version, the model string, the provider half where one applies): the drift entries, and the report that prints them. */
 export interface ProfileCheckResult extends Drift, ProfileKey {}
 
-/** What a show reads: the settled harness whose stored profile under `model` (the probe name when absent) and `provider` (the launcher's own when absent) is returned. */
+/** What a show reads: the settled harness whose stored profile under `model` (the probe name when absent; a label the version's stored table shows an id under, that id) and `provider` (the launcher's own when absent) is returned. */
 export interface ProfileShowOptions {
   readonly harness: ResolvedHarness;
   readonly model?: string;
@@ -108,6 +113,7 @@ function modelsOf(models: readonly string[] | undefined): readonly [string, ...s
  * unless `rebuild` asks for a build; `keep` keeps a build's evidence and asks for none. `latest` means the newest release, which always asks the registry.
  *
  * @throws {ConcurrencyError} `concurrency` is not a whole number of 1 or more
+ * @throws {AmbiguousLabelError} under `run`, a string is a label the plug-in's listing shows several ids under
  * @throws {Error} the reference names no plug-in, names no version with no binary installed, or the fetch or a
  * build failed, the latter naming its model string; a build fails when another in this process sized the fence's
  * pool to a count other than `concurrency`
@@ -125,12 +131,14 @@ export async function profileBuild(options: ProfileBuildOptions): Promise<Profil
     fence: options.fence ?? "auto",
     notice: options.notice ?? SILENT,
     concurrency: options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency),
+    rule: options.rule ?? "run",
   });
 }
 
 /**
  * Rebuild the profile of the settled version and diff it against the stored one.
  *
+ * @throws {AmbiguousLabelError} `model` is a label the version's stored table shows several ids under
  * @throws {MissingProfileError} no profile is stored for the version
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {ConcurrencyError} `concurrency` is not a whole number of 1 or more
@@ -143,10 +151,18 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
   const concurrency =
     options.concurrency === undefined ? undefined : concurrencyOf(options.concurrency);
   const harness = bindHarness(options.harness);
+  // The provider is held to the declared ones before the store is read, as the build holds it.
+  const provider = keyProvider(harness.plugin, options.provider);
   const key: ProfileKey = {
     harness: harnessId(options.harness),
-    model: keyModel(options.model),
-    ...keyProvider(harness.plugin, options.provider),
+    model: await storedModel(
+      harnessId(options.harness),
+      keyModel(options.model),
+      notice,
+      "run",
+      provider.provider,
+    ),
+    ...provider,
   };
   const stored = await readProfile(cacheRoot(process.env), key);
   const binary = await binaryFor(harness, notice);
@@ -163,18 +179,22 @@ export async function profileCheck(options: ProfileCheckOptions): Promise<Profil
 }
 
 /**
- * The stored profile of the settled version.
+ * The stored profile of the settled version; its `model` is the id where the string asked was a label of one.
  *
+ * @throws {AmbiguousLabelError} `model` is a label the version's stored table shows several ids under
  * @throws {MissingProfileError} no profile is stored for the version
  * @throws {MismatchedHarnessError} the settled harness carries a binary of another version
  * @throws {Error} the harness names no plug-in
  */
 export async function profileShow(options: ProfileShowOptions): Promise<Profile> {
   const { plugin } = bindHarness(options.harness);
+  const harness = harnessId(options.harness);
+  // The provider is held to the declared ones before the store is read, as the build holds it.
+  const provider = keyProvider(plugin, options.provider);
 
   return readProfile(cacheRoot(process.env), {
-    harness: harnessId(options.harness),
-    model: keyModel(options.model),
-    ...keyProvider(plugin, options.provider),
+    harness,
+    model: await storedModel(harness, keyModel(options.model), SILENT, "run", provider.provider),
+    ...provider,
   });
 }

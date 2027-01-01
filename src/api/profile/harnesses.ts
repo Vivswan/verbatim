@@ -25,8 +25,13 @@ import { refusalOf } from "../../harnesses/contract/walk/walk.ts";
 import { buildProfile, storedState } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";
 import {
+  type CacheRoot,
   cacheRoot,
   changedClause,
+  idsUnder,
+  type LabelRule,
+  labelNotice,
+  modelUnder,
   type Profile,
   type ProfileKey,
   profilePath,
@@ -36,7 +41,10 @@ import {
   keptProfiles,
   MissingProfileError,
   StaleProfileError,
+  storedLabels,
+  storedProfile,
   storedProfiles,
+  UnreadableProfileError,
   writeProfile,
 } from "../../profile/store/store.ts";
 import type { HarnessId } from "../../request/records.ts";
@@ -267,27 +275,81 @@ export function declaredProvider(
   );
 }
 
+// The id a writer reads a label under: the first of its ids with a profile stored under `provider`, else the first.
+// A file the current build does not read as a profile is none stored: the read under the id it ends at rebuilds or
+// refuses it as it does for any key.
+async function recordedUnder(
+  root: CacheRoot,
+  harness: HarnessId,
+  ids: readonly [string, ...string[]],
+  provider: string | undefined,
+): Promise<string> {
+  for (const model of ids) {
+    const key = { harness, model, ...(provider === undefined ? {} : { provider }) };
+    try {
+      if ((await storedProfile(root, key)) !== undefined) return model;
+    } catch (error) {
+      if (!(error instanceof UnreadableProfileError)) throw error;
+    }
+  }
+
+  return ids[0];
+}
+
 /**
- * The stored profile of the version under `model` and `provider`, built under them on first use when the binary is
- * installed; one built under other probe suites, slot rules, declared leaves, or derive rules, or a file the current
- * build does not read as a profile, is unproven and rebuilt the same way, the notice naming the file replaced.
+ * The model string a read of the store under `asked` goes by: the string itself, or the id the version's stored
+ * table shows it as a label of (`storedLabels`), under `rule` where the table shows several; the notice says so
+ * where it moved. With no profile of the version stored the string stands as asked, and a build the read then runs
+ * resolves it through the binary's own listing under the same rule, so the profile comes back under the id either
+ * way.
  *
+ * @throws {AmbiguousLabelError} under `run`, the table shows several ids under the string
+ */
+export async function storedModel(
+  harness: HarnessId,
+  asked: string,
+  notice: Notice,
+  rule: LabelRule,
+  provider?: string,
+): Promise<string> {
+  const root = cacheRoot(process.env);
+  const labels = await storedLabels(root, harness);
+  const model =
+    rule === "run"
+      ? modelUnder(harness, labels, asked, rule)
+      : await recordedUnder(root, harness, idsUnder(labels, asked), provider);
+  if (model !== asked) notice(labelNotice(harness, asked, model));
+
+  return model;
+}
+
+/**
+ * The stored profile of the version under `asked` and `provider`, built under them on first use when the binary is
+ * installed; one built under other probe suites, slot rules, declared leaves, or derive rules, or a file the current
+ * build does not read as a profile, is unproven and rebuilt the same way, the notice naming the file replaced. A
+ * label the harness shows an id under reads the id's profile (`storedModel`, under `rule`), a build the read runs
+ * resolving it itself, so the profile's own `model` is the string the caller goes by.
+ *
+ * @throws {AmbiguousLabelError} under `run`, the version's stored table or the build's listing shows several ids
+ *   under the string
  * @throws {MissingProfileError} no profile is stored under the key and no binary of that version is installed
  * @throws {StaleProfileError} the stored profile was built under other probe suites, slot rules, declared leaves, or
  *   derive rules, or is no profile the current build reads, and no binary of that version is installed
  */
 export async function profileFor(
   harness: BoundHarness,
-  model: string,
+  asked: string,
   fence: FenceChoice,
   notice: Notice,
+  rule: LabelRule,
   provider?: string,
 ): Promise<Profile> {
   const { resolved, plugin } = harness;
   const root = cacheRoot(process.env);
+  const id = harnessId(resolved);
   const key: ProfileKey = {
-    harness: harnessId(resolved),
-    model,
+    harness: id,
+    model: await storedModel(id, asked, notice, rule, provider),
     ...(provider === undefined ? {} : { provider }),
   };
   const stored = await storedState(root, key, plugin);
@@ -309,10 +371,11 @@ export async function profileFor(
   const profile = await buildProfile({
     plugin,
     binary: resolved.binary,
-    model,
+    model: key.model,
     ...(provider === undefined ? {} : { provider }),
     fence,
     notice,
+    rule,
   });
   await writeProfile(root, profile);
 
@@ -331,13 +394,14 @@ export function profilesUnder(
   own: Profile,
   fence: FenceChoice,
   notice: Notice,
+  rule: LabelRule,
   provider?: string,
 ): ProfilesUnder {
   return async (models) => {
     const recorded = new Map<string, Profile>();
     for (const model of uniq(models)) {
       const profile =
-        model === own.model ? own : await profileFor(harness, model, fence, notice, provider);
+        model === own.model ? own : await profileFor(harness, model, fence, notice, rule, provider);
       recorded.set(model, profile);
     }
 

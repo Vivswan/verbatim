@@ -33,7 +33,7 @@ import { readSession } from "../../../src/harnesses/claude-code/session/read.ts"
 import { readRows } from "../../../src/harnesses/claude-code/store/rows.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
-import { cacheRoot } from "../../../src/profile/store/records.ts";
+import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import {
@@ -47,7 +47,7 @@ import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { listed, lockedDirectory } from "../../helpers/host/fs.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
-import { builtExample, type SuiteFixture } from "../../helpers/profile/example.ts";
+import { builtExample, builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -524,6 +524,51 @@ test("to refuses by name a recorded model string with no profile and no binary, 
   expect(
     rows.flatMap((row) => (row.type === "api-request" ? [(row as ApiRequestRow).id] : [])),
   ).toEqual(["rrrrrrrr-0000-4000-8000-000000000901", "rrrrrrrr-0000-4000-8000-000000000902"]);
+});
+
+// A session recording a label the version's table shows several ids under says nothing of which id ran (the rows
+// record the label alone), so the write reads the first of the ids whose profile is stored: the ids' profiles
+// record the label alike, and a write runs nothing, where a request under the same label refuses. The first id's
+// profile is absent here and the second's stored, carrying the table; no binary stands to build with.
+test("a document recording a label the version's table shows several ids under writes under the first of the ids whose profile is stored, the notice saying so", async () => {
+  // The built profile is read from the run's cache before the private one takes its place.
+  const exact = await builtProfile();
+  using cache = cacheScope();
+  const document = (await readAtifFile(fx.atif("fresh"))).document;
+  const labeled = join(fx.work, "to-twin-label.atif.jsonl");
+  await writeFile(
+    labeled,
+    atifText(
+      setInUnsafe(
+        document,
+        ["trajectories", 0, "trajectory", "agent", "model", "name"],
+        "Twin Label",
+      ),
+    ),
+  );
+  await writeProfile(cache.root, {
+    ...exact,
+    model: "other-model",
+    model_labels: [
+      { id: PROBE_MODEL, label: "Twin Label" },
+      { id: "other-model", label: "Twin Label" },
+    ],
+  });
+  const settled: ResolvedHarness = { ...example, binary: undefined };
+  const notices: string[] = [];
+  const home = join(fx.work, "home-twin-label");
+
+  const result = await to({
+    harness: settled,
+    atif: labeled,
+    home,
+    notice: (line) => notices.push(line),
+  });
+
+  expect(result.paths).toHaveLength(1);
+  expect(notices).toEqual([
+    'example@1.0.0 shows other-model under the name "Twin Label", so the model is other-model',
+  ]);
 });
 
 test("a document whose agent names an empty model writes under the probe name's profile, as one naming none does", async () => {

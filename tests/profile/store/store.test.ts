@@ -18,13 +18,14 @@ import {
   keptProfiles,
   MissingProfileError,
   readProfile,
+  storedLabels,
   storedProfile,
   storedProfiles,
   UnreadableProfileError,
   writeProfile,
 } from "../../../src/profile/store/store.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
-import { exampleProfile } from "../../helpers/profile/example.ts";
+import { exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -498,4 +499,23 @@ test("a read returns a profile frozen through, so a caller cannot change what th
     (profile.request.turn as Record<string, unknown>).model = "other";
   }).toThrow(TypeError);
   expect(await readProfile(root, KEY)).toEqual(exampleProfile());
+});
+
+// Every build at a version reads the one listing, so the version's table is its stored profiles' tables joined,
+// each row once: what a read of the store under an asked string resolves a label through, the build having stored
+// the profile under the id. A file of an older shape is no profile, so it adds nothing; another version's profiles
+// add nothing.
+test("the version's stored labels are its stored profiles' tables joined, each row once, a file of an older shape adding nothing; none with no profile of the version stored", async () => {
+  const labeled = { id: "labeled-model", label: "Labeled Model (High)" };
+  const twin = { id: "twin-model", label: "Labeled Model (High)" };
+
+  expect(await storedLabels(root, HARNESS)).toEqual([]);
+  olderProfileFile(root, { model: "a-model", model_labels: [labeled] });
+  expect(await storedLabels(root, HARNESS)).toEqual([]);
+  await writeProfile(root, exampleProfile({ model: "b-model", model_labels: [labeled] }));
+  await writeProfile(root, exampleProfile({ model: "c-model", model_labels: [labeled, twin] }));
+  await writeProfile(root, exampleProfile({ harness: OTHER }));
+
+  expect(await storedLabels(root, HARNESS)).toEqual([labeled, twin]);
+  expect(await storedLabels(root, OTHER)).toEqual([]);
 });

@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
+import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
@@ -20,7 +21,9 @@ import {
   type ProfileBuildOutcome,
 } from "../../../src/profile/build/profiles.ts";
 import {
+  AmbiguousLabelError,
   binaryDir,
+  CATALOG_EXEMPLAR,
   type CacheRoot,
   cacheRoot,
   keptDir,
@@ -52,6 +55,7 @@ function options(
     rebuild: false,
     fence: "auto",
     notice: () => {},
+    rule: "run",
     ...overrides,
   };
 }
@@ -501,3 +505,66 @@ test.concurrent("a named version with its profile stored is reported without a f
     "example --version printed no version",
   );
 });
+
+// A string the plug-in's listing shows as a label of an id is that id's profile: the build reads the listing
+// before its runs, resolves the string through the label table under its rule (`modelUnder`, `run`), as a read of
+// the store resolves it under its own, runs and stores under the id, reads the model's catalog entry under the id,
+// and reports the outcome and keeps the evidence under the id's key, the notice saying so once; nothing stands
+// under the label. The control is the build under the id: the same key, no notice. A label the listing shows
+// several ids under refuses naming them, as a read does.
+test.concurrent(
+  "a build asked under a label the listing shows an id under stores the profile, the kept evidence and the outcome under the id, the notice saying so once; the build under the id is the control; a label under several ids refuses naming them",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
+    const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
+    const harness = { name: "example", version: (await exampleBinary()).version };
+    const labels = [
+      { id: "labeled-model", label: "Labeled Model (High)" },
+      { id: "pro-model", label: "Pro Model" },
+      { id: "pro-model-low", label: "Pro Model" },
+    ];
+    const labeled: Harness = {
+      ...example,
+      launch: {
+        ...example.launch,
+        modelLabels: async () => labels,
+        catalog: async (_listing, model) => ({ slug: model }),
+      },
+    };
+    const lines: string[] = [];
+    const noticed = options(root, { keep: true, notice: (line) => lines.push(line) });
+    const id = { harness, model: "labeled-model" };
+    const label = { harness, model: "Labeled Model (High)" };
+    const ambiguous = { harness, model: "Pro Model" };
+
+    const [control] = await buildProfiles(labeled, harness, { ...noticed, models: [id.model] });
+    // A stale file in the id's kept folder: the label build replaces that folder whole, so it goes.
+    await writeFile(join(keptDir(root, id), "evidence", "stale"), "");
+    const [under] = await buildProfiles(labeled, harness, { ...noticed, models: [label.model] });
+
+    const stored = { key: id, path: profilePath(root, id), built: true, kept: keptDir(root, id) };
+    expect(control).toMatchObject(stored);
+    expect(under).toMatchObject(stored);
+    expect(under.profile).toEqual(await readProfile(root, id));
+    expect(under.profile.model_labels).toEqual(labels);
+    // The catalog entry is read under the resolved id, never the label asked.
+    const entry = { type: CATALOG_EXEMPLAR, payload: { slug: id.model } };
+    expect(under.profile.exemplars[CATALOG_EXEMPLAR]).toEqual(entry);
+    expect(control.profile.exemplars[CATALOG_EXEMPLAR]).toEqual(entry);
+    expect(existsSync(join(keptDir(root, id), "evidence", "stale"))).toBe(false);
+    expect(existsSync(profilePath(root, label))).toBe(false);
+    expect(existsSync(keptDir(root, label))).toBe(false);
+    // The fence pick notices once per build beside it; the resolution's line is the one naming the label.
+    expect(lines.filter((line) => line.includes("under the name"))).toEqual([
+      `${printHarnessRef(harness)} shows labeled-model under the name "Labeled Model (High)", so the model is labeled-model`,
+    ]);
+    // The refusal keeps its type through the build, so a caller reading it (verify's derived row) tells it from a
+    // build that failed.
+    const refusal = buildProfiles(labeled, harness, { ...noticed, models: [ambiguous.model] });
+    await expect(refusal).rejects.toBeInstanceOf(AmbiguousLabelError);
+    await expect(refusal).rejects.toThrow(
+      `${printHarnessRef(harness)} shows 2 ids under "Pro Model" (pro-model, pro-model-low), and a session records the label alone; ask for one of them with --model`,
+    );
+  },
+  3 * BUILD_CAP,
+);

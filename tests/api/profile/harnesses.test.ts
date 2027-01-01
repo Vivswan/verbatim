@@ -212,7 +212,7 @@ test.each(STALE)(
       binary: undefined,
     };
 
-    const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {});
+    const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {}, "run");
 
     await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
     await expect(refusal).rejects.toMatchObject({ changed });
@@ -236,9 +236,9 @@ test(
       notices.push(line);
     };
 
-    const rebuilt = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
+    const rebuilt = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear, "run");
     const heard = notices.length;
-    const again = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
+    const again = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear, "run");
 
     const path = profilePath(cacheRoot(process.env), {
       harness: stale.harness,
@@ -266,7 +266,7 @@ test("profileFor refuses a stored file of an older build's shape as stale when n
     binary: undefined,
   };
 
-  const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {});
+  const refusal = profileFor(bindHarness(settled), PROBE_MODEL, "auto", () => {}, "run");
 
   await expect(refusal).rejects.toBeInstanceOf(StaleProfileError);
   await expect(refusal).rejects.toMatchObject({ changed: ["shape"], path });
@@ -285,7 +285,7 @@ test(
       notices.push(line);
     };
 
-    const rebuilt = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear);
+    const rebuilt = await profileFor(bindHarness(example), PROBE_MODEL, "auto", hear, "run");
 
     expect(notices[0]).toBe(
       `the profile's shape changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding ${path}`,

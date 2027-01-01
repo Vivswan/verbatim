@@ -129,6 +129,7 @@ export type {
   Gap,
   Gaps,
   InexactProfile,
+  LabelRule,
   LiveRequest,
   LiveRequests,
   MemberName,
