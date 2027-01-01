@@ -165,30 +165,51 @@ test("opencode lists the source harnesses' strings once each, newest first, unde
   });
 });
 
-test("the candidates come from the first source that spells any, a launcher script spelling none read past to the package behind it, a later source left unread, and none anywhere a refusal naming them all", async () => {
-  const launcher = { name: "launcher", read: async () => "#!/usr/bin/env node\nrequire('claude')" };
-  const binary = {
-    name: "package",
-    read: async () => `claude-opus-9\u0000claude-opus-8${CLAUDE_SAYINGS}`,
-  };
-  let reads = 0;
-  const counted = {
-    name: "counted",
-    read: async () => {
-      reads += 1;
-      return "";
-    },
-  };
-  expect(await firstSpelling(claudeCandidates, [launcher, binary])).toEqual({
-    source: binary,
-    candidates: ["claude-opus-8", "claude-opus-9"],
-  });
-  expect((await firstSpelling(claudeCandidates, [binary, counted])).source).toBe(binary);
-  expect(reads).toBe(0);
-  await expect(firstSpelling(claudeCandidates, [launcher, counted])).rejects.toThrow(
-    "launcher, counted spell no model id",
-  );
-});
+test(
+  [
+    "the candidates come from the first source that spells any, a launcher script spelling none read past to",
+    "the package behind it, a later source left unread, none anywhere a refusal naming them all, and a start",
+    "line missing from a source's text a refusal naming that source",
+  ].join(" "),
+  async () => {
+    const launcher = {
+      name: "launcher",
+      read: async () => "#!/usr/bin/env node\nrequire('claude')",
+    };
+    const binary = {
+      name: "package",
+      read: async () => `claude-opus-9\u0000claude-opus-8${CLAUDE_SAYINGS}`,
+    };
+    let reads = 0;
+    const counted = {
+      name: "counted",
+      read: async () => {
+        reads += 1;
+        return "";
+      },
+    };
+    expect(await firstSpelling(claudeCandidates, [launcher, binary])).toEqual({
+      source: binary,
+      candidates: ["claude-opus-8", "claude-opus-9"],
+    });
+    expect((await firstSpelling(claudeCandidates, [binary, counted])).source).toBe(binary);
+    expect(reads).toBe(0);
+    await expect(firstSpelling(claudeCandidates, [launcher, counted])).rejects.toThrow(
+      "launcher, counted spell no model id",
+    );
+    // The same moved wording under the installed binary and under the fetched package refuses apart, each by its
+    // name, where one message for both left the reader guessing which text had moved.
+    const moved =
+      "claude-opus-9claude-opus-8doesn't recognize the modelwill be retired onis automatically remapped to";
+    for (const name of ["/opt/claude/cli.js", "the fetched package"]) {
+      await expect(
+        firstSpelling(claudeCandidates, [{ name, read: async () => moved }]),
+      ).rejects.toThrow(
+        `${name}: the text spells claude-opus-8, claude-opus-9 and lacks the start line "was retired on", which sorts retired ids`,
+      );
+    }
+  },
+);
 
 test(
   [
@@ -211,7 +232,7 @@ test(
     ).toThrow("was retired on");
     expect(() =>
       claudeCandidates("claude-opus-9was retired onwill be retired onis automatically remapped to"),
-    ).toThrow("doesn't recognize the model");
+    ).toThrow('lacks the start line "doesn\'t recognize the model", which sorts unrecognized ids');
     expect(claudeCandidates("a launcher script spelling no id")).toEqual([]);
     expect(claudeStrings(CLAUDE_RUNS)).toEqual({
       listed: [

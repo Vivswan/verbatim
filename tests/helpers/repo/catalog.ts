@@ -257,12 +257,22 @@ export interface SpellingSource {
   read(): Promise<string>;
 }
 
+// The spelling of one source's text, a refusal it raises named by the source: an installed binary and the fetched
+// package behind it lacking the same start line would otherwise refuse alike.
+function candidatesOf(spell: (text: string) => string[], name: string, text: string): string[] {
+  try {
+    return spell(text);
+  } catch (cause) {
+    throw new Error(`${name}: ${messageOf(cause)}`, { cause });
+  }
+}
+
 /**
  * The candidates of the first source that spells any, the sources read in order and lazily: an installed launcher
  * script reports the version and spells no id, so the fetched platform package behind it is read next; a binary
  * spelling none anywhere is a refusal, never an empty catalog.
  *
- * @throws {Error} no source spells a candidate
+ * @throws {Error} no source spells a candidate, or the spelling refuses a source's text, that source named
  */
 export async function firstSpelling<Source extends SpellingSource>(
   spell: (text: string) => string[],
@@ -273,7 +283,7 @@ export async function firstSpelling<Source extends SpellingSource>(
       Effect.map(
         Effect.promise(() => source.read()),
         (text) => {
-          const candidates = spell(text);
+          const candidates = candidatesOf(spell, source.name, text);
           return candidates.length > 0
             ? Result.succeed({ source, candidates })
             : Result.fail(source.name);
@@ -305,7 +315,7 @@ export function claudeCandidates(text: string): string[] {
   const missing = CLAUDE_SAYINGS.find((saying) => !text.includes(saying.says));
   if (candidates.length > 0 && missing !== undefined) {
     throw new Error(
-      `the binary's text spells ${candidates.length} model ids and lacks the start line "${missing.says}", which sorts a ${missing.line} id; the reader's lines stand in 2.1.358's text`,
+      `the text spells ${candidates.join(", ")} and lacks the start line "${missing.says}", which sorts ${missing.line} ids; the reader's lines stand in 2.1.358's text`,
     );
   }
 
