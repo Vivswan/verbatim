@@ -21,11 +21,11 @@ import { builtinPackages } from "@opencode/core/provider";
 import type { DeepMutable } from "@opencode/core/schema";
 import { Selection } from "@opencode/schema/config/model";
 import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
-import { ID as ModelID, Info as ModelInfo, Ref } from "@opencode/schema/model";
+import { ID as ModelID, Info as ModelInfo, VariantID } from "@opencode/schema/model";
 import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provider";
 import { FSUtil } from "@opencode/util/fs-util";
 import { Effect, Schema, Stream } from "effect";
-import { attempt, isEqual } from "es-toolkit";
+import { attempt, isEqual, mapValues, omit } from "es-toolkit";
 // jsonc-parser by its bare name, for the checkout run under node (src/request/translate.ts says why).
 import { type ParseError, parse as parseJsonc, printParseErrorCode } from "jsonc-parser";
 import type { ModelMetadata } from "../../../atif/document/records.ts";
@@ -36,7 +36,16 @@ import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.t
 import type { SessionDocument } from "../../contract/records/records.ts";
 import { trajectoryKeys } from "../../contract/walk/paths.ts";
 import { type ProjectConfiguration, substitutedConfiguration } from "../discovery/discovery.ts";
-import { CONTEXT_LIMIT, OPENCODE_VERSION, OUTPUT_LIMIT, refusal } from "./records.ts";
+import {
+  CONTEXT_LIMIT,
+  type MessageModel,
+  modelReference,
+  notReference,
+  OPENCODE_VERSION,
+  OUTPUT_LIMIT,
+  referenceOf,
+  refusal,
+} from "./records.ts";
 
 /** The provider entry a run names none under: the catalog's `anthropic` row, the entry every row of the page was measured under. */
 export const OWN_PROVIDER = "anthropic";
@@ -76,9 +85,6 @@ const PACKAGE_ALIASES: Readonly<Record<string, string>> = {
 
 // The model type a session's request takes, the catalog's word for an unset one.
 const CHAT = "chat";
-
-// What parts a model reference's provider from its model (schema/model.ts Ref.parse).
-const MODEL_SEPARATOR = "/";
 
 // The input modality the copilot chat route drops.
 const PDF = "pdf";
@@ -258,7 +264,7 @@ type ConfiguredEntry = InstanceType<typeof ConfiguredProvider>;
  */
 export interface Configuration {
   readonly path: string;
-  readonly model?: { readonly providerID: string; readonly model: string };
+  readonly model?: MessageModel;
   readonly providers: Readonly<Record<string, ConfiguredEntry>>;
   readonly written: JsonObject;
 }
@@ -305,8 +311,8 @@ export interface ProviderEntry {
   readonly model: Listing;
 }
 
-/** A row's model, the vendor's own record (schema/model.ts Info), as the catalog lists it or the fold leaves it. */
-type Listing = Snapshot["models"][number];
+/** A row's model, the vendor's own record (schema/model.ts Info), as the catalog lists it or the configuration fold leaves it. */
+export type Listing = Snapshot["models"][number];
 /** A provider row as the vendor's editor holds it: the provider record and its models by id (core provider.ts Definition). */
 export interface Row {
   provider: DeepMutable<Snapshot["info"]>;
@@ -399,7 +405,11 @@ export function configurationOf(
   if (parsed.model != null) {
     try {
       const selection = decodeSelection(parsed.model);
-      model = { providerID: selection.providerID, model: selection.model };
+      model = {
+        providerID: selection.providerID,
+        id: selection.model,
+        ...(selection.variant === undefined ? {} : { variant: selection.variant }),
+      };
     } catch (error) {
       throw new Error(`${path}: model: ${schemaWhy(error)}`);
     }
@@ -416,7 +426,7 @@ export function configurationOf(
   // harness renames (config/normalize.ts, `azure-cognitive-services` to `azure`) is none here, so it is refused by name.
   if (model !== undefined && !overlaidRows(configuration).has(model.providerID)) {
     throw new Error(
-      `${path} sets model ${model.providerID}/${model.model}, whose provider is no row the derive has: neither a configured entry nor a catalog row the harness registers`,
+      `${path} sets model ${referenceOf(model.providerID, model.id)}, whose provider is no row the derive has: neither a configured entry nor a catalog row the harness registers`,
     );
   }
 
@@ -461,7 +471,7 @@ function pinnedFile(text: string): boolean {
   if (typeof selection !== "string") return false;
 
   // The selection as the vendor's parser reads a model reference; a text that is none is no pin.
-  const [, reference] = attempt(() => Ref.parse(selection));
+  const [, reference] = attempt(() => modelReference(selection));
   const providers = isJsonObject(written.providers) ? written.providers : {};
   const entry = reference === null ? undefined : providers[reference.providerID];
   if (reference === null || !isJsonObject(entry)) return false;
@@ -811,14 +821,12 @@ function variantOf(
   written: (providers: JsonObject) => JsonObject,
 ): Configuration {
   const providers = written(structuredClone(configuration.written));
-  const decoded = Object.fromEntries(
-    Object.entries(providers).map(([id, item]): [string, ConfiguredEntry] => [
-      id,
-      decodeProvider(item),
-    ]),
-  );
 
-  return { ...configuration, providers: decoded, written: providers };
+  return {
+    ...configuration,
+    providers: mapValues(providers, (item) => decodeProvider(item)),
+    written: providers,
+  };
 }
 
 /**
@@ -867,35 +875,17 @@ function withoutHeaders(configuration: Configuration): Configuration {
   );
   if (laysNone) return configuration;
 
+  const withoutRowHeaders = (models: JsonObject): JsonObject =>
+    mapValues(models, (row) => (isJsonObject(row) ? omit(row, ["headers"]) : row));
+
   return variantOf(configuration, (providers) =>
-    Object.fromEntries(
-      Object.entries(providers).map(([id, item]) => {
-        if (!isJsonObject(item)) return [id, item];
+    mapValues(providers, (item) => {
+      if (!isJsonObject(item)) return item;
 
-        const { headers: _headers, ...rest } = item;
-        const models = isJsonObject(rest.models) ? rest.models : undefined;
+      const rest = omit(item, ["headers"]);
 
-        return [
-          id,
-          {
-            ...rest,
-            ...(models === undefined
-              ? {}
-              : {
-                  models: Object.fromEntries(
-                    Object.entries(models).map(([modelId, row]) => {
-                      if (!isJsonObject(row)) return [modelId, row];
-
-                      const { headers: _rowHeaders, ...kept } = row;
-
-                      return [modelId, kept];
-                    }),
-                  ),
-                }),
-          },
-        ];
-      }),
-    ),
+      return isJsonObject(rest.models) ? { ...rest, models: withoutRowHeaders(rest.models) } : rest;
+    }),
   );
 }
 
@@ -996,15 +986,49 @@ function refuseUnserved(provider: string, id: string, found: Listing): void {
   }
 }
 
-/** The `<provider>/<model>` reference a selection spells, the form the harness reads a model reference from (schema/model.ts Ref.parse): the launch's pin and the resolution share the one spelling. */
-export function referenceOf(provider: string, model: string): string {
-  return `${provider}${MODEL_SEPARATOR}${model}`;
+// Whether a listing is one the harness's model list offers a session: an enabled chat model (model.ts).
+function servesChat(found: Listing | undefined): boolean {
+  return found?.enabled === true && (found.type ?? CHAT) === CHAT;
 }
 
-// A model string as a selection spells it past its entry, `<id>[#variant]`, read as the harness reads a model
-// reference: the id keys the row, the variant is applied from that row's `variants` (providerEntryOf).
-function selectionOf(provider: string, model: string): ReturnType<typeof Ref.parse> {
-  return Ref.parse(referenceOf(provider, model));
+/**
+ * The listing the harness's model list serves `id` under `provider` by, for a run pinned on `pin` (runner/model.ts
+ * select reads the list for a stored reference): the fold of the catalog and the configuration with the pin's own
+ * row enabled, as the launch pins it, where it lists the id as an enabled chat model; none otherwise. A stored
+ * reference off the pin is judged through no pin of its own, since the launch makes none for it.
+ */
+export function storedListing(
+  provider: string,
+  id: string,
+  configuration: Configuration | undefined,
+  pin: MessageModel,
+): Listing | undefined {
+  const laid = withRow(configuration ?? NO_CONFIGURATION, pin.providerID, pin.id);
+  const found = overlaidRows(laid).get(provider)?.models.get(id);
+
+  return servesChat(found) ? found : undefined;
+}
+
+/** The resolver's refusal of `variant` on `listing` (model-resolver.ts withVariant), in its own words; none where the row lists it or the name reads as none. */
+export function unlistedVariant(listing: Listing, variant: string): string | undefined {
+  try {
+    Effect.runSync(withVariant(listing, VariantID.make(variant)));
+
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
+ * A model string as a selection spells it past its entry, `<id>[#variant]`, read as the harness reads a model
+ * reference (modelReference): the id keys the row, the variant is applied from that row's `variants`
+ * (providerEntryOf), and the derive compares every stored model to it.
+ *
+ * @throws {Error} the model is no reference tail, in the vendor's words
+ */
+export function selectionOf(provider: string, model: string): MessageModel {
+  return modelReference(referenceOf(provider, model));
 }
 
 /**
@@ -1038,7 +1062,9 @@ export function providerEntryOf(
   // The variant as the resolver applies one before any package loads (model-resolver.ts resolveModel: withVariant
   // merges its settings, headers and body over the listing's, `default` naming none); a variant the listing lacks
   // fails the harness before any request, so the resolver's own refusal stands here.
-  const found = Effect.runSync(withVariant(listed, variant));
+  const found = Effect.runSync(
+    withVariant(listed, variant === undefined ? undefined : VariantID.make(variant)),
+  );
   // A model with no package of its own takes the row's default for its type, as the model service reads it
   // (model.ts resolveTypeDefault: for a chat model the row's package, else the openai-compatible entrypoint).
   const named =
@@ -1114,12 +1140,7 @@ export function providerFor(model: string, holder: string, configuration?: Confi
   // The row a selection keys is the bare id's under any entry (selectionOf), the one the candidates are searched by;
   // a string that is no reference tail is the field's own refusal, named as given.
   const [, selection] = attempt(() => selectionOf(OWN_PROVIDER, model));
-  if (selection === null) {
-    throw refusal(
-      `${holder}.name`,
-      `${JSON.stringify(model)} is no model reference the harness reads: an id, then at most one #variant`,
-    );
-  }
+  if (selection === null) throw notReference(holder, model);
   const { id } = selection;
   // What a provider gives the model is the configured model's, else its listing's (providerEntryOf), in either
   // branch, so an entry the configuration types outside chat, or disables, is no candidate through the catalog
@@ -1128,13 +1149,9 @@ export function providerFor(model: string, holder: string, configuration?: Confi
   const rows = overlaidRows(configuration);
   // A row serves the model where it holds it enabled as a chat model: the default selection and a configured entry
   // count through the fold, a catalog row through its listing (Model.default needs an enabled model under a row).
-  const serves = (provider: string): boolean => {
-    const found = rows.get(provider)?.models.get(id);
-
-    return found?.enabled === true && (found.type ?? CHAT) === CHAT;
-  };
+  const serves = (provider: string): boolean => servesChat(rows.get(provider)?.models.get(id));
   const selected = configuration?.model;
-  if (selected !== undefined && selected.model === id && serves(selected.providerID)) {
+  if (selected !== undefined && selected.id === id && serves(selected.providerID)) {
     return selected.providerID;
   }
 
@@ -1296,12 +1313,9 @@ export function builtEntry(
   return { entry, under, built };
 }
 
-/** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (schema/model.ts Model.Ref.parse); the variant as spelled, `default` naming none (withVariant). */
-export interface PinnedModel {
+/** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (modelReference) beside the text itself; the variant as spelled, `default` naming none (namedVariant). */
+export interface PinnedModel extends MessageModel {
   readonly spelled: string;
-  readonly providerID: string;
-  readonly id: string;
-  readonly variant?: string;
 }
 
 /**
@@ -1314,14 +1328,8 @@ export function pinnedModel(file: string): PinnedModel {
   if (typeof model !== "string") {
     throw new Error(`${file} pins no <provider>/<model>; env() writes it before a turn`);
   }
-  const reference = Ref.parse(model);
 
-  return {
-    spelled: model,
-    providerID: reference.providerID,
-    id: reference.id,
-    ...(reference.variant === undefined ? {} : { variant: reference.variant }),
-  };
+  return { spelled: model, ...modelReference(model) };
 }
 
 /** Whether the launcher can launch under `provider`: the catalog carries its row (the canonical one where the configuration names it), or the configuration names the entry. */

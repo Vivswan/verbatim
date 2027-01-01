@@ -132,6 +132,7 @@ function plantStore(
 async function resumed(
   sessionId: string,
   plant?: (home: string, pinned: string) => void,
+  model = "probe-model",
 ): Promise<Resumed> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-launch-"));
   const dir = scratch.path;
@@ -144,12 +145,12 @@ async function resumed(
     home,
     userHome,
     workspace,
-    endpoint: RECORDER,
+    endpoint: recorderEndpointOf(harness, model),
     window: launch.probeWindow,
     tempDir: join(dir, "tmp"),
     runtimeDir: "/tmp/vs-example",
     environment: fenceStart(userHome, join(dir, "tmp")),
-    model: "probe-model",
+    model,
     sessionId: SESSION,
   });
   const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as { model: string };
@@ -180,6 +181,28 @@ test("resume on a home without the session runs the binary in the workspace, hea
     TEXT,
   ]);
   expect(run.cwd).toBe("workspace");
+});
+
+// A new session starts on the config's default model, which the harness resolves without the suffix
+// (model-resolver.ts fallback; measured in the fence at 2.7.0: the first turn under `claude-opus-5#high` carried
+// none of the variant's options and stamped none, every later turn did), so the launch names a pin with a variant
+// on the command line too; one naming none or `default` keeps the default model's run.
+test("resume on a home without the session names a pin carrying a variant with --model after the title, and one carrying none or default not at all", async () => {
+  const high = await resumed(SESSION, undefined, "claude-opus-5#high");
+  expect(high.args).toEqual([
+    ...HEADLESS,
+    "--session",
+    SESSION,
+    "--title",
+    SESSION_TITLE,
+    "--model",
+    "anthropic/claude-opus-5#high",
+    "--",
+    TEXT,
+  ]);
+  const plain = [...HEADLESS, "--session", SESSION, "--title", SESSION_TITLE, "--", TEXT];
+  expect((await resumed(SESSION, undefined, "claude-opus-5#default")).args).toEqual(plain);
+  expect((await resumed(SESSION, undefined, "claude-opus-5")).args).toEqual(plain);
 });
 
 /** One held session: what its root row and newest assistant message name, and whether the pin is passed. */
@@ -586,7 +609,7 @@ test("env refuses a laid package other than the catalog's before the run, copies
   );
   expect(configurationOf(userHome, environment)?.model).toEqual({
     providerID: "openai",
-    model: "example-responses-model",
+    id: "example-responses-model",
   });
 
   expect(env.OPENCODE_CONFIG).toBe(laid);
@@ -916,7 +939,7 @@ test("a variant-suffixed model pins its row under the bare id, the selection kee
   expect(Object.keys(pin.providers.openai?.models ?? {})).toEqual(["gpt-6.3-astra"]);
   expect(
     configurationOf(userHome, runEnvironmentOf(input, input.tempDir, input.runtimeDir))?.model,
-  ).toEqual({ providerID: "openai", model: "gpt-6.3-astra" });
+  ).toEqual({ providerID: "openai", id: "gpt-6.3-astra", variant: "high" });
 
   const file = join(userHome, CONFIG_PATH);
   const own = { providers: { openai: { models: { "gpt-6.3-astra": { disabled: true } } } } };

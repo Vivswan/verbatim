@@ -105,6 +105,8 @@ export interface AdmittedAgentStep {
   readonly step: Step;
   readonly record: JsonObject;
   readonly model: MessageModel;
+  /** The field the model's spelling came from (records.ts responseModel), the one a refusal of it names. */
+  readonly modelPath: string;
   readonly error: ToolError | undefined;
   readonly spelledFinish: string | undefined;
   readonly parts: readonly AdmittedPart[];
@@ -129,7 +131,7 @@ export type AdmittedStep = AdmittedUserStep | AdmittedAgentStep | AdmittedCompac
 export interface AdmittedSession {
   readonly entry: TrajectoryWithSteps;
   readonly index: number;
-  readonly model: Pick<MessageModel, "id" | "providerID"> | undefined;
+  readonly model: MessageModel | undefined;
   readonly steps: readonly AdmittedStep[];
 }
 

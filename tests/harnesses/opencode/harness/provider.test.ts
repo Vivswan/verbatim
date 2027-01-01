@@ -40,6 +40,7 @@ import {
   providerEntryOf,
   providerFor,
   refuseProjectOverrides,
+  selectionOf,
   servedUnder,
   UNFELT_KEYS,
   withProvider,
@@ -1130,6 +1131,17 @@ test("a variant-suffixed model resolves under the bare id's row: a disabled row 
   expect(builtEntry(COPILOT_PROVIDER, "gemini-4-neon#default", undefined).built.package).toBe(
     PACKAGES.compatible,
   );
+  // The selection as every stored model is compared to it: the bare id, the variant as spelled.
+  expect(selectionOf(OWN_PROVIDER, "claude-opus-5#high")).toEqual({
+    id: "claude-opus-5",
+    providerID: OWN_PROVIDER,
+    variant: "high",
+  });
+  expect(selectionOf(OWN_PROVIDER, "claude-opus-5#default").variant).toBe("default");
+  expect(selectionOf(OWN_PROVIDER, "claude-opus-5")).toEqual({
+    id: "claude-opus-5",
+    providerID: OWN_PROVIDER,
+  });
   const high = providerEntryOf(OWN_PROVIDER, "claude-opus-5#high");
   expect(high.model.settings).toMatchObject({
     thinking: { type: "adaptive", display: "summarized" },
@@ -1263,7 +1275,11 @@ test("the configuration's entry overlays the catalog's row: its package, a model
     },
   });
 
-  expect(configuration?.model).toEqual({ providerID: "openai", model: "example-responses-model" });
+  expect(configuration?.model).toEqual({
+    providerID: "openai",
+    id: "example-responses-model",
+    variant: "high",
+  });
   expect(providerEntryOf("openai", "example-model", configuration)).toMatchObject({
     id: "openai",
     package: PACKAGES.compatible,
@@ -1314,7 +1330,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   expect(configurationOf(root.path, environmentUnder(root.path))).toBeUndefined();
   expect(
     configured(root.path, { model: { providerID: "openai", model: "example-model" } })?.model,
-  ).toEqual({ providerID: "openai", model: "example-model" });
+  ).toEqual({ providerID: "openai", id: "example-model" });
   // A token standing for a value, not inside a string, is the harness's own order made visible: the file is no JSONC
   // as written and is read after the substitution fills it (config.ts loadDocument), so a `disabled` read from a file
   // holding `false` decodes as the boolean; a parse of the text as written would refuse the file.
@@ -1425,7 +1441,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   };
   expect(configured(root.path, pin)?.model).toEqual({
     providerID: "openai",
-    model: "example-responses-model",
+    id: "example-responses-model",
   });
   expect(() =>
     configured(root.path, {
@@ -1446,18 +1462,18 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   });
   expect(configured(root.path, withModel(fieldModel))?.model).toEqual({
     providerID: "openai",
-    model: "example-responses-model",
+    id: "example-responses-model",
   });
   expect(
     configured(root.path, withModel({ ...fieldModel, limit: { context: 150_000, output: 8_000 } }))
       ?.model,
-  ).toEqual({ providerID: "openai", model: "example-responses-model" });
+  ).toEqual({ providerID: "openai", id: "example-responses-model" });
   expect(
     configured(
       root.path,
       withModel({ ...pinnedModel, settings: { baseURL: "http://127.0.0.1:4242/v1" } }),
     )?.model,
-  ).toEqual({ providerID: "openai", model: "example-responses-model" });
+  ).toEqual({ providerID: "openai", id: "example-responses-model" });
   expect(
     configured(root.path, {
       $schema: "https://opencode.ai/config.json",
@@ -1467,7 +1483,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
         anthropic: { models: { "gpt-5": { name: "GPT", releaseDate: "2026-01-01" } } },
       },
     })?.model,
-  ).toEqual({ providerID: "azure", model: "gpt-5" });
+  ).toEqual({ providerID: "azure", id: "gpt-5" });
   expect(() =>
     configured(root.path, {
       providers: { openai: { models: { m: { capabilities: { input: [1] } } } } },
@@ -1478,7 +1494,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   // The vendor's loader parses the file with jsonc-parser, a trailing comma allowed (config.ts parseInline).
   expect(configured(root.path, '{ "model": "openai/example-model", }')?.model).toEqual({
     providerID: "openai",
-    model: "example-model",
+    id: "example-model",
   });
   expect(() => configured(root.path, "{ not json")).toThrow(file);
 });
@@ -1548,6 +1564,7 @@ test("withProvider fills an agent model naming no provider by its trajectory's p
   });
   expect(rootModelProvider(resolved.trajectory)).toEqual({
     provider: COPILOT_PROVIDER,
+    holder: "agent.model",
     path: "agent.model.provider",
   });
 
@@ -1566,6 +1583,7 @@ test("withProvider fills an agent model naming no provider by its trajectory's p
   expect(only?.steps[1]?.model).toEqual({ name: "mai-code-2", provider: COPILOT_PROVIDER });
   expect(rootModelProvider(withProvider(stepped, undefined).trajectory)).toEqual({
     provider: COPILOT_PROVIDER,
+    holder: "steps[1].model",
     path: "steps[1].model.provider",
   });
   expect(rootModelProvider(stepped.trajectory)).toBeUndefined();
@@ -1684,4 +1702,22 @@ test("profileProvider names the identity serving the root's entry: a catalog row
   expect(() => under({ name: "example-model", provider: "example-chat" })).toThrow(
     `agent.model.provider: the example-chat entry is ${join(root.path, CONFIG_PATH)}'s alone and speaks ${PACKAGES.compatible} for example-model, which no profile identity speaks`,
   );
+  // A string that is no reference tail is the name's refusal, not the provider's (it once was blamed on the provider);
+  // a provider the reference's split would misread is its own field's; a model given for the request is named as
+  // given, never as the document's field.
+  expect(() => under({ name: "gpt-5.6#none#extra", provider: OWN_PROVIDER })).toThrow(
+    'agent.model.name: "gpt-5.6#none#extra" is no model reference the harness reads: an id, then at most one #variant',
+  );
+  expect(() =>
+    harness.profileProvider?.(documentOf({ name: "example-model", provider: "a#b" }), target),
+  ).toThrow('agent.model.provider: "a#b" is no provider id the harness reads: one without / or #');
+  expect(() =>
+    under({ name: "example-model", provider: OWN_PROVIDER }, "example-model#a#b"),
+  ).toThrow(
+    'the model "example-model#a#b" given for the request is no model reference the harness reads: an id, then at most one #variant',
+  );
+  // The request fills its model from the document where the caller names none, so that string is the document's.
+  expect(() =>
+    under({ name: "gpt-5.6#none#extra", provider: OWN_PROVIDER }, "gpt-5.6#none#extra"),
+  ).toThrow('agent.model.name: "gpt-5.6#none#extra" is no model reference the harness reads');
 });

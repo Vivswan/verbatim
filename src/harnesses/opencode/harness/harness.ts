@@ -1,5 +1,6 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
+import { attempt } from "es-toolkit";
 import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
 import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { osTempDir } from "../../../shared/temp.ts";
@@ -22,9 +23,17 @@ import {
   OWN_PROVIDER,
   providerEntryOf,
   refuseProjectOverrides,
+  selectionOf,
   servedUnder,
 } from "./provider.ts";
-import { HARNESS_NAME, refusal } from "./records.ts";
+import {
+  HARNESS_NAME,
+  isProviderId,
+  notProviderId,
+  notReference,
+  notReferenceGiven,
+  refusal,
+} from "./records.ts";
 
 /** OpenCode: the dialect its provider entry's package speaks, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
@@ -77,8 +86,17 @@ export const harness: Harness = {
     const named = rootModelProvider(document.trajectory);
     if (named === undefined || named.provider === "") return OWN_PROVIDER;
 
-    const id = model ?? modelOf(document.trajectory);
+    if (!isProviderId(named.provider)) throw notProviderId(named.path, named.provider);
+
+    const own = modelOf(document.trajectory);
+    const id = model ?? own;
     if (id === undefined) return named.provider;
+    // A string that is no reference tail is its own refusal, before the entry's resolution names the provider: the
+    // document's name at its field, a model given for the request in place of it as given (the request fills its
+    // model from the document where the caller named none).
+    if (attempt(() => selectionOf(named.provider, id))[1] === null) {
+      throw id === own ? notReference(named.holder, id) : notReferenceGiven(id);
+    }
 
     try {
       return servedUnder(

@@ -104,6 +104,7 @@ import {
 } from "../harness/records.ts";
 import { runEnvironmentOf } from "../launch/launch.ts";
 import type {
+  AdmittedAgentStep,
   AdmittedAttachment,
   AdmittedCall,
   AdmittedDocument,
@@ -787,7 +788,16 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
   // with neither has no row, so the spelling's own error says so (modelSpelling), the one refusal the writer shares.
   const provider = (model: ModelMetadata | undefined): string | undefined =>
     model?.provider === "" ? undefined : model?.provider;
-  modelSpelling(name === undefined ? given : name, provider(own) ?? provider(fallback), holder);
+  const providerHolder =
+    provider(own) === undefined && provider(fallback) !== undefined
+      ? fieldPath(...at.slice(0, -2), "agent")
+      : fieldPath(...at);
+  modelSpelling(
+    name === undefined ? given : name,
+    provider(own) ?? provider(fallback),
+    holder,
+    providerHolder,
+  );
 }
 
 // A response's own fields: its keys, its model, an agent name the store gives back as given, and a content with
@@ -1475,6 +1485,18 @@ function admittedCompaction(step: Step, at: readonly FieldKey[]): CompactionStat
   return { outcome, summary };
 }
 
+// A response's model and the field its spelling came from, as the admitted step carries them.
+function responseModelOf(
+  step: Step,
+  session: AdmittedSession["model"],
+  at: readonly FieldKey[],
+  record: unknown,
+): Pick<AdmittedAgentStep, "model" | "modelPath"> {
+  const spelled = responseModel(step, session, fieldPath(...at), record);
+
+  return { model: spelled.model, modelPath: spelled.path };
+}
+
 // A step as the row it becomes, with what the rules settled of it: the record the reader kept (empty for a step
 // from elsewhere), and per kind its attachments, its model, error, finish and parts, or its state.
 function admittedStep(
@@ -1493,7 +1515,7 @@ function admittedStep(
         kind,
         step,
         record,
-        model: responseModel(step, session, fieldPath(...at), record.model),
+        ...responseModelOf(step, session, at, record.model),
         error: heldError(step.error, [...at, "error"]),
         spelledFinish: spelledFinish(step, at),
         parts: admittedParts(step, at),

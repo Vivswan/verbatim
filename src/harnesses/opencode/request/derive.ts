@@ -42,7 +42,7 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { isMissing, isUnderFile } from "../../../shared/fs.ts";
-import { type FieldKey, fieldPath, isJsonObject } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
@@ -59,15 +59,22 @@ import {
   type ProviderEntry,
   providerFor,
   refuseProjectOverrides,
+  selectionOf,
+  storedListing,
+  unlistedVariant,
   withProvider,
 } from "../harness/provider.ts";
 import {
   CONTEXT_LIMIT,
+  DEFAULT_VARIANT,
   HARNESS_NAME,
   incompleteResponse,
   type MessageModel,
   OUTPUT_LIMIT,
+  referenceOf,
   refusal,
+  type SpelledModel,
+  sameReference,
   settledToolState,
   tokensOf,
 } from "../harness/records.ts";
@@ -86,6 +93,7 @@ import {
   exemplarOf,
   recentRow,
   sessionModelColumn,
+  sessionModelSpelling,
   writtenProjectId,
 } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
@@ -1028,10 +1036,13 @@ function rowsOf(input: HistoryInput): StepRows {
 /** What the history is built from: the root session as the walk admitted it, the request's model and its protocol's native key, the row defaults, the profile whose exemplars the rows take. */
 interface HistoryInput {
   readonly root: AdmittedSession;
+  /** The bare id of the request's model, the one every stored model is compared to. */
   readonly model: string;
   readonly key: string;
   readonly defaults: RowDefaults;
   readonly profile: Profile;
+  /** The switch row the launch's move stores before the turn (movedRow), none for a session on the selection. */
+  readonly moved: JsonObject | undefined;
 }
 
 /** The history as the harness builds it: the messages, each with its step, and the boundary they start from. */
@@ -1109,6 +1120,15 @@ export function renderHistory(input: HistoryInput): History {
         step satisfies never;
     }
   });
+  // The move's switch is stored after every row, so its note ends the history at the turn's own index.
+  if (input.moved !== undefined) {
+    rendered.push(
+      ...switchedNotes([input.moved], input, root.steps.length, {
+        from: "injected",
+        kind: "model-switched",
+      }),
+    );
+  }
 
   return { rendered, boundary };
 }
@@ -1132,14 +1152,20 @@ function measuredOf(
   return prompt + output + reasoning;
 }
 
-// A counted response stands for the request's own size only while its model, variant, and agent are this
-// request's (compaction.ts measuredPrompt); the model and the variant as the writer files them.
-function isMatching(step: AdmittedAgentStep, model: string, defaults: RowDefaults): boolean {
+// A counted response stands for the compaction request's own size only while its model, variant, and agent are
+// that request's (compaction.ts measuredPrompt): the reference the compaction agent's configured model resolves
+// to, the selection as the launch pins it with its variant as spelled (the agent's model keeps the config's
+// spelling, `default` included); the response's model and variant as the writer files them.
+function isMatching(
+  step: AdmittedAgentStep,
+  selection: MessageModel,
+  defaults: RowDefaults,
+): boolean {
   const agent = step.step.agent_name ?? defaults.agent;
 
   return (
-    step.model.id === model &&
-    step.model.variant === undefined &&
+    step.model.id === selection.id &&
+    step.model.variant === selection.variant &&
     (defaults.agent === undefined || agent === defaults.agent)
   );
 }
@@ -1148,7 +1174,7 @@ function isMatching(step: AdmittedAgentStep, model: string, defaults: RowDefault
 function anchorOf(
   steps: readonly AdmittedStep[],
   from: number,
-  model: string,
+  selection: MessageModel,
   defaults: RowDefaults,
 ): Anchor | undefined {
   const rows = { steps, settledFrom: settledFromOf(steps) };
@@ -1159,7 +1185,7 @@ function anchorOf(
     const measured = measuredOf(step, defaults, settledAt(rows, index));
     if (measured === undefined) continue;
 
-    return { index, measured, matching: isMatching(step, model, defaults) };
+    return { index, measured, matching: isMatching(step, selection, defaults) };
   }
 
   return undefined;
@@ -1458,53 +1484,107 @@ function toolText(tool: Tool): string {
   return `${String(tool.body.name ?? "")}${String(tool.body.description ?? "")}${JSON.stringify(freeformSchema("input"))}`;
 }
 
-/** The model a resume continues on, as the written store reads: the model, and the path of the record it comes from. */
-interface ResumeModel {
-  readonly model: MessageModel;
-  readonly path: string;
+// The newest response's model as the walk admitted it, with the field its spelling came from.
+function newestResponse(root: AdmittedSession): SpelledModel | undefined {
+  const step = root.steps.findLast((candidate) => candidate.kind === "agent");
+
+  return step?.kind === "agent" ? { model: step.model, path: step.modelPath } : undefined;
 }
 
-// The model the harness resumes on, as the launcher reads the written store (locate.ts standing, runner/model.ts
-// select): the session row's model where the writer writes the column (sessionModelColumn), else the newest
-// response's as the walk admitted it, the variant kept where the record's model is the response's. The resolver
-// reads the session agent's configured model between the two; the launch configures a model for the title, summary
-// and compaction agents alone, so a session's agent names none and that step is skipped here. The paths are the
-// root's own, as every refusal of this derive is.
-function resumeModelOf(root: AdmittedSession): ResumeModel | undefined {
-  const column = sessionModelColumn(root);
-  if (column !== null) return { model: column, path: fieldPath(...RECORD_KEYS, "model") };
-
-  const index = root.steps.findLastIndex((step) => step.kind === "agent");
-  const step = root.steps[index];
-  if (step === undefined || step.kind !== "agent") return undefined;
-
-  return { model: step.model, path: fieldPath("steps", index, ...RECORD_KEYS, "model") };
+// The model the launcher reads a held session on (locate.ts standing; runner/model.ts select): the column as the
+// writer writes it, else the newest response's.
+function storedModel(root: AdmittedSession): SpelledModel | undefined {
+  return sessionModelSpelling(root) ?? newestResponse(root);
 }
 
-// A resume on the request's model under a variant other than none or `default` asks that variant's options
-// (runner/model.ts select; the launch passes no `--model` for a row on the pin), which no profile measured, so the
-// request refuses by the variant's path; `--live` runs the harness under it, which fails on a variant the model's
-// configuration lacks before any request (model-resolver.ts withVariant, VariantUnavailableError).
-function refuseResumeVariant(root: AdmittedSession, model: string, provider: string): void {
-  const resume = resumeModelOf(root);
-  if (resume === undefined || resume.model.id !== model || resume.model.providerID !== provider) {
-    return;
+// An explicit compaction resolves the session as it stands before the compaction agent's model is picked (the
+// compact route; runner/model.ts select). The row's column is required: one the harness's list lacks makes no
+// request (measured). A null column's newest response is a candidate the default model replaces when the list
+// lacks it (measured: such a session compacted under the pin). A found model's variant is the resolver's to apply,
+// one its row lacks failing before any request (model-resolver.ts withVariant). Each refusal names the field the
+// spelling came from.
+function refuseUnservedStored(
+  root: AdmittedSession,
+  selection: MessageModel,
+  configuration: Configuration | undefined,
+): void {
+  const column = sessionModelSpelling(root);
+  const stored = column ?? newestResponse(root);
+  if (stored === undefined) return;
+
+  const { id, providerID, variant } = stored.model;
+  const listing = storedListing(providerID, id, configuration, selection);
+  if (listing === undefined) {
+    if (column === null) return;
+
+    throw refusal(
+      stored.path,
+      `the harness resolves the session row's model before it compacts, and ${referenceOf(providerID, id)} is no model its list serves (no enabled chat row of the catalog or the configuration); the compaction makes no request`,
+    );
   }
-  const { variant } = resume.model;
-  if (variant === undefined || variant === "default") return;
 
-  throw refusal(
-    `${resume.path}.variant`,
-    `the session resumes under the variant ${JSON.stringify(variant)} of its model, whose request options no profile measured; run with --live, which runs the harness under it and refuses a variant the model's configuration lacks before any request`,
-  );
+  const unlisted = variant === undefined ? undefined : unlistedVariant(listing, variant);
+  if (unlisted !== undefined) {
+    throw refusal(
+      stored.path,
+      `the harness resolves the session's stored model before it compacts, and ${unlisted}; the compaction fails before any request`,
+    );
+  }
 }
 
-/** The entry a request runs under: its provider, the identity whose profile serves it and that identity's own resolution (`built`), the entry itself, the model the compiler builds on it, and the dialect that model speaks. */
+// A reference as a switch row's record spells it.
+function referenceRecord(model: MessageModel): JsonObject {
+  return {
+    id: model.id,
+    providerID: model.providerID,
+    ...(model.variant === undefined ? {} : { variant: model.variant }),
+  };
+}
+
+// The `model-switched` row the launch's move stores before a user turn (launch.ts resume, session.ts switchModel).
+// The launcher compares the column, else the newest response's model, to the pin; the harness takes `previous`
+// from the column alone, decoded with `default` for no variant, and names none on a null column.
+function movedRow(root: AdmittedSession, selection: MessageModel): JsonObject | undefined {
+  const column = sessionModelColumn(root);
+  const stored = storedModel(root)?.model;
+  if (stored !== undefined && sameReference(stored, selection)) return undefined;
+
+  return {
+    type: "model-switched",
+    model: referenceRecord(selection),
+    ...(column === null
+      ? {}
+      : { previous: referenceRecord({ ...column, variant: column.variant ?? DEFAULT_VARIANT }) }),
+  };
+}
+
+// The switch a turn's history ends with: a user turn runs through `run`, whose move the launch makes (movedRow);
+// an explicit compaction posts the compact route, which switches nothing and resolves the session as it stands
+// (refuseUnservedStored).
+function movedFor(
+  root: AdmittedSession,
+  turn: Turn,
+  selection: MessageModel,
+  configuration: Configuration | undefined,
+): JsonObject | undefined {
+  if (turn.type === "user") return movedRow(root, selection);
+
+  refuseUnservedStored(root, selection, configuration);
+
+  return undefined;
+}
+
+/**
+ * The entry a request runs under: its provider, the identity whose profile serves it and that identity's own
+ * resolution (`built`), the entry itself, the selection as the harness reads it (the bare id every stored model is
+ * compared to, the variant as spelled), the model the compiler builds on it, and the dialect that model speaks.
+ */
 interface EntryUnder {
   readonly provider: string;
   readonly under: string;
   readonly built: ProviderEntry;
   readonly entry: ProviderEntry;
+  readonly selection: MessageModel;
   readonly languageModel: LanguageModel;
   readonly dialect: DialectName;
 }
@@ -1574,7 +1654,15 @@ function entryUnder(
   const { entry, built } = served;
   const languageModel = languageModelOf(entry);
 
-  return { provider, under, built, entry, languageModel, dialect: dialectOf(languageModel) };
+  return {
+    provider,
+    under,
+    built,
+    entry,
+    selection: selectionOf(provider, model),
+    languageModel,
+    dialect: dialectOf(languageModel),
+  };
 }
 
 // The compile's output as the head reads it: under the entry, in the API the model speaks, the kind of body sent,
@@ -1674,7 +1762,7 @@ export function deriveRequest(
   const profiles: FilledProfile = { marked: profile, filled };
   const harness = { name: HARNESS_NAME, version: filled.harness.version };
   const { steps } = root;
-  const { provider, under, built, entry, languageModel, dialect } = entryUnder(
+  const { provider, under, built, entry, selection, languageModel, dialect } = entryUnder(
     document,
     model,
     profile,
@@ -1685,9 +1773,15 @@ export function deriveRequest(
   const running: Identity = { name: entry.name, provider };
   const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
   refuseOtherAgent(root.entry.trajectory, defaults.agent);
-  refuseResumeVariant(root, model, provider);
   const key = metadataKeyOf(languageModel);
-  const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
+  const { rendered, boundary } = renderHistory({
+    root,
+    model: selection.id,
+    key,
+    defaults,
+    profile: filled,
+    moved: movedFor(root, turn, selection, configuration),
+  });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
   const takes: Takes = { input: entry.input, api: languageModel.api.name };
   const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
@@ -1700,7 +1794,7 @@ export function deriveRequest(
     turn,
     live,
     compact: () => namedForEntry(cloneLive(profiles, "compact", site, harness), printed, running),
-    anchor: (from) => anchorOf(steps, from, model, defaults),
+    anchor: (from) => anchorOf(steps, from, selection, defaults),
     profiles,
     slots: values,
   });

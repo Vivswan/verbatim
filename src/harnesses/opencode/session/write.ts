@@ -28,7 +28,7 @@ import { isDeepStrictEqual } from "node:util";
 import { Slug } from "@opencode/core/util/slug";
 import { Identifier } from "@opencode/schema/identifier";
 import { Session } from "@opencode/schema/session";
-import { omit } from "es-toolkit";
+import { attempt, omit } from "es-toolkit";
 import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
 import type {
   Action,
@@ -53,7 +53,7 @@ import type {
   SessionTarget,
 } from "../../contract/records/records.ts";
 import { rootIndex, trajectoryKeys } from "../../contract/walk/paths.ts";
-import { admit as admitWalk, storeSession } from "../../contract/walk/walk.ts";
+import { admit as admitWalk, RECORD_KEYS, storeSession } from "../../contract/walk/walk.ts";
 import {
   GitUnmodelled,
   type ProjectRoot,
@@ -65,8 +65,10 @@ import {
   type Configuration,
   configurationOf,
   launchable,
+  OWN_PROVIDER,
   providerFor,
   refuseProjectOverrides,
+  selectionOf,
   withProvider,
 } from "../harness/provider.ts";
 import {
@@ -79,6 +81,7 @@ import {
   type MessageRow,
   type MessageTokens,
   type MessageType,
+  notReferenceGiven,
   OPENCODE_VERSION,
   type PartRow,
   type ProjectRow,
@@ -88,6 +91,7 @@ import {
   SESSION_TITLE,
   SESSION_USAGE_COLUMNS,
   type SessionRow,
+  type SpelledModel,
   TABLE_COLUMNS,
   type Table,
   type ToolError,
@@ -786,6 +790,7 @@ function responseAsRead(
     partsSame &&
     read.id === model.id &&
     read.providerID === model.providerID &&
+    read.variant === model.variant &&
     stored.finish === finish &&
     errored === stored.error &&
     usageAsRead(step)
@@ -1028,25 +1033,20 @@ function sessionUsage(steps: readonly Step[], record: JsonObject): SessionUsage 
   ) as unknown as SessionUsage;
 }
 
-// The session's model as the row spells it: the record's whole, as read (its variant included, 2.7.0), while the
-// agent's model is the one it read, else the agent's alone as the walk spelled it.
-function sessionModel(
-  spelled: Pick<MessageModel, "id" | "providerID">,
-  record: JsonObject,
-): MessageModel {
+// The record's model where it stands as the session row's column: the record's whole, as read (its variant
+// included, 2.7.0), while the agent's model is the one it read and names no variant of its own; none otherwise, so
+// an edit of the suffix alone, or of the model, is the edit.
+function keptColumn(spelled: MessageModel, record: JsonObject): MessageModel | undefined {
   const kept = isMessageModel(record.model) ? record.model : undefined;
-  if (kept !== undefined && kept.id === spelled.id && kept.providerID === spelled.providerID) {
-    return kept;
-  }
+  if (spelled.variant !== undefined || kept === undefined) return undefined;
 
-  return spelled;
+  return kept.id === spelled.id && kept.providerID === spelled.providerID ? kept : undefined;
 }
 
-// Whether the session's model column stays null: a session read back from the store (its retained session record,
-// `fromStore`; a harness mark alone is no record) kept none and the agent's model is the newest response's, the one the reader fills in for a null column (read.ts), so
-// a null column resumes on that response's model as the harness leaves it for a session it creates (GAPS
-// `model-column`) and the round trip gives the column back as read. A document from elsewhere names its agent's
-// model on the column, since a null column would let the harness select an agent's own model over it.
+// Whether the session's model column stays null, so the round trip gives a null column back as read (GAPS
+// `model-column`): the session was read from the store (`fromStore`), its record kept no model, and the agent's
+// model is the one the reader filled in for it, the newest response's bare id. Any other agent model goes on the
+// column, since a null one would let the harness select the agent's own model over it.
 function inferredColumn(session: AdmittedSession, record: JsonObject, fromStore: boolean): boolean {
   const newest = session.steps.findLast((step) => step.kind === "agent");
 
@@ -1054,6 +1054,7 @@ function inferredColumn(session: AdmittedSession, record: JsonObject, fromStore:
     fromStore &&
     !isJsonObject(record.model) &&
     session.model !== undefined &&
+    session.model.variant === undefined &&
     newest?.kind === "agent" &&
     newest.model.id === session.model.id &&
     newest.model.providerID === session.model.providerID
@@ -1061,11 +1062,12 @@ function inferredColumn(session: AdmittedSession, record: JsonObject, fromStore:
 }
 
 /**
- * The session row's model column as the writer writes it: null where the column is inferred (inferredColumn) or the
- * agent names no model, else the session's model as the row spells it (sessionModel), its variant included where
- * the record kept one; what the harness resumes on where the column is set (runner/model.ts select).
+ * The session row's model column as the writer writes it, with the field its spelling came from: null where the
+ * column is inferred (inferredColumn) or the agent names no model; else the retained record's `model` where it
+ * stands as the column (keptColumn), or the agent's model name as the walk spelled it; what the harness resumes on
+ * where the column is set (runner/model.ts select).
  */
-export function sessionModelColumn(session: AdmittedSession): MessageModel | null {
+export function sessionModelSpelling(session: AdmittedSession): SpelledModel | null {
   const retained = verbatimExtension("trajectory", session.entry.trajectory);
   const record = (retained?.record ?? {}) as JsonObject;
   if (
@@ -1075,7 +1077,16 @@ export function sessionModelColumn(session: AdmittedSession): MessageModel | nul
     return null;
   }
 
-  return sessionModel(session.model, record);
+  const kept = keptColumn(session.model, record);
+
+  return kept === undefined
+    ? { model: session.model, path: fieldPath("agent", "model", "name") }
+    : { model: kept, path: fieldPath(...RECORD_KEYS, "model") };
+}
+
+/** The session row's model column as the writer writes it (sessionModelSpelling), the spelling alone. */
+export function sessionModelColumn(session: AdmittedSession): MessageModel | null {
+  return sessionModelSpelling(session)?.model ?? null;
 }
 
 function sessionRow(
@@ -1365,6 +1376,9 @@ export function underProviders(
     modelOf(resolved.trajectory) === undefined &&
     model !== undefined
   ) {
+    // The model was given for the request, so one that is no reference tail is a usage error, no field's.
+    if (attempt(() => selectionOf(OWN_PROVIDER, model))[1] === null) throw notReferenceGiven(model);
+
     const agent = {
       ...entry.trajectory.agent,
       model: {

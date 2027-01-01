@@ -581,6 +581,25 @@ const OWN_KEYS: readonly OwnKey[] = [
     bound: true,
   },
   {
+    name: "an assistant row's credential, native data, snapshot, and retry go with a model edited to another variant alone",
+    seed: seedMessage(A1, (data) => ({
+      ...data,
+      credentialID: "cred_1",
+      native: { block: "none" },
+      snapshot: { start: "snap_1" },
+      retry: { attempt: 1, at: 1, error: { type: "x", message: "m" } },
+    })),
+    change: (document) =>
+      editStep(document, stepWithId(A1), (step) => ({
+        ...step,
+        model: { ...step.model, name: "example-model#high" },
+      })),
+    table: "session_message",
+    pick: messageRow(A1),
+    keys: [["credentialID"], ["native"], ["snapshot"], ["retry"]],
+    bound: true,
+  },
+  {
     name: "an assistant row's model variant goes with a moved model",
     seed: (rows) => rows,
     change: (document) =>
@@ -826,6 +845,46 @@ test("a session's model variant rides while the agent's model is the row's, and 
   );
   const model = writtenData(moved.target, "session_v2", (row) => row.parent_id === null);
   expect(model).toEqual({ id: "other-model", providerID: model.providerID });
+
+  // An agent model named with a `#variant` suffix, as a selection spells one, writes the column split: the bare id
+  // under `id`, the row's key the harness reads, and the suffix under `variant`; before this the whole string went
+  // under `id`, which no row of the harness's listing matched.
+  const suffixed = await rewritten(seeded, join(root.path, "suffixed"), (document) =>
+    editAgentModel(document, "claude-opus-5#high"),
+  );
+  const column = writtenData(suffixed.target, "session_v2", (row) => row.parent_id === null);
+  expect(column).toEqual({ id: "claude-opus-5", providerID: model.providerID, variant: "high" });
+
+  // An edit of the suffix alone, the id kept, is the edit: the record's `high` gives way to the name's `low`.
+  const lowered = await rewritten(seeded, join(root.path, "lowered"), (document) =>
+    editAgentModel(document, "example-model#low"),
+  );
+  expect(writtenData(lowered.target, "session_v2", (row) => row.parent_id === null)).toEqual({
+    id: "example-model",
+    providerID: model.providerID,
+    variant: "low",
+  });
+
+  // A null column stays null for the agent's model as the reader filled it in, the newest response's bare id, and
+  // is set once that name carries a suffix the response lacks, since a null column would lose the variant.
+  const nulled = {
+    ...rows,
+    session_v2: (rows.session_v2 ?? []).map((row) =>
+      row.parent_id === null ? { ...row, model: null } : row,
+    ),
+  };
+  const kept = await rewritten(nulled, join(root.path, "kept-null"));
+  expect(
+    tableRows(kept.target, "session_v2", "id").find((row) => row.parent_id === null)?.model,
+  ).toBeNull();
+  const named = await rewritten(nulled, join(root.path, "named"), (document) =>
+    editAgentModel(document, "example-model#high"),
+  );
+  expect(writtenData(named.target, "session_v2", (row) => row.parent_id === null)).toEqual({
+    id: "example-model",
+    providerID: model.providerID,
+    variant: "high",
+  });
 });
 
 // A call with neither a start time nor a record takes its part row's creation, the message's when the row has

@@ -129,18 +129,19 @@ export function derive(
     tree: place.tree ?? place.workspace,
     ...(place.mounts === undefined ? {} : { mounts: place.mounts }),
   };
+  const model = slots.model ?? modelOf(document.trajectory) ?? "";
   const values: SlotValues = {
     ...slotValues({
       ...placement,
       temp: place.temp,
-      model: slots.model ?? modelOf(document.trajectory) ?? "",
+      model,
       date: slots.date ?? localDate(),
       env: process.env,
     }),
     ...slots,
   };
   return deriveRequest(
-    asWritten ? document : underProvider(document, profile),
+    asWritten ? document : underProvider(document, profile, model),
     ownProfile(profile),
     turn,
     placement,
@@ -148,13 +149,17 @@ export function derive(
   );
 }
 
-/** The document with its root agent under the profile's provider entry: the inverse of the CLI's profile pick, so a case written under one entry derives under that entry's profile. */
-function underProvider(document: SessionDocument, profile: Profile): SessionDocument {
+/**
+ * The document with its root agent on the request's model under the profile's provider entry: the inverse of the
+ * CLI's profile pick, so a case written under one entry derives under that entry's profile, its session on the
+ * model the run pins (a compaction resolves the stored model as it stands).
+ */
+function underProvider(document: SessionDocument, profile: Profile, name: string): SessionDocument {
   const provider = profile.provider ?? OWN_PROVIDER;
   const [root, ...rest] = document.trajectory.trajectories;
   if (root === undefined || root.trajectory.agent.model?.provider === provider) return document;
 
-  const model = { ...(root.trajectory.agent.model ?? { name: "example-model" }), provider };
+  const model = { ...root.trajectory.agent.model, name, provider };
 
   return {
     ...document,
@@ -633,6 +638,7 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
       key,
       defaults: { agent: undefined, pinned: provider },
       profile: PROFILE,
+      moved: undefined,
     });
 
     return prepared(
@@ -672,12 +678,31 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
   }
 }
 
+// The document with its root agent named as the request's model: a case under a model the fixture does not name
+// sits on the model the run pins, as a session the harness compacts must (the compact route resolves the stored
+// model as it stands).
+function onModel(document: SessionDocument, name: string): SessionDocument {
+  const [root, ...rest] = document.trajectory.trajectories;
+  if (root === undefined) return document;
+
+  const agent = { ...root.trajectory.agent, model: { ...root.trajectory.agent.model, name } };
+
+  return {
+    ...document,
+    trajectory: {
+      ...document.trajectory,
+      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent } }, ...rest],
+    },
+  };
+}
+
 // The derive runs the case under its dialect for a user turn and a compaction, so the layout's shape check holds
 // against the compiler on it.
 export function expectLaidOut(entry: OracleCase, place: Roots): void {
   const profile = profileOf(entry.model);
+  const document = onModel(entry.document, entry.model);
   for (const turn of [{ type: "user", text: "More." }, { type: "compact" }] as const) {
-    const request = derive(entry.document, turn, place, { model: entry.model }, profile);
+    const request = derive(document, turn, place, { model: entry.model }, profile);
     expect(request.messages?.length, `${entry.name} (${turn.type})`).toBeGreaterThan(0);
   }
 }

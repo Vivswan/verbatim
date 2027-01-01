@@ -979,12 +979,20 @@ test("a compaction turn sends the whole history while the last counted usage fit
   ]);
 
   // The fixture's rows carry variant "default", which the pinned model lacks (GAPS.md `variant`), so no usage
-  // stands for the request and this short history's character count fits.
+  // stands for the request and this short history's character count fits; under a `#default` selection the
+  // compaction agent's reference carries `default` as the config spells it, so the same rows stand and the usage
+  // decides (compaction.ts measuredPrompt compares the variant as stamped).
   const stamped = withSteps(
     place.document,
     setInUnsafe(history, [5, "metrics", "input_tokens"], 99000),
   );
   expect(wire(stamped, { type: "compact" }, place).messages).toHaveLength(9);
+  expect(
+    shapes(
+      wire(stamped, { type: "compact" }, place, { model: "example-model#default" })
+        .messages as JsonObject[],
+    ),
+  ).toEqual(shapes(over));
 });
 
 test("past the fit, one exchange after a checkpoint that kept text keeps everything, so the request is the checkpoint and the prompt; a history ending on a compaction draws no call", async () => {
@@ -2465,6 +2473,20 @@ test("under the github-copilot entry the derive renders the Chat body, the promp
   expect(messages.at(-1)).toEqual({ role: "user", content: "And now?" });
 });
 
+/** The profile with `options` laid over both live bodies, as a build under a selection whose variant carries them stores it. */
+function withLiveOptions(profile: Profile, options: JsonObject): Profile {
+  const { turn, compact } = profile.request;
+
+  return {
+    ...profile,
+    request: {
+      ...profile.request,
+      turn: { ...turn, body: { ...turn.body, ...options } },
+      compact: compact === null ? null : { ...compact, body: { ...compact.body, ...options } },
+    },
+  };
+}
+
 /** The fixture document with the root's agent model replaced. */
 function withAgentModel(
   document: SessionDocument,
@@ -3638,53 +3660,160 @@ test("a session under a configured entry speaking the anthropic package derives 
   );
 });
 
-// A session row on the request's model under a variant resumes under it (runner/model.ts select), asking options no
-// profile measured; a row under `default` or none, or off the request's model (a moved resume drops the variant), derives.
-test("a session row on the request's model under a variant other than none or default is refused by the variant's path; default, none, and a row off the model derive", async () => {
+// The launch moves a held session off the selection with `run --model`, and the harness stores a switch whose
+// previous is the column alone (none on a null column), replayed as an effort note; measured in the fence at 2.7.0
+// for each case below. Before this the derive refused the `high` row and rendered no move.
+test("a stored model off the selection's variant derives the launch's move: the harness's effort note ends the history and the request asks the earlier effort of its own; a row on the selection, one under default, a null column and one off the model add no note; a compaction turn moves nothing", async () => {
   using place = await scratch();
   const turn = { type: "user", text: "More." } as const;
-  const rowModel = (model: JsonObject): SessionDocument =>
-    setInUnsafe(
-      place.document,
-      ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS, "model"],
-      model,
-    ) as SessionDocument;
-  const example = { id: "example-model", providerID: OWN_PROVIDER };
-  const path = fieldPath(...RECORD_KEYS, "model", "variant");
-  expectUnwritable(() => wire(rowModel({ ...example, variant: "high" }), turn, place), path);
-  expectUnwritable(() => wire(rowModel({ ...example, variant: "persistent" }), turn, place), path);
-  const plain = wire(place.document, turn, place).messages;
-  expect(wire(rowModel({ ...example, variant: "default" }), turn, place).messages).toEqual(plain);
-  expect(wire(rowModel(example), turn, place).messages).toEqual(plain);
-  const moved = { id: "other-model", providerID: OWN_PROVIDER, variant: "high" };
-  expect(wire(rowModel(moved), turn, place).messages).toEqual(plain);
+  const opus = { id: "claude-opus-5", providerID: OWN_PROVIDER };
+  const selected = "claude-opus-5#high";
+  const high = withLiveOptions(PROFILE, {
+    thinking: { type: "adaptive", display: "summarized" },
+    output_config: { effort: "high" },
+  });
+  const note = { role: "system", content: [], output_config: { effort: "high" } };
+  const betas = "interleaved-thinking-2025-05-14,mid-conversation-output-config-2026-07-01";
+  // The agent on the model (or another) and the record's model as the column the writer writes.
+  const stored = (column: JsonObject, agent: string = opus.id): SessionDocument =>
+    withAgentModel(
+      setInUnsafe(
+        place.document,
+        ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS, "model"],
+        column,
+      ) as SessionDocument,
+      { name: agent, provider: OWN_PROVIDER },
+    );
+  const rendered = (document: SessionDocument, model: string, profile = PROFILE) => {
+    const request = derive(document, turn, place, { model }, profile);
 
-  // The agent's model edited to another name: the writer writes that name, the launcher moves the session to the
-  // pin with --model, and the live resume carries no variant, so the record's variant refuses nothing.
-  const renamed = setInUnsafe(
-    rowModel({ ...example, variant: "high" }),
-    ["trajectory", "trajectories", 0, "trajectory", "agent", "model", "name"],
-    "other-model",
-  ) as SessionDocument;
-  expect(wire(renamed, turn, place, { model: example.id }).messages).toEqual(plain);
+    return { request, body: DIALECTS.anthropic.render(request) };
+  };
+  const plain = rendered(stored(opus), opus.id).body.messages as JsonObject[];
+  expect(plain.filter((message) => message.role === "system")).toEqual([]);
 
-  // A null column (the record kept no model, the agent's is the newest response's) resumes on that response's
-  // model, variant included (locate.ts standing), so its variant refuses by the response record's path.
+  const moved = rendered(stored(opus), selected, high);
+  const messages = moved.body.messages as JsonObject[];
+  expect(messages).toHaveLength(plain.length + 1);
+  expect(messages.at(-2)).toEqual(note);
+  expect(moved.body.output_config).toBeUndefined();
+  expect(moved.body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+  expect(moved.request.headers["anthropic-beta"]).toBe(betas);
+
+  // The note asks the model's own default where the switch went to none (anthropic-messages.ts
+  // defaultClaudeEffort); the request asks the high it moved off; the bare row's thinking, none.
+  const back = rendered(stored({ ...opus, variant: "high" }), opus.id);
+  expect((back.body.messages as JsonObject[]).at(-2)).toEqual(note);
+  expect(back.body.output_config).toEqual({ effort: "high" });
+  expect(back.body.thinking).toBeUndefined();
+  expect(back.request.headers["anthropic-beta"]).toBe(betas);
+
+  const kept = rendered(stored({ ...opus, variant: "high" }), selected, high).body;
+  expect(kept.messages).toHaveLength(plain.length);
+  expect(kept.output_config).toEqual({ effort: "high" });
+  expect(rendered(stored({ ...opus, variant: "default" }), opus.id).body.messages).toEqual(plain);
+  // A row off the model: the move's switch names another model and replays as nothing.
+  const other = { id: "other-model", providerID: OWN_PROVIDER, variant: "high" };
+  expect(rendered(stored(other, other.id), opus.id).body.messages).toEqual(plain);
+
+  // A null column (the record kept no model, the agent's is the newest response's) moves with no previous.
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
   const steps = root.steps.slice(0, 6);
   const newest = steps.findLastIndex((step) => step.source === "agent");
-  const columnless = withSteps(
+  const columnless = withAgentModel(
+    withSteps(
+      updateInUnsafe(
+        place.document,
+        ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS],
+        (record: JsonObject) => omit(record, ["model"]),
+      ) as SessionDocument,
+      setInUnsafe(steps, [newest, "model"], { name: opus.id, provider: OWN_PROVIDER }) as Step[],
+    ),
+    { name: opus.id, provider: OWN_PROVIDER },
+  );
+  const fresh = rendered(columnless, selected, high).body;
+  expect((fresh.messages as JsonObject[]).filter((message) => message.role === "system")).toEqual(
+    [],
+  );
+  expect(fresh.output_config).toEqual({ effort: "high" });
+
+  // An explicit compaction posts the compact route, which switches nothing: the bare row under #high compacts
+  // under the compaction agent's model with the options whole and no note.
+  const compacted = DIALECTS.anthropic.render(
+    derive(stored(opus), { type: "compact" }, place, { model: selected }, high),
+  );
+  expect(
+    (compacted.messages as JsonObject[]).filter((message) => message.role === "system"),
+  ).toEqual([]);
+  expect(compacted.output_config).toEqual({ effort: "high" });
+
+  // The compact route resolves the session as it stands first (runner/model.ts select): the row's column is
+  // required, so a variant its row lacks (model-resolver.ts withVariant) or a model no row serves fails the
+  // compaction before any request, refused by the record the spelling came from; a user turn moves off it and
+  // derives.
+  const unserved = stored({ ...opus, variant: "nope" });
+  expectUnwritable(
+    () => derive(unserved, { type: "compact" }, place, { model: opus.id }),
+    fieldPath(...RECORD_KEYS, "model"),
+  );
+  expect(rendered(unserved, opus.id).body.messages).toEqual(plain);
+  expectUnwritable(
+    () =>
+      derive(stored(omit(other, ["variant"]), other.id), { type: "compact" }, place, {
+        model: opus.id,
+      }),
+    fieldPath(...RECORD_KEYS, "model"),
+  );
+  const authored = withAgentModel(
     updateInUnsafe(
       place.document,
       ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS],
       (record: JsonObject) => omit(record, ["model"]),
     ) as SessionDocument,
-    setInUnsafe(steps, [newest, ...RECORD_KEYS, "model", "variant"], "high") as Step[],
+    { name: "claude-opus-5#nope", provider: OWN_PROVIDER },
   );
   expectUnwritable(
-    () => wire(columnless, turn, place),
-    fieldPath("steps", newest, ...RECORD_KEYS, "model", "variant"),
+    () => derive(authored, { type: "compact" }, place, { model: opus.id }),
+    fieldPath("agent", "model", "name"),
+  );
+
+  // A null column's newest response is a candidate the harness passes over when no row serves its model, taking
+  // the default model instead, so the compaction derives (measured in the fence against the control, a null
+  // column behind the pin's model); one on a served model under a variant its row lacks fails the resolver.
+  const newestOn = (model: JsonObject, agent: string): SessionDocument =>
+    withAgentModel(
+      withSteps(
+        updateInUnsafe(
+          place.document,
+          ["trajectory", "trajectories", 0, "trajectory", ...RECORD_KEYS],
+          (record: JsonObject) => omit(record, ["model"]),
+        ) as SessionDocument,
+        setInUnsafe(steps, [newest, "model"], model) as Step[],
+      ),
+      { name: agent, provider: OWN_PROVIDER },
+    );
+  expect(
+    derive(
+      newestOn({ name: other.id, provider: OWN_PROVIDER }, other.id),
+      { type: "compact" },
+      place,
+      {
+        model: opus.id,
+      },
+    ).model,
+  ).toBe(opus.id);
+  expectUnwritable(
+    () =>
+      derive(
+        newestOn({ name: `${opus.id}#nope`, provider: OWN_PROVIDER }, opus.id),
+        { type: "compact" },
+        place,
+        {
+          model: opus.id,
+        },
+      ),
+    fieldPath("steps", newest, "model", "name"),
   );
 });
 

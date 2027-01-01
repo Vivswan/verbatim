@@ -174,9 +174,8 @@ function systemUpdateOf(message: Canonical): SystemUpdate {
 // Effort notes replay only where the protocol takes them for the model (effort-updates.ts applyEffortUpdates,
 // each protocol's supportsEffortUpdates) and while the last one asks what the request asks of its own, the effort
 // the live body carries (resolveEffortUpdates); else every note is stripped before the lowering. A kept first note
-// makes the compiler ask its previous effort of the request itself, which the options rule (wire.ts
-// assertOptionsMeasured) refuses where the compiled options then differ from the live body's, before any shape is
-// predicted.
+// makes the compiler ask its previous effort of the request itself, which the options rule compares after that
+// move (wire.ts withEffortMoved), before any shape is predicted.
 function effortNotesKept(
   history: readonly Built[],
   supported: boolean,

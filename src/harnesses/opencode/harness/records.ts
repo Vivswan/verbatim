@@ -6,7 +6,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { modelTools } from "@opencode/core/tool/model-policy";
 import { FinishReason } from "@opencode/schema/llm";
-import type { Model } from "@opencode/schema/model";
+import { type Model, Ref } from "@opencode/schema/model";
 import { Schema } from "effect";
 import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
@@ -22,6 +22,7 @@ import {
 } from "../../../atif/document/records.ts";
 import {
   type FieldKey,
+  fieldPath,
   isJsonObject,
   type JsonObject,
   type JsonValue,
@@ -52,6 +53,12 @@ export const TOKENS_BEFORE_COMPACT = underLimit(95_000, CONTEXT_LIMIT);
 
 /** The title of a session whose trajectory names none; an untitled one draws a title call that would take the turn's answer. */
 export const SESSION_TITLE = "verbatim session";
+
+// A model reference as the harness spells one, `<provider>/<id>[#variant]` (schema/model.ts Ref.parse).
+const MODEL_SEPARATOR = "/";
+
+/** The variant name the resolver reads as none (model-resolver.ts withVariant), the one the store fills on a session column naming none (session/info.ts fromRow). */
+export const DEFAULT_VARIANT = "default";
 
 /** The reasons a compaction row may carry: the harness's own on overflow, and the API route's; the writer refuses any other word. */
 export const COMPACTION_REASONS = ["auto", "manual"] as const;
@@ -355,11 +362,17 @@ export type MessageTokens = {
   readonly cache: { readonly read: number; readonly write: number };
 };
 
-/** The model an assistant message ran on; `variant` only where the model's config names one. */
+/** A model reference as the harness keeps one: on an assistant message, on the session row, in a `<provider>/<id>[#variant]` string (schema/model.ts Ref); `variant` only where one is named. */
 export interface MessageModel {
   readonly id: string;
   readonly providerID: string;
   readonly variant?: string;
+}
+
+/** A model spelling with the path of the field it came from, the name that spelled it or the record that stands whole, so a refusal of the spelling names that field and never picks a path of its own. */
+export interface SpelledModel {
+  readonly model: MessageModel;
+  readonly path: string;
 }
 
 // The keys every attachment entry carries besides its bytes: the mime, and the optional name, description, and
@@ -999,11 +1012,11 @@ export function editToolOf(model: string): EditTool {
 }
 
 /**
- * The model a response's row names, as the writer spells it and the derive reads it: the step's name and provider
- * each where given, else the session's (the agent's as its row spells it); `holder` is the step's path. A variant
- * only where the row's record (`record`, the step record's
- * `model`) kept one for this very model: the harness writes none of its own, and a model the step moved off takes
- * no stale variant along.
+ * The model a response's row names, as the writer spells it and the derive reads it, with the field it came from:
+ * the step's name and provider each where given, else the session's (the agent's as its row spells it); `holder`
+ * is the step's path. The variant is the name's own suffix, else the one the row's record (`record`, the step
+ * record's `model`) kept for this very model, the record then the field: the harness writes none of its own, and a
+ * model the step moved off takes no stale variant along.
  *
  * @throws {Error} no name on the step nor the session, or an empty name or provider (modelSpelling)
  */
@@ -1012,18 +1025,22 @@ export function responseModel(
   session: Pick<MessageModel, "id" | "providerID"> | undefined,
   holder: string,
   record?: unknown,
-): MessageModel {
+): SpelledModel {
   const spelled = modelSpelling(
     step.model?.name ?? session?.id,
     step.model?.provider ?? session?.providerID,
     holder,
   );
+  const named = step.model?.name === undefined ? "agent.model.name" : `${holder}.model.name`;
+  if (spelled.variant !== undefined) return { model: spelled, path: named };
+
   const kept = isJsonObject(record) ? record : {};
   const same = kept.id === spelled.id && kept.providerID === spelled.providerID;
+  if (!same || typeof kept.variant !== "string") return { model: spelled, path: named };
 
   return {
-    ...spelled,
-    ...(same && typeof kept.variant === "string" ? { variant: kept.variant } : {}),
+    model: { ...spelled, variant: kept.variant },
+    path: `${holder}.${fieldPath(...RECORD_KEYS, "model")}`,
   };
 }
 
@@ -1045,18 +1062,86 @@ function modelName(name: string | undefined, holder: string): string {
   return name;
 }
 
+/** The `<provider>/<model>[#variant]` reference a provider and a model string spell, the form the harness reads a model reference from (schema/model.ts Ref.parse): the launch's pin and every resolution share the one spelling. */
+export function referenceOf(provider: string, model: string): string {
+  return `${provider}${MODEL_SEPARATOR}${model}`;
+}
+
 /**
- * A model as the store spells it: the name under the provider named; the writer resolves a document naming no
- * provider before any row is spelled (withProvider), so none is resolved here.
+ * A model reference read as the harness reads one (schema/model.ts Ref.parse): the provider before the first `/`,
+ * the variant after the one `#` past it, as spelled (`default` stays, which namedVariant reads as none).
  *
- * @throws {Error} as `modelName`; no provider, or an empty one
+ * @throws {Error} the vendor's own refusal of a text that is no reference: an empty provider or id, a provider
+ *   carrying `#`, an empty variant or a second `#`
+ */
+export function modelReference(text: string): MessageModel {
+  const reference = Ref.parse(text);
+
+  return {
+    id: reference.id,
+    providerID: reference.providerID,
+    ...(reference.variant === undefined ? {} : { variant: reference.variant }),
+  };
+}
+
+/** The refusal of a model string that is no reference tail (modelReference), at the name of the record `holder` that spells it. */
+export function notReference(holder: string, model: string): UnwritableDocumentError {
+  return refusal(
+    `${holder}.name`,
+    `${JSON.stringify(model)} is no model reference the harness reads: an id, then at most one #variant`,
+  );
+}
+
+/** The error for a model string given for the request (`--model`) that is no reference tail: a usage error, no document field's. */
+export function notReferenceGiven(model: string): Error {
+  return new Error(
+    `the model ${JSON.stringify(model)} given for the request is no model reference the harness reads: an id, then at most one #variant`,
+  );
+}
+
+/** Whether `text` is a provider id the harness reads (schema/config ProviderID): one without `/` or `#`, which a reference is split at. */
+export function isProviderId(text: string): boolean {
+  return !text.includes(MODEL_SEPARATOR) && !text.includes("#");
+}
+
+/** The refusal of a provider that is no provider id (isProviderId), at `path`. */
+export function notProviderId(path: string, provider: string): UnwritableDocumentError {
+  return refusal(
+    path,
+    `${JSON.stringify(provider)} is no provider id the harness reads: one without / or #`,
+  );
+}
+
+/** A variant as the resolver applies one (model-resolver.ts withVariant; session.ts switchModel compares the same way): `default` names none. */
+export function namedVariant(variant: string | undefined): string | undefined {
+  return variant === DEFAULT_VARIANT ? undefined : variant;
+}
+
+/** Whether two references name one model as the harness compares them before storing a switch (session.ts switchModel): the provider, the id, and the variant with `default` reading as none. */
+export function sameReference(left: MessageModel, right: MessageModel): boolean {
+  return (
+    left.providerID === right.providerID &&
+    left.id === right.id &&
+    namedVariant(left.variant) === namedVariant(right.variant)
+  );
+}
+
+/**
+ * A model as the store spells it: the name under the provider named, read as the harness reads a reference's tail
+ * (modelReference), so a `#variant` suffix lands on `variant` and the bare id on `id`, the row's key; the writer
+ * resolves a document naming no provider before any row is spelled (withProvider), so none is resolved here.
+ * `holder` is the path of the record the name came from, `providerHolder` that of the provider's, the same record
+ * unless a step borrowed the agent's provider.
+ *
+ * @throws {Error} as `modelName`; no provider, or an empty one; a name that is no reference tail
  */
 export function modelSpelling(
   name: string | undefined,
   provider: string | undefined,
   holder: string,
-): Pick<MessageModel, "id" | "providerID"> {
-  const id = modelName(name, holder);
+  providerHolder: string = holder,
+): MessageModel {
+  const spelled = modelName(name, holder);
   if (provider === undefined) {
     throw refusal(
       `${holder}.model.provider`,
@@ -1066,11 +1151,16 @@ export function modelSpelling(
   if (provider === "") {
     throw refusal(
       `${holder}.model`,
-      `the store holds no model named ${JSON.stringify(id)} under provider ""`,
+      `the store holds no model named ${JSON.stringify(spelled)} under provider ""`,
     );
   }
+  if (!isProviderId(provider)) throw notProviderId(`${providerHolder}.model.provider`, provider);
 
-  return { id, providerID: provider };
+  try {
+    return modelReference(referenceOf(provider, spelled));
+  } catch {
+    throw notReference(`${holder}.model`, spelled);
+  }
 }
 
 /**

@@ -1016,7 +1016,10 @@ test("a held text update goes out natively by the response's last block on the w
   });
 });
 
-test("a first effort note naming a previous effort makes the compiler ask that effort of the request itself, an option the live body lacks, so the derive refuses it as unmeasured (resolveEffortUpdates)", async () => {
+// The compiler keeps the window's note (the model takes notes, the last asks the live body's effort, none) and asks
+// its previous effort of the request itself (resolveEffortUpdates); the options rule compares the effort after
+// that move, as the harness's own move of a `high` row to a bare pin measured it.
+test("a first effort note naming a previous effort makes the compiler ask that effort of the request itself, the note lowered as the model's default effort, and the derive follows the move", async () => {
   using place = await scratch();
   const window: JsonObject[] = [
     { role: "user", content: [{ type: "text", text: "retained" }] },
@@ -1028,10 +1031,13 @@ test("a first effort note naming a previous effort makes the compiler ask that e
     {},
     { native: { messages: window }, model: { id: "claude-opus-5", providerID: "anthropic" } },
   );
+  const body = wire(document, { type: "user", text: "And now?" }, place, {
+    model: "claude-opus-5",
+  });
+  const messages = body.messages as JsonObject[];
 
-  expect(() =>
-    wire(document, { type: "user", text: "And now?" }, place, { model: "claude-opus-5" }),
-  ).toThrow(/options/);
+  expect(body.output_config).toEqual({ effort: "high" });
+  expect(messages[1]).toEqual({ role: "system", content: [], output_config: { effort: "high" } });
 });
 
 test("a person's image in a window goes by its kind, a mixed-case mime included, as an image block; one whose native data names a provider file goes with a file source, read as opaque (anthropic-messages.ts lowerMedia)", async () => {

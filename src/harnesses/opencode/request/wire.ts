@@ -7,7 +7,7 @@
 // parses the body that comes back.
 
 import { isDeepStrictEqual } from "node:util";
-import { ToolDefinition } from "@opencode/ai";
+import { type EffortPart, ToolDefinition } from "@opencode/ai";
 import type { Model as AIModel } from "@opencode/ai/effect";
 import { AI, ai } from "@opencode/ai/effect";
 import * as anthropic from "@opencode/ai/providers/anthropic";
@@ -24,7 +24,7 @@ import { SessionFork } from "@opencode/schema/session-fork";
 import { getInUnsafe } from "@thi.ng/paths";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
 import { HttpClient, HttpTraceContext } from "effect/http";
-import { mapValues } from "es-toolkit";
+import { mapValues, omit } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type {
@@ -555,6 +555,78 @@ function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClie
   );
 }
 
+// Whether the compiled body kept the history's effort notes: Messages lowers a kept note to a system message
+// carrying `output_config` (anthropic-messages.ts), Responses to a `configuration_update` item (open-responses.ts);
+// a body with neither kept none, the protocol taking no notes for the model or the last note asking another effort
+// than the request's own (effort-updates.ts applyEffortUpdates, resolveEffortUpdates).
+function keptNotes(dialect: DialectName, compiled: JsonObject): boolean {
+  const items = (dialect === "anthropic" ? compiled.messages : compiled.input) ?? [];
+  if (!Array.isArray(items)) return false;
+
+  return items.some(
+    (item) =>
+      isJsonObject(item) &&
+      (dialect === "anthropic"
+        ? item.role === "system" && item.output_config !== undefined
+        : item.type === "configuration_update"),
+  );
+}
+
+// The history's effort notes in order (effort-updates.ts effortUpdate: a system message of one effort part).
+function effortNotes(history: readonly Built[]): EffortPart[] {
+  return history.flatMap(({ message }) => {
+    const [part] = message.content;
+
+    return message.role === "system" && message.content.length === 1 && part?.type === "effort"
+      ? [part]
+      : [];
+  });
+}
+
+// The effort the live body asks of the model, the request's own (effort-updates.ts resolveEffortUpdates weighs the
+// last note against it): the neutral reasoning effort the OpenAI dialects parse, Messages' `output_config.effort`
+// among its extras; none where the body carries none.
+function liveEffort(dialect: DialectName, params: Params): string | undefined {
+  const value =
+    dialect === "anthropic"
+      ? getInUnsafe(params.extras, ["output_config", "effort"])
+      : params.reasoning?.effort;
+
+  return typeof value === "string" ? value : undefined;
+}
+
+// The live body's effort as the compiler moves it under kept notes (effort-updates.ts resolveEffortUpdates): the
+// request asks the first note's previous of its own. The key is rewritten only under the rule's own condition, the
+// notes kept and the last asking the live body's effort, so a live effort the entry does not reproduce still refuses.
+//   Messages   output_config.effort   the key gone with no effort and no format
+//   Responses  reasoning.effort       the key gone with no effort and no summary (open-responses.ts lowerGeneration)
+function withEffortMoved(
+  dialect: DialectName,
+  live: Cloned,
+  history: readonly Built[],
+  compiled: JsonObject,
+): JsonObject {
+  const notes = effortNotes(history);
+  const asked = liveEffort(dialect, live.request.params);
+  if (
+    dialect === "openai-chat" ||
+    !keptNotes(dialect, compiled) ||
+    notes.at(-1)?.effort !== asked
+  ) {
+    return live.body;
+  }
+
+  const key = dialect === "anthropic" ? "output_config" : "reasoning";
+  const effort = notes[0]?.previous;
+  const rest = isJsonObject(live.body[key]) ? omit(live.body[key], ["effort"]) : {};
+  const moved = { ...rest, ...(effort === undefined ? {} : { effort }) };
+
+  return {
+    ...omit(live.body, [key]),
+    ...(Object.keys(moved).length === 0 ? {} : { [key]: moved }),
+  };
+}
+
 /**
  * The body as 2.7.0's own compiler spells it for the model: the profile's prompt as the system parts (the live
  * system blocks, or the leading developer messages under Responses), the built messages, the live tools and
@@ -563,7 +635,7 @@ function capturingTransport(captured: Captured): Layer.Layer<HttpClient.HttpClie
  *
  * @throws {Error} the compiler refused the request before any body reached the transport, with its own message;
  *   the live body carries an option the compiler did not reproduce, or the compiler set one the live body lacks:
- *   that option is unmeasured
+ *   that option is unmeasured (the effort the compiler moves into kept notes aside, withEffortMoved)
  */
 export function compile(
   live: Cloned,
@@ -597,7 +669,7 @@ export function compile(
   }
 
   const body = JSON.parse(captured.request.body) as JsonObject;
-  assertOptionsMeasured(live.body, body);
+  assertOptionsMeasured(withEffortMoved(dialectOf(model), live, history, body), body);
 
   return { body, headers: captured.request.headers, query: captured.request.query };
 }
@@ -650,18 +722,6 @@ function notesOff(entrypoint: string, model: LanguageModel): boolean {
     (isJsonObject(native) && native.reasoningMode === "pro") ||
     (isJsonObject(reasoning) && reasoning.mode === "pro")
   );
-}
-
-// The effort the live body asks of the model, the request's own (effort-updates.ts resolveEffortUpdates weighs the
-// last note against it): the neutral reasoning effort the OpenAI dialects parse, Messages' `output_config.effort`
-// among its extras; none where the body carries none.
-function liveEffort(dialect: DialectName, params: Params): string | undefined {
-  const value =
-    dialect === "anthropic"
-      ? getInUnsafe(params.extras, ["output_config", "effort"])
-      : params.reasoning?.effort;
-
-  return typeof value === "string" ? value : undefined;
 }
 
 /**

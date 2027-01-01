@@ -70,9 +70,10 @@ export function rootTrajectory(document: AtifTrajectory): TrajectoryWithSteps {
   return root ?? first;
 }
 
-/** The provider a trajectory's root runs under, and the path it is named at. */
+/** The provider a trajectory's root runs under, the path of the model record naming it (`holder`), and the path it is named at. */
 export interface RootProvider {
   readonly provider: string;
+  readonly holder: string;
   readonly path: string;
 }
 
@@ -80,14 +81,19 @@ export interface RootProvider {
 export function rootModelProvider(trajectory: AtifTrajectory): RootProvider | undefined {
   const root = rootTrajectory(trajectory);
   const agent = root.trajectory.agent.model?.provider;
-  if (agent !== undefined) return { provider: agent, path: "agent.model.provider" };
+  if (agent !== undefined) {
+    return { provider: agent, holder: "agent.model", path: "agent.model.provider" };
+  }
 
   const at = root.steps.findLastIndex(
     (step) => step.source === "agent" && step.model?.provider !== undefined,
   );
   const provider = root.steps[at]?.model?.provider;
+  if (provider === undefined) return undefined;
 
-  return provider === undefined ? undefined : { provider, path: `steps[${at}].model.provider` };
+  const holder = `steps[${at}].model`;
+
+  return { provider, holder, path: `${holder}.provider` };
 }
 
 // A name the schema admits that names nothing.

@@ -479,6 +479,13 @@ test("under Responses a reasoning row the producing model wrote replays as a rea
 
   const other = responsesInput(withSteps(place.document, [USER_STEP, step]), place, "gpt-6-astra");
   expect(kinds(other)).toEqual(["message:", "message:", "message:", "message:"]);
+  // A `#default` selection names the producing model: the ids stay (the suffixed string once matched no row).
+  const suffixed = responsesInput(
+    withSteps(place.document, [USER_STEP, step]),
+    place,
+    "example-responses-model#default",
+  );
+  expect(kinds(suffixed)).toEqual(kinds(input));
 
   // A cut response ending on the reasoning drops it; the text before it is not the tail, so it keeps its id.
   const cut = response(2, [answer, reasoning], { stop_reason: undefined });

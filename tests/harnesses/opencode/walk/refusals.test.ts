@@ -291,6 +291,29 @@ test("an agent step with no model name anywhere is the writer's own error before
   expect(whole).toBeInstanceOf(UnwritableDocumentError);
   expect((whole as UnwritableDocumentError).path).toBe("agent.model.provider");
   expect(existsSync(join(home.path, ".local"))).toBe(false);
+
+  // A name that is no reference tail (a second `#`), and a provider whose `/` the reference's split would lend to
+  // the id, each refuse the document whole by their own path before anything is created.
+  const doubled = await refusalOf(
+    modelled({ name: "claude-opus-5#high#extra", provider: "anthropic" }),
+    home.path,
+  );
+  expect(doubled).toMatchObject({
+    path: "agent.model.name",
+    message: expect.stringContaining("is no model reference the harness reads"),
+  });
+  const slashed = await refusalOf(modelled({ name: "example-model", provider: "a/b" }), home.path);
+  expect(slashed).toMatchObject({
+    path: "agent.model.provider",
+    message: expect.stringContaining('"a/b" is no provider id the harness reads'),
+  });
+  // A step naming its model borrows the agent's provider, so the provider's refusal names the agent's field.
+  const borrowed = await refusalOf(
+    modelled({ name: "example-model", provider: "a/b" }, { name: "example-model" }),
+    home.path,
+  );
+  expect(borrowed).toMatchObject({ path: "agent.model.provider" });
+  expect(existsSync(join(home.path, ".local"))).toBe(false);
 });
 
 // Builds or writes the fixture store.

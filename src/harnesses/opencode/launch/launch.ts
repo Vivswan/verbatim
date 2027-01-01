@@ -29,9 +29,10 @@
 // none serves, which a session converted from another harness may name.
 //
 // So a held session whose stored model is not the pin, its variant included (`default` and none being one), is moved
-// to it with `--model`, while a new one takes the pin as the default and one already on it keeps its row. A moved
-// session's store then holds a `model-switched` row the reader keeps as a turn row (GAPS `moved-store`); no live run
-// reads its sandbox after the turn.
+// to it with `--model`, and one already on it keeps its row. A new session takes the pin as the config's default
+// model, which the harness resolves without the suffix (model-resolver.ts fallback), so a pin naming a variant is
+// passed with `--model` too. A moved session's store then holds a `model-switched` row the reader keeps as a turn
+// row (GAPS `moved-store`); no live run reads its sandbox after the turn.
 //
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.
@@ -39,7 +40,8 @@
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mergeHeaders } from "@opencode/core/aisdk-native";
-import { omit } from "es-toolkit";
+import { Record } from "effect";
+import { mapValues, omit } from "es-toolkit";
 import { execa, type Result } from "execa";
 import { outputJsonSync } from "fs-extra/esm";
 import { processZone } from "../../../profile/measure/slots.ts";
@@ -75,12 +77,14 @@ import {
   pinnedModel,
   pinnedRow,
   providerEntryOf,
-  referenceOf,
 } from "../harness/provider.ts";
 import {
   CONTEXT_LIMIT,
+  namedVariant,
   OUTPUT_LIMIT,
+  referenceOf,
   SESSION_TITLE,
+  sameReference,
   TOKENS_BEFORE_COMPACT,
 } from "../harness/records.ts";
 import { dialectOf, languageModelOf } from "../request/wire.ts";
@@ -110,8 +114,6 @@ const SOCKET_DIR_VARIABLE = "OPENCODE_PTY_SOCKET_DIR";
 const SOCKET_CHILD_PREFIX = "opencode-pty-";
 const SOCKET_FILE_LENGTH = 32 + ".sock".length;
 const SOCKET_PATH_LIMIT = (process.platform === "darwin" ? 104 : 108) - 1;
-// The variant name the resolver reads as none (model-resolver.ts withVariant).
-const DEFAULT_VARIANT = "default";
 
 interface Server {
   readonly url: string;
@@ -156,13 +158,11 @@ const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(KEY_HEADERS);
 const CONNECTION_SETTINGS = ["baseURL", "apiKey"];
 
 // The user's header lines with the credential names left out, whatever their case.
-function withoutCredential(headers: JsonObject): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(headers).flatMap(([name, value]) =>
-      typeof value === "string" && !CREDENTIAL_NAMES.has(name.toLowerCase())
-        ? [[name, value] as const]
-        : [],
-    ),
+function withoutCredential(headers: JsonObject): globalThis.Record<string, string> {
+  return Record.filter(
+    headers,
+    (value, name): value is string =>
+      typeof value === "string" && !CREDENTIAL_NAMES.has(name.toLowerCase()),
   );
 }
 
@@ -177,30 +177,18 @@ function stripped(record: JsonObject): JsonObject {
 
 // The user's entries as read, each and each of its rows stripped of its credentials (the header's rule).
 function strippedEntries(written: JsonObject): JsonObject {
-  return Object.fromEntries(
-    Object.entries(written).map(([id, entry]) => {
-      if (!isJsonObject(entry)) return [id, entry];
+  return mapValues(written, (entry) => {
+    if (!isJsonObject(entry)) return entry;
 
-      const models = isJsonObject(entry.models) ? entry.models : undefined;
+    const models = isJsonObject(entry.models) ? entry.models : undefined;
 
-      return [
-        id,
-        {
-          ...stripped(entry),
-          ...(models === undefined
-            ? {}
-            : {
-                models: Object.fromEntries(
-                  Object.entries(models).map(([model, row]) => [
-                    model,
-                    isJsonObject(row) ? stripped(row) : row,
-                  ]),
-                ),
-              }),
-        },
-      ];
-    }),
-  );
+    return {
+      ...stripped(entry),
+      ...(models === undefined
+        ? {}
+        : { models: mapValues(models, (row) => (isJsonObject(row) ? stripped(row) : row)) }),
+    };
+  });
 }
 
 // The file `env` writes (the header's rule): the user's entries as read less every credential (strippedEntries),
@@ -435,11 +423,6 @@ export function runEnvironmentOf(
   );
 }
 
-// A variant as the resolver reads one, `default` naming none, so a row under it is on a pin that names none.
-function variantOf(variant: string | undefined): string | undefined {
-  return variant === DEFAULT_VARIANT ? undefined : variant;
-}
-
 // The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
 function socketDir(runtimeDir: string): string {
   const { length, limit } = socketPathLength(runtimeDir);
@@ -501,19 +484,18 @@ export const launch: Launch = {
       "--session",
       input.sessionId,
     ];
+    const pin = pinnedModel(homeEnv(input).OPENCODE_CONFIG);
     const session = standing(input.home, input.sessionId);
     if (session.held) {
-      const pin = pinnedModel(homeEnv(input).OPENCODE_CONFIG);
-      const { model } = session;
-      if (
-        model === undefined ||
-        model.providerID !== pin.providerID ||
-        model.id !== pin.id ||
-        variantOf(model.variant) !== variantOf(pin.variant)
-      ) {
+      if (session.model === undefined || !sameReference(session.model, pin)) {
         args.push("--model", pin.spelled);
       }
-    } else args.push("--title", SESSION_TITLE);
+    } else {
+      args.push("--title", SESSION_TITLE);
+      // A new session starts on the config's default model, which the harness resolves without its variant
+      // (model-resolver.ts fallback), so a pin naming one is passed whole; the first turn then runs under it.
+      if (namedVariant(pin.variant) !== undefined) args.push("--model", pin.spelled);
+    }
 
     const result = await run(input.binary, [...args, "--", input.text], input);
     if (result.code !== 0) {
