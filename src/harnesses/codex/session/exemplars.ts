@@ -4,6 +4,7 @@
 // field to needs no rule here; the content the writer always supplies is emptied too, so the probe's words do not
 // ride in the profile; a person's or the model's own message outranks a block the harness wrote.
 
+import { type Command, type Edits, transform, type Visit } from "neotraverse/safe";
 import type { Exemplars } from "../../../profile/store/records.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject } from "../../../shared/json.ts";
@@ -32,44 +33,30 @@ const CONTENT_KEYS: Readonly<Record<string, readonly string[]>> = {
 };
 const MESSAGE_KEY = /^response_item\.message\./;
 
+// A value emptied: text and a number to their empty values, a list cleared, a record walked into, a null and a
+// boolean kept.
+function emptying(node: Visit, edit: Edits): Command | undefined {
+  if (typeof node.value === "string") return edit.replace("");
+  if (typeof node.value === "number") return edit.replace(0);
+
+  return Array.isArray(node.value) ? edit.replace([]) : undefined;
+}
+
 // A content value emptied to the shape the schema reads: a null stays null (a reasoning item's `content` or
 // `encrypted_content`, a search call's `arguments`), an object keeps its `type` word and empties the rest (a
 // local shell or web search `action` stays an action of its type), a string, a number, a list empties.
 function emptied(value: JsonValue): JsonValue {
-  if (value === null) return null;
-  if (typeof value === "string") return "";
-  if (typeof value === "number") return 0;
-  if (Array.isArray(value)) return [];
-
-  return isJsonObject(value)
-    ? Object.fromEntries(
-        Object.entries(value).map(([key, entry]) => [key, key === "type" ? entry : emptied(entry)]),
-      )
-    : value;
-}
-
-function blank(value: JsonValue): JsonValue {
-  if (typeof value === "string") return "";
-  if (typeof value === "number") return 0;
-  if (isJsonObject(value)) return blankIdentity(value);
-  if (Array.isArray(value)) return [];
-
-  return value;
-}
-
-function blankIdentity(record: JsonObject): JsonObject {
-  return Object.fromEntries(
-    Object.entries(record).map(([key, value]) => [key, blankedValue(key, value)]),
+  return transform(value, (node, edit) =>
+    node.key === "type" ? edit.skip() : emptying(node, edit),
   );
 }
 
-function blankedValue(key: string, value: JsonValue): JsonValue {
-  if (IDENTITY_KEY.test(key)) return blank(value);
-  if (isJsonObject(value)) return blankIdentity(value);
-
-  return Array.isArray(value)
-    ? value.map((entry) => (isJsonObject(entry) ? blankIdentity(entry) : entry))
-    : value;
+// Identity is blanked under the key that names it, however deep; a record under such a key is walked into, its
+// own keys deciding.
+function blankIdentity(record: JsonObject): JsonObject {
+  return transform(record, (node, edit) =>
+    typeof node.key === "string" && IDENTITY_KEY.test(node.key) ? emptying(node, edit) : undefined,
+  );
 }
 
 // The keys the writer fills from the trajectory, emptied by the kind of value they held.

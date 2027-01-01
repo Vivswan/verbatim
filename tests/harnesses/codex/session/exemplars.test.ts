@@ -5,9 +5,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { visit } from "neotraverse/safe";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { readRollout } from "../../../../src/harnesses/codex/store/rollout.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { linesOf, writeRollout } from "../harness/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -22,25 +24,20 @@ const FILES = {
   ],
 };
 
-function identityValues(value: unknown, path = ""): string[] {
-  if (Array.isArray(value))
-    return value.flatMap((entry, index) => identityValues(entry, `${path}[${index}]`));
-  if (value === null || typeof value !== "object") return [];
+// Every text or number still carrying a value under an identity key (an id, a time, a path, a revision, a
+// duration), by its pointer.
+function identityValues(value: unknown): string[] {
+  const carried: string[] = [];
+  for (const node of visit(value)) {
+    const identity =
+      typeof node.key === "string" &&
+      /(^|_)ids?$|^timestamp$|_at$|^create_time$|^revision$|^cwd$|_ms$|^duration$/.test(node.key);
+    const text = typeof node.value === "string" && node.value !== "";
+    const count = typeof node.value === "number" && node.value !== 0;
+    if (identity && (text || count)) carried.push(`${node.pointer}=${JSON.stringify(node.value)}`);
+  }
 
-  return Object.entries(value).flatMap(([key, entry]) => {
-    const here = `${path}.${key}`;
-    const scalar = typeof entry === "string" || typeof entry === "number";
-    if (
-      /(^|_)ids?$|^timestamp$|^create_time$|^cwd$/.test(key) &&
-      scalar &&
-      entry !== "" &&
-      entry !== 0
-    ) {
-      return [`${here}=${JSON.stringify(entry)}`];
-    }
-
-    return identityValues(entry, here);
-  });
+  return carried;
 }
 
 test("one line of each kind the writer clones, keyed by type, item type, and role", async () => {
@@ -142,4 +139,22 @@ test("the extracted response items of the local shell and web search fixtures st
   const rollout = await readRollout(path);
 
   expect(rollout.lines.length).toBe(body.length);
+});
+
+// Identity is blanked wherever its key sits, a record inside a list of lists included: a walk that stopped at a
+// list inside a list let such an id ride into the profile.
+test("an identity key inside a list of lists is blanked", async () => {
+  const nested = [[{ call_id: "deep-id", label: "kept" }], "text"];
+  const lines = linesOf(join(FIXTURES, "text-turn.jsonl")).map((line) =>
+    line.payload.type === "task_started" ? { ...line, payload: { ...line.payload, nested } } : line,
+  );
+  using directory = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-exemplars-"));
+  const path = writeRollout(directory.path, lines);
+
+  const found = await exemplars({ sessionId: FILES.sessionId, paths: [path] });
+
+  expect(identityValues(found)).toEqual([]);
+  expect(found["event_msg.task_started"]).toMatchObject({
+    payload: { nested: [[{ call_id: "", label: "kept" }], "text"] },
+  });
 });

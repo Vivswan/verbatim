@@ -6,8 +6,8 @@
 // (`latest_dynamic_tools`), a catalog of the client's that the profile never declared, and the capability roots
 // it restores, which can change the skills catalog Codex renders where the derivation renders a notice. Each is
 // named for the refusal, on every turn.
-import { isDeepStrictEqual } from "node:util";
 import { isPlainObject, pick } from "es-toolkit";
+import { equal, transform } from "neotraverse/safe";
 import { stringify as stringifyToml } from "smol-toml";
 import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
@@ -53,22 +53,17 @@ export interface RestoredTools {
 
 type HomeConfig = ReturnType<typeof homeConfig>;
 
-// A value as the comparison sees it: a plain object tree (the TOML reader's tables carry no prototype, its dates
-// are `Date` instances, which `isPlainObject` tells apart), a date a scalar, each endpoint leaf of the recorder's
-// shape replaced by one mark no TOML string can spell, so two runs' ports compare equal and another host, or the
-// mark's own text, does not.
+// A value as the comparison sees it: each endpoint leaf of the recorder's shape replaced by one mark no TOML
+// string can spell, so two runs' ports compare equal and another host, or the mark's own text, does not; the rest
+// is the value as parsed, a date a scalar.
 function comparable(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(comparable);
-  if (!isPlainObject(node)) return node;
+  return transform(node, (entry, edit) => {
+    const endpoint = typeof entry.key === "string" && ENDPOINT_KEYS.includes(entry.key);
 
-  return Object.fromEntries(
-    Object.entries(node).map(([name, value]) => [
-      name,
-      ENDPOINT_KEYS.includes(name) && typeof value === "string" && ENDPOINT_SHAPE.test(value)
-        ? ENDPOINT_MARK
-        : comparable(value),
-    ]),
-  );
+    return endpoint && typeof entry.value === "string" && ENDPOINT_SHAPE.test(entry.value)
+      ? edit.replace(ENDPOINT_MARK)
+      : undefined;
+  });
 }
 
 /**
@@ -121,7 +116,8 @@ export function homeDifference(
 
     const [own, expected] = compared(table, laid, key);
 
-    return !isDeepStrictEqual(comparable({ [key]: own }), comparable({ [key]: expected }));
+    // Structure alone: the parser's tables carry no prototype, a table laid by hand does.
+    return !equal(comparable({ [key]: own }), comparable({ [key]: expected }));
   };
   const own = ownValue(table, PROVIDER_KEY);
   const named = typeof own === "string" && differs(PROVIDER_KEY);

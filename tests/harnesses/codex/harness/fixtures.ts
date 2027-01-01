@@ -182,10 +182,7 @@ export function writeRollout(directory: string, lines: readonly Line[]): string 
 }
 
 export function linesOf(path: string): Line[] {
-  return readFileSync(path, "utf8")
-    .trimEnd()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Line);
+  return jsonl.parse<Line>(readFileSync(path, "utf8"));
 }
 
 export async function writeInto(

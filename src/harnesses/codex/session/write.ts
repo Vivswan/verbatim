@@ -16,6 +16,7 @@ import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { partitionWhen } from "@thi.ng/transducers";
 import { difference, omit, zip } from "es-toolkit";
+import { transform } from "neotraverse/safe";
 import { v7 } from "uuid";
 import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { Step } from "../../../atif/document/records.ts";
@@ -514,24 +515,23 @@ function settleUsage(sorted: readonly Placed[], _pass: FinalPass): void {
 }
 
 // Whether a field names the thread `from`, as the UUID it spells in any form Codex parses.
-function namesThread(value: JsonValue | undefined, from: string): boolean {
-  return typeof value === "string" && uuidSpelled(value) === from;
+function namesThread(value: unknown, from: string): boolean {
+  return uuidSpelled(value) === from;
 }
 
-// Every `thread_id` under a value that names `from`, renamed to `to`, however deep: a compaction's resume metadata
-// and retained context name the thread in typed fields Codex refuses when they do not parse.
+// Every `thread_id` under a value that names `from`, renamed to `to` in place, however deep: a compaction's resume
+// metadata and retained context name the thread in typed fields Codex refuses when they do not parse. A value under
+// the key that names another thread, or no thread (a tool schema's constant), is left whole.
 function renameThreadIds(value: JsonValue | undefined, from: string, to: string): void {
-  if (Array.isArray(value)) {
-    for (const entry of value) renameThreadIds(entry, from, to);
-    return;
-  }
-  if (!isJsonObject(value)) return;
+  transform(
+    value,
+    (node, edit) => {
+      if (node.key !== THREAD_ID) return undefined;
 
-  const record = value as Record<string, JsonValue>;
-  if (namesThread(record[THREAD_ID], from)) record[THREAD_ID] = to;
-  for (const [key, entry] of Object.entries(record)) {
-    if (key !== THREAD_ID) renameThreadIds(entry, from, to);
-  }
+      return namesThread(node.value, from) ? edit.replace(to) : edit.skip();
+    },
+    { mutate: true },
+  );
 }
 
 // The thread's id reaches every line that names it, kept lines included, when the trajectory's id is not the

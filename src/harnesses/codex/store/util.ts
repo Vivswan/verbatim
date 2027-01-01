@@ -7,6 +7,7 @@ import { type Dirent, readdirSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { Order } from "effect";
 import { apply as applyMergePatch } from "json-merge-patch";
+import { visit } from "neotraverse/safe";
 import { v5, validate } from "uuid";
 import { UUID } from "uuidv7";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
@@ -764,20 +765,20 @@ export function foldWorld(lines: readonly ContextLine[]): JsonObject | undefined
   return world;
 }
 
-// json-merge-patch 1.0.2 hands the target back untouched at a member named `constructor`, `prototype` or
-// `__proto__` (its guard against prototype pollution), dropping that member's change and its siblings', where
-// RFC 7386 and Codex apply both; such a patch is refused by the key rather than folded wrong.
+// The members json-merge-patch 1.0.2 refuses to merge, its guard against prototype pollution.
 const UNPATCHABLE_KEYS = ["constructor", "prototype", "__proto__"];
 
+// A patch naming such a member is refused by the key rather than folded wrong: the library hands the target back
+// at that member, the members before it applied and the rest dropped, where RFC 7386 and Codex apply them all.
 function refuseUnpatchable(patch: JsonValue): void {
-  if (!isJsonObject(patch)) return;
-  for (const [key, value] of Object.entries(patch)) {
-    if (UNPATCHABLE_KEYS.includes(key)) {
+  for (const node of visit(patch)) {
+    if (typeof node.key === "string" && UNPATCHABLE_KEYS.includes(node.key)) {
       throw new Error(
-        `the stored world's patch names the key ${JSON.stringify(key)}, which the merge-patch library cannot represent; use --live`,
+        `the stored world's patch names the key ${JSON.stringify(node.key)}, which the merge-patch library cannot represent; use --live`,
       );
     }
-    refuseUnpatchable(value);
+    // A list in a patch replaces the target whole (RFC 7386), so a key inside one is never merged nor judged.
+    if (!isJsonObject(node.value)) node.skip();
   }
 }
 
