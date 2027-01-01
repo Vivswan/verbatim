@@ -18,6 +18,7 @@ import { extract } from "tar";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import * as api from "../../../src/api/entry/index.ts";
 import { type Collected, runCollectedSync } from "../../../src/sandbox/process/util.ts";
+import { SHIPPED_RUNTIME } from "../../helpers/host/child.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtDist, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
@@ -321,9 +322,13 @@ test("from a package outside the repository, the built entry types under tsc and
   mkdirSync(workspace);
 
   const typed = run([process.execPath, tsc, "-p", join(consumer, "tsconfig.json")], consumer, {});
-  const ran = run(["node", join(consumer, "main.ts"), FIXTURE, home, workspace], consumer, {
-    XDG_CACHE_HOME: cache,
-  });
+  const ran = run(
+    [SHIPPED_RUNTIME, join(consumer, "main.ts"), FIXTURE, home, workspace],
+    consumer,
+    {
+      XDG_CACHE_HOME: cache,
+    },
+  );
 
   // A failed child names itself by its stderr; a clean one may print warnings there, which are not read.
   expect(`${typed.stdout}${typed.stderr}`).toBe("");

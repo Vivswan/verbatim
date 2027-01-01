@@ -51,53 +51,10 @@ const PROGRAMS = ["cli.js", ...SCRIPTS.map((name) => `${name}.js`)];
 // relative to that root: the old programs ran on it (the inner one to an unknown harness, the command one to a type
 // error) where the codecs refuse it by name before anything runs.
 const FOREIGN_INPUT = "foreign.json";
-// What each program answers: its exit and stdout, and the text its stderr must carry; the two sandbox programs
-// each name themselves in their usage line, so a bundle that inlined the other's main would answer wrongly.
-const ANSWERS = [
-  ["cli.js", ["--version"], 0, `verbatim ${VERSION}\n`, ""],
-  [`${EXAMPLE_SCRIPT}.js`, ["--version"], 0, `${EXAMPLE_VERSION}\n`, ""],
-  [
-    `${SANDBOX_SCRIPTS.inside}.js`,
-    [],
-    1,
-    "",
-    `usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`,
-  ],
-  [
-    `${SANDBOX_SCRIPTS.command}.js`,
-    [],
-    1,
-    "",
-    `usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`,
-  ],
-  // The placement control fails with the control's own exit, which the fence pick tells from the interpreter's 1.
-  [`${SANDBOX_SCRIPTS.place}.js`, [], CONTROL_FAILED, "", "usage: place <marker-file>"],
-  [
-    `${SANDBOX_SCRIPTS.inside}.js`,
-    [FOREIGN_INPUT, "result.json"],
-    1,
-    "",
-    `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.inside} takes`,
-  ],
-  [
-    `${SANDBOX_SCRIPTS.command}.js`,
-    [FOREIGN_INPUT, "result.json"],
-    1,
-    "",
-    `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.command} takes`,
-  ],
-  [
-    `${GIT_WORKER_SCRIPT}.js`,
-    [],
-    1,
-    "",
-    "git/worker is the git reader's worker thread, started by the derive alone",
-  ],
-] as const;
-// A consumer of the published declarations through the exports map's types path, on the ES2025 lib with Node's
-// types alone and every declaration checked.
+// A consumer of the published declarations through the exports map's types path, as the map spells it, on the
+// ES2025 lib with Node's types alone, the declarations it loads checked.
 const CONSUMER = [
-  'import type { JsonValue, NumberLiteral } from "../dist/types/api/entry/index.js";',
+  `import type { JsonValue, NumberLiteral } from "${manifest.exports["."].types}";`,
   "",
   'export const literal: NumberLiteral["rawJSON"] | undefined = undefined;',
   "export const value: JsonValue = 1;",
@@ -135,9 +92,65 @@ const OUTPUT = [
   "",
 ].join("\n");
 
-// The package's cases share one build, under a scratch root the hook holds for the block and removes on every path;
-// the controls below the block run without it. Each reading of the output and each program start is a case of its
-// own, so a stall names its step, which one case over all of them could not.
+/** What a started program's answer must be, read inside the program's own case. */
+type Answer = (answer: Collected) => void;
+
+/** One start of a built program: the script under dist/, its arguments, and what its answer must be. */
+type Start = readonly [script: string, args: readonly string[], answer: Answer];
+
+// The exit and stdout exactly, and a text the stderr carries.
+function answers(code: number, stdout: string, stderr: string): Answer {
+  return (answer) => {
+    expect({ code: answer.code, stdout: answer.stdout }).toEqual({ code, stdout });
+    expect(answer.stderr).toContain(stderr);
+  };
+}
+
+// A network check on stdout in the shape the fence reads; what it reports is this host's and is not read.
+function printsNetworkCheck(check: Collected): void {
+  expect(check.code).toBe(0);
+  expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
+}
+
+// Every start the package's cases make, one case each, and the one list the census reads, so a program started
+// nowhere reads red there. The two sandbox programs each name themselves in their usage line, so a bundle that
+// inlined the other's main would answer wrongly. The table sits below the answers it names, not in the constants block.
+const STARTS: readonly Start[] = [
+  ["cli.js", ["--version"], answers(0, `verbatim ${VERSION}\n`, "")],
+  [`${EXAMPLE_SCRIPT}.js`, ["--version"], answers(0, `${EXAMPLE_VERSION}\n`, "")],
+  [
+    `${SANDBOX_SCRIPTS.inside}.js`,
+    [],
+    answers(1, "", `usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`),
+  ],
+  [
+    `${SANDBOX_SCRIPTS.command}.js`,
+    [],
+    answers(1, "", `usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`),
+  ],
+  // The placement control fails with the control's own exit, which the fence pick tells from the interpreter's 1.
+  [`${SANDBOX_SCRIPTS.place}.js`, [], answers(CONTROL_FAILED, "", "usage: place <marker-file>")],
+  [
+    `${SANDBOX_SCRIPTS.inside}.js`,
+    [FOREIGN_INPUT, "result.json"],
+    answers(1, "", `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.inside} takes`),
+  ],
+  [
+    `${SANDBOX_SCRIPTS.command}.js`,
+    [FOREIGN_INPUT, "result.json"],
+    answers(1, "", `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.command} takes`),
+  ],
+  [
+    `${GIT_WORKER_SCRIPT}.js`,
+    [],
+    answers(1, "", "git/worker is the git reader's worker thread, started by the derive alone"),
+  ],
+  [`${SANDBOX_SCRIPTS.check}.js`, [], printsNetworkCheck],
+];
+
+// One build for the block's cases: the hook builds into a disposable scratch root, lays the foreign input beside
+// dist and runs the cases, each reading of the output and each program start a case of its own. The controls below
+// the block build into scratches of their own.
 describe("the built package", () => {
   let root: string;
   let dist: string;
@@ -179,8 +192,8 @@ describe("the built package", () => {
     }
   });
 
-  // The bundle ships no sources, so the derive digests it reads are the build's stamp: each registered plug-in's
-  // under its own name, as this checkout computes it, in the cli and in the library alike.
+  // The bundle ships no sources, so the derive digests it reads are the build's stamp: each output's text pairs each
+  // registered plug-in's name with the digest this checkout computes, wherever in the text the pair sits.
   test("the cli and the library carry each registered plug-in's derive digest as this checkout computes it, and name no Bun global", async () => {
     const digests = await Promise.all(
       HARNESSES.map(async (plugin) => [plugin.name, await rulesDigest(plugin.name)] as const),
@@ -196,15 +209,17 @@ describe("the built package", () => {
   });
 
   // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,
-  // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the declarations.
-  test("the declarations compile for a consumer on ES2025 with Node's types alone, every declaration checked", () => {
-    const consumer = join(root, "consumer");
-    mkdirSync(consumer);
-    symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
-    writeFileSync(join(consumer, "consumer.ts"), CONSUMER);
-    writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify(CONSUMER_TSCONFIG));
-    const tsc = runCollectedSync([TSC, "-p", join(consumer, "tsconfig.json")], {
-      cwd: consumer,
+  // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the declarations the
+  // entry reaches, in a scratch of its own that links the shared dist. The rest of dist/types/ is the entry's
+  // implementation closure, which no consumer loads through the exports map.
+  test("the declarations a consumer reaches from the exports map's types path compile on ES2025 with Node's types alone", () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
+    symlinkSync(join(REPO_ROOT, "node_modules"), join(scratch.path, "node_modules"));
+    symlinkSync(dist, join(scratch.path, "dist"));
+    writeFileSync(join(scratch.path, "consumer.ts"), CONSUMER);
+    writeFileSync(join(scratch.path, "tsconfig.json"), JSON.stringify(CONSUMER_TSCONFIG));
+    const tsc = runCollectedSync([TSC, "-p", join(scratch.path, "tsconfig.json")], {
+      cwd: scratch.path,
       env: process.env,
     });
 
@@ -215,29 +230,17 @@ describe("the built package", () => {
   // An entry guard inlined into another program fires at that program's import, as the driver's once did; a program
   // handed a file that is not its input refuses it by name, through the codec the bundle carries, before anything
   // runs. One case per start, named by the program and its arguments.
-  for (const [script, args, code, stdout, stderr] of ANSWERS) {
-    test(`${[script, ...args].join(" ")} answers as the package will`, () => {
-      const answer = start(script, args);
-
-      expect({ code: answer.code, stdout: answer.stdout }).toEqual({ code, stdout });
-      expect(answer.stderr).toContain(stderr);
-    });
-  }
-
-  test(`${SANDBOX_SCRIPTS.check}.js started alone prints a network check`, () => {
-    const check = start(`${SANDBOX_SCRIPTS.check}.js`, []);
-
-    expect(check.code).toBe(0);
-    expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
+  test.each(STARTS)("%s %j answers as the package will", (script, args, answer) => {
+    answer(start(script, args));
   });
 });
 
 // A program the build emits that no case starts would ship with its node start unproved: PROGRAMS derives from the
-// resolvers, so a script added there lands here too, and this reads red until it has a case.
+// resolvers and the cases from STARTS, so a script added to the resolvers reads red here until STARTS has its row.
 test("every program the build emits has a case that starts it", () => {
-  const started = [...ANSWERS.map(([script]) => script), `${SANDBOX_SCRIPTS.check}.js`];
+  const started = new Set(STARTS.map(([script]) => script));
 
-  expect([...new Set(started)].sort()).toEqual([...PROGRAMS].sort());
+  expect([...started].sort()).toEqual([...PROGRAMS].sort());
 });
 
 // The gate's controls; the build above is its positive case on the real bundles and the real list.
