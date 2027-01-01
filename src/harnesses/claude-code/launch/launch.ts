@@ -161,6 +161,7 @@ export const {
   binary,
   latest,
   fetch: fetchBinary,
+  fetchDigest,
 } = npmLaunch({
   binary: BINARY_NAME,
   versionLine: VERSION_LINE,

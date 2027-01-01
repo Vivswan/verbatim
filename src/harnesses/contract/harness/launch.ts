@@ -68,8 +68,8 @@ export interface NpmLaunchSpec {
   readonly installRoot?: (path: string) => string | undefined;
 }
 
-/** The launch methods an npm-published binary shares. */
-export type NpmLaunch = Pick<Launch, "binary" | "latest" | "fetch">;
+/** The launch methods an npm-published binary shares; its version pins the tarball, so it declares no fetch digest. */
+export type NpmLaunch = Pick<Launch, "binary" | "latest" | "fetch" | "fetchDigest">;
 
 // The errno of a failed account lookup: Node wraps it as a system error with the errno under `info.code`; Bun
 // raises the errno itself.
@@ -336,5 +336,7 @@ export function npmLaunch(spec: NpmLaunchSpec): NpmLaunch {
     fetch(version: string, into: string): Promise<Binary> {
       return fetchBinary(spec, version, into);
     },
+
+    fetchDigest: undefined,
   };
 }

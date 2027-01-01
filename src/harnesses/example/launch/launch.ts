@@ -3,7 +3,8 @@
 // the script sits beside the launcher as a program of its own, so the folder runs wherever it is mounted. The flags
 // go to the script in their `--flag=value` form, so a turn that starts with a dash stays a value.
 
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { identity } from "es-toolkit";
 import { KEY_HEADERS } from "../../../request/records.ts";
@@ -56,22 +57,36 @@ function launcherFor(version: string): string {
   return `import { program } from "./${PROGRAM_COPY}";\n\nawait ${call};\n`;
 }
 
-// The script as a program of its own at `copy`: the package's bundle copied, a checkout's source bundled by bun,
-// since script.ts imports the tree around it and a container mounts the folder alone.
-async function programAt(copy: string): Promise<void> {
+// The script as a program of its own: the package's bundle as shipped, a checkout's source bundled by bun, since
+// script.ts imports the tree around it and a container mounts the folder alone; with no outfile bun prints the one
+// entry's bundle on stdout, the same bytes it would write.
+async function programBytes(): Promise<Buffer> {
   const shipped = shippedCopy(EXAMPLE_SCRIPT);
-  if (shipped.bundled) {
-    await copyFile(shipped.path, copy);
-    return;
-  }
+  if (shipped.bundled) return readFile(shipped.path);
 
-  const built = await runCollected(["bun", ...BUNDLE_FLAGS, shipped.path, `--outfile=${copy}`], {
+  const built = await runCollected(["bun", ...BUNDLE_FLAGS, shipped.path], {
     cwd: dirname(shipped.path),
     env: process.env,
   });
   if (built.code !== 0) {
     throw new Error(`bun build of ${shipped.path} exited ${built.code}: ${built.stderr.trim()}`);
   }
+
+  return Buffer.from(built.stdout);
+}
+
+// Every version runs the one shipped program, so the version pins nothing of what `fetch` writes: the cache keys
+// the fetched folder by this digest beside the version (README.md, the cache's `binaries/` folder) and fetches
+// again once the program or the launcher changed, where a folder fetched earlier would run the old program.
+async function fetchDigest(version: string): Promise<string> {
+  const hash = createHash("sha256");
+  // Each part behind its byte count, as the rules digest frames its files (contract/harness/rules.ts).
+  for (const part of [Buffer.from(launcherFor(version)), await programBytes()]) {
+    hash.update(`${part.length}\n`);
+    hash.update(part);
+  }
+
+  return `sha256:${hash.digest("hex")}`;
 }
 
 async function reportedVersion(path: string): Promise<string> {
@@ -96,7 +111,7 @@ async function latest(): Promise<string> {
 async function fetch(version: string, into: string): Promise<Binary> {
   parseHarnessRef(`${EXAMPLE_NAME}@${version}`);
   await mkdir(into, { recursive: true });
-  await programAt(join(into, PROGRAM_COPY));
+  await writeFile(join(into, PROGRAM_COPY), await programBytes());
   const path = join(into, LAUNCHER);
   await writeFile(path, launcherFor(version));
 
@@ -176,6 +191,7 @@ export const launch: Launch = {
   binary,
   latest,
   fetch,
+  fetchDigest,
   homeUnder,
   seed,
   providerBase,

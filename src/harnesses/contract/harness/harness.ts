@@ -221,6 +221,14 @@ export interface Launch {
   /** The binary of `version` fetched under `into`. */
   fetch(version: string, into: string): Promise<Binary>;
 
+  /**
+   * The digest of what `fetch` writes for `version` as it stands now, for a plug-in whose version pins none of it
+   * (the template plug-in's shipped program, which every version runs); the cache keeps it in the fetched folder's
+   * record and fetches again when it moved (src/profile/store/binaries.ts). `undefined` where the version pins the
+   * bytes as the plug-in takes it (a registry's tarball, a vendor's release).
+   */
+  readonly fetchDigest: ((version: string) => Promise<string>) | undefined;
+
   /** The harness home the harness lays out under an user home when nothing else names one: its own default. */
   homeUnder(userHome: string): string;
 

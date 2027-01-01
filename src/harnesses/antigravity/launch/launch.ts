@@ -285,6 +285,7 @@ export const launch: Launch = {
   binary,
   latest,
   fetch: fetchBinary,
+  fetchDigest: undefined,
   homeUnder,
   seed,
   providerBase,

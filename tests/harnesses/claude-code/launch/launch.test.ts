@@ -25,6 +25,7 @@ import {
   continuousArgs,
   env,
   fetchBinary,
+  fetchDigest,
   latest,
   QUIET_VARIABLES,
   refuseManagedConnection,
@@ -463,7 +464,7 @@ test("latest is npm's tag for this platform's package, whose tarball at that ver
       script: `echo "${FETCHED} (Claude Code)"`,
     });
     await expectFetchedAtTop(
-      { binary, latest, fetch: fetchBinary },
+      { binary, latest, fetch: fetchBinary, fetchDigest },
       {
         latestPath: LATEST_PATH,
         tarballPath: TARBALL_PATH,

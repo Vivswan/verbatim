@@ -44,7 +44,7 @@ The pick reads a refusal off a fence tool's own exit alone: under `unshare`, uns
 
 Across harnesses, a path reaches the kernel as spelled: the staged sibling and the blobs/ tree stand beside the document by its spelling, last component replaced (src/shared/fs.ts), so a `..` after a linked directory or a name outside UTF-8 lands where the kernel puts the document; the temp root sits under the OS temp directory as realpathSync.native resolves it, and one whose resolved name is outside UTF-8 is refused.
 
-Across harnesses, a version that is not installed is fetched once into the cache's `binaries/<harness>@<version>/` folder (src/profile/store/binaries.ts), written as a sibling renamed into place, so a failed fetch leaves nothing there; every later build and live run reuses it, and nothing under it enters a profile or the package.
+Across harnesses, a version that is not installed is fetched once into the cache's `binaries/<harness>@<version>/` folder (src/profile/store/binaries.ts), written as a sibling renamed into place, so a failed fetch leaves nothing there; every later build and live run reuses it, and nothing under it enters a profile or the package. A folder holding an earlier fetch of what the version does not pin (the example's program) is fetched again.
 
 Across harnesses, a workspace inside a repository (a `.git` above it, none at it) is refused by name in every `request` mode: the fence lays the tree alone, so a fenced run has no repository where a derive finds one above (opencode's project id, codex's and antigravity's instruction walks); carrying the parent is unbuilt; the container's image carries git, and the gate's repository placement rows run under it.
 

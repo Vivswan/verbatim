@@ -25,6 +25,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { deleteInUnsafe, setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { escapeRegExp, omit } from "es-toolkit";
+import { readJson, writeJson } from "fs-extra/esm";
 import { split } from "shlex";
 import {
   CalendarDayError,
@@ -87,6 +88,7 @@ import {
   underModel,
   userStep,
 } from "../../../src/profile/probe/suite/util.ts";
+import { cachedBinary } from "../../../src/profile/store/binaries.ts";
 import {
   binaryDir,
   cacheRoot,
@@ -495,6 +497,47 @@ test(
     expect(first.harness).toEqual({ name: "example", version });
     expect([after.ino, after.mtimeMs]).toEqual([placed.ino, placed.mtimeMs]);
     expect(fetches.mock.calls.map(([asked]) => asked)).toEqual([version]);
+  },
+  BUILD_CAP,
+);
+
+// A folder fetched before the program changed holds the old program under the same version (one fetched before
+// the launch named a digest keeps no digest at all): the build reads its record against what the fetch writes now
+// and fetches again, so the live turn runs the current program, whose prompt carries the hook's output. The planted
+// launcher fails the turn, so a reuse of the earlier fetch would be loud.
+test(
+  "a cached folder holding an earlier fetch of the version is fetched again by the build, and the live turn runs the current program: its prompt ends with the hook's output",
+  async () => {
+    using cache = cacheScope();
+    using fetches = spyOn(exampleHarness.launch, "fetch");
+    const version = "9.9.1";
+    const folder = binaryDir(cache.root, { name: "example", version });
+    const settled = await resolveHarness({ harness: { name: "example", version } });
+    const earlier = await cachedBinary(exampleHarness, version, cache.root, () => {});
+    await writeFile(earlier.path, 'throw new Error("the earlier fetch ran");\n');
+    const record = join(folder, "binary.json");
+    await writeJson(record, omit(await readJson(record), ["digest"]));
+    const home = join(fx.work, "earlier-fetch-home");
+    writeHooksFile(home, hooksText(HOOK_COMMAND));
+    const notices: string[] = [];
+
+    await profileBuild({
+      harness: { name: "example", version },
+      notice: (line) => notices.push(line),
+    });
+    const live = await request({
+      harness: settled,
+      atif: fx.atif("fresh"),
+      turn: TURN,
+      live: true,
+      home,
+    });
+
+    expect(notices).toContain(
+      `${folder} holds an earlier fetch of example@${version}; replacing it`,
+    );
+    expect(fetches.mock.calls.map(([asked]) => asked)).toEqual([version, version]);
+    expect(systemText(live.request)).toEndWith(`\n\n${HOOK_OUTPUT}`);
   },
   BUILD_CAP,
 );
