@@ -1869,9 +1869,11 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
 
 // A tool the shape row declares beyond the own, the row's and the loaded follows the tool it followed in the
 // declaration, a loaded one as an own one: declared Agent, WebFetch, Custom, Write with WebFetch loaded through
-// ToolSearch puts Custom after WebFetch, never after Agent (GAPS declared-tools); the order is the bytes a check
-// compares, and nothing but this test holds the derive to it.
-test("a tool the shape row declares after a ToolSearch-loaded one follows it in the derived list, as one after an own tool does", async () => {
+// ToolSearch puts Custom after WebFetch, never after Agent, whether WebFetch rides as loaded (the record's
+// definition, deferred) or stands in the snapshot row too (the row's definition at the row's place). A check sets
+// the tool list aside where the live run lacks a declared tool (GAPS declared-tools), so nothing but this test
+// holds the derive to this order.
+test("a tool the shape row declares after a ToolSearch-loaded one follows it in the derived list, as one after an own tool does, where the loaded tool rides as loaded and where the snapshot row lists it too", async () => {
   await withScratch(async (home) => {
     const { placement, rowOf } = await snapshotRowFixture(home);
     const own = ownProfileOf(["Agent", "Bash", "DeferredToolPlaceholder", "Write"].map(ownTool));
@@ -1879,25 +1881,35 @@ test("a tool the shape row declares after a ToolSearch-loaded one follows it in 
       ...ownTool(name),
       description: `${name}, as the shape row says.`,
     });
-    const loading = loadedThrough(rowOf(["Agent", "Bash", "Write"]), ["WebFetch"]);
-    const document = declaring(loading, ["Agent", "WebFetch", "Custom", "Write"].map(shapeTool));
+    const derived = (row: readonly string[]): string[] => {
+      const loading = loadedThrough(rowOf(row), ["WebFetch"]);
+      const document = declaring(loading, ["Agent", "WebFetch", "Custom", "Write"].map(shapeTool));
 
-    const request = deriveRequest(
-      document,
-      ownProfile(own),
-      { type: "user", text: "And now?" },
-      placement,
-      fixtureValues(placement, { model: SESSION_MODEL }),
-    );
-
-    expect(toolLines(request)).toEqual([
+      return toolLines(
+        deriveRequest(
+          document,
+          ownProfile(own),
+          { type: "user", text: "And now?" },
+          placement,
+          fixtureValues(placement, { model: SESSION_MODEL }),
+        ),
+      );
+    };
+    const around = (webFetch: string): string[] => [
       "Agent: Agent, as the row says.",
       "Bash: Bash, as the row says.",
-      "WebFetch: WebFetch, as the record says. (deferred)",
+      webFetch,
       "Custom: Custom, as the shape row says.",
       "DeferredToolPlaceholder: DeferredToolPlaceholder (own)",
       "Write: Write, as the row says.",
-    ]);
+    ];
+
+    expect(derived(["Agent", "Bash", "Write"])).toEqual(
+      around("WebFetch: WebFetch, as the record says. (deferred)"),
+    );
+    expect(derived(["Agent", "Bash", "WebFetch", "Write"])).toEqual(
+      around("WebFetch: WebFetch, as the row says."),
+    );
   });
 });
 

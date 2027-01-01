@@ -442,27 +442,42 @@ function ownGroupOf(
   return [{ ...recorded(name), [DEFER_LOADING]: true }, ...followers];
 }
 
-/** The tools that follow a placed tool (`key`; none for those before every placed tool): the row's, and the shape row's beyond them. */
+/** The tools under a placed tool (`key`; none for those before every placed tool): its whole group, and the shape row's beyond the row alone. */
 interface Followers {
-  readonly row: (key: string | undefined) => NamedTool[];
+  readonly group: (key: string | undefined) => NamedTool[];
   readonly beyond: (key: string | undefined) => NamedTool[];
 }
 
-// The row's tools and the shape row's beyond them (`beyond`) under the placed tool each follows in its list: an
-// own tool, or a loaded one standing among the own, so a declared tool after a loaded one follows it as declared.
+// The group under the placed tool each follows in its list (an own tool, or a loaded one standing among the own):
+// the row's tools, then the shape row's beyond them (`beyond`). A declared tool after a loaded one follows it as
+// declared wherever the loaded one stands, beside the own or listed in the row.
 function followersOf(
   named: ReadonlyMap<string, NamedTool>,
   declared: readonly NamedTool[],
   beyond: readonly NamedTool[],
   placed: ReadonlySet<string>,
+  loaded: ReadonlySet<string>,
 ): Followers {
   const rowGroups = groupedAfter([...named.values()], placed);
-  const declaredGroups = groupedAfter(declared, placed);
+
+  // A loaded tool the row lists among its tools leads the declared tools after it where it stands in the row.
+  const rowLoaded = new Set(
+    [...named.keys()].filter((name) => loaded.has(name) && !placed.has(name)),
+  );
+
+  const declaredGroups = groupedAfter(declared, new Set([...placed, ...rowLoaded]));
   const beyondNames = new Set(beyond.map((tool) => tool.name));
+  const beyondOf = (key: string | undefined): NamedTool[] =>
+    (declaredGroups.get(key) ?? []).filter((tool) => beyondNames.has(tool.name));
+  const inRow = (tool: NamedTool): NamedTool[] => {
+    if (!rowLoaded.has(tool.name)) return [tool];
+
+    return [tool, ...beyondOf(tool.name)];
+  };
 
   return {
-    row: (key) => rowGroups.get(key) ?? [],
-    beyond: (key) => (declaredGroups.get(key) ?? []).filter((tool) => beyondNames.has(tool.name)),
+    group: (key) => [...(rowGroups.get(key) ?? []).flatMap(inRow), ...beyondOf(key)],
+    beyond: beyondOf,
   };
 }
 
@@ -585,13 +600,9 @@ function resumeTools(
 
   // The tools that lead a group: the own, and the loaded ones standing among them.
   const placed = new Set([...ownNames, ...extra.map((tool) => tool.name)]);
-  const followers = followersOf(named, declared, beyond.other, placed);
-  const definitions = (key: string | undefined): NamedTool[] => [
-    ...followers.row(key),
-    ...followers.beyond(key),
-  ];
+  const followers = followersOf(named, declared, beyond.other, placed, loadedNames);
   const ownGroups = ownNames.map((name) =>
-    ownGroupOf(name, definitions(name), { named, loaded: loadedNames, recorded }),
+    ownGroupOf(name, followers.group(name), { named, loaded: loadedNames, recorded }),
   );
   const after: NamedTool[] = [];
   for (const tool of extra) {
@@ -606,7 +617,7 @@ function resumeTools(
       after.push(...group);
     }
   }
-  const ordered = [...definitions(undefined), ...ownGroups.flat(), ...mcp];
+  const ordered = [...followers.group(undefined), ...ownGroups.flat(), ...mcp];
   if (placeholder === undefined) return { tools: [...ordered, ...after], added };
 
   return { tools: ordered.toSpliced(-1, 0, ...after, placeholder), added };
