@@ -275,21 +275,27 @@ function listingSectionOf(text: string): ListingSection | undefined {
   };
 }
 
+/** The skill listing's entries for a placement in the listing's order: the placement's skills as labeled, then the profile's bundled entries no placement folder claims. */
+export interface ListingParts {
+  readonly placed: readonly string[];
+  readonly bundled: readonly string[];
+}
+
 /**
- * The entries the skill listing holds for `placement`: the placement's skills as the harness lists them, then the
- * bundled entries the profile's `text` lists, the probe's own and those named in `hidden` left out (the harness
- * hides a bundled skill with the feature it documents). The bundled names are claimed before the placement's, and
- * a placement folder named as a bundled skill takes its place (2.1.358: `init` holding `custom-init` listed as
- * `init (custom-init)` with no bundled `init`, `other` holding `simplify` listed bare beside the bundled one; the
- * skills page gives the custom skill precedence); none where `text` carries no listing.
+ * The entries the skill listing holds for `placement`, in their two groups: the placement's skills as the harness
+ * lists them, then the bundled entries the profile's `text` lists, the probe's own and those named in `hidden` left
+ * out (the harness hides a bundled skill with the feature it documents). The bundled names are claimed before the
+ * placement's, and a placement folder named as a bundled skill takes its place (2.1.358: `init` holding
+ * `custom-init` listed as `init (custom-init)` with no bundled `init`, `other` holding `simplify` listed bare beside
+ * the bundled one; the skills page gives the custom skill precedence); both empty where `text` carries no listing.
  */
-export function listingEntries(
+export function listingParts(
   text: string,
   placement: Placement,
   hidden: readonly string[] = [],
-): string[] {
+): ListingParts {
   const section = listingSectionOf(text);
-  if (section === undefined) return [];
+  if (section === undefined) return { placed: [], bundled: [] };
 
   const bundled = entriesOf(section.lines).filter((entry) => {
     const name = nameOfEntry(entry);
@@ -300,7 +306,14 @@ export function listingEntries(
   const folders = new Set(skills.map((skill) => skill.folder));
   const placed = labeled(skills, new Set(bundled.map(nameOfEntry))).map(entryOf);
 
-  return [...placed, ...bundled.filter((entry) => !folders.has(nameOfEntry(entry)))];
+  return { placed, bundled: bundled.filter((entry) => !folders.has(nameOfEntry(entry))) };
+}
+
+// The listing's entries as one list, the placement's first (`listingParts`).
+function listingEntries(text: string, placement: Placement, hidden: readonly string[]): string[] {
+  const { placed, bundled } = listingParts(text, placement, hidden);
+
+  return [...placed, ...bundled];
 }
 
 /**

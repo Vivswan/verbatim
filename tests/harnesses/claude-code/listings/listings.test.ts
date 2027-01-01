@@ -6,12 +6,15 @@
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { omit } from "es-toolkit";
+import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
+import type { History } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -36,9 +39,12 @@ import {
   placementsUnder,
   recordStep,
   remindersProfile,
+  rowsOf,
   SESSION_COMMIT_LINE,
   SESSION_MODEL,
   systemTurnsProfile,
+  TRAILING_TEXT_HOME,
+  TRAILING_TEXT_SESSION,
   texts,
   toolSearchAction,
   UNFINISHED_AGENT_NOTIFICATION,
@@ -351,9 +357,11 @@ test.each<{ name: string; rows: readonly JsonObject[]; system: string[]; attribu
 // Measured at 2.1.358 under fable by fenced resumes of a session the harness wrote, its skill_listing row the
 // bundled skills, the workspace given one and two skills the row lacks (GAPS `listings`): the skills piece goes out
 // where the listing goes, the heading, a blank line, and the added entries alone in name order; a row's skill the
-// placement lacks draws nothing (the control); a row entry under another text is a skill described anew, announced as added (2.1.358);
-// a workspace skill named like a bundled one stands for it (the skills page gives the custom skill precedence).
-test("a workspace skill the skill_listing row lacks draws the heading and the added entries alone; a row's skill the placement lacks draws nothing; a changed description is announced anew; a skill named like a bundled one stands for it", async () => {
+// placement lacks draws nothing (the control); a row entry under another text is a skill described anew, announced
+// as added under the current text, a bundled entry's the profile's under the fixture's `cli` rows (the harness's own
+// row edited to `sdk-cli` drew its bundled entry anew under the opening's text, 2.1.358); a workspace skill named
+// like a bundled one stands for it (the skills page gives the custom skill precedence).
+test("added workspace skills draw the heading and their entries alone; a row's gone skill draws nothing; an entry under another text is announced anew under the current text; a skill named like a bundled one stands in", async () => {
   await withScratch(async (scratch) => {
     const { fixturePlacement } = placementsUnder(scratch);
     // The fixture's tree copied, so the workspace's own skills directory can grow under it.
@@ -413,9 +421,14 @@ test("a workspace skill the skill_listing row lacks draws the heading and the ad
       turnOf(`- dataviz: Charts\n- review:check: Checks changes\n${another}\n${extra}`),
     ).toEqual([[`${heading}\n\n- review: Reviews changes`, PIECES.budget].join("\n\n")]);
     // A row's entry under another text than the recomputed listing's is a skill described anew: announced as an
-    // added one, under its current text (fenced resumes at 2.1.358, the probe's skill-description-changed member).
+    // added one, under its current text (fenced resumes at 2.1.358, the probe's skill-description-changed member
+    // for a workspace skill, the harness's own row under `sdk-cli` for a bundled one).
+    const was = "- another: Was here";
     expect(turnOf(`- dataviz: Graphs\n${another}\n${extra}\n- review: Reviews changes`)).toEqual([
       [`${heading}\n\n- dataviz: Charts`, PIECES.budget].join("\n\n"),
+    ]);
+    expect(turnOf(`- dataviz: Charts\n${was}\n${extra}\n- review: Reviews changes`)).toEqual([
+      [`${heading}\n\n${another}`, PIECES.budget].join("\n\n"),
     ]);
     // A changed entry beside an added one goes out in the listing's order, the placement's skills before the bundled.
     expect(turnOf(`- dataviz: Graphs\n${another}\n- review: Reviews changes`)).toEqual([
@@ -446,12 +459,160 @@ test("a workspace skill the skill_listing row lacks draws the heading and the ad
   });
 });
 
+// Measured at 2.1.358 by fenced resumes of a session the harness wrote under the t3-code entrypoint, the row's word
+// and lists varied by hand (GAPS `listing-withdrawal`, `listings`): under t3-code the current agent types carry
+// claude-code-guide, which the fenced opening lacks, and a bundled entry's text is the rows' own, so the unedited
+// session drew no withdrawal and no skill; the same rows under sdk-cli drew the guide's withdrawal and the bundled
+// entry anew under the opening's text. With no agent or skill row the listing a t3-code resume sends is the
+// session's own, unmeasured, so the derive refuses; a type the rows never listed draws nothing from the derive
+// (the harness lists it anew); another recorded word refuses by name, the whole listings under it unmeasured too.
+test("under t3-code the guide agent stands, a bundled entry's text is the rows' and a placement skill's is compared; under sdk-cli the profile's opening; no agent or skill row under t3-code, and another word, refuse by name", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const tree = join(scratch, "tree");
+    cpSync(FULL_TREE, tree, { recursive: true });
+    const placement = { ...fixturePlacement, tree };
+    const own = underSessionModel(
+      systemTurnsProfile([...CONTEXT_PIECES, PIECES.autoMode, PIECES.budget, PIECES.date]),
+    );
+    const under = async (entrypoint: string): Promise<SessionDocument> =>
+      readSession(
+        await beforeCompaction(join(scratch, entrypoint), [], (row) => ({ ...row, entrypoint })),
+      );
+    const t3 = await under("t3-code");
+    const sdk = await under("sdk-cli");
+    const vscode = await under("vscode");
+    const guide = "claude-code-guide";
+    const heading = "The following skills are available for use with the Skill tool:";
+    const skillRow = (content: string): JsonObject => ({ type: "skill_listing", content });
+    const rows = (types: readonly string[], content: string): JsonObject[] => [
+      DELTA_ROW,
+      ...listingRows(SESSION_COMMIT_LINE, types).toSpliced(1, 1, skillRow(content)),
+      NOTE_ROW,
+    ];
+    const turnOf = (document: SessionDocument, added: readonly JsonObject[]): string[] =>
+      texts(
+        deriveRequest(
+          withRows(document, added),
+          ownProfile(own),
+          TURN,
+          placement,
+          fixtureValues(placement, FULL_SLOTS),
+        ).messages?.at(-1),
+      );
+    const system = (...pieces: readonly string[]): string[] => [
+      [...pieces, PIECES.budget].join("\n\n"),
+    ];
+
+    expect(turnOf(t3, rows([guide], "- dataviz: Graphs"))).toEqual(system());
+    expect(turnOf(t3, rows([guide, "reviewer"], "- dataviz: Charts"))).toEqual(
+      system(withdrawnAgents(["reviewer"])),
+    );
+    // The same rows under sdk-cli: the guide withdrawn, the bundled entry anew under the profile's text.
+    expect(turnOf(sdk, rows([guide], "- dataviz: Graphs"))).toEqual(
+      system(withdrawnAgents([guide]), `${heading}\n\n- dataviz: Charts`),
+    );
+    // A type the rows never listed draws nothing from the derive under t3-code, where the harness lists it anew.
+    expect(turnOf(t3, rows([], "- dataviz: Charts"))).toEqual(system());
+    expect(() => turnOf(t3, rows([guide], "- other: Elsewhere"))).toThrow(
+      "no skill_listing row of the session names dataviz under the t3-code entrypoint",
+    );
+    // With no skill row, or no agent row, the whole listing a t3-code resume sends is the session's own.
+    const agentsRows = listingRows(SESSION_COMMIT_LINE, [guide]);
+    expect(() => turnOf(t3, [DELTA_ROW, ...agentsRows.toSpliced(1, 1), NOTE_ROW])).toThrow(
+      "the session's rows hold no skill_listing row under the t3-code entrypoint",
+    );
+    expect(() => turnOf(t3, [DELTA_ROW, ...agentsRows.slice(1), NOTE_ROW])).toThrow(
+      "the session's rows hold no agent_listing_delta row under the t3-code entrypoint",
+    );
+    // Another recorded word refuses with rows to compare and with none alike: the whole listings under it are as
+    // unmeasured as a comparison.
+    const unmeasured =
+      "records the entrypoint vscode, under which the agent types and the bundled skill texts";
+    expect(() => turnOf(vscode, rows([guide], "- dataviz: Charts"))).toThrow(unmeasured);
+    expect(() => turnOf(vscode, [DELTA_ROW, ...agentsRows.slice(2), NOTE_ROW])).toThrow(unmeasured);
+    // A placement skill is compared by text under t3-code as under the profile's opening.
+    mkdirSync(join(tree, ".claude", "skills", "extra"), { recursive: true });
+    writeFileSync(
+      join(tree, ".claude", "skills", "extra", "SKILL.md"),
+      "---\nname: extra\ndescription: An extra probe skill\n---\n\nSay extra.\n",
+    );
+    expect(turnOf(t3, rows([guide], "- dataviz: Graphs\n- extra: Was here"))).toEqual(
+      system(`${heading}\n\n- extra: An extra probe skill`),
+    );
+    expect(turnOf(t3, rows([guide], "- dataviz: Graphs\n- extra: An extra probe skill"))).toEqual(
+      system(),
+    );
+  });
+});
+
+// An opening, a session with no harness attachment (the trailing-text fixture), sends every listing whole from the
+// profile under cli; under t3-code the whole listing is the session's own, which such a file has no row for, so it
+// refuses as a continuing turn without the row does, and an unmeasured word refuses by name (GAPS
+// `listing-withdrawal`): the entrypoint gate reads where any listing is rendered, under the resumed history and
+// the continuous one alike (the latter renders the opening at the first place without announcing).
+test("an opening sends the profile's listings whole under cli, and refuses by name under t3-code and under an unmeasured word, under both histories", async () => {
+  await withScratch(async (scratch) => {
+    const { fixturePlacement } = placementsUnder(scratch);
+    const own = underSessionModel(
+      systemTurnsProfile([...CONTEXT_PIECES, PIECES.autoMode, PIECES.budget, PIECES.date]),
+    );
+    const opened = async (entrypoint: string): Promise<SessionDocument> => {
+      const path = join(scratch, entrypoint, relative(TRAILING_TEXT_HOME, TRAILING_TEXT_SESSION));
+      const rows = await rowsOf<StoreRow>(TRAILING_TEXT_SESSION);
+      await writeRows(
+        path,
+        rows.map((row) => ({ ...row, entrypoint })),
+      );
+
+      return readSession(path);
+    };
+    const derived = (document: SessionDocument, history: History): string =>
+      (
+        deriveRequest(
+          document,
+          ownProfile(own),
+          TURN,
+          fixturePlacement,
+          fixtureValues(fixturePlacement, {}),
+          history,
+        ).messages ?? []
+      )
+        .flatMap((message) => texts(message))
+        .join("\n\n");
+    const cli = await opened("cli");
+    const t3 = await opened("t3-code");
+    const vscode = await opened("vscode");
+
+    for (const history of ["resumed", "continuous"] as const) {
+      expect(derived(cli, history), history).toContain(PIECES.agents);
+      expect(derived(cli, history), history).toContain(PIECES.skills);
+      expect(() => derived(t3, history), history).toThrow(
+        "the session's rows hold no agent_listing_delta row under the t3-code entrypoint",
+      );
+      expect(() => derived(vscode, history), history).toThrow(
+        "records the entrypoint vscode, under which the agent types and the bundled skill texts",
+      );
+    }
+  });
+});
+
+// The rows with the agents row counting `types` built-in, as the harness's own row does under `builtInTypes`.
+function countedBuiltIn(rows: readonly JsonObject[], types: readonly string[]): JsonObject[] {
+  return rows.map((row) =>
+    row.type === "agent_listing_delta" ? { ...row, builtInTypes: [...types] } : row,
+  );
+}
+
 // Measured on 2.1.353 by fenced resumes of hand-authored sessions whose delta rows name a deferred tool or an agent
 // type the placement lacks, under fable (the session's own string) and sonnet-5-5 (a switch; GAPS
 // `listing-withdrawal`): the tools' text follows the cut deferred listing in its block, the types' text stands in
 // the agents listing's place, the names in code-unit order whatever the row's (`Beta` before `alpha`); a row naming
 // every name present draws none (the control), and a name a row removed counts as never listed. One case spells the
-// tools' text inline, so the template above is held to the capture too.
+// tools' text inline, so the template above is held to the capture too. The row's `builtInTypes` is never read: a
+// made-up type under it withdrew like one under `addedTypes` alone (fenced resumes at 2.1.358, the harness's own
+// row edited by hand); the fixture's rows record the `cli` entrypoint, under which the current types are the
+// profile's opening.
 test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system: string[] }>([
   {
     name: "a deferred-tools row naming one tool the placement lacks: its withdrawal",
@@ -476,6 +637,19 @@ test.each<{ name: string; rows: readonly JsonObject[]; switched: boolean; system
     rows: [DELTA_ROW, ...listingRows(SESSION_COMMIT_LINE, ["alpha", "Beta"]), NOTE_ROW],
     switched: false,
     system: [withdrawnAgents(["Beta", "alpha"])],
+  },
+  {
+    name: "a type the row lists under builtInTypes too, the placement lacking it: withdrawn all the same",
+    rows: [
+      DELTA_ROW,
+      ...countedBuiltIn(listingRows(SESSION_COMMIT_LINE, ["guide-example"]), [
+        "Explore",
+        "guide-example",
+      ]),
+      NOTE_ROW,
+    ],
+    switched: false,
+    system: [withdrawnAgents(["guide-example"])],
   },
   {
     name: "a tool and a type the placement lacks: the tools' piece, then the agents'",
@@ -736,7 +910,7 @@ test("a withdrawal with no listing in the profile's opening or on the turn after
     // boundary their skill_listing row lacks it, which refuses by name.
     expect(texts(reopened(CARRIED_ROWS)().messages?.at(-1)).join("\n\n")).toContain("- extra:");
     expect(since(CARRIED_ROWS)).toThrow(
-      "skills the session's skill_listing rows lack or hold under another text (extra) on the turn after the harness's own compaction",
+      "skills the session's skill_listing rows leave uncovered (extra) on the turn after the harness's own compaction",
     );
   });
 });

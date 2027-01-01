@@ -228,7 +228,7 @@ export const USER_FILE = "CLAUDE.md";
 export const AGENT_TOOL = "Agent";
 
 /** The `origin.kind` of the user row the harness stores for a delivered task notification: its text goes out inside the system-notification reminder (GAPS `result-reminders`), and its `<task-id>` settles a launch (GAPS `resume-announcements`). */
-export const TASK_NOTIFICATION_ORIGIN = "task-notification";
+const TASK_NOTIFICATION_ORIGIN = "task-notification";
 
 /** The attachment type of a command queued while the model worked, rendered at request time under the heading its nested flag picks (GAPS `attachment-meta`); one of the task-notification origin is a delivered notification too. */
 export const QUEUED_COMMAND_KIND = "queued_command";
@@ -1110,12 +1110,14 @@ interface LaunchedShell {
   readonly callId: string;
 }
 
-// Whether a written row is the user row the harness stores for a delivered task notification: its `origin.kind`
-// names it, whatever its text.
+/** Whether `origin`, a stored row's or a queued attachment's, is the harness's task-notification origin, an object whose `kind` names it. */
+export function isTaskNotificationOrigin(origin: unknown): boolean {
+  return isJsonObject(origin) && origin.kind === TASK_NOTIFICATION_ORIGIN;
+}
+
+// Whether a written row is the user row the harness stores for a delivered task notification, whatever its text.
 function isTaskNotificationRow(row: StoreRow): boolean {
-  return (
-    row.type === "user" && isJsonObject(row.origin) && row.origin.kind === TASK_NOTIFICATION_ORIGIN
-  );
+  return row.type === "user" && isTaskNotificationOrigin(row.origin);
 }
 
 // The texts the written file delivered as task notifications: a user row of that origin, and the prompt of a
@@ -1128,9 +1130,7 @@ function deliveredTexts(rows: readonly StoreRow[]): string[] {
     const attachment =
       row.type === "attachment" && isJsonObject(row.attachment) ? row.attachment : undefined;
     const queued =
-      attachment?.type === QUEUED_COMMAND_KIND &&
-      isJsonObject(attachment.origin) &&
-      attachment.origin.kind === TASK_NOTIFICATION_ORIGIN;
+      attachment?.type === QUEUED_COMMAND_KIND && isTaskNotificationOrigin(attachment.origin);
 
     return queued && typeof attachment.prompt === "string" ? [attachment.prompt] : [];
   });

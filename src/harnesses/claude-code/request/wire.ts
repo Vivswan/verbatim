@@ -59,11 +59,11 @@ import {
 } from "../store/retained.ts";
 import {
   autoModeRulesText,
+  isTaskNotificationOrigin,
   notificationReminder,
   opensReminder,
   QUEUED_COMMAND_KIND,
   reminder,
-  TASK_NOTIFICATION_ORIGIN,
   unwrapped,
 } from "./blocks.ts";
 import {
@@ -1024,17 +1024,13 @@ function joiningOf(kind: unknown): Joining {
   return typeof kind === "string" && OWN_BLOCK_KINDS.has(kind) ? "block" : "fold";
 }
 
-// Whether `step` is the user row the harness stores for a task notification: a person's step over a row whose
-// origin kind names it (TASK_NOTIFICATION_ORIGIN), whose one text every request frames in the system-notification
-// reminder. A meta row with that origin is the harness's own text, sent as stored.
+// Whether `step` is the user row the harness stores for a task notification: a person's step over a row of that
+// origin, whose one text every request frames in the system-notification reminder. A meta row with that origin is
+// the harness's own text, sent as stored.
 function isTaskNotification(step: Step): boolean {
   const row = recordOf(step)?.entries[0]?.row;
 
-  return (
-    step.source === "user" &&
-    isJsonObject(row?.origin) &&
-    row.origin.kind === TASK_NOTIFICATION_ORIGIN
-  );
+  return step.source === "user" && isTaskNotificationOrigin(row?.origin);
 }
 
 // The blocks a user row sends: a task notification's one text inside the system-notification reminder, measured

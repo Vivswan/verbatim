@@ -78,7 +78,7 @@ import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "../listing
 import {
   CONFIG_SKILLS_DIR,
   entriesOf,
-  listingEntries,
+  listingParts,
   nameOfEntry,
   withSkillListing,
 } from "../listings/skills.ts";
@@ -329,6 +329,15 @@ const DEFERRED_DELTA_KIND = "deferred_tools_delta";
 
 const AGENT_DELTA_KIND = "agent_listing_delta";
 
+// The recorded entrypoints under which a resume's agent types and bundled skill texts are the profile's opening.
+const PROFILE_ENTRYPOINTS: ReadonlySet<string> = new Set(["sdk-cli", "cli"]);
+
+// The recorded entrypoint under which they are the session's own rows.
+const T3_CODE_ENTRYPOINT = "t3-code";
+
+// The built-in agent type a resume under that entrypoint lists and the profile's opening lacks (2.1.358).
+const GUIDE_AGENT_TYPE = "claude-code-guide";
+
 const SKILL_LISTING_KIND = "skill_listing";
 
 const ATTRIBUTION_ROW_KIND = "remote_session_change";
@@ -533,9 +542,12 @@ interface WithdrawnTools {
   readonly builtIn: readonly string[];
 }
 
-/** What the skills piece says on a continuing turn: the whole listing where no `skill_listing` row stands, else the placement's entries no row holds, or a row holds under another text, in the listing's order. */
+/** What the skills piece says on a continuing turn: the whole listing where no `skill_listing` row stands, else the entries the rows leave uncovered in the listing's order (`skillsAnnouncementOf`). */
 type SkillsAnnouncement =
   { readonly kind: "whole" } | { readonly kind: "added"; readonly entries: readonly string[] };
+
+/** What a resume's built-in agent types and bundled skill texts follow, by the entrypoint the session's first chain row records: the profile's opening, or the session's own rows. */
+type ResumeOpening = "profile" | "rows";
 
 /**
  * What a continuing turn announces of the context its rows have not (GAPS `model-switch`, `listings`), a piece per
@@ -543,9 +555,10 @@ type SkillsAnnouncement =
  * where no row of theirs stands, the auto-mode note where no rendered row of it stands, and the attribution where no
  * row holds the string's lines.
  *
- * With them, what the turn withdraws: the listed deferred tools and agent types the placement lacks (GAPS
- * `listing-withdrawal`), and the MCP tools, the row's and the loaded, whose server the config file no longer names,
- * by name with letter case aside, which the withdrawal's notice names (GAPS `mcp-row-tool`).
+ * With them, what the turn withdraws: the listed deferred tools and agent types the placement lacks, the agent
+ * types read under the session's recorded entrypoint (GAPS `listing-withdrawal`), and the MCP tools, the row's and
+ * the loaded, whose server the config file no longer names, by name with letter case aside, which the withdrawal's
+ * notice names (GAPS `mcp-row-tool`).
  */
 interface Announced {
   readonly model: boolean;
@@ -599,6 +612,12 @@ interface TurnPieces {
   readonly hiddenSkills: readonly string[];
   /** The git status row the turn carries, decided by the situation and the rows since a boundary (`gitStatusAt`); none for a turn that sends none. */
   readonly gitStatus: readonly TurnAttachment[];
+
+  /** The session's rows as written, whose first chain row's entrypoint gates every listing the turn renders (`resumeOpeningOf`). */
+  readonly written: readonly StoreRow[];
+
+  /** Whether the session's steps hold a compaction boundary, which the gate's refusal names. */
+  readonly compacted: boolean;
 }
 
 const AFRESH = { kind: "afresh" } as const;
@@ -727,20 +746,47 @@ function hiddenSkillsOf(settings: RequestSettings): string[] {
   return settings.workflowsOff === undefined ? [] : [WORKFLOW_SKILL];
 }
 
+// Whether the session's steps hold a compaction boundary, which the steps since it then fall short of.
+function compactedOf({ since, trajectory }: Pick<TurnInputs, "since" | "trajectory">): boolean {
+  return since.length < trajectory.steps.length;
+}
+
+// Under the rows opening the listings a resume sends are the session's own, so with no row of a kind since the
+// boundary there is nothing to read them from and the whole listing is unmeasured; the profile's opening never
+// stands in (GAPS `listing-withdrawal`, `listings`). The way out names both histories, since the gate reads under
+// each, so the continuous history's rewrite of a plain `--live` tail (`withResumedWayOut`) leaves it.
+function refuseUnlistedUnderRows(kind: string, compacted: boolean, row: string): never {
+  const since = compacted ? " since its last compaction boundary" : "";
+
+  throw new Error(
+    `the session's rows hold no ${kind} row${since} under the ${T3_CODE_ENTRYPOINT} entrypoint, where the listing a resume sends is the session's own and the whole listing is unmeasured (GAPS ${row}); run with --live, under either history`,
+  );
+}
+
 // What the skills piece says on a continuing turn (GAPS `listings`): the whole listing where no skill_listing row
-// stands; where rows stand, the placement's entries whose names none of them holds, alone under the heading in the
-// listing's order (fenced resumes at 2.1.358 under fable: one and two workspace skills added), nothing where none.
-// A later row holds the entries added since the row before it, so the rows are read together, the latest entry per
-// name (a skill written mid-session: the next turn's row named it alone, and the turn after, its roster unchanged,
-// wrote none); a row's skill the placement lacks draws nothing (the control). An entry a row holds under another
-// text is a skill described anew since the row (its SKILL.md edited mid-session): the harness announces it as it
-// announces an added one and writes a row holding it (fenced resumes at 2.1.358), so it joins the added entries.
+// stands; where rows stand, the entries they leave uncovered, alone under the heading in the listing's order
+// (fenced resumes at 2.1.358 under fable: one and two workspace skills added), nothing where none. The rows are read
+// together, the latest entry per name, since a later row holds the entries added since the row before it (a skill
+// written mid-session: the next turn's row named it alone, and the turn after, its roster unchanged, wrote none).
+// The harness compares each skill by the digest its row stores, never by text; the derive compares texts, since
+// the digest's rule is unknown and an entry described anew (its SKILL.md edited mid-session) changed both. An
+// entry's current text is the profile's under the profile opening, where a row holding a bundled entry under
+// another text drew it anew under the profile's; under the rows opening a bundled entry's text is the rows' own,
+// so its name alone covers it, and one no row names has a text the derive lacks, as does the whole listing with no
+// row at all (`refuseUnlistedUnderRows`). A row's skill the placement lacks draws nothing (the control).
 function skillsAnnouncementOf(
   rows: readonly JsonObject[],
-  { pieces, placement, settings }: TurnInputs,
+  inputs: TurnInputs,
+  opening: ResumeOpening,
 ): SkillsAnnouncement | undefined {
-  if (rows.length === 0) return { kind: "whole" };
+  if (rows.length === 0) {
+    if (opening === "rows")
+      refuseUnlistedUnderRows(SKILL_LISTING_KIND, compactedOf(inputs), "listings");
 
+    return { kind: "whole" };
+  }
+
+  const { pieces, placement, settings } = inputs;
   const piece = pieces.find((candidate) => candidate.kind === "skills");
   if (piece === undefined) return undefined;
 
@@ -753,15 +799,46 @@ function skillsAnnouncementOf(
     }
     for (const entry of entriesOf(row.content.split("\n"))) stored.set(nameOfEntry(entry), entry);
   }
-  const current = listingEntries(piece.text, placement, hiddenSkillsOf(settings));
-  const added = current.filter((entry) => stored.get(nameOfEntry(entry)) !== entry);
+  const { placed, bundled } = listingParts(piece.text, placement, hiddenSkillsOf(settings));
+  if (opening === "rows") {
+    const unnamed = bundled.filter((entry) => !stored.has(nameOfEntry(entry)));
+    if (unnamed.length > 0) {
+      throw new Error(
+        `no skill_listing row of the session names ${unnamed.map(nameOfEntry).join(", ")} under the ${T3_CODE_ENTRYPOINT} entrypoint, where a resume lists the entry under the binary's own text, not the profile's (GAPS listings); run with --live, under either history`,
+      );
+    }
+  }
+
+  const uncovered = (entry: string): boolean => stored.get(nameOfEntry(entry)) !== entry;
+  const added =
+    opening === "profile" ? [...placed, ...bundled].filter(uncovered) : placed.filter(uncovered);
 
   return added.length === 0 ? undefined : { kind: "added", entries: added };
 }
 
-// Whether the session's steps hold a compaction boundary, which the steps since it then fall short of.
-function compactedOf({ since, trajectory }: Pick<TurnInputs, "since" | "trajectory">): boolean {
-  return since.length < trajectory.steps.length;
+// The entrypoint the written file's first chain row carries, the row the launcher hands a resume too, so the three
+// sites and the variable agree (GAPS `launcher-owned`); none where the trajectory writes no chain row.
+function writtenEntrypoint(rows: readonly StoreRow[]): string | undefined {
+  const entrypoint = firstChainRow(rows)?.entrypoint;
+
+  return typeof entrypoint === "string" ? entrypoint : undefined;
+}
+
+// What a resume's built-in agent types and bundled skill texts follow, by the entrypoint the session's first chain
+// row records (fenced resumes at 2.1.358 of a session the harness wrote under t3-code, the row's word varied by
+// hand): under sdk-cli and cli the profile's opening (the guide agent absent, the bundled texts the opening's: a
+// row listing the guide drew its withdrawal, a row holding a bundled entry under another text drew it anew under
+// the opening's text); under t3-code the session's own rows (the guide present, the texts the rows': nothing
+// withdrawn, nothing drawn anew by text). Rows recording no word are read as the launcher's own; any other word is
+// unmeasured, the whole listings under it as much as a comparison, and refuses by name.
+function resumeOpeningOf(rows: readonly StoreRow[]): ResumeOpening {
+  const entrypoint = writtenEntrypoint(rows);
+  if (entrypoint === undefined || PROFILE_ENTRYPOINTS.has(entrypoint)) return "profile";
+  if (entrypoint === T3_CODE_ENTRYPOINT) return "rows";
+
+  throw new Error(
+    `the session's first chain row records the entrypoint ${entrypoint}, under which the agent types and the bundled skill texts a resume compares against are unmeasured (measured: ${[...PROFILE_ENTRYPOINTS, T3_CODE_ENTRYPOINT].join(", ")}; GAPS listing-withdrawal); run with --live, under either history`,
+  );
 }
 
 // The model string the latest model row among `rows` names, none without one.
@@ -780,8 +857,8 @@ function modelSwitched(steps: readonly Step[], model: string): boolean {
 }
 
 // What a later turn announces of the context its rows have not, a piece per row kind, the rows read since the
-// last boundary and over the whole session with none (GAPS `listings`, `reopening-rows`); the one fact read before
-// the boundary is the latest model row's string. A fenced resume of a session without the rows under its own
+// last boundary and over the whole session with none (GAPS `listings`, `reopening-rows`); the facts read before the
+// boundary are the latest model row's string and the first chain row's entrypoint (`resumeOpeningOf`). A fenced resume of a session without the rows under its own
 // string drew the three listings, the note, and the attribution, and no model piece; one carrying the rows drew
 // none of them; after a boundary the harness's own rows since it counted and the rows before it did not. By piece:
 //  - the model piece: under another string than the latest model row names (GAPS `model-switch`), or after a
@@ -795,8 +872,12 @@ function modelSwitched(steps: readonly Step[], model: string): boolean {
 //  - the attribution: as `attributionAnnouncement` reads the latest attribution row (its commit line names the
 //    model, so a switch draws the reminder again)
 // A listed deferred tool or agent type the placement lacks is withdrawn, the names in code-unit order whatever the
-// rows' (two planted in reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`). The rows since the boundary
-// are read once, by kind; the model row's place against the last person's turn and the note row's rendering (its
+// rows' (two planted in reverse drew `Beta` before `alpha`; GAPS `listing-withdrawal`), the current types read by
+// the session's recorded entrypoint (`resumeOpeningOf`): under the rows opening the guide agent stands among them,
+// and no agent row since the boundary refuses, the whole listing being the session's own there
+// (`refuseUnlistedUnderRows`); a type the rows never listed draws nothing, where the harness lists it anew
+// (`New agent types are now available for the Agent tool:`, one fenced resume of the guide). The rows since the
+// boundary are read once, by kind; the model row's place against the last person's turn and the note row's rendering (its
 // step's own content, `hasOwnContent`) are read by step.
 function announcedOf(
   inputs: TurnInputs,
@@ -815,6 +896,13 @@ function announcedOf(
   const agentDeltas = ofKind(AGENT_DELTA_KIND);
   const listedTools = [...listedNames(ofKind(DEFERRED_DELTA_KIND), "addedNames", "removedNames")];
   const listedTypes = listedNames(agentDeltas, "addedTypes", "removedTypes");
+  const skillRows = ofKind(SKILL_LISTING_KIND);
+  const compacted = compactedOf(inputs);
+  const opening = resumeOpeningOf(inputs.written);
+  if (opening === "rows" && agentDeltas.length === 0) {
+    refuseUnlistedUnderRows(AGENT_DELTA_KIND, compacted, "listing-withdrawal");
+  }
+  const currentTypes = opening === "rows" ? union(agentTypes, [GUIDE_AGENT_TYPE]) : agentTypes;
   // With tool search off the turn sends no deferred listing and withdraws none of a delta row's names: such a row
   // changed nothing at a fenced opening and on a continuing turn at 2.1.358 (GAPS `tool-order`).
   const { deferredNames, withdrawnTools } = inputs.inline
@@ -824,7 +912,6 @@ function announcedOf(
         withdrawnTools: withdrawnToolsOf(difference(listedTools, listing), servers),
       };
 
-  const compacted = compactedOf(inputs);
   const afterTurn = since.slice(since.findLastIndex(isPersonsTurn) + 1);
   const modelAfresh = compacted && attachmentsOf(afterTurn, MODEL_ROW_KIND).length === 0;
   const rendered = since.filter(hasOwnContent);
@@ -834,11 +921,11 @@ function announcedOf(
     model: switched || modelAfresh,
     deferred: deferredNames,
     withdrawnTools,
-    withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
+    withdrawnAgents: difference([...listedTypes], currentTypes).sort(),
     // With tool search off no deferred piece goes out, the notice for a gone server's tools with it.
     removedServerTools: inputs.inline ? [] : retracted,
     agents: agentDeltas.length === 0,
-    skills: skillsAnnouncementOf(ofKind(SKILL_LISTING_KIND), inputs),
+    skills: skillsAnnouncementOf(skillRows, inputs, opening),
     autoMode: attachmentsOf(rendered, AUTO_MODE_KIND).length === 0,
     attribution: attributionAnnouncement(attribution, attributionRow),
   };
@@ -939,14 +1026,6 @@ function latestInstructions(steps: readonly Step[]): StoredInstruction[] {
     uuid: typeof uuid === "string" ? uuid : undefined,
     files: step === undefined ? undefined : attachmentOf(step)?.files,
   });
-}
-
-// The entrypoint the written file's first chain row carries, the row the launcher hands a resume too, so the three
-// sites and the variable agree (GAPS `launcher-owned`); none where the trajectory writes no chain row.
-function writtenEntrypoint(rows: readonly StoreRow[]): string | undefined {
-  const entrypoint = firstChainRow(rows)?.entrypoint;
-
-  return typeof entrypoint === "string" ? entrypoint : undefined;
 }
 
 function withCache(block: Block): Block {
@@ -1413,8 +1492,15 @@ function withdrawalsOf({
 function contextPieces(
   pieces: readonly SystemPiece[],
   placement: Placement,
-  { listing, agents, announced, hiddenSkills }: TurnPieces,
+  { listing, agents, announced, hiddenSkills, written, compacted }: TurnPieces,
 ): SystemPiece[] {
+  // The entrypoint gate, read where any listing row is made, whatever the history mode: a turn sending the
+  // listings whole (none announced) has no row to send them from under the rows opening, so it refuses as a
+  // continuing turn without the row does; an unmeasured word refuses on the read.
+  if (resumeOpeningOf(written) === "rows" && announced === undefined) {
+    refuseUnlistedUnderRows(AGENT_DELTA_KIND, compacted, "listing-withdrawal");
+  }
+
   const listed = (piece: SystemPiece, names: readonly string[]): SystemPiece => {
     if (piece.kind === "deferred") return withListedTools(piece, names);
     if (piece.kind === "skills") {
@@ -1676,13 +1762,14 @@ function refuseReopeningWithdrawal({
   }
   if (skills?.kind === "added") {
     throw new Error(
-      `the placement lists skills the session's skill_listing rows lack or hold under another text (${skills.entries.map(nameOfEntry).join(", ")}) on the turn after the harness's own compaction, where their listing is unmeasured (GAPS listings); run with --live`,
+      `the placement lists skills the session's skill_listing rows leave uncovered (${skills.entries.map(nameOfEntry).join(", ")}) on the turn after the harness's own compaction, where their listing is unmeasured (GAPS listings). An entry is uncovered where no row holds it under its current text; under the ${T3_CODE_ENTRYPOINT} entrypoint a bundled entry's text is the rows' own, so its name covers it; run with --live`,
     );
   }
 }
 
 // What a later turn announces (`announcedOf`), the attribution resolved once from the settings and the profile; a
-// reopening's withdrawal refuses, unmeasured.
+// reopening's withdrawal refuses, unmeasured. An opening announces nothing and sends every listing whole, which
+// the gate in `contextPieces` reads.
 function turnAnnouncement(
   inputs: TurnInputs,
   reminders: readonly Block[],
@@ -1799,6 +1886,8 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
       project: projectRootOf(inputs.slots, placement),
       reminders,
       hiddenSkills: hiddenSkillsOf(settings),
+      written: inputs.written,
+      compacted: compactedOf(inputs),
       // The row is read only where the turn sends one, so no git runs for a turn that sends none.
       gitStatus: gitStatusAt(inputs),
     }),
@@ -1871,6 +1960,8 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     project: projectRootOf(inputs.slots, placement),
     reminders,
     hiddenSkills: hiddenSkillsOf(settings),
+    written: inputs.written,
+    compacted: compactedOf(inputs),
     added: inputs.added,
     gitStatus: gitStatusAt({ ...inputs, situation }),
   });

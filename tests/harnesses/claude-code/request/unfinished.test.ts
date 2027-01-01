@@ -499,12 +499,13 @@ test("a resume names the background agents never heard back from, last before th
 });
 
 // The background shell command a resume names as launched and never heard back from (GAPS `resume-announcements`,
-// a fenced live resume at 2.1.358): a Bash result row whose `toolUseResult` carries `backgroundTaskId` draws a
-// reminder of its own, one per such row, after the agents' notice (the derive's assumption, GAPS `shell-notice`)
-// and before the turn's text; a task-notification user row, a `queued_command` attachment of that origin, or a
-// TaskStop call naming the id silences it, one naming another task or a `queued_command` of another origin does
-// not, nor does a `queue-operation` row naming it, and a compaction request carries none. The text is the template
-// around the two ids, the em dash the harness's byte. Nothing but this test holds the derive to the wording.
+// a fenced live resume at 2.1.358): a Bash result row whose `toolUseResult` carries `backgroundTaskId` draws its
+// reminder after the agents' notice (the derive's assumption, GAPS `shell-notice`) and before the turn's text;
+// a task-notification user row, a `queued_command` attachment of that origin, or a TaskStop call naming the id
+// silences it, one naming another task or a `queued_command` of another origin does not, nor does a
+// `queue-operation` row naming it, and a compaction request carries none. Every case launches at most one shell;
+// several in one session stay unmeasured. The text is the template around the two ids, the em dash the harness's byte.
+// Nothing but this test holds the derive to the wording.
 const SHELL_ID = "bbbb000000000001";
 const OTHER_ID = "bbbb000000000009";
 const BASH_CALL = "toolu_003";
