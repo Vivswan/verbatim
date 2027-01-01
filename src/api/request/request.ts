@@ -1053,10 +1053,10 @@ export async function requestMap(options: RequestMapOptions): Promise<RequestMap
   };
 }
 
-// The tools the trajectory declares that the live run offered none of (an orchestrator's MCP tools with no such
-// server at the launch; a tool the example's script does not offer): the derived request carries them as declared
-// (the session supplies the tools), so the comparison sets the tool list aside and says so in one line, since the
-// fence cannot serve them and the difference is no gap.
+// The tools the trajectory declares that the live run offered none of: an orchestrator's MCP tools with no such
+// server at the launch, or a tool the template plug-in's script does not offer. The derived request carries them as
+// declared, since the session supplies the tools. The comparison sets the tool list aside and says so in one line.
+// The fence cannot serve them, so the difference is no gap.
 function unservedToolsOf(reduced: Reduced, live: Request): string[] {
   const declared = rootTrajectory(reduced.document.trajectory).trajectory.agent.tools ?? [];
 
