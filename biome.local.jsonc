@@ -121,10 +121,11 @@
       "linter": { "rules": { "performance": { "noReExportAll": "off" } } }
     },
     // A command parses its arguments and calls the library: a module under src/cli/ imports node's builtins,
-    // commander and its companion typings, src/cli/app/ and each command module beside it by name, the library's
-    // entry, and the four shared modules the list names under src/shared/, nothing else; src/shared/npm.ts is the
-    // plug-ins' fetch route and stays out on purpose. A command module is named, never its folder globbed, since
-    // from a shallower module `../profile/*` would spell the top-level src/profile/.
+    // commander and its companion typings, package-directory (the version reader's package root), src/cli/app/ and
+    // each command module beside it by name, the library's entry, and the three shared modules the list names under
+    // src/shared/, nothing else; src/shared/npm.ts is the plug-ins' fetch route and stays out on purpose. A command
+    // module is named, never its folder globbed, since from a shallower module `../profile/*` would spell the
+    // top-level src/profile/.
     //
     // The rule matches specifiers, so the list allows exactly those spellings from the CLI's one depth and denies every
     // other, a new top-level folder, a shallower or deeper CLI module, an api module behind the entry, and a
@@ -152,6 +153,7 @@
                       "node:readline/**",
                       "!commander",
                       "!@commander-js/extra-typings",
+                      "!package-directory",
                       "!./*",
                       "!../app/*",
                       "!../profile/build.ts",
@@ -165,10 +167,9 @@
                       "!../../api/entry/index.ts",
                       "!../../shared/error.ts",
                       "!../../shared/fs.ts",
-                      "!../../shared/json.ts",
-                      "!../../shared/version.ts"
+                      "!../../shared/json.ts"
                     ],
-                    "message": "A command parses its arguments and calls the library: import node's builtins other than node:readline (a file's lines are the library's to read, behind src/api/entry/index.ts), commander and its companion typings, a sibling, a module of src/cli/app/, a command module this list names, src/api/entry/index.ts, or one of the shared modules this list names (error, fs, json, version), nothing else."
+                    "message": "A command parses its arguments and calls the library: import node's builtins other than node:readline (a file's lines are the library's to read, behind src/api/entry/index.ts), commander and its companion typings, package-directory (the version reader's package root), a sibling, a module of src/cli/app/, a command module this list names, src/api/entry/index.ts, or one of the shared modules this list names (error, fs, json), nothing else."
                   }
                 ]
               }

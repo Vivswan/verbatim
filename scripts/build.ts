@@ -1,8 +1,8 @@
 // Bundles what the package ships, scripts/bundle_entries.ts's list: the programs (the bin and the sandbox's scripts),
 // one file each for node with every import inlined, at the paths src/sandbox/process/util.ts resolves a shipped
 // script by; the library entry the same way, without the program banner; and the library's type declarations, tsc's
-// own emit over the entry's closure under dist/types/. The version is not in a bundle: src/shared/version.ts reads the
-// package.json above it at run time, one level up from the bundle and two from the checkout.
+// own emit over the entry's closure under dist/types/. The version is not in a bundle: src/cli/app/version.ts reads the
+// package.json above it at run time, one level up from the bundle and three from the checkout.
 //
 // package.json's dependencies are the packages the bundles leave to run time, so the build reads the import records
 // each output keeps and refuses when the two lists differ: nothing is left today, and every package the code imports

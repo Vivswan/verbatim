@@ -38,13 +38,13 @@ const DEPTHS: readonly Depth[] = [
 ];
 
 // One statement per line and the rule that names it, or none, spelled from one depth. Allowed at every depth:
-// node's builtins and their subpaths, commander and its companion typings, and the spellings of a sibling, of src/cli/app/, and of a command module by name, as a static
+// node's builtins and their subpaths, commander and its companion typings, package-directory, and the spellings of a sibling, of src/cli/app/, and of a command module by name, as a static
 // import, a re-export, an export-star, a side-effect import, or a dynamic import; the rule matches spellings, so
 // `../app/*` and `../session/to.ts` read as the CLI's own modules from its depth and as nothing that exists from
 // another. From the shallow depth `../profile/records.ts` spells the top-level src/profile/ and stays refused.
 // Allowed from the CLI's depth and named from the others: the entry and a shared module. Named by
 // noRestrictedImports at every depth: the same forms past the library, type-only imports and re-exports included,
-// a package, a package subpath, a scoped package, and bun. Named by noCommonJs: require(), whatever it names, since
+// a shared module the list does not name, a package, a package subpath, a scoped package, and bun. Named by noCommonJs: require(), whatever it names, since
 // the src/** message says why. Not imports at all: a commented-out import, a string spelling `from`, and an
 // export list with no module.
 function rows({ up, reaches }: Depth): readonly PlantedRow[] {
@@ -55,8 +55,10 @@ function rows({ up, reaches }: Depth): readonly PlantedRow[] {
     ['import { readFile } from "node:fs/promises";', undefined],
     ['import { Command } from "commander";', undefined],
     ['export * from "@commander-js/extra-typings";', undefined],
+    ['import { packageDirectorySync } from "package-directory";', undefined],
     [`import { to } from "${up}api/entry/index.ts";`, library],
     [`import type { JsonObject } from "${up}shared/json.ts";`, library],
+    [`import { VERSION } from "${up}shared/version.ts";`, RESTRICTED],
     ['import { EXIT_OK } from "./records.ts";', undefined],
     ['import { toCommand } from "../session/to.ts";', undefined],
     ['import { EXIT_USAGE as ABOVE } from "../app/records.ts";', undefined],
@@ -85,7 +87,7 @@ function rows({ up, reaches }: Depth): readonly PlantedRow[] {
     [`// import { y } from "${up}atif/read.ts";`, undefined],
     ['const USAGE = "usage: verbatim from <harness> --home <dir>";', undefined],
     [
-      "console.log(parseArgs, readFile, Command, to, EXIT_OK, toCommand, ABOVE, lazy, parseHarnessRef, run, Ajv, Ajv2020, paths, test, required, builtin, future, settle, dotted, detoured, USAGE);",
+      "console.log(parseArgs, readFile, Command, to, EXIT_OK, toCommand, ABOVE, lazy, parseHarnessRef, run, Ajv, Ajv2020, paths, packageDirectorySync, VERSION, test, required, builtin, future, settle, dotted, detoured, USAGE);",
       undefined,
     ],
     ["export type { JsonObject, Harness, Profile };", undefined],

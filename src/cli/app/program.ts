@@ -2,7 +2,6 @@
 // Commander parses the whole line before a command's action runs, so a wrong flag is named before any harness is
 // looked up or any binary probed; the action settles the harness, then reads, builds, or runs.
 import { Command, type CommandUnknownOpts } from "commander";
-import { VERSION } from "../../shared/version.ts";
 import { profileBuildCommand } from "../profile/build.ts";
 import { profileCheckCommand } from "../profile/check.ts";
 import { harnessesCommand } from "../profile/harnesses.ts";
@@ -13,6 +12,7 @@ import { toCommand } from "../session/to.ts";
 import { verifyCommand } from "../session/verify.ts";
 import { helpConfiguration, labelOf, pagesBelow, title, tree } from "./help.ts";
 import { refuseFlagValues } from "./util.ts";
+import { VERSION } from "./version.ts";
 
 const DESCRIPTION =
   "Agent trajectories (ATIF) to and from a coding agent's own session, and the request that agent would send to the model next. No model is called: where the harness runs, a recorder plays the model.";
