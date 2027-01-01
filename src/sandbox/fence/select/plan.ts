@@ -60,20 +60,30 @@ export const AT_FRESH_ROOT = "is the root of an entry the fence makes fresh";
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are what is refused
 const CONTROL_CHARACTER = /[\x00-\x1f\x7f-\x9f\u2028\u2029]/g;
 
-/** What a fence makes fresh, where every path the run needs is bound back: the whole root of an image of its own, or, over the host's tree, the claim's top-level entry and the host entries the backend remakes, listed. */
+/** What a fence makes fresh, where every path the run needs is bound back: the whole root of an image of its own, or, over the host's tree, the claim's top-level entry and the entries the fence makes fresh besides it (`freshEntries`), listed. */
 type Fresh = "root" | readonly string[];
 
-// The entries a fence remakes besides the claim's, which no bind may cover: bwrap mounts a new /dev (`--dev`), the
-// entries it makes there (the device nodes null, zero, full, random, urandom and tty, the fd and stream links,
-// core, shm, pts, ptmx, console) all that stands under it inside (its
-// `--proc` binds the host's procfs through, the pid namespace being the host's); unshare's prelude leaves the host's
-// root as it is; a container's runtime mounts its own /dev, /proc and /sys over the image's, the rest of the root
-// fresh whole.
+// The entries a fence's tool remakes on its own, which no bind may cover: bwrap's `--dev` makes a new /dev, the
+// device nodes and links it lays there all that stands under it inside (its `--proc` binds the host's procfs
+// through, the pid namespace being the host's); unshare's prelude leaves the host's root as it is; a container's
+// runtime mounts its own /dev, /proc and /sys over the image's, the rest of the root fresh whole.
 const REMADE: Readonly<Record<Fence, readonly string[]>> = {
   bwrap: ["/dev"],
   unshare: [],
   container: ["/dev", "/proc", "/sys"],
   none: [],
+};
+
+/** The host's temp directory, which a fence holding a mount namespace covers with a tmpfs and binds the run's own trees back under, so a harness that spells it itself leaves nothing on the host. */
+export const TEMP_ENTRY = "/tmp";
+
+// When a fence holds a mount namespace, so the temp directory is covered: bwrap always, unshare only while it shows
+// a claim (its mount namespace opens with the plan alone), a container never (the image's /tmp is its own).
+const TEMP_COVERED: Readonly<Record<Fence, "always" | "placed" | "never">> = {
+  bwrap: "always",
+  unshare: "placed",
+  container: "never",
+  none: "never",
 };
 
 /**
@@ -413,13 +423,25 @@ export function mountTable(
 }
 
 /**
+ * The entries `fence` makes fresh besides a claim's, which every path the run needs under them is bound back into:
+ * what its tool remakes, and the host's temp directory where it holds a mount namespace, always under bwrap and
+ * under unshare only while it shows a claim (`placed`).
+ */
+function freshEntries(fence: Fence, placed: boolean): string[] {
+  const cover = TEMP_COVERED[fence];
+  const covers = cover === "always" || (cover === "placed" && placed);
+
+  return covers ? [...REMADE[fence], TEMP_ENTRY] : [...REMADE[fence]];
+}
+
+/**
  * The trees a run through `fence` needs where they are, written and read, the directories its launcher searches,
- * the configured paths it shows, each once, and what it makes fresh. A fence binding over the host's tree needs
- * its mounts, the interpreter running verbatim (written, as the needed trees are bound), what PATH finds, and the
- * configured paths under a fresh entry; one binding into an image of its own needs its mounts alone, which it
- * binds itself (`mountTable`), its PATH being the image's, and makes the whole root fresh. The root holds every
- * claim and is never rebound, so it is no tree here, whatever named it (a link at the top of the host, a merged
- * `/bin`, has it for its holder).
+ * the configured paths it shows, each once, and what it makes fresh with a claim shown. A fence binding over the
+ * host's tree needs its mounts, the interpreter running verbatim (written, as the needed trees are bound), what
+ * PATH finds, and the configured paths under a fresh entry; one binding into an image of its own needs its mounts
+ * alone, which it binds itself (`mountTable`), its PATH being the image's, and makes the whole root fresh. The
+ * root holds every claim and is never rebound, so it is no tree here, whatever named it (a link at the top of the
+ * host, a merged `/bin`, has it for its holder).
  */
 export function treesFor(fence: Fence, mounts: Omit<FenceMounts, "bundle">): Trees {
   const binding: Binding = BINDINGS[fence];
@@ -434,8 +456,17 @@ export function treesFor(fence: Fence, mounts: Omit<FenceMounts, "bundle">): Tre
     readOnly,
     searched: onceAt(searchedTrees()),
     configured,
-    fresh: REMADE[fence],
+    fresh: freshEntries(fence, true),
   };
+}
+
+// The run's own trees as mounts at their own paths, written then read, each once; the searched trees follow them
+// in the caller, read-only, less those a claim holds or that hold it.
+function ownMounts(trees: Pick<PlanInput, "needed" | "readOnly">, seen: Host): PlanMount[] {
+  return [
+    ...once(trees.needed.map((path) => resolve(path))).map((path) => ownTree(path, false, seen)),
+    ...once(trees.readOnly.map((path) => resolve(path))).map((path) => ownTree(path, true, seen)),
+  ];
 }
 
 // The refusal of a mount standing at the root of one of the entries the fence remakes, read where the mounts stand
@@ -450,21 +481,30 @@ function atFreshRoot(
 }
 
 /**
- * The configured paths a run with no claim binds under `fence`, the ones under the entries it remakes, read-only at
- * their spelling from their real place: a run with a plan has them in its rebinds, one without binds these alone,
- * the host's tree showing the rest. The same judgment as the plan's, by the same rules.
+ * The mounts a run with no claim binds under `fence`, the ones under the entries it makes fresh then: the trees it
+ * needs where they are, the bundle among them (with no plan the program runs from the bundle's own path), what its
+ * launcher's lookup passes through, and the configured paths read-only at their spelling from their real place. A
+ * run with a plan has them in its rebinds, one without binds these alone, the host's tree showing the rest. The
+ * same judgment as the plan's, by the same rules.
  *
- * @throws {Error} a configured spelling under a remade entry reaches its place through a link no tree carries, or a
- *   mount would stand at the root of a remade entry
+ * @throws {Error} a configured spelling under a fresh entry reaches its place through a link no tree carries, or a
+ *   mount would stand at the root of a fresh entry
  */
-export function remadeTable(fence: Fence, configured: readonly Rebind[]): PlanMount[] {
-  const made = (path: string): boolean => REMADE[fence].some((remade) => within(remade, path));
-  const table = standing(undefined, [], configured, made, REMADE[fence], host(undefined));
+export function remadeTable(fence: Fence, mounts: FenceMounts): PlanMount[] {
+  const fresh = freshEntries(fence, false);
+  const made = (path: string): boolean => fresh.some((entry) => within(entry, path));
+  const seen = host(undefined);
+  const trees = treesFor(fence, { ...mounts, readOnly: [...mounts.readOnly, mounts.bundle.from] });
+  const own = [
+    ...ownMounts(trees, seen),
+    ...apartFrom(undefined, trees.searched).map((rebind) => mount(rebind, true)),
+  ];
+  const table = standing(undefined, own, trees.configured, made, fresh, seen);
   if ("refused" in table) throw new Error(table.refused);
-  const atRoot = atFreshRoot(table.mounts, REMADE[fence]);
+  const atRoot = atFreshRoot(table.mounts, fresh);
   if (atRoot !== undefined) throw new Error(atRoot.refused);
 
-  return table.mounts.filter((mount) => made(mount.at));
+  return table.mounts.filter((each) => made(each.at));
 }
 
 /** Text as a one-line notice spells it: a control character (one a plan refuses in a claim, one a host path may hold) shown as its `\\u` escape. */
@@ -513,10 +553,7 @@ export function planFor(input: PlanInput): RootPlan | PlanRefusal {
   }
 
   const seen = host({ at, tree });
-  const own = [
-    ...once(input.needed.map((path) => resolve(path))).map((path) => ownTree(path, false, seen)),
-    ...once(input.readOnly.map((path) => resolve(path))).map((path) => ownTree(path, true, seen)),
-  ];
+  const own = ownMounts(input, seen);
   const overlap = overlapping(at, own);
   if (overlap !== undefined) return overlap;
 
@@ -548,11 +585,12 @@ function asRebind(mount: PlanMount): Rebind {
 
 /**
  * The filesystem a fence shows a run at `claim`, as a derive at the sandbox's placement reads it: under a fence that
- * binds over this host, the entries it makes fresh (the plan's entry when a run claimed a path, and the host entries
- * the backend remakes) and the binds over them (the plan's rebinds and the laid tree at the claim, or with no plan
- * the configured paths under the remade entries alone, `remadeTable`), the bundle at its own path; under one that
- * binds into an image, the image blank with the table it binds (`mountTable`), the bundle and the laid tree; under
- * `none`, nothing (a claim under it was refused, and the host stands as it is).
+ * binds over this host, the entries it makes fresh (the plan's entry when a run claimed a path, and what the fence
+ * makes fresh besides it, `freshEntries`) and the binds over them (the plan's rebinds, the bundle at its own path
+ * and the laid tree at the claim; with no plan the trees under the fresh entries alone, `remadeTable`, the program
+ * running from the bundle's own place); under one that binds into an image, the image blank with the table it
+ * binds (`mountTable`), the bundle and the laid tree; under `none`, nothing (a claim under it was refused, and the
+ * host stands as it is).
  *
  * @throws {Error} the mount table refuses a configured spelling (`mountTable`, `remadeTable`), which the pick met first
  */
@@ -578,14 +616,14 @@ export function placementMounts(
   if (plan === undefined) {
     return {
       base: "host",
-      fresh: REMADE[fence],
-      binds: remadeTable(fence, mounts.configured).map(asRebind),
+      fresh: freshEntries(fence, false),
+      binds: remadeTable(fence, mounts).map(asRebind),
     };
   }
 
   return {
     base: "host",
-    fresh: [plan.entry, ...REMADE[fence]],
+    fresh: uniq([plan.entry, ...freshEntries(fence, true)]),
     binds: [...plan.rebind.map(asRebind), bundle, ...laid],
   };
 }

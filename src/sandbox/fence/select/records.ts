@@ -11,9 +11,9 @@ export type FenceChoice = Fence | "auto";
  * The paths a program must see from inside a backend that mounts: the trees read-write and read-only, directories
  * or files, each at its own path; the paths the launch's configuration names, each from its real place at its
  * configured spelling, bound read-only where the fence makes the spelling's entry fresh (the image's root, the
- * claim's entry, bwrap's /dev) and left to the host's own tree elsewhere, so the harness lists what the derive read
- * on this host; and the bundle, the package root verbatim runs from, which stands at a path of its own under the temp root and
- * is where the program is started from.
+ * claim's entry, bwrap's /dev, the host's /tmp under a mount namespace) and left to the host's own tree elsewhere,
+ * so the harness lists what the derive read on this host; and the bundle, the package root verbatim runs from,
+ * which stands at a path of its own under the temp root and is where the program is started from.
  */
 export interface FenceMounts {
   readonly writable: readonly string[];

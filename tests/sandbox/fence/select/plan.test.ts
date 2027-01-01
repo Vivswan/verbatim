@@ -26,8 +26,10 @@ import {
   remadeTable,
   treesFor,
 } from "../../../../src/sandbox/fence/select/plan.ts";
+import type { FenceMounts, PlanMount } from "../../../../src/sandbox/fence/select/records.ts";
+import { within } from "../../../../src/shared/fs.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { withVariable } from "../../../helpers/host/env.ts";
+import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -46,6 +48,21 @@ const OUTSIDE_CLAIM = join(OUTSIDE_HOME, "example", "project");
 const ROOT = "/tmp/verbatim-sandbox-abc";
 const TREE = `${ROOT}/workspace`;
 const NEEDED = [ROOT, "/opt/harness", "/home/user/.cache/verbatim", "/home/user/.bun/bin/bun"];
+// The bundle of the no-plan tables, outside every entry a fence makes fresh.
+const BUNDLE = { from: "/opt/verbatim", at: `${ROOT}/package` };
+// A PATH with nothing under /tmp, so the no-plan table under bwrap holds the mounts a test names alone.
+const PLAIN_PATH = "/usr/bin";
+
+/** The no-plan table of `fence` over `configured` and the `writable` trees alone, with nothing else of this host's under a fresh entry. */
+function bareTable(
+  fence: "bwrap" | "unshare",
+  configured: readonly Rebind[],
+  writable: readonly string[] = [],
+): Promise<PlanMount[]> {
+  const mounts: FenceMounts = { writable, readOnly: [], configured, bundle: BUNDLE };
+
+  return onPath(PLAIN_PATH, async () => remadeTable(fence, mounts));
+}
 
 // The link tests spell their configured paths as this host has them, under the claim's entry (the scratch sits
 // under the temp directory, the claim under its top-level entry): a configured spelling is a host path whose real
@@ -158,7 +175,7 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
 // A bind at the root of an entry the fence remakes would stand over the fresh entry whole, the host's /dev in place
 // of bwrap's: refused by name in a plan and in the no-plan table alike; unshare leaves /dev the host's, so there
 // is nothing to refuse and nothing to bind.
-test("a configured path at the root of an entry the fence remakes is refused by name, in a plan and in the no-plan table alike", () => {
+test("a configured path at the root of an entry the fence remakes is refused by name, in a plan and in the no-plan table alike", async () => {
   const dev: Rebind = { from: "/dev", at: "/dev" };
   const input = { at: "/home/example/project", tree: TREE, root: ROOT, needed: [ROOT] };
   const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
@@ -166,17 +183,41 @@ test("a configured path at the root of an entry the fence remakes is refused by 
   expect(plan({ ...input, configured: [dev], fresh: remade })).toEqual({
     refused: `/dev ${AT_FRESH_ROOT}`,
   });
-  expect(() => remadeTable("bwrap", [dev])).toThrow(`/dev ${AT_FRESH_ROOT}`);
+  await expect(bareTable("bwrap", [dev])).rejects.toThrow(`/dev ${AT_FRESH_ROOT}`);
   expect(plan({ ...input, configured: [dev] })).toMatchObject({ rebind: [] });
-  expect(remadeTable("unshare", [dev])).toEqual([]);
+  expect(await bareTable("unshare", [dev])).toEqual([]);
+});
+
+// bwrap holds a mount namespace with or without a plan, so its no-plan table covers /tmp and binds the run's own
+// trees under it back at their paths, the bundle among them (the program runs from its own path with no plan), a
+// configured path read-only at its spelling, ancestors first; a tree elsewhere is the host's as it stands. unshare
+// opens no mount namespace without a plan, so its table is empty whatever stands under /tmp.
+test("the no-plan table under bwrap binds the run's trees under /tmp back at their paths, the root written, a binary's directory, the bundle and a configured path read; under unshare it is empty", async () => {
+  const mounts: FenceMounts = {
+    writable: [ROOT, "/home/user/.cache/verbatim"],
+    readOnly: ["/tmp/harness/bin", "/opt/harness"],
+    configured: [{ from: "/tmp/example/compact.md", at: "/tmp/example/compact.md" }],
+    bundle: { from: "/tmp/checkout/verbatim", at: `${ROOT}/package` },
+  };
+
+  await onPath(PLAIN_PATH, async () => {
+    expect(remadeTable("bwrap", mounts)).toEqual([
+      { from: ROOT, at: ROOT, readOnly: false },
+      { from: "/tmp/harness/bin", at: "/tmp/harness/bin", readOnly: true },
+      { from: "/tmp/checkout/verbatim", at: "/tmp/checkout/verbatim", readOnly: true },
+      { from: "/tmp/example/compact.md", at: "/tmp/example/compact.md", readOnly: true },
+    ]);
+    expect(remadeTable("unshare", mounts)).toEqual([]);
+  });
 });
 
 // The no-plan table judges links as the plan does: a link under bwrap's fresh /dev that nothing carries is the
-// refusal, thrown as the mount table throws; a link outside /dev reaching a file under it is carried by the host's
-// tree, so that file is bound at its real place, where the fresh /dev would hide it.
+// refusal, thrown as the mount table throws, and so is one under the covered /tmp; a link in a bound tree reaching
+// a file under /dev is carried by that tree, so the file is bound at its real place, where the fresh /dev would
+// hide it, the tree itself bound back under /tmp.
 test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
-  "the no-plan table: a link under the fresh /dev that nothing carries throws by name; a link outside it reaching a file under it binds that file at its real place",
-  () => {
+  "the no-plan table: a link under the fresh /dev or the covered /tmp that nothing carries throws by name; a link in a bound tree reaching a file under /dev binds that file at its real place",
+  async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
     using outside = mkdtempDisposableSync(join(OUTSIDE_ENTRY ?? sep, "verbatim-plan-test-"));
     const real = realpathSync(scratch.path);
@@ -190,40 +231,49 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
     symlinkSync(target, devLink);
     symlinkSync(devFile, hostLink);
 
-    expect(() => remadeTable("bwrap", [{ from: target, at: devLink }])).toThrow(
+    await expect(bareTable("bwrap", [{ from: target, at: devLink }])).rejects.toThrow(
       `${devLink} ${LINK_OUTSIDE}`,
     );
-    expect(remadeTable("bwrap", [{ from: devFile, at: hostLink }])).toEqual([
+    await expect(bareTable("bwrap", [{ from: devFile, at: hostLink }])).rejects.toThrow(
+      `${hostLink} ${LINK_OUTSIDE}`,
+    );
+    const carried = await bareTable("bwrap", [{ from: devFile, at: hostLink }], [real]);
+    expect(carried.filter((each) => within("/dev", each.at))).toEqual([
       { from: devFile, at: devFile, readOnly: true },
+    ]);
+    expect(carried.filter((each) => !within("/dev", each.at))).toEqual([
+      { from: real, at: real, readOnly: false },
     ]);
   },
 );
 
-// A configured link reaching the root of an entry the fence remakes would land there once the host's tree carried
-// it to its real place, a bind over the fresh entry whole: the refusal reads the destination after the move, in a
-// plan and in the no-plan table alike; unshare leaves /dev the host's, so the link stays the host's too.
+// A configured link reaching the root of an entry the fence remakes would land there once a tree carried it to its
+// real place, a bind over the fresh entry whole: the refusal reads the destination after the move, in a plan and
+// in the no-plan table alike; unshare leaves /dev the host's, so the link stays the host's too.
 test.skipIf(!CLAIMABLE)(
   "a configured link reaching the root of an entry the fence remakes is refused by name after its move, in a plan and in the no-plan table alike",
-  () => {
+  async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
-    const link = join(realpathSync(scratch.path), "devices");
+    const real = realpathSync(scratch.path);
+    const link = join(real, "devices");
     symlinkSync("/dev", link);
     const configured: Rebind[] = [{ from: "/dev", at: link }];
-    // The claim's entry is not the scratch's, so the link stands outside everything the fence makes.
+    // The claim's entry is not the scratch's, and the scratch is a needed tree, so that tree carries the link
+    // wherever the fence makes the scratch's entry fresh.
     const input = {
       at: OUTSIDE_CLAIM,
       tree: LINKED_TREE,
       root: LINKED_ROOT,
-      needed: [LINKED_ROOT],
+      needed: [LINKED_ROOT, real],
     };
     const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
 
     expect(plan({ ...input, configured, fresh: remade })).toEqual({
       refused: `/dev ${AT_FRESH_ROOT}`,
     });
-    expect(() => remadeTable("bwrap", configured)).toThrow(`/dev ${AT_FRESH_ROOT}`);
+    await expect(bareTable("bwrap", configured, [real])).rejects.toThrow(`/dev ${AT_FRESH_ROOT}`);
     expect(plan({ ...input, configured })).toMatchObject({ rebind: [] });
-    expect(remadeTable("unshare", configured)).toEqual([]);
+    expect(await bareTable("unshare", configured, [real])).toEqual([]);
   },
 );
 
@@ -854,7 +904,8 @@ test.skipIf(!CLAIMABLE)(
           { from: real, at: real },
         ],
         configured,
-        fresh: [],
+        // With a claim shown, unshare holds a mount namespace and covers /tmp.
+        fresh: ["/tmp"],
       });
       // The image's own root shows nothing of the host, so the container binds its mounts itself, the configured
       // paths among them, and makes the whole root fresh; the plan judges the configured paths and places the tree.

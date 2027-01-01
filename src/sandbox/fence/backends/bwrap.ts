@@ -1,29 +1,36 @@
-// bubblewrap: a new network namespace with the filesystem bound through as it is. bwrap raises loopback inside
-// the namespace itself. A container runtime that forbids the mount namespace bwrap needs fails the control with
+// bubblewrap: a new network namespace with the filesystem bound through as it is, but for the entries made fresh:
+// /dev, which bwrap remakes, and /tmp, covered with a tmpfs of the run's own, the trees the run needs under it
+// bound back, so a harness spelling /tmp itself leaves nothing on the host. bwrap raises loopback inside the
+// namespace itself. A container runtime that forbids the mount namespace bwrap needs fails the control with
 // bwrap's own message, which the probe reports. A plan is rendered as flags in mount order: the tmpfs over the
 // claim's entry, the trees bound back into it (a configured path read-only), the bundle read-only at its own path
-// under the temp root, the tree at the claim; every mount point is made in the tmpfs or under the temp root, never
+// under the temp root, the tree at the claim; every mount point is made in a tmpfs or under the temp root, never
 // elsewhere on this host, and the program is started from the bundle. `--cap-drop ALL` takes every capability from
 // the program, a UID 0 caller's included, which bwrap would otherwise let it keep, so the cover stays.
 
+import { uniq } from "es-toolkit";
 import { rebased } from "../../../shared/fs.ts";
-import { remadeTable } from "../select/plan.ts";
-import type { FailureKind, FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
+import { remadeTable, TEMP_ENTRY } from "../select/plan.ts";
+import type {
+  FailureKind,
+  FenceBackend,
+  FencedProgram,
+  PlanMount,
+  RootPlan,
+} from "../select/records.ts";
 import { hostCommand, toolAbsent } from "../select/util.ts";
 
 const TOOL = "bwrap";
+
+function bound(mounts: readonly PlanMount[]): readonly string[] {
+  return mounts.flatMap((mount) => [mount.readOnly ? "--ro-bind" : "--bind", mount.from, mount.at]);
+}
 
 function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
   const { bundle } = program.mounts;
 
   return [
-    "--tmpfs",
-    plan.entry,
-    ...plan.rebind.flatMap((mount) => [
-      mount.readOnly ? "--ro-bind" : "--bind",
-      mount.from,
-      mount.at,
-    ]),
+    ...bound(plan.rebind),
     "--ro-bind",
     bundle.from,
     bundle.at,
@@ -33,21 +40,15 @@ function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
   ];
 }
 
-// With no plan the host's tree stands as it is but for the fresh /dev, so a configured path under it is bound there.
-function remade(program: FencedProgram): readonly string[] {
-  return remadeTable(TOOL, program.mounts.configured).flatMap((mount) => [
-    "--ro-bind",
-    mount.from,
-    mount.at,
-  ]);
-}
-
 function wrap(program: FencedProgram): readonly string[] {
   const { plan, mounts } = program;
   const script =
     plan === undefined
       ? program.script
       : rebased(program.script, mounts.bundle.from, mounts.bundle.at);
+  // The claim's entry is covered first, the temp directory after it, once where the claim sits under it.
+  const covered = plan === undefined ? [TEMP_ENTRY] : uniq([plan.entry, TEMP_ENTRY]);
+  const rebound = plan === undefined ? bound(remadeTable(TOOL, mounts)) : placing(plan, program);
 
   return [
     TOOL,
@@ -62,7 +63,8 @@ function wrap(program: FencedProgram): readonly string[] {
     "/dev",
     "--proc",
     "/proc",
-    ...(plan === undefined ? remade(program) : placing(plan, program)),
+    ...covered.flatMap((entry) => ["--tmpfs", entry]),
+    ...rebound,
     "--chdir",
     program.cwd,
     "--",

@@ -29,6 +29,7 @@ import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.
 import { containers } from "../../../../src/sandbox/fence/backends/container.ts";
 import { LINK_OUTSIDE } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { FenceBackend } from "../../../../src/sandbox/fence/select/records.ts";
+import { within } from "../../../../src/shared/fs.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { git, initRepository } from "../../../helpers/host/git.ts";
@@ -642,8 +643,14 @@ test("a sandbox that claims nothing carries the host's table with the fence's re
   });
 
   await using unclaimed = await layBoth(caller, false);
-  // bwrap remakes /dev whatever the run claims, so the table is the host's with that entry fresh and nothing bound.
-  expect(unclaimed.sandbox.mounts).toEqual({ base: "host", fresh: ["/dev"], binds: [] });
+  // bwrap remakes /dev and covers /tmp whatever the run claims, so the table is the host's with those entries fresh
+  // and the run's own trees under them bound back, the temp root when it sits under /tmp; nothing of the caller's.
+  expect(unclaimed.sandbox.mounts).toMatchObject({ base: "host", fresh: ["/dev", "/tmp"] });
+  const binds = unclaimed.sandbox.mounts?.binds ?? [];
+  expect(binds.some((bind) => bind.at === unclaimed.sandboxRoot)).toBe(
+    within("/tmp", unclaimed.sandboxRoot),
+  );
+  expect(binds.filter((bind) => !within("/dev", bind.at) && !within("/tmp", bind.at))).toEqual([]);
   plantSkill(join(unclaimed.sandboxRoot, ".agents", "skills"), "root-sk", "Root Sk");
   const names = namesOf(skillsOf(unclaimed.sandbox, []));
   expect(names).toContain("Home Sk");

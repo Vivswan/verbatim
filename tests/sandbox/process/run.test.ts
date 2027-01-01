@@ -15,12 +15,16 @@ import {
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readFileSync,
   realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { Readable } from "node:stream";
+import type { Subprocess } from "bun";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
 import type {
@@ -62,9 +66,11 @@ import {
 } from "../../../src/sandbox/process/run.ts";
 import { packageRoot } from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
+import { isRunning } from "../../../src/shared/temp.ts";
 import {
   documentWith,
   exampleProfile,
+  HOOK_MARKER,
   MODEL,
   readFileTurn,
   scriptedRequests,
@@ -83,6 +89,8 @@ import { CLAIM, failedAs, measuredClaim } from "./fixtures.ts";
 setDefaultTimeout(SANDBOX_CAP);
 
 const HELLO: Turn = { type: "user", text: "--hello: say hello." };
+// The child of the signal test: a sandbox of the example's opened under none, one turn held by its hook or let finish.
+const CHILD = resolve(import.meta.dir, "run_child.ts");
 const NOTES_QUESTION: Turn = { type: "user", text: "What does notes.txt say?" };
 const COMPACT: Turn = { type: "compact" };
 const BINARY = await exampleBinary();
@@ -323,6 +331,58 @@ test("a seed the plug-in refused leaves nothing under the temp root", async () =
     "seed refused",
   );
   expect(tmp.leftovers()).toEqual([]);
+});
+
+/** The child started in `mode`; its first stdout line is the sandbox root it opened, its last the recorder's call count. */
+function startChild(mode: "held" | "finishing"): Subprocess<"ignore", "pipe", "inherit"> {
+  return Bun.spawn([process.execPath, CHILD, mode, BINARY.path, BINARY.version], {
+    stdout: "pipe",
+    stderr: "inherit",
+  });
+}
+
+async function readLines(stdout: ReadableStream<Uint8Array>, count: number): Promise<string[]> {
+  const lines: string[] = [];
+  for await (const line of createInterface({ input: Readable.from(stdout) })) {
+    lines.push(line);
+    if (lines.length === count) return lines;
+  }
+
+  throw new Error(`the child ended after ${lines.length} of ${count} lines`);
+}
+
+// The pid the held hook left in its marker, 0 until the file holds one.
+function markerPid(marker: string): number {
+  if (!existsSync(marker)) return 0;
+
+  return Number.parseInt(readFileSync(marker, "utf8"), 10) || 0;
+}
+
+// The sandbox's spawn topology is what lets a signal take the root while a harness runs in it: the fenced program
+// in a group of its own, registered as a writer, and the inner program's own handler stopping the harness. A change
+// to any of the three leaves the root or the harness, which the temp module's tests, on children of their own,
+// never reach. The control is the same run left to finish, its one recorder call on record.
+test("SIGTERM to a process with a turn in flight ends the harness, removes the temp root, and ends the process by the signal; the same run left to finish leaves none either", async () => {
+  await using held = startChild("held");
+  const [root = ""] = await readLines(held.stdout, 1);
+  const marker = join(root, "workspace", HOOK_MARKER);
+  await expect.poll(() => markerPid(marker), { timeout: SANDBOX_CAP, interval: 20 }).not.toBe(0);
+  const harness = markerPid(marker);
+  expect(isRunning(harness)).toBe(true);
+  expect(existsSync(root)).toBe(true);
+  held.kill("SIGTERM");
+  await held.exited;
+
+  expect(held.signalCode).toBe("SIGTERM");
+  expect(isRunning(harness)).toBe(false);
+  expect(existsSync(root)).toBe(false);
+
+  await using finishing = startChild("finishing");
+  const [finished = "", calls = ""] = await readLines(finishing.stdout, 2);
+
+  expect(await finishing.exited).toBe(0);
+  expect(calls).toBe("calls=1");
+  expect(existsSync(finished)).toBe(false);
 });
 
 // Hand-written result records, read as the inner program's file would hold them.

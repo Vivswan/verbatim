@@ -5,16 +5,19 @@
 //
 // A plan opens the mount namespace too, with the host's propagation left as it is: the kernel makes the mounts of
 // a namespace a user namespace owns slaves of the host's, so nothing made here reaches the host. The prelude binds
-// the host's root at the scratch and enters it before the tmpfs covers the claim's entry, so every source it binds
-// after that is read through the stage; the bundle is the last of its counted triples, read-only at its own path
-// under the temp root, and the program is started from it. A stage still reachable once the cwd has moved onto the
-// claim is detached and removed, or the run stops; one a claim under the temp root's own entry covered with the
-// tmpfs is reachable by no path inside (umount addresses a mount by its path, the cwd's included, so it cannot be
-// detached either) and stays attached unseen, its copy under the rebound root an empty directory the run leaves.
-// The harness starts inside a nested user namespace that keeps the uid and loopback and holds no capability over
-// these mounts, so it cannot lift the cover.
+// the host's root at the scratch and enters it before any tmpfs, so every source it binds after that is read
+// through the stage. A tmpfs covers the claim's entry, then one the host's /tmp, the run's own trees under them
+// among the rebinds, so a harness spelling /tmp itself leaves nothing on the host; the bundle is the last of the
+// counted triples, read-only at its own path under the temp root, and the program is started from it. A stage
+// still reachable once the cwd has moved onto the claim is detached and removed, or the run stops; one under a
+// covered entry (the temp root's own, under /tmp as a rule) is reachable by no path inside (umount addresses a
+// mount by its path, the cwd's included, so it cannot be detached either) and stays attached unseen, its copy under
+// the rebound root an empty directory the run leaves. Without a plan no mount namespace opens, and the temp
+// variables alone point the harness at the sandbox's temp directory. The harness starts inside a nested user
+// namespace that keeps the uid and loopback and holds no capability over these mounts, so it cannot lift the cover.
 
 import { rebased } from "../../../shared/fs.ts";
+import { TEMP_ENTRY } from "../select/plan.ts";
 import {
   CONTROL_FAILED,
   type FailureKind,
@@ -44,8 +47,12 @@ const PRELUDE_PROGRAMS = [
 ];
 
 /**
- * The prelude a plan runs: the entry, the tree, the claim, the scratch, then the counted rebinds as source, path,
- * and mode triples (`ro` or `rw`), each taken off the front, then the program. A read-only one is bound with
+ * The prelude a plan runs: the entry, the tree, the claim, the scratch, the temp directory to cover (empty where the
+ * entry is it), then the counted rebinds as source, path, and mode triples (`ro` or `rw`), each taken off the
+ * front, then the program. While the mounts are made the programs are found through the stage, by PATH's
+ * directories spelled relative to it: the tmpfs over /tmp hides a PATH directory under it (the unit launcher's
+ * scratch bin) until its own rebind, and the host's PATH is back before the cwd moves onto the claim. A read-only
+ * one is bound with
  * util-linux's `ro=recursive` (since 2.39, through the kernel's mount API), so a mount nested under the source is
  * read-only too, then remounted read-only plain: a util-linux before 2.39 skips the argument whole and the old
  * syscall ignores it, so the plain remount is what holds the top on every version. A mount point already standing
@@ -55,14 +62,16 @@ const PRELUDE_PROGRAMS = [
  * included.
  */
 export const PLACE_THEN_EXEC = [
-  "entry=$1 tree=$2 at=$3 stage=$4 n=$5",
-  "shift 5",
+  "entry=$1 tree=$2 at=$3 stage=$4 temp=$5 n=$6",
+  "shift 6",
   `for p in ${PRELUDE_PROGRAMS.join(" ")}; do command -v "$p" >/dev/null || { echo "$p: not found" >&2; exit 127; }; done`,
   `mnt() { mount "$@" && return 0; [ "$?" -eq 32 ] && exit 32; exit ${CONTROL_FAILED}; }`,
   `mkdir -p "$stage" || exit ${CONTROL_FAILED}`,
   'mnt --rbind / "$stage"',
   `cd "$stage" || exit ${CONTROL_FAILED}`,
+  'host=$PATH; staged=; IFS=:; for d in $PATH; do if [ -z "$staged" ]; then staged=.$d; else staged="$staged:.$d"; fi; done; unset IFS; PATH=$staged',
   'mnt -t tmpfs tmpfs "$entry"',
+  '[ -z "$temp" ] || mnt -t tmpfs tmpfs "$temp"',
   "k=0",
   'while [ "$k" -lt "$n" ]; do',
   "  src=$1 dst=$2 mode=$3",
@@ -73,6 +82,7 @@ export const PLACE_THEN_EXEC = [
   "done",
   `mkdir -p "$at" || exit ${CONTROL_FAILED}`,
   'mnt --rbind ".$tree" "$at"',
+  "PATH=$host",
   `cd "$at" || exit ${CONTROL_FAILED}`,
   'mountpoint -q "$stage"; m=$?',
   `if [ "$m" -eq 0 ]; then umount -l "$stage" && rmdir "$stage" || exit ${CONTROL_FAILED}; elif [ "$m" -ne 32 ]; then exit ${CONTROL_FAILED}; fi`,
@@ -100,6 +110,7 @@ function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
     plan.tree,
     program.cwd,
     plan.scratch,
+    plan.entry === TEMP_ENTRY ? "" : TEMP_ENTRY,
     String(bound.length),
     ...bound.flatMap((mount) => [mount.from, mount.at, mount.readOnly ? "ro" : "rw"]),
     rebased(program.script, bundle.from, bundle.at),

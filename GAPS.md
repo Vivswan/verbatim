@@ -34,6 +34,8 @@ A claude-code message is bounded by the canonical JSON of one block and by the o
 
 Across harnesses, a live run whose session claims a cwd needs a fence that can bind the laid workspace at that path: bwrap and `unshare` need a host that lets them mount inside a new mount namespace (`unshare` from an unprivileged user namespace), docker needs its daemon, docker and podman the image; where none can, `request --live` and `--check` refuse by name, never running in another tree.
 
+Across harnesses, a fence holding a mount namespace (bwrap, `unshare` while it shows a claim) covers the host's `/tmp` with a tmpfs and binds the run's trees back under it, so a harness spelling `/tmp` leaves nothing on the host; the container's `/tmp` is the image's own; under `unshare` with no claim and under `none`, the temp variables alone point the harness at the sandbox's temp directory.
+
 In a pod under the containerd default AppArmor profile, which carries `deny mount`, the `unshare` fence's `open_tree` succeeds and `move_mount` returns EACCES, which util-linux prints as `bind / failed`; the refusal quotes that line, spelled in the C locale on every host.
 
 Across harnesses, the package root verbatim runs from reaches the harness at `package` under the temp root, so a session claiming a cwd over or inside that checkout is fenced like any other while the harness binary lives outside it; a fenced run at such a claim is unmeasured. A source checkout holds its own node_modules, since its scripts run from that path.
