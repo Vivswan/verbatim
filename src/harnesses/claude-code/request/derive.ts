@@ -148,13 +148,11 @@ import {
 } from "./settings.ts";
 import {
   type DeferredListing,
-  type InlineResume,
   inlineResumeOf,
   type LoadedTools,
   loadedToolsOf,
   loadedToolsUnder,
   mcpRuleRefusal,
-  type ResumeTools,
   refuseAdditionUnmeasured,
   refuseDenyUnmeasured,
   refuseDroppedLoaded,
@@ -493,6 +491,9 @@ interface TurnInputs {
   /** The steps since the session's last compaction boundary, all of them with none: a turn after the boundary reads its pieces against their attachment rows (GAPS `reopening-rows`). */
   readonly since: readonly Step[];
 
+  /** Whether the latest snapshot row turned tool search off, so the turn sends no deferred listing and withdraws none of its names (GAPS `tool-order`). */
+  readonly inline: boolean;
+
   /** Whether the turn runs under another model string than the session's latest model row names (GAPS `model-switch`). */
   readonly switched: boolean;
   readonly exemplars: LiveRequests;
@@ -672,15 +673,18 @@ function listedNames(deltas: readonly JsonObject[], added: string, removed: stri
 // delta rows since the last boundary leave (the rows a turn after it reads, GAPS `reopening-rows`) refuses by file
 // as a run outside the process, the first such server named: what the harness sends for it follows a handshake no
 // derivation performs (its tools the rows lack joined the turn's deferred listing in every capture, GAPS
-// `mcp-row-tool`); a server the rows stand for is read from them.
+// `mcp-row-tool`); a server the rows stand for is read from them. With tool search off (`inline`) a server's tools
+// ride inline from the snapshot row alone and a delta row counts for nothing (`announcedOf`), so the row alone
+// stands for a server.
 function refuseUnseenServers(
   servers: McpServers,
   snapshot: Snapshot | undefined,
   since: readonly Step[],
+  inline: boolean,
 ): void {
   if (servers.names.size === 0) return;
 
-  const deltas = attachmentsOf(since, DEFERRED_DELTA_KIND);
+  const deltas = inline ? [] : attachmentsOf(since, DEFERRED_DELTA_KIND);
   const listed = [...listedNames(deltas, "addedNames", "removedNames")]
     .filter(isMcpName)
     .map((name) => resolvedServer(name, servers, "the session's deferred-tool rows list"))
@@ -693,7 +697,9 @@ function refuseUnseenServers(
     kind: "server",
     file: servers.file,
     key: fieldPath(MCP_SERVERS_KEY, servers.names.get(unseen) ?? unseen),
-    effect: `none of whose tools the latest ${SNAPSHOT_KIND} row carries or the deferred listing lists, so what the harness sends for it follows a handshake`,
+    effect: inline
+      ? `none of whose tools the latest ${SNAPSHOT_KIND} row carries, and a deferred-tool row counts for nothing with tool search off, so what the harness sends for it follows a handshake`
+      : `none of whose tools the latest ${SNAPSHOT_KIND} row carries or the deferred listing lists, so what the harness sends for it follows a handshake`,
     row: "mcp-row-tool",
   });
 }
@@ -803,9 +809,16 @@ function announcedOf(
   });
   const ofKind = (kind: string): JsonObject[] => rows.filter((row) => row.type === kind);
   const agentDeltas = ofKind(AGENT_DELTA_KIND);
-  const listedTools = listedNames(ofKind(DEFERRED_DELTA_KIND), "addedNames", "removedNames");
+  const listedTools = [...listedNames(ofKind(DEFERRED_DELTA_KIND), "addedNames", "removedNames")];
   const listedTypes = listedNames(agentDeltas, "addedTypes", "removedTypes");
-  const withdrawnTools = withdrawnToolsOf(difference([...listedTools], listing), servers);
+  // With tool search off the turn sends no deferred listing and withdraws none of a delta row's names: such a row
+  // changed nothing at a fenced opening and on a continuing turn at 2.1.358 (GAPS `tool-order`).
+  const { deferredNames, withdrawnTools } = inputs.inline
+    ? { deferredNames: [], withdrawnTools: { mcp: [], builtIn: [] } }
+    : {
+        deferredNames: difference(listing, listedTools),
+        withdrawnTools: withdrawnToolsOf(difference(listedTools, listing), servers),
+      };
 
   const compacted = compactedOf(inputs);
   const afterTurn = since.slice(since.findLastIndex(isPersonsTurn) + 1);
@@ -815,7 +828,7 @@ function announcedOf(
 
   return {
     model: switched || modelAfresh,
-    deferred: difference(listing, [...listedTools]),
+    deferred: deferredNames,
     withdrawnTools,
     withdrawnAgents: difference([...listedTypes], agentTypes).sort(),
     removedServerTools: loaded.stale.map((tool) => tool.name).sort(compareListedNames),
@@ -2173,49 +2186,17 @@ function refuseAutoMode(trajectory: TrajectoryWithSteps): void {
 }
 
 // With tool search off the opening sends no deferred-tools piece (the inline-tools member under fable; GAPS
-// `inline-tools`), so the derive leaves the piece out. A session whose rows also list deferred tools in a
-// deferred_tools_delta row (a listing that moved while tool search was on), or that loaded a tool through
-// ToolSearch from an MCP server the config file no longer names (a withdrawal due), has an opening no capture
-// shows under tool search off: refused by that reason, rather than a withdrawal composed for a piece that is not
-// sent (GAPS `inline-switch`); the rows since the last boundary count, as `reopening-rows` has it.
-function refuseMovedListingUnderInline(since: readonly Step[], loaded: LoadedTools): void {
-  const deltas = attachmentsOf(since, DEFERRED_DELTA_KIND);
-  if (deltas.length > 0) {
-    throw new Error(
-      `the session's rows carry a ${DEFERRED_DELTA_KIND} row and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries with tool search off after the deferred listing moved is unmeasured (GAPS inline-switch); run with --live`,
-    );
-  }
+// `inline-tools`), so the derive leaves the piece out, and a deferred_tools_delta row changes nothing (measured at
+// 2.1.358, `announcedOf`). A session that loaded a tool through ToolSearch from an MCP server the config file no
+// longer names (a withdrawal due) has a turn no capture shows under tool search off: refused by that reason,
+// rather than a withdrawal composed for a piece that is not sent (GAPS `tool-order`).
+function refuseStaleLoadedUnderInline(loaded: LoadedTools): void {
   if (loaded.stale.length === 0) return;
 
   const names = loaded.stale.map((tool) => tool.name).join(", ");
   throw new Error(
-    `the session loaded ${names} through ToolSearch from an MCP server the config file no longer names, and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what the opening carries for their withdrawal with tool search off is unmeasured (GAPS inline-switch); run with --live`,
+    `the session loaded ${names} through ToolSearch from an MCP server the config file no longer names, and its latest ${SNAPSHOT_KIND} row lacks ${TOOL_SEARCH}; what a turn carries for their withdrawal with tool search off is unmeasured (GAPS tool-order); run with --live`,
   );
-}
-
-/** The resume's tools: the inline resume where the row turned tool search off, and the list with the own tools it adds. */
-interface ResumeInputs {
-  readonly inline: InlineResume | undefined;
-  readonly resume: ResumeTools;
-  readonly loaded: LoadedTools;
-}
-
-// The tools the resume sends under the row, the tools the session loaded through ToolSearch, the listing, and
-// the profile's member requests, whose inline-tools member supplies the binary's own definitions with tool search
-// off: a dropped MCP tool the session loaded refuses (`refuseDroppedLoaded`).
-function resumeOf(
-  main: TrajectoryWithSteps,
-  tools: JsonValue | undefined,
-  members: LiveRequests["members"],
-  snapshot: Snapshot | undefined,
-  deferred: DeferredListing,
-  servers: McpServers,
-): ResumeInputs {
-  const loaded = loadedToolsUnder(loadedToolsOf(main), servers);
-  refuseDroppedLoaded(snapshot, loaded.all);
-  const inline = inlineResumeOf(tools, snapshot);
-
-  return { inline, loaded, resume: toolListOf(tools, snapshot, inline, loaded, deferred, members) };
 }
 
 /** The body under the turn's effort, and the per-turn control the composer replays where the body carries one. */
@@ -2314,21 +2295,20 @@ function liveExemplarOf(exemplars: LiveRequests, turn: Turn): LiveRequest {
 
 /**
  * What the rendering reads beside the turn's inputs. `file` is the session's own file with its efforts, which the
- * body's control reads (`inputs.written` is its rows alone); `toolSearch` is off under an inline resume, which
- * strips the callers from the messages and a beta from the head.
+ * body's control reads (`inputs.written` is its rows alone); an inline resume (`inputs.inline`) strips the callers
+ * from the messages and a beta from the head.
  */
 interface StagedTurn {
   readonly inputs: TurnInputs;
   readonly live: LiveRequest;
   readonly file: FileRows;
   readonly tools: JsonValue | undefined;
-  readonly toolSearch: boolean;
   readonly snapshot: Snapshot | undefined;
   readonly answers: ReadonlyMap<string, Block>;
 }
 
 function requestOf(staged: StagedTurn, profile: Profile): Request {
-  const { inputs, live, file, toolSearch, snapshot, answers } = staged;
+  const { inputs, live, file, snapshot, answers } = staged;
   const { turn, model, placement, settings, deferred, layout, document } = inputs;
   const main = inputs.trajectory;
   const { body } = live;
@@ -2352,7 +2332,7 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
     },
   );
   const messages = withTurnBreakpoint(
-    toolSearch ? composition.messages : withoutCallers(composition.messages),
+    inputs.inline ? withoutCallers(composition.messages) : composition.messages,
     turn,
   );
   const { system, replayed } = withPrompt(
@@ -2372,7 +2352,7 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
   const parsed = anthropic.parse(
     wire,
     profile.harness,
-    headOf(live, values, sessionId, toolSearch),
+    headOf(live, values, sessionId, !inputs.inline),
   );
 
   return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
@@ -2400,13 +2380,14 @@ function composeRequest(
 
   const since = sinceCompaction(main.steps);
   const snapshot = snapshotOf(main, settings.mcpServers);
-  refuseUnseenServers(settings.mcpServers, snapshot, since);
   const exemplars = exemplarsOf(filled, opened, turn);
   // The live request of the turn's kind: its body is cloned in the rendering (`requestOf`), and its head goes out
   // as measured but for the session id, the user-agent's entrypoint word, and the advanced-tool-use beta under a
   // resume with tool search off (`headOf`).
   const live = liveExemplarOf(exemplars, turn);
   const { body } = live;
+  const inline = inlineResumeOf(body.tools, snapshot);
+  refuseUnseenServers(settings.mcpServers, snapshot, since, inline !== undefined);
   const model = String(body.model ?? filled.model);
   const turnMessages = bodyMessages(exemplars.turn.body);
   const layout: Layout = layoutOf(turnMessages);
@@ -2418,20 +2399,19 @@ function composeRequest(
   };
   const pieces = markedPieces(exemplarsOf(profile, opened, turn).turn, layout, slots, launch);
   const deferred = deferredListingOf(pieces, settings);
-  const { inline, resume, loaded } = resumeOf(
-    main,
-    body.tools,
-    exemplars.members,
-    snapshot,
-    deferred,
-    settings.mcpServers,
-  );
+  // The tools the session loaded through ToolSearch, a dropped MCP tool among them refusing, and the tools the
+  // resume sends under the row, the inline-tools member supplying the binary's own definitions with tool search
+  // off.
+  const loaded = loadedToolsUnder(loadedToolsOf(main), settings.mcpServers);
+  refuseDroppedLoaded(snapshot, loaded.all);
+  const resume = toolListOf(body.tools, snapshot, inline, loaded, deferred, exemplars.members);
   refuseAdditionUnmeasured(resume.added, turn, layout);
-  if (inline !== undefined) refuseMovedListingUnderInline(since, loaded);
+  if (inline !== undefined) refuseStaleLoadedUnderInline(loaded);
   const inputs: TurnInputs = {
     turn,
     situation: situationOf(main, opened, since, snapshot),
     since,
+    inline: inline !== undefined,
     switched: modelSwitched(main.steps, model),
     model,
     document,
@@ -2457,7 +2437,6 @@ function composeRequest(
       live,
       file: written,
       tools: resume.tools,
-      toolSearch: inline === undefined,
       snapshot,
       answers,
     },

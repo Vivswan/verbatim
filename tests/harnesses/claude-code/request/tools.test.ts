@@ -1139,14 +1139,15 @@ test(
 
       // With tool search off, a tool the session loaded through ToolSearch from a server the config file no longer
       // names has a withdrawal no opening carries (the deferred piece is not sent): refused by that reason, not by
-      // a listing the profile does carry (GAPS inline-switch).
+      // a listing the profile does carry (GAPS tool-order).
       configureMcpServers(placement);
       expect(() =>
         sent(["Write", "WebFetch", "Agent", "Bash"], searchOn, turn, loadedThrough([alpha])),
       ).toThrow(
         `the session loaded ${alpha} through ToolSearch from an MCP server the config file no longer names, and its latest prompt_snapshot row lacks ToolSearch`,
       );
-      // Both at once: the delta row's refusal comes first, as the guard reads it first.
+      // A delta row beside it changes nothing with tool search off (GAPS tool-order), so the stale tool's
+      // refusal stands alone.
       expect(() =>
         sent(
           ["Write", "WebFetch", "Agent", "Bash"],
@@ -1161,7 +1162,9 @@ test(
             }),
           ),
         ),
-      ).toThrow("the session's rows carry a deferred_tools_delta row");
+      ).toThrow(
+        `the session loaded ${alpha} through ToolSearch from an MCP server the config file no longer names`,
+      );
       // The control row under the file: no tool of the server is in the row or the deferred listing, so the request
       // refuses by file; a delta row listing one of its tools as deferred counts, and the control's list stands.
       configureMcpServers(placement, "example");
@@ -1178,6 +1181,12 @@ test(
         }),
       );
       expect(sent(controlRow, own, turn, listed)).toEqual(control);
+      // With tool search off the delta row counts for nothing: the server's tools would ride inline from the row,
+      // and the control row holds none, so the request refuses by file.
+      expect(() => sent(controlRow, searchOn, turn, listed)).toThrow(
+        `${configFile} sets mcpServers.example, none of whose tools the latest prompt_snapshot row carries, and a deferred-tool row counts for nothing with tool search off, ` +
+          "so what the harness sends for it follows a handshake; the derive starts no MCP server outside the process (GAPS mcp-row-tool); run with --live",
+      );
       configureMcpServers(placement, "example", "docs");
       expect(() => sent(row)).toThrow("sets mcpServers.docs, none of whose tools");
 
@@ -1289,68 +1298,76 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
       ].join("\n\n"),
     );
 
-    // A deferred_tools_delta row beside a tool-search-off row: the opening after the listing moved is unmeasured,
-    // so the derive refuses by name. With tool search on the row reads as the harness's own opening, so the turn
-    // continues: the listing cut to the names the row has not listed, then the agents and skills listings. The
-    // environment row makes the session the harness's own; without it a delta row alone opens afresh, the whole
-    // listing sent (measured in the fence, GAPS `prompt-snapshot`).
-    const withDelta = (tools: readonly JsonObject[]): SessionDocument =>
+    // A deferred_tools_delta row beside a tool-search-off row changes nothing: the turn sends no deferred listing
+    // and withdraws none of the row's names (a fenced opening and a continuing turn at 2.1.358, GAPS
+    // `tool-order`). With tool search on the row reads as the harness's own opening, so the turn continues: the
+    // listing cut to the names the row has not listed, then the agents and skills listings. The environment row
+    // makes the session the harness's own; without it a delta row alone opens afresh, the whole listing sent
+    // (measured in the fence, GAPS `prompt-snapshot`).
+    const withDelta = (
+      tools: readonly JsonObject[],
+      delta: JsonObject = DEFERRED_ATTACHMENT,
+    ): SessionDocument =>
       suiteDocument("snapshot-delta-doc", [
         userStep("Say hello."),
         attachmentStep("00000000-0000-4000-8000-0000000000a2", {
           type: "environment",
           snapshot: {},
         }),
-        attachmentStep("00000000-0000-4000-8000-0000000000a3", DEFERRED_ATTACHMENT),
+        attachmentStep("00000000-0000-4000-8000-0000000000a3", delta),
         snapshotRow(tools),
         agentStep("Hello."),
       ]);
-    expect(() =>
-      deriveRequest(
-        withDelta([unknown]),
-        ownProfile(own),
-        turn,
-        placement,
-        fixtureValues(placement, {}),
-      ),
-    ).toThrow(
-      "what the opening carries with tool search off after the deferred listing moved is unmeasured",
+    const turnAfter = (document: SessionDocument): string | undefined =>
+      systemTurnOf(
+        deriveRequest(document, ownProfile(own), turn, placement, fixtureValues(placement, {})),
+      );
+    expect(turnAfter(withDelta([unknown]))).toBe([PIECES.agents, PIECES.skills].join("\n\n"));
+    // A delta row naming a tool the listing lacks draws that tool's withdrawal with tool search on, and nothing
+    // with it off, where the row's other names would have been listed.
+    const goneDelta: JsonObject = {
+      type: "deferred_tools_delta",
+      addedNames: ["verbatim_gone_tool"],
+      removedNames: [],
+    };
+    expect(turnAfter(withDelta([unknown], goneDelta))).toBe(
+      [PIECES.agents, PIECES.skills].join("\n\n"),
     );
-    // The rows since the last boundary alone count (GAPS `reopening-rows`): the delta row before a boundary beside
-    // the tool-search-off row since it derives, the listing having moved before the harness's own compaction; the
-    // same row since the boundary refuses as above.
-    const deltaStep = attachmentStep("00000000-0000-4000-8000-0000000000a4", DEFERRED_ATTACHMENT);
-    const acrossBoundary = (deltaSince: boolean): SessionDocument =>
+    expect(turnAfter(withDelta(onRow, goneDelta))).toContain(
+      "The following deferred tools are no longer available in this session. Do not search for them \u2014 ToolSearch will return no match:\nverbatim_gone_tool",
+    );
+    // An opening (no environment row) with the delta row beside the tool-search-off row sends what the opening
+    // without it sends.
+    const openingWithDelta = suiteDocument("snapshot-delta-opening-doc", [
+      userStep("Say hello."),
+      attachmentStep("00000000-0000-4000-8000-0000000000a6", goneDelta),
+      snapshotRow([unknown]),
+      agentStep("Hello."),
+    ]);
+    expect(turnAfter(openingWithDelta)).toBe(systemTurnOf(off));
+    // A delta row before a boundary or since it leaves the continuing turn after the boundary (the environment row
+    // makes the session the harness's own) as a session with no such row derives it under the tool-search-off
+    // row: neither a listing nor a withdrawal is sent with tool search off.
+    const deltaStep = attachmentStep("00000000-0000-4000-8000-0000000000a4", goneDelta);
+    const acrossBoundary = (delta: "none" | "before" | "since"): SessionDocument =>
       suiteDocument("snapshot-delta-compacted-doc", [
         userStep("Say hello."),
-        ...(deltaSince ? [] : [deltaStep]),
+        attachmentStep("00000000-0000-4000-8000-0000000000a5", {
+          type: "environment",
+          snapshot: {},
+        }),
+        ...(delta === "before" ? [deltaStep] : []),
         agentStep("Hello."),
         boundaryStep(),
-        ...(deltaSince ? [deltaStep] : []),
+        ...(delta === "since" ? [deltaStep] : []),
         snapshotRow([unknown]),
         userStep("Again."),
         agentStep("Hello again."),
       ]);
-    expect(() =>
-      deriveRequest(
-        acrossBoundary(false),
-        ownProfile(own),
-        turn,
-        placement,
-        fixtureValues(placement, {}),
-      ),
-    ).not.toThrow();
-    expect(() =>
-      deriveRequest(
-        acrossBoundary(true),
-        ownProfile(own),
-        turn,
-        placement,
-        fixtureValues(placement, {}),
-      ),
-    ).toThrow(
-      "what the opening carries with tool search off after the deferred listing moved is unmeasured",
-    );
+    const withoutDelta = turnAfter(acrossBoundary("none"));
+    expect(withoutDelta).toBeDefined();
+    expect(turnAfter(acrossBoundary("before"))).toBe(withoutDelta);
+    expect(turnAfter(acrossBoundary("since"))).toBe(withoutDelta);
     expect(
       systemTurnOf(
         deriveRequest(
