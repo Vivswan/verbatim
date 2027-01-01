@@ -1210,8 +1210,7 @@ test(
       // as the row has it, its server named or not.
       const loaded = loadedThrough(read, [alpha]);
       configureMcpServers(placement, "example");
-      // The row's served tool counts as a loaded tool of a named server, so a gone server's loaded tool joins
-      // it among the MCP tools instead of standing before the placeholder.
+      // A gone server's loaded tool rides after the row's served one in load order, the placeholder before the last.
       expect(sent([...controlRow, alpha], own, turn, loadedThrough(read, [alpha, delta]))).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
@@ -1234,9 +1233,8 @@ test(
         rowLine(alpha),
       ]);
 
-      // An own tool the row lacks that the session loaded through ToolSearch rides as loaded, before the placeholder
-      // as a name the listing lacks, and a tool the shape row declares after it follows it there, not the own slot
-      // (GAPS declared-tools).
+      // An own tool the row lacks that the session loaded through ToolSearch stands at its own place as the record
+      // defines it, and a tool the shape row declares after it follows it there (GAPS declared-tools).
       configureMcpServers(placement);
       const withRead = withTools(
         ["Agent", "Bash", "Read", "DeferredToolPlaceholder", "Write"].map(ownTool),
@@ -1269,16 +1267,16 @@ test(
       ]);
 
       // A row's MCP tool beside a tool ToolSearch loaded outside the string's deferred listing (Grep, the listing being
-      // WebFetch alone): no capture shows the order, and the derive keeps the loaded tool before the placeholder, as
-      // with no MCP tool (GAPS mcp-row-tool).
+      // WebFetch alone): no capture shows the order, and the derive rides the loaded tool after the MCP tools as it
+      // does a gone server's, the placeholder before the last (GAPS mcp-row-tool).
       const loadedGrep = loadedThrough(read, ["Grep"]);
       configureMcpServers(placement, "example");
       expect(sent([...controlRow, alpha], own, turn, loadedGrep)).toEqual([
         ...control.slice(0, 2),
         rowLine("Write"),
-        "Grep: Grep, as the record says. (deferred)",
-        placeholderLine,
         rowLine(alpha),
+        placeholderLine,
+        "Grep: Grep, as the record says. (deferred)",
       ]);
 
       // With tool search off, a tool the session loaded through ToolSearch from a server the config file no longer
@@ -1421,12 +1419,12 @@ test(
 
 // The hand-authored MCP-tools session: its snapshot row carries the string's own tools and three MCP tools of a
 // server no config file names, one more of them the session loaded through ToolSearch (a `deferred_tools_record`
-// row defines it; the session carries no delta row), and its last shape row declares them all. The derive carries every MCP tool after the own tools by name, the loaded one among
+// row defines it; the session carries no delta row), and its last shape row declares them all. The derive carries the row's MCP tools after the own tools by name, the loaded one after
 // them, the placeholder before the last, each as the row or the record defines it (the session supplies the tools,
 // GAPS declared-tools, mcp-row-tool). A session of one prompt has the same shape row but a snapshot row without
 // tools (the harness writes them from its second row on): every tool rides as the shape row defines it, the own
 // tools included, so the list is the same.
-test("the MCP-tools session derives its declared MCP tools after the own tools by name, the loaded one among them, from its snapshot row or, with a row carrying no tools, from its shape row, the same list", async () => {
+test("the MCP-tools session derives its declared MCP tools after the own tools by name, the loaded one after them, from its snapshot row or, with a row carrying no tools, from its shape row, the same list", async () => {
   await withScratch(async (home) => {
     const placement = { home, userHome: home, workspace: WORKSPACE, tree: FULL_TREE };
     const read = await readSession(MCP_TOOLS_SESSION);
@@ -1675,9 +1673,10 @@ test("a session with a prompt_snapshot row alone opens afresh; with tool search 
 // A tool loaded during the session through ToolSearch rides the resume's tool list (three probe suites the harness
 // ran itself in the fence, each read back and resumed under fable, one under sonnet-5-5): in the order the
 // `tool_reference` blocks first appear, a name the string's deferred listing holds at its name's place among the
-// own tools, any other after the row's tools before the placeholder, each defined by its `deferred_tools_record`
-// entry, `defer_loading` included (GAPS tool-order).
-test("ToolSearch-loaded tools join in the stored results' first-reference order, a listed one at its name's place among the own, another before the placeholder, each its record entry; an unrecorded reference loads nothing", async () => {
+// own tools, any other after every own tool with the placeholder before the last, each defined by its
+// `deferred_tools_record` entry, `defer_loading` included, or by the snapshot row where it lists the tool (GAPS
+// tool-order, mcp-row-tool).
+test("ToolSearch-loaded tools join in first-reference order, a listed one at its name's place among the own, another after the own tools, the placeholder before the last, each the record's or the row's; an unrecorded reference loads nothing", async () => {
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
     const turn = { type: "user", text: "Next." } as const;
@@ -1723,7 +1722,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     const beta = "mcp__example__beta";
     const two = [search("s1", [alpha, beta], 9), search("s2", [beta], 8)];
     expect(sent(loaded(two, [alpha, beta]))).toEqual(
-      lines(["Agent", "Bash", "Read", beta, alpha, "DeferredToolPlaceholder", "Write"]),
+      lines(["Agent", "Bash", "Read", "Write", beta, "DeferredToolPlaceholder", alpha]),
     );
     // A reference no record row defines names a tool the run lacks, whose reference the result drops: not loaded.
     expect(sent(loaded([search("s1", ["Grep"], 1)], []))).toEqual(lines(ownNames));
@@ -1762,8 +1761,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
       "the resume's tool list cannot place",
     );
 
-    // An own tool the snapshot row lacks that the session also loaded through ToolSearch rides as loaded, the
-    // record's definition being the session's own; the same row with another name loaded composes the same way.
+    // The row lacking Read, beside a load of Read or of an MCP name.
     const lackingRead = (
       searches: readonly Action[],
       recorded: readonly string[],
@@ -1778,8 +1776,8 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
           ),
         }),
       );
-    // An own tool the row lacks that the session also loaded through ToolSearch rides as loaded, the record's
-    // definition being the session's own, before the placeholder as a loaded name the listing lacks.
+    // An own tool the row lacks that the session also loaded through ToolSearch stands at its own place as the
+    // record defines it, the session's own definition; a gone server's loaded tool rides after the own tools.
     expect(sent(lackingRead([search("s1", ["Read"], 1)], ["Read"]))).toEqual([
       "Agent: Agent, as the row says.",
       "Bash: Bash, as the row says.",
@@ -1791,9 +1789,9 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
       "Agent: Agent, as the row says.",
       "Bash: Bash, as the row says.",
       "Read: Read (own) (deferred)",
-      recordLine(alpha),
-      ownLine("DeferredToolPlaceholder"),
       "Write: Write, as the row says.",
+      ownLine("DeferredToolPlaceholder"),
+      recordLine(alpha),
     ]);
 
     // A workspace path carrying the listing's heading: the pieces are cut from the probe's body, so the listing stays whole.
@@ -1802,11 +1800,10 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     const there = placedAt(scratch, heading);
     expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]), there)).toEqual(cronPlaced);
 
-    // A loaded MCP tool's place follows the config file (fenced resumes at 2.1.358 under fable, GAPS
-    // mcp-row-tool): with a loaded tool of a named server present, every loaded MCP tool follows the own tools by
-    // name with letter case aside (`alpha` before `Beta`, where code-unit order and the references put `Beta`
-    // first), a gone server's included, the placeholder before the last; with none served, a gone server's loaded
-    // tools stay before the placeholder in reference order, a named server standing by or not.
+    // A named server's loaded tools sort among the MCP tools after the own tools by name with letter case aside
+    // (`alpha` before `Beta`, where code-unit order and the references put `Beta` first; fenced resumes at 2.1.358
+    // under fable, GAPS mcp-row-tool); a gone server's follow them in reference order, whatever the file names
+    // beside, the placeholder before the last tool.
     const upper = "mcp__example__Beta";
     const delta = "mcp__other__delta";
     const listed = (searches: readonly Action[], recorded: readonly string[]): SessionDocument =>
@@ -1837,12 +1834,11 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     );
     configureMcpServers(placement, "other");
     expect(sent(listed([search("s1", [upper, alpha], 1)], [alpha, upper]))).toEqual(
-      lines(["Agent", "Bash", "Read", upper, alpha, "DeferredToolPlaceholder", "Write"]),
+      lines(["Agent", "Bash", "Read", "Write", upper, "DeferredToolPlaceholder", alpha]),
     );
 
-    // Beside a row's MCP tool, a gone server's loaded tools join the MCP tools after the own tools with no server
-    // named at all (the row's tool rides whatever the file names, and the loaded ones with it), by name, the
-    // placeholder before the last; the row's own definitions stand for the own tools.
+    // Beside a row's MCP tool, which rides whatever the file names, a gone server's loaded tools follow it in
+    // reference order, the placeholder before the last; the row's own definitions stand for the own tools.
     configureMcpServers(placement);
     const rowLine = (name: string): string => `${name}: ${name}, as the row says.`;
     const withRow = (document: SessionDocument, names: readonly string[]): SessionDocument =>
@@ -1859,11 +1855,37 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
       sent(withRow(listed([search("s1", [upper, alpha], 1)], [alpha, upper]), rowNames)),
     ).toEqual([
       ...["Agent", "Bash", "Read", "Write"].map(rowLine),
-      recordLine(alpha),
+      rowLine(delta),
       recordLine(upper),
       ownLine("DeferredToolPlaceholder"),
-      rowLine(delta),
+      recordLine(alpha),
     ]);
+
+    // The class the fenced resume at 2.1.358 measured on sessions that loaded MCP tools mid-session: three tools
+    // of two gone servers loaded as delta, gamma, alpha ride in that order after every own tool, the placeholder
+    // before the last, with the row's definitions where a row lists them, whatever the row's order, and the
+    // record's where no row does, never in name order. One loaded tool the row lists stands last alone, the control.
+    const gamma = "mcp__example__gamma";
+    const threeLoaded = loaded(
+      [search("s1", [delta], 1), search("s2", [gamma], 2), search("s3", [alpha], 3)],
+      [alpha, delta, gamma],
+    );
+    const ownRow = ["Agent", "Bash", "Read", "Write"];
+    expect(sent(withRow(loaded([search("s1", [alpha], 1)], [alpha]), [...ownRow, alpha]))).toEqual([
+      ...ownRow.map(rowLine),
+      ownLine("DeferredToolPlaceholder"),
+      rowLine(alpha),
+    ]);
+    expect(sent(withRow(threeLoaded, [...ownRow, alpha, delta, gamma]))).toEqual([
+      ...ownRow.map(rowLine),
+      rowLine(delta),
+      rowLine(gamma),
+      ownLine("DeferredToolPlaceholder"),
+      rowLine(alpha),
+    ]);
+    expect(sent(threeLoaded)).toEqual(
+      lines([...ownRow, delta, gamma, "DeferredToolPlaceholder", alpha]),
+    );
   });
 });
 
