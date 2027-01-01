@@ -17,9 +17,12 @@ import schema from "../../../../src/harnesses/claude-code/store/record.schema.js
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
+  documentKeys,
   type FieldKey,
   fieldKeys,
   fieldPath,
+  rootIndex,
+  trajectoryKeys,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
@@ -72,16 +75,20 @@ const USAGE_COUNTS = [
 ];
 
 /**
- * One retained object of the fixture's namespace: where it sits in the document, as keys and as the grammar spells
- * it, and the schema definition it is held to (none for a header's harness, which the walk judges by value).
+ * One retained object of the fixture's namespace: where it sits as the grammar spells it and as the document's keys
+ * (`documentKeys` of the path), and the schema definition it is held to (none for a header's harness, which the
+ * walk judges by value).
  */
 interface Holder {
   readonly label: string;
-  readonly keys: readonly FieldKey[];
   readonly path: string;
+  readonly keys: readonly FieldKey[];
   readonly value: JsonValue;
   readonly root?: string;
 }
+
+/** A holder before its keys and value are read off the document. */
+type Site = Omit<Holder, "keys" | "value">;
 
 function rootOf(name: string): string {
   return `${SCHEMA_ID}#/$defs/${name}`;
@@ -97,48 +104,28 @@ function stepRoot(step: Step): string {
 }
 
 // A step's retained records: its own, its parts' payloads, its calls', and the calls' output parts' payloads.
-function stepHolders(
-  step: Step,
-  k: number,
-  i: number,
-  base: readonly FieldKey[],
-): Omit<Holder, "value">[] {
-  const stepKeys: FieldKey[] = [k, "steps", i];
+function stepHolders(step: Step, k: number, i: number, base: readonly FieldKey[]): Site[] {
   const stepPath: FieldKey[] = [...base, "steps", i];
-  const at = (
-    label: string,
-    keys: FieldKey[],
-    grammar: FieldKey[],
-    root: string,
-  ): Omit<Holder, "value"> => ({
+  const at = (label: string, grammar: FieldKey[], root: string): Site => ({
     label,
-    keys: [...stepKeys, ...keys, "extensions", NS],
     path: fieldPath(...stepPath, ...grammar, "extensions", NS),
     root,
   });
-  const under = (key: "record" | "tail", holder: Omit<Holder, "value">): Omit<Holder, "value"> => ({
-    ...holder,
-    keys: [...holder.keys, key],
-    path: `${holder.path}.${key}`,
+  const under = (key: "record" | "tail", site: Site): Site => ({
+    ...site,
+    path: `${site.path}.${key}`,
   });
-  const record = (holder: Omit<Holder, "value">) => under("record", holder);
+  const record = (site: Site) => under("record", site);
   const part = rootOf("partRecord");
 
   return [
-    record(at(`step ${k}.${i}`, [], [], stepRoot(step))),
-    under("tail", at(`tail ${k}.${i}`, [], [], rootOf("rowTail"))),
-    ...(step.content ?? []).map((_part, j) =>
-      at(`part ${k}.${i}.${j}`, ["content", j], ["content", j], part),
-    ),
+    record(at(`step ${k}.${i}`, [], stepRoot(step))),
+    under("tail", at(`tail ${k}.${i}`, [], rootOf("rowTail"))),
+    ...(step.content ?? []).map((_part, j) => at(`part ${k}.${i}.${j}`, ["content", j], part)),
     ...(step.actions ?? []).flatMap((action, a) => [
-      record(at(`call ${k}.${i}.${a}`, ["actions", a], ["actions", a], rootOf("resultRecord"))),
+      record(at(`call ${k}.${i}.${a}`, ["actions", a], rootOf("resultRecord"))),
       ...(action.output ?? []).map((_part, j) =>
-        at(
-          `output ${k}.${i}.${a}.${j}`,
-          ["actions", a, "output", j],
-          ["actions", a, "output", j],
-          part,
-        ),
+        at(`output ${k}.${i}.${a}.${j}`, ["actions", a, "output", j], part),
       ),
     ]),
   ];
@@ -148,16 +135,14 @@ function stepHolders(
 // each of its steps' records (stepHolders).
 function holdersOf(document: AtifTrajectory): Holder[] {
   const sites = document.trajectories.flatMap((trajectory, k) => {
-    const base: FieldKey[] = k === 0 ? [] : ["trajectories", k];
-    const header: Omit<Holder, "value"> = {
+    const base = trajectoryKeys(document, k);
+    const header: Site = {
       label: `trajectory ${k}`,
-      keys: [k, "trajectory", "extensions", NS, "record"],
       path: fieldPath(...base, "extensions", NS, "record"),
       root: rootOf("trajectoryRecord"),
     };
-    const harness: Omit<Holder, "value"> = {
+    const harness: Site = {
       label: `harness ${k}`,
-      keys: [k, "trajectory", "extensions", NS, "harness"],
       path: fieldPath(...base, "extensions", NS, "harness"),
     };
 
@@ -169,9 +154,10 @@ function holdersOf(document: AtifTrajectory): Holder[] {
   });
 
   return sites.flatMap((site) => {
-    const value = getInUnsafe(document, ["trajectories", ...site.keys]) as JsonValue | undefined;
+    const keys = documentKeys(document, site.path);
+    const value = getInUnsafe(document, keys) as JsonValue | undefined;
 
-    return value === undefined ? [] : [{ ...site, value }];
+    return value === undefined ? [] : [{ ...site, keys, value }];
   });
 }
 
@@ -198,7 +184,8 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
   for (const { keys, object } of objectEntries(holder.value)) {
     for (const [attempt, [mutation, mutate]] of RECORD_MUTATIONS.entries()) {
       const label = `${holder.label} ${fieldPath(...keys) || "(record)"}: ${mutation}`;
-      const document = planted(read, ["trajectories", ...holder.keys, ...keys], mutate(object));
+      const site = [...holder.keys, ...keys];
+      const document = planted(read, site, mutate(object));
       const walk = (reduced: AtifTrajectory) =>
         unsupportedFields(reduced, WORKSPACE, document.blobs);
       const { paths, reduced } = expectOnePass(walk, document.trajectory, label);
@@ -214,7 +201,6 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
         placed(scratch),
       );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
-      const site = ["trajectories", ...holder.keys, ...keys];
       const mutated = getInUnsafe(document.trajectory, site);
 
       if (!backAsPlanted(getInUnsafe(back, site), mutated, getInUnsafe(read.trajectory, site))) {
@@ -264,13 +250,13 @@ test("the tail of the several-block fixture's turn is held: a mutation is named 
 // own under the same holders.
 test("every record of the own-rows fixture's harness steps is held: a mutation is named on pass one, or comes back as planted", async () => {
   const read = await readSession(OWN_ROWS_SESSION);
-  const steps = read.trajectory.trajectories[0]?.steps ?? [];
-  const own = holdersOf(read.trajectory).filter(
-    (holder) =>
-      holder.keys[0] === 0 &&
-      holder.keys[1] === "steps" &&
-      steps[Number(holder.keys[2])]?.source === "system",
-  );
+  const root = rootIndex(read.trajectory);
+  const steps = read.trajectory.trajectories[root]?.steps ?? [];
+  const own = holdersOf(read.trajectory).filter((holder) => {
+    const [, index, section, step] = holder.keys;
+
+    return index === root && section === "steps" && steps[Number(step)]?.source === "system";
+  });
   expect(own.map((holder) => holder.label)).toEqual([
     "step 0.3",
     "part 0.3.0",
@@ -296,9 +282,12 @@ test("every record of the own-rows fixture's harness steps is held: a mutation i
 // are inside the sweep: an emptied meta stays unlinked and comes back as planted, a key of another type is named.
 test("every object of the unlinked-sidechains fixture's sidechain headers is held: a mutation is named on pass one, or comes back as planted", async () => {
   const read = await readSession(UNLINKED_SESSION);
-  const headers = holdersOf(read.trajectory).filter(
-    (holder) => holder.keys[0] !== 0 && holder.keys[1] === "trajectory",
-  );
+  const root = rootIndex(read.trajectory);
+  const headers = holdersOf(read.trajectory).filter((holder) => {
+    const [, index, section] = holder.keys;
+
+    return index !== root && section === "trajectory";
+  });
   expect(headers.map((holder) => holder.label)).toEqual([
     "trajectory 1",
     "harness 1",

@@ -22,8 +22,10 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
+  documentKeys,
   type FieldKey,
   fieldPath,
+  rootIndex,
   trajectoryKeys,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
@@ -73,6 +75,8 @@ const FREE: Readonly<Record<string, readonly string[]>> = {
   data: [EXTRA, EMPTY, ANOTHER],
   snapshot: [EMPTY],
 };
+// A retained record's keys under its owner.
+const RECORD: readonly FieldKey[] = ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record"];
 // The object whose planted value is named or comes back as the store's own: a call's input, the baseline the
 // action's arguments are judged by, so a planted input is a changed call, written from the arguments.
 const OWN_ON_READ_BACK = "input";
@@ -114,15 +118,14 @@ const OBJECTS = schemaObjects({
   roots: KINDS.map((kind) => `${OPENCODE}#/$defs/${kind}`),
 });
 
-// One retained value and where it sits: its kind, the document keys to it, the grammar's keys to its owner, the
-// keys to its owner, and whether the record follows an ATIF field whole (a data part's record is a copy of its
-// data).
+// One retained value and where it sits: its kind, the grammar's keys to its owner (bare for the root trajectory's
+// header), the document keys to the record (documentKeys of the owner's record path), and whether the record
+// follows an ATIF field whole (a data part's record is a copy of its data).
 interface Retained {
   readonly kind: RecordKind;
   readonly label: string;
-  readonly keys: readonly FieldKey[];
-  readonly root: readonly FieldKey[];
   readonly owner: readonly FieldKey[];
+  readonly keys: readonly FieldKey[];
   readonly value: JsonValue;
   readonly followsData: boolean;
 }
@@ -149,7 +152,6 @@ function retainedOf(document: AtifTrajectory): Retained[] {
     kind: RecordKind,
     label: string,
     owner: readonly FieldKey[],
-    root: readonly FieldKey[],
     holder: { extensions?: Record<string, unknown> } | undefined,
     followsData = false,
   ): void => {
@@ -158,9 +160,8 @@ function retainedOf(document: AtifTrajectory): Retained[] {
       found.push({
         kind,
         label: `${label}.record`,
-        keys: [...owner, "extensions", VERBATIM_EXTENSION_NAMESPACE, "record"],
-        root,
         owner,
+        keys: documentKeys(document, fieldPath(...owner, ...RECORD)),
         value,
         followsData,
       });
@@ -168,32 +169,23 @@ function retainedOf(document: AtifTrajectory): Retained[] {
   };
   for (const [index, entry] of document.trajectories.entries()) {
     const root = trajectoryKeys(document, index);
-    const at: FieldKey[] = ["trajectories", index];
-    note("session", `trajectories[${index}]`, [...at, "trajectory"], root, entry.trajectory);
+    note("session", `trajectories[${index}]`, root, entry.trajectory);
     for (const [position, step] of entry.steps.entries()) {
-      const stepAt = [...at, "steps", position];
       const stepRoot = [...root, "steps", position];
       const stepLabel = fieldPath(...stepRoot);
-      note(stepKindOf(step), stepLabel, stepAt, stepRoot, step);
+      note(stepKindOf(step), stepLabel, stepRoot, step);
       for (const [part, content] of (step.content ?? []).entries()) {
         const kind = content.type === "data" ? "reasoning" : "text";
         note(
           kind,
           `${stepLabel}.content[${part}]`,
-          [...stepAt, "content", part],
           [...stepRoot, "content", part],
           content,
           content.type === "data",
         );
       }
       for (const [call, action] of (step.actions ?? []).entries()) {
-        note(
-          "tool",
-          `${stepLabel}.actions[${call}]`,
-          [...stepAt, "actions", call],
-          [...stepRoot, "actions", call],
-          action,
-        );
+        note("tool", `${stepLabel}.actions[${call}]`, [...stepRoot, "actions", call], action);
       }
     }
   }
@@ -398,24 +390,16 @@ async function coverageDocument(): Promise<SessionDocument> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-coverage-"));
   buildStore(scratch.path, fixture<SchemaFixture>("schema.json"), coverageRows());
   const document = await readStore(scratch.path);
-  const steps = document.trajectory.trajectories[0]?.steps ?? [];
+  const steps = document.trajectory.trajectories[rootIndex(document.trajectory)]?.steps ?? [];
   const failed = steps.findIndex((step) =>
     (step.actions ?? []).some((action) => action.action_id === "call_read_2"),
   );
   const call =
     steps[failed]?.actions?.findIndex((action) => action.action_id === "call_read_2") ?? -1;
-  const keys: FieldKey[] = [
-    "trajectories",
-    0,
-    "steps",
-    failed,
-    "actions",
-    call,
-    "extensions",
-    VERBATIM_EXTENSION_NAMESPACE,
-    "record",
-    "state",
-  ];
+  const keys = documentKeys(
+    document.trajectory,
+    fieldPath("steps", failed, "actions", call, ...RECORD, "state"),
+  );
   return edited(document, keys, (state: JsonObject) => ({
     ...state,
     content: [
@@ -466,7 +450,8 @@ function readBackVerdict(
     // The list empties, and the part at the item's index comes back from its own record, the item as read.
     const index = under[1] as number;
     const emptied = getInUnsafe(back.trajectory, [...retained.keys, INLINE_LIST]);
-    const part = partRecordAt(back.trajectory, retained.owner, index);
+    const step = documentKeys(back.trajectory, fieldPath(...retained.owner));
+    const part = partRecordAt(back.trajectory, step, index);
     const item = getInUnsafe(document.trajectory, [...retained.keys, INLINE_LIST, index]);
 
     return isDeepStrictEqual(emptied, []) && isDeepStrictEqual(part, item)
@@ -506,8 +491,7 @@ async function verdict(
     trajectory,
     label,
   );
-  const payload = retained.keys.slice(retained.keys.indexOf("extensions"));
-  const keys = [...retained.root, ...payload, ...under];
+  const keys = [...retained.owner, ...RECORD, ...under];
   const named = covered(paths, keys, name === EXTRA ? "extra" : undefined);
   const own =
     retained.followsData ||

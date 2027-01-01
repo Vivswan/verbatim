@@ -21,6 +21,7 @@ import rollout from "../../../../src/harnesses/codex/store/rollout.schema.json" 
 import { unsupportedFields } from "../../../../src/harnesses/codex/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import {
+  documentKeys,
   type FieldKey,
   fieldKeys,
   fieldPath,
@@ -59,14 +60,17 @@ const EXTRA_KEY = RECORD_MUTATIONS[0]?.[0];
 /** The holders the reader writes a record on. */
 type HolderKind = "rollout" | "step" | "part" | "call";
 
-/** One retained record of a fixture: its holder's kind, where it sits under the document's trajectory, as keys and as the grammar spells it. */
+/** One retained record of a fixture: its holder's kind, where it sits as the grammar spells it and as the document's keys (`documentKeys` of the path), and its value. */
 interface Holder {
   readonly kind: HolderKind;
   readonly label: string;
-  readonly keys: readonly FieldKey[];
   readonly path: string;
+  readonly keys: readonly FieldKey[];
   readonly value: JsonValue;
 }
+
+/** A holder before its keys and value are read off the document. */
+type Site = Omit<Holder, "keys" | "value">;
 
 /** The schema definition each holder's record is an instance of (the kept document extension's `extension.data` for the rollout record). */
 const ROOT_OF: Readonly<Record<HolderKind, string>> = {
@@ -88,26 +92,18 @@ const DECLARED = schemaObjects({
   except: ["rollout#/$defs/responseItemLine", "rollout#/$defs/compactedLine"],
 });
 
+// The grammar's path of the rollout record: the kept document extension's data, at the index the reading gives it.
+function rolloutPath(document: SessionDocument): string {
+  return fieldPath("extensions", keptRecordIndex(document.trajectory), "extension", "data");
+}
+
 // Every retained record the reader emits, with its value: the rollout record, and each step's record, its parts'
 // (an output part keeps none), and its calls'.
 function holdersOf(document: SessionDocument): Holder[] {
-  const kept = keptRecordIndex(document.trajectory);
-  const sites: Omit<Holder, "value">[] = [
-    {
-      kind: "rollout",
-      label: "rollout record",
-      keys: ["extensions", kept, "extension", "data"],
-      path: fieldPath("extensions", kept, "extension", "data"),
-    },
-  ];
-  const at = (
-    kind: HolderKind,
-    label: string,
-    keys: readonly FieldKey[],
-  ): Omit<Holder, "value"> => ({
+  const sites: Site[] = [{ kind: "rollout", label: "rollout record", path: rolloutPath(document) }];
+  const at = (kind: HolderKind, label: string, keys: readonly FieldKey[]): Site => ({
     kind,
     label,
-    keys: ["trajectories", 0, "steps", ...keys, "extensions", NS],
     path: fieldPath("steps", ...keys, "extensions", NS),
   });
   for (const [i, step] of stepsOf(document).entries()) {
@@ -119,9 +115,10 @@ function holdersOf(document: SessionDocument): Holder[] {
   }
 
   return sites.flatMap((site) => {
-    const value = getInUnsafe(document.trajectory, site.keys) as JsonValue | undefined;
+    const keys = documentKeys(document.trajectory, site.path);
+    const value = getInUnsafe(document.trajectory, keys) as JsonValue | undefined;
 
-    return value === undefined ? [] : [{ ...site, value }];
+    return value === undefined ? [] : [{ ...site, keys, value }];
   });
 }
 
@@ -143,9 +140,7 @@ function unsettled(value: unknown, keys: readonly FieldKey[]): unknown {
 
 // The holder's keys on the document read back: the rollout record at the index the reading gives it.
 function keysOnReadBack(holder: Holder, back: SessionDocument): readonly FieldKey[] {
-  return holder.keys[0] === "extensions"
-    ? [holder.keys[0], keptRecordIndex(back.trajectory), ...holder.keys.slice(2)]
-    : holder.keys;
+  return holder.kind === "rollout" ? documentKeys(back.trajectory, rolloutPath(back)) : holder.keys;
 }
 
 // One mutation at one object of a holder's record: the label of a silent one, else nothing.
@@ -491,7 +486,7 @@ test("a key planted on a kept reasoning element whose item renders anew is named
   const partAt = (stepsOf(document)[response]?.content ?? []).findIndex(
     (part) => part.type === "reasoning",
   );
-  const step = ["trajectories", 0, "steps", response];
+  const step = documentKeys(document.trajectory, fieldPath("steps", response));
   const element = [...step, "extensions", NS, "items", 0, "item", "content", 0];
   const edited = planted(
     planted(document, [...element, "extra"], 1),
