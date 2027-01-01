@@ -226,7 +226,7 @@ test("the listing shows angle brackets as entities, then cuts the text at 1,536 
     skill(
       join(workspace, ".claude", "skills"),
       "angles",
-      "name: angles\ndescription: Use <branch> or <tag>",
+      'name: angles\ndescription: Use <branch> or <tag> & "quotes"',
     );
     skill(
       join(workspace, ".claude", "skills"),
@@ -241,7 +241,7 @@ test("the listing shows angle brackets as entities, then cuts the text at 1,536 
     const long = lines.find((line) => line.startsWith("- long:")) ?? "";
     expect(long.length).toBe("- long: ".length + 1536);
     expect(long.endsWith("x\u2026")).toBe(true);
-    expect(lines).toContain("- angles: Use &lt;branch&gt; or &lt;tag&gt;");
+    expect(lines).toContain('- angles: Use &lt;branch&gt; or &lt;tag&gt; & "quotes"');
     expect(lines).toContain(`- split: ${"x".repeat(1528)}&lt;b&g\u2026`);
   });
 });

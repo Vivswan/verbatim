@@ -170,6 +170,8 @@ function ancestorsOf(node: Node, forest: Forest): Node[] {
 
 // The trees of the forest, each node's root resolved once: a node's root is its parent's, found on the way up at
 // the first node already placed.
+// tree-visit's flat descends from a root it is given, and separate flat calls (as ancestorsOf above makes them)
+// revisit a shared ancestor.
 function treesOf(forest: Forest): Tree[] {
   const rootOf = new Map<Node, Node>();
   for (const node of forest.nodes) {

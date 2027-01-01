@@ -1,5 +1,9 @@
 // The YAML frontmatter of a skill or agent file as the harness reads it: between the first two `---` lines, parsed
 // as YAML, and read again with every plain value quoted when the parser refuses it.
+//
+// gray-matter parses the block once, so `description: Build for AWS: ECS` (a colon-space in a plain value) is an
+// error to it where the harness reads the value again quoted.
+// Its fence grammar also admits a language after `---`.
 
 import { parse } from "yaml";
 

@@ -975,6 +975,8 @@ function firstTextOf(items: readonly Item[]): string {
 
 // One row's whole text: each element's tag around text that never closes it early, whitespace between the
 // elements, and nothing after the last.
+// saxes and fast-xml-parser's validator both refuse a bare `&` or `<` in the text (`<command-args>a && b</command-args>`),
+// where a row carries the arguments as typed.
 function rowPattern(elements: readonly string[]): RegExp {
   const wrapped = elements.map((tag) => `<${tag}>(?:(?!</${tag}>)[\\s\\S])*</${tag}>`);
 

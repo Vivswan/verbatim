@@ -213,6 +213,7 @@ function labeled(skills: readonly Skill[], claimed: Set<string>): Labeled[] {
 }
 
 // The listing shows angle brackets as entities, then cuts the text at the cap with an ellipsis as its last character.
+// html-entities' specialChars mode encodes `&`, `"` and `'` too, so `R&D` would list as `R&amp;D`.
 function entryOf({ label, skill }: Labeled): string {
   const escaped = skill.description.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const shown =

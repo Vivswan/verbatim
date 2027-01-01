@@ -218,6 +218,10 @@ test("the harness's own command rows in user steps, the caveat, the command, and
       "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>",
     ),
     userStep("<local-command-stdout>Compacted (ctrl+o to see full summary)</local-command-stdout>"),
+    // Arguments as typed, a bare `&` and `<` among them, which an XML parser would refuse.
+    userStep(
+      "<command-name>/run</command-name>\n<command-message>run</command-message>\n<command-args>a && b < c</command-args>",
+    ),
   ];
   await withScratch((scratch) => {
     const { placement } = placementsUnder(scratch);
