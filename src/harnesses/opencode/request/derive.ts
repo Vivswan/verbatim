@@ -8,6 +8,7 @@
 // back by the model's dialect into the neutral form, and each message is named by the built message it renders.
 
 import {
+  type BigIntStats,
   type Dirent,
   lstatSync,
   readdirSync,
@@ -18,12 +19,13 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { SkillFile } from "@opencode/core/config/plugin/skill-file";
+import { SkillScan } from "@opencode/core/config/plugin/skill-scan";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
 import { Permission } from "@opencode/schema/permission";
 import { FSUtil } from "@opencode/util/fs-util";
 import { containsDirectory, sameDirectory } from "@opencode/util/path";
-import { Option, Schema } from "effect";
+import { ByteSize, Effect, FileSystem, Layer, Option, PlatformError, Schema } from "effect";
 import { modelOf, stepIdAt } from "../../../atif/document/model.ts";
 import type { Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -187,9 +189,16 @@ const HOME_PATHS: readonly string[] = [
   ...[CLAUDE_DIR, AGENTS_DIR].map((tree) => join(tree, COMPATIBILITY_SKILLS)),
   ...SKILL_FOLDERS.map((folder) => join(CONFIG_DIR, folder)),
 ];
-// The skill scan (config/plugin/skill-scan.ts): six levels deep, dot entries and the harness's ignored directories skipped.
-const SCAN_DEPTH = 6;
-const MARKDOWN = ".md";
+// The Effect file system's name for an entry's or a stat's type, tested in its node layer's order.
+const FILE_TYPES = [
+  ["isFile", "File"],
+  ["isDirectory", "Directory"],
+  ["isSymbolicLink", "SymbolicLink"],
+  ["isBlockDevice", "BlockDevice"],
+  ["isCharacterDevice", "CharacterDevice"],
+  ["isFIFO", "FIFO"],
+  ["isSocket", "Socket"],
+] as const;
 // The role the Responses body carries the prompt under, as the dialect keeps it in a message's extras.
 const DEVELOPER = "developer";
 const DATE_VALUE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -468,72 +477,66 @@ function projectRootOf(tree: string, userHome: string): ProjectRoot {
   }
 }
 
-type EntryKind = "file" | "directory" | "other";
-
-function kindOf(stat: { isFile(): boolean; isDirectory(): boolean }): EntryKind {
-  if (stat.isFile()) return "file";
-
-  return stat.isDirectory() ? "directory" : "other";
+function fileTypeOf(entry: Dirent | BigIntStats): FileSystem.File.Type {
+  return FILE_TYPES.find(([test]) => entry[test]())?.[1] ?? "Unknown";
 }
 
-// A symbolic link counts as what it points at (skill-scan.ts stats it); a dangling one as nothing.
-function entryKind(dir: string, entry: Dirent): EntryKind {
-  if (!entry.isSymbolicLink()) return kindOf(entry);
-
-  try {
-    return kindOf(statSync(join(dir, entry.name)));
-  } catch {
-    return "other";
-  }
+// A stat as the file system's record, every field filled from the bigint stat, though the scan reads the type alone.
+function fileInfoOf(stat: BigIntStats): FileSystem.File.Info {
+  return {
+    type: fileTypeOf(stat),
+    mtime: Option.some(stat.mtime),
+    atime: Option.some(stat.atime),
+    birthtime: Option.some(stat.birthtime),
+    dev: stat.dev,
+    ino: Option.some(stat.ino),
+    mode: Number(stat.mode),
+    nlink: Option.some(stat.nlink),
+    uid: Option.some(Number(stat.uid)),
+    gid: Option.some(Number(stat.gid)),
+    rdev: Option.some(stat.rdev),
+    size: ByteSize.bytes(stat.size),
+    blksize: Option.some(ByteSize.bytes(stat.blksize)),
+    blocks: Option.some(stat.blocks),
+  };
 }
 
-// The skill files under a root as the harness scans it (skill-scan.ts): a folder holding a SKILL.md is one skill and
-// is not entered, the root's own markdown files are skills, and the walk goes six levels through non-dot folders.
-// The harness's own SkillScan.scan runs on an asynchronous Effect file system service, and the derive is synchronous
-// by contract, so the scan stays ported.
-function scanSkills(root: string): string[] {
-  const files: string[] = [];
-  const queue = [{ dir: root, depth: 0 }];
-  for (const item of queue) {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(item.dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
+// A failed read as the file system's error.
+// The scan reads a failed listing as empty and a failed stat as no type (orElseSucceed), whatever the tag.
+function readFailure(method: string, path: string, cause: unknown): PlatformError.PlatformError {
+  return PlatformError.systemError({
+    _tag: isMissing(cause) ? "NotFound" : "Unknown",
+    module: "FileSystem",
+    method,
+    pathOrDescriptor: path,
+    cause,
+  });
+}
 
-    const children = entries
-      .filter(
-        (entry) => !entry.name.startsWith(".") && !FSUtil.ignoredDirectories.includes(entry.name),
-      )
-      .map((entry) => ({
-        name: entry.name,
-        path: join(item.dir, entry.name),
-        kind: entryKind(item.dir, entry),
-      }));
-    const skill = children.find((child) => child.kind === "file" && child.name === SKILL_FILE);
-    if (skill !== undefined) {
-      files.push(skill.path);
-      continue;
-    }
+// The skill files under a root as the harness scans them (SkillScan.scan), over node's synchronous reads.
+// The harness's own file system layer is promise-based, and Effect.runSync refuses it (AsyncFiberError).
+// The layer backs the two reads the scan makes: the directory listing, and the stat that reads a link by its target.
+function skillFiles(root: string): string[] {
+  const fileSystem = FileSystem.layerNoop({
+    readDirectoryEntries: (path) =>
+      Effect.try({
+        try: () =>
+          readdirSync(path, { withFileTypes: true }).map((entry) => ({
+            name: entry.name,
+            type: fileTypeOf(entry),
+          })),
+        catch: (cause) => readFailure("readDirectoryEntries", path, cause),
+      }),
+    stat: (path) =>
+      Effect.try({
+        try: () => fileInfoOf(statSync(path, { bigint: true })),
+        catch: (cause) => readFailure("stat", path, cause),
+      }),
+  });
 
-    if (item.depth === 0) {
-      files.push(
-        ...children
-          .filter((child) => child.kind === "file" && child.name.endsWith(MARKDOWN))
-          .map((child) => child.path),
-      );
-    }
-    if (item.depth < SCAN_DEPTH) {
-      queue.push(
-        ...children
-          .filter((child) => child.kind === "directory")
-          .map((child) => ({ dir: child.path, depth: item.depth + 1 })),
-      );
-    }
-  }
-
-  return files.sort();
+  return Effect.runSync(
+    SkillScan.scan(root).pipe(Effect.provide(Layer.provide(FSUtil.layer, fileSystem))),
+  );
 }
 
 // A skill file as the harness parses it (SkillFile.parse): the id from the folder, or from the file's own name at
@@ -580,7 +583,7 @@ function skillRoots(placement: Placement): string[] {
 function placedSkills(placement: Placement, builtIn: readonly Skill[]): Map<string, Skill> {
   const skills = new Map(builtIn.map((skill) => [skill.id, skill]));
   for (const root of skillRoots(placement)) {
-    for (const file of scanSkills(root)) {
+    for (const file of skillFiles(root)) {
       const skill = skillOf(root, file);
       if (skill !== undefined) skills.set(skill.id, skill);
     }
@@ -764,7 +767,7 @@ function readAboveTree(placement: Placement, project: Project): string | undefin
 
   return skillRoots(placement)
     .filter((root) => !within(tree, root) && !laid.includes(root))
-    .find((root) => scanSkills(root).length > 0);
+    .find((root) => skillFiles(root).length > 0);
 }
 
 // The block as the harness renders it (instruction-discovery.ts render), then the separator before the date line.
