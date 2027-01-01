@@ -303,6 +303,9 @@ export function imageSourceOf(url: string): ImageSource {
  * the Date's own UTC rendering cut at the day and the clock (a leap second as the 59th the instant holds, since
  * Codex's name parser takes no 60th); nothing when the UTC year is outside the four digits the name spells, the
  * years the rendering spells in four digits too.
+ *
+ * date-fns's format and formatISO render the process zone (under TZ=America/New_York, 03:00Z on a January day is
+ * 22:00 the day before).
  */
 export function rolloutStamp(
   text: string,

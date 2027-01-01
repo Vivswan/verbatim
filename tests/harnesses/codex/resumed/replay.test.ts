@@ -646,6 +646,8 @@ test.each([
   ["# AGENTS.md instructions for /x\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>", false],
   ["<environment_context>\n  <cwd>/x</cwd>\n</environment_context>", false],
   ["<external_notes>\nremember\n</external_notes>", false],
+  // A bare `&` in the body: Codex matches by slices, not by an XML parse.
+  ["<external_notes>a & b</external_notes>", false],
   ["<agent_message_board_notification>\nx\n</agent_message_board_notification>", false],
   ["<skill>\nname: x\n</skill>", false],
   ["<user_shell_command>\nls\n</user_shell_command>", false],

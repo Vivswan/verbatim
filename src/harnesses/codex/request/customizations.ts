@@ -494,6 +494,8 @@ interface Scan {
 
 // The frontmatter is the lines between a first line `---` and the next; a file without both has none
 // (`skills/src/parser.rs`).
+// gray-matter parses the block once, so `description: Build for AWS: ECS` (a colon-space in a plain value) is an
+// error to it where Codex repairs the value quoted (repairedFrontmatter below).
 function frontmatterOf(text: string): string | undefined {
   const [first, ...rest] = text.split(/\r?\n/);
   if (first?.trim() !== FRONTMATTER_FENCE) return undefined;
@@ -796,6 +798,9 @@ function skillsAt(scan: Scan, level: Level): string[] {
 // (`loader/discovery.rs`, the walk in `exec-server`): breadth first to the walk's depth, a hidden directory
 // listed but not entered, a directory reached once; under a direct-children walk only a SKILL.md one level down
 // counts. Nothing at all for a root that is not a directory.
+//
+// fdir and readdirp document no order of their entries.
+// readdirp refuses a directory link that recurses (its 3.5 rule), where Codex lists the directory once and goes on.
 function skillDirectories(root: RootPlace, walk: Walk): string[] | undefined {
   let entries: Dirent[];
   try {

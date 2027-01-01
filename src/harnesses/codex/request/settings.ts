@@ -1702,6 +1702,8 @@ function inFence(placement: Placement, path: string): string {
 // directory; the text normalized as Codex's `normalize_path` does, trailing separators gone, and refused once a `..`
 // would walk above the root or the text names the root itself. The separator alone is trimmed: a backslash is a
 // name's character on Unix.
+//
+// untildify expands `~` against os.homedir(), the running user's, never the placement's user home.
 function placedPromptFile(config: HomeConfig, sets: string, file: string): PromptFile {
   const tilde = file === "~" || file.startsWith("~/") || file.startsWith(`~${sep}`);
   const root: HomeRoot = tilde ? "userHome" : "home";

@@ -18,6 +18,7 @@ function isBoundary(bytes: Buffer, index: number): boolean {
 }
 
 // `str::floor_char_boundary`: the nearest boundary at or below `index`.
+// truncate-utf8-bytes cuts a prefix alone, so the tail's ceil boundary below has no counterpart.
 function floorBoundary(bytes: Buffer, index: number): number {
   let at = Math.min(index, bytes.length);
   while (!isBoundary(bytes, at)) at -= 1;

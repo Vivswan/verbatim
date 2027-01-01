@@ -301,6 +301,8 @@ function marked(open: string, close: string): (text: string) => boolean {
 }
 
 // `AdditionalContextState::matches_user_text` (context/world_state/additional_context.rs L96-101).
+// saxes, which reads the hook prompt below, refuses a bare `&` or `<` in the body (`<external_notes>a & b</external_notes>`
+// is an unclosed tag to it), where Codex matches the text by its slices.
 function matchesExternalContext(text: string): boolean {
   const rest = trimWhiteSpace(text);
   if (!rest.startsWith("<external_")) return false;

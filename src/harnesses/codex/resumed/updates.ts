@@ -262,6 +262,8 @@ function environmentValues(block: string): Record<string, string> {
 }
 
 // The block with the named elements' lines taken out.
+// fast-xml-parser's XMLBuilder re-spells what it parsed: the `<current_date status="unavailable" />` line comes back
+// without its space or as an open-and-close pair, where the block must stay byte for byte what Codex sends.
 function withoutLines(block: string, tags: readonly string[]): string {
   return tags.reduce((text, tag) => text.replace(ENVIRONMENT_LINE(tag), ""), block);
 }

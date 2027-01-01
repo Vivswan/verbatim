@@ -197,6 +197,8 @@ function probe(path: string): Probe {
 // followed; the AGENTS.md walk joins through `PathUri::join`, which expands no `~`, so it passes no home. The path
 // is spelled in the harness's coordinates (the directory as the harness names it) and looked up, once mapped, where
 // the tree holds it.
+//
+// untildify expands `~` against os.homedir(), the running user's, never the placement's user home.
 function markerPath(
   placement: Placement,
   directory: string,
