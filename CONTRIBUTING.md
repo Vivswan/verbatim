@@ -10,6 +10,8 @@ bun run conformance   # the ATIF conformance suite the tests read, fetched once 
 bun run check       # lint, typecheck, the lock's dedupe check, unit tests, build, knip: what CI runs on a pull request and a push to main, there as jobs side by side
 ```
 
+The conformance cache under `.cache/` has two readers, `tests/atif/schema/conformance.test.ts` and `tests/harnesses/contract/walk/cross-harness.test.ts`, each importing `tests/helpers/atif/conformance.ts`, whose import fails naming the command when the cache is absent, so a fresh checkout or worktree runs `bun run conformance` once before either file.
+
 Where registry.npmjs.org is unreachable, `BUN_CONFIG_REGISTRY` points `bun install` at a mirror and `VERBATIM_NPM_REGISTRY` points every npm-backed harness fetch at one, the release tier's included.
 
 Bun develops the code and Node 24 runs it: code under `src/` uses `node:` APIs only (biome refuses a `bun` import there, and `tsconfig.node-floor.json` typechecks it against Node's types alone), while scripts and tests may use bun.
@@ -120,6 +122,8 @@ The launcher's reserved first argument is `--e2e` (what `bun run test:e2e` passe
 A group's files reach `bun test` as a list, so an empty group fails and a filter beside it is refused. `cli` and `profile` are jobs of their own because the example-harness builds under each cost more than the rest of core together. The unit matrix in `checks.yml` names the same groups, and `tests/scripts/tiers/run_tests.test.ts` pins the two lists to each other.
 
 Everything after the reserved argument goes to `bun test` unchanged: one file is `bun run test ./tests/cli/app/main.test.ts`, one test is `bun run test -t "<name pattern>"`, and `bun run test --group core --parallel` runs core's files across worker processes.
+
+A change adding or editing a request fixture under `tests/fixtures/requests/<dialect>/` runs `bun run test ./tests/request/vocabulary.test.ts`. Its census renders every fixture in its own dialect and in each other dialect, except the translations `REFUSED` in `tests/request/fixtures.ts` lists as refusing, and holds each rendered key to that dialect's table in `tests/request/vocabulary.ts`. A key outside the table fails, the failure naming the fixture and the keys.
 
 On a loaded machine, `VERBATIM_TEST_CAP_SCALE=<n>` multiplies by `<n>`, for that run alone, every per-test cap that goes through `scaled` in `tests/helpers/host/constants.ts`, each a whole number of milliseconds never under 1. CI never sets it.
 
