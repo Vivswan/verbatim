@@ -24,9 +24,8 @@ import { Permission } from "@opencode/schema/permission";
 import { FSUtil } from "@opencode/util/fs-util";
 import { containsDirectory, sameDirectory } from "@opencode/util/path";
 import { Option, Schema } from "effect";
-import type { Blobs } from "../../../atif/document/blobs.ts";
-import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
-import type { Step, Trajectory, TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { modelOf, stepIdAt } from "../../../atif/document/model.ts";
+import type { Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import {
   type FilledProfile,
@@ -51,7 +50,7 @@ import {
 } from "../../../request/records.ts";
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
 import { ancestorDirectories, isMissing, isUnderFile, within } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import {
   claimedPath,
@@ -64,20 +63,27 @@ import { type FieldKey, fieldPath } from "../../contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   CONTEXT_LIMIT,
-  compactionOutcome,
   HARNESS_NAME,
-  modelSpelling,
   OUTPUT_LIMIT,
-  ROOT_WITH_PARENT,
   refusal,
-  responseModel,
-  stepKind,
   tokensOf,
   wireOf,
 } from "../harness/records.ts";
 import { probe } from "../launch/probe.ts";
+import type {
+  AdmittedAgentStep,
+  AdmittedCompactionStep,
+  AdmittedSession,
+  AdmittedStep,
+} from "../session/admitted.ts";
 import { GIT_CONFIGURATION_PATHS, vcsRootOf } from "../session/project.ts";
-import { compactionRetained, exemplarOf, recentRow, writtenProjectId } from "../session/write.ts";
+import {
+  admitted,
+  compactionRetained,
+  exemplarOf,
+  recentRow,
+  writtenProjectId,
+} from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
 import { layoutOrigins } from "./layout.ts";
 import {
@@ -884,15 +890,9 @@ function summaryRoomOf(window: number, cap: number): number {
   return Math.max(0, window - Math.min(RESERVE_MIN, output));
 }
 
-function recordOf(step: Step | undefined): JsonObject {
-  const record = step === undefined ? undefined : verbatimExtension("step", step)?.record;
-
-  return isJsonObject(record) ? record : {};
-}
-
-/** The steps a history is read from, with the profile the writer's rows take. */
+/** The steps a history is read from, as the walk admitted them, with the profile the writer's rows take. */
 interface StepRows {
-  readonly steps: readonly Step[];
+  readonly steps: readonly AdmittedStep[];
   readonly profile: Profile;
 }
 
@@ -912,7 +912,7 @@ function recentText(rows: StepRows, index: number): string {
   const step = rows.steps[index];
   if (step === undefined) return "";
 
-  const row = recentRow(step, recordOf(step), rows.profile, stepPath(index));
+  const row = recentRow(step, rows.profile);
 
   return messageToText(row as RecentMessage);
 }
@@ -925,12 +925,12 @@ function recentText(rows: StepRows, index: number): string {
  */
 function keptText(rows: StepRows, index: number): string {
   const { steps } = rows;
-  const record = recordOf(steps[index]);
+  const record = steps[index]?.record ?? {};
   const keepId = (record.metadata as { keepID?: unknown } | undefined)?.keepID;
   // The id is found across the whole session, as the harness finds it (history.ts recentText); one past the
   // compaction leaves an empty range, and an empty text in place of the stored one.
   const start =
-    typeof keepId === "string" ? steps.findIndex((step) => recordOf(step).id === keepId) : -1;
+    typeof keepId === "string" ? steps.findIndex((step) => step.record.id === keepId) : -1;
   if (start === -1) return keptStored({ metadata: record.metadata } as unknown as StoredCompaction);
 
   return steps
@@ -951,20 +951,16 @@ interface CompactionEntries {
 // are the writer's own rule, so an edited summary replays no window.
 function compactionEntries(
   input: HistoryInput,
+  step: AdmittedCompactionStep,
   index: number,
-  where: string,
   stepId: number,
 ): CompactionEntries | undefined {
-  const { steps } = input.root;
-  const step = steps[index];
-  const summary = step?.compaction?.summary;
-  if (step === undefined || summary === undefined) return undefined;
-  if (compactionOutcome(step, where) !== "completed") return undefined;
+  if (step.outcome !== "completed") return undefined;
 
   const checkpoint = checkpointOf({
-    summary,
+    summary: step.summary,
     recent: keptText(rowsOf(input), index),
-    record: compactionRetained(step, recordOf(step)),
+    record: compactionRetained(step.step, step.record),
     stepId,
     model: input.model,
     pinned: input.defaults.pinned,
@@ -981,10 +977,9 @@ function rowsOf(input: HistoryInput): StepRows {
   return { steps: input.root.steps, profile: input.profile };
 }
 
-/** What the history is built from: the root with its steps and blobs, the request's model and its protocol's native key, the row defaults, and the profile whose exemplars the rows take. */
+/** What the history is built from: the root session as the walk admitted it, the request's model and its protocol's native key, the row defaults, and the profile whose exemplars the rows take. */
 interface HistoryInput {
-  readonly root: TrajectoryWithSteps;
-  readonly blobs: Blobs;
+  readonly root: AdmittedSession;
   readonly model: string;
   readonly key: string;
   readonly defaults: RowDefaults;
@@ -999,84 +994,87 @@ interface History {
 
 /** The messages as the harness builds them: a completed compaction that renders folds everything before it into its checkpoint and is the boundary; one that is skipped is no boundary and leaves the earlier messages. */
 function renderHistory(input: HistoryInput): History {
-  const { root: trajectory, model, key, defaults, profile } = input;
-  const { steps } = trajectory;
+  const { root, model, key, defaults, profile } = input;
   const exemplar = exemplarOf(profile, "part.tool");
   let rendered: Rendered[] = [];
   let boundary: Boundary | undefined;
-  steps.forEach((step, index) => {
-    const where = stepPath(index);
-    const stepId = stepIdAt(trajectory, index);
-    if (stepKind(step, where) === "compaction") {
-      const checkpoint = compactionEntries(input, index, where, stepId);
-      if (checkpoint !== undefined) {
-        rendered = checkpoint.entries;
-        boundary = { index, native: checkpoint.native };
+  root.steps.forEach((step, index) => {
+    const stepId = stepIdAt(root.entry, index);
+    switch (step.kind) {
+      case "compaction": {
+        const checkpoint = compactionEntries(input, step, index, stepId);
+        if (checkpoint !== undefined) {
+          rendered = checkpoint.entries;
+          boundary = { index, native: checkpoint.native };
+        }
+
+        return;
       }
+      case "user": {
+        const built = userBuilt(step, stepId);
+        if (built !== undefined) rendered.push({ step: index, built, kind: "own" });
 
-      return;
-    }
-    if (step.source === "user") {
-      const built = userBuilt(step, stepId, input.blobs, where);
-      if (built !== undefined) rendered.push({ step: index, built, kind: "own" });
+        return;
+      }
+      case "agent": {
+        const replay = replayOf(step, model, defaults);
+        const { assistant, results } = agentBuilt(step, stepId, replay, key, exemplar);
+        if (assistant !== undefined) {
+          rendered.push({ step: index, built: assistant, kind: "reply" });
+        }
+        for (const built of results) rendered.push({ step: index, built, kind: "result" });
 
-      return;
+        return;
+      }
+      default:
+        step satisfies never;
     }
-    const replay = replayOf(step, model, defaults, where);
-    const { assistant, results } = agentBuilt(step, stepId, where, replay, key, exemplar);
-    if (assistant !== undefined) rendered.push({ step: index, built: assistant, kind: "reply" });
-    for (const built of results) rendered.push({ step: index, built, kind: "result" });
   });
 
   return { rendered, boundary };
 }
 
 // The prompt's size by a response the provider counted (compaction.ts hasMeasuredPrompt, estimatePrompt): one the
-// writer files under the pinned entry (responseModel), without an error, with prompt tokens (promptTokens: the
-// input and both cache counts), measured as the row's five counts added (token-usage.ts total); nothing for any
-// other response.
-function measuredOf(step: Step, defaults: RowDefaults, where: string): number | undefined {
-  if (step.source !== "agent" || step.error !== undefined || step.metrics === undefined)
-    return undefined;
+// writer files under the pinned entry (the row's model, as the walk admitted it), without an error, with prompt
+// tokens (promptTokens: the input and both cache counts), measured as the row's five counts added (token-usage.ts
+// total); nothing for any other response.
+function measuredOf(step: AdmittedAgentStep, defaults: RowDefaults): number | undefined {
+  if (step.error !== undefined || step.step.metrics === undefined) return undefined;
 
-  const { input, output, reasoning, cache } = tokensOf(step);
+  const { input, output, reasoning, cache } = tokensOf(step.step);
   const prompt = input + cache.read + cache.write;
-  if (prompt <= 0 || responseModel(step, defaults.session, where).providerID !== defaults.pinned) {
-    return undefined;
-  }
+  if (prompt <= 0 || step.model.providerID !== defaults.pinned) return undefined;
 
   return prompt + output + reasoning;
 }
 
 // A counted response stands for the request's own size only while its model, variant, and agent are this
-// request's (compaction.ts measuredPrompt); the model and the variant as the writer files them (responseModel).
-function isMatching(step: Step, model: string, defaults: RowDefaults, where: string): boolean {
-  const row = responseModel(step, defaults.session, where, recordOf(step).model);
-  const agent = step.agent_name ?? defaults.agent;
+// request's (compaction.ts measuredPrompt); the model and the variant as the writer files them.
+function isMatching(step: AdmittedAgentStep, model: string, defaults: RowDefaults): boolean {
+  const agent = step.step.agent_name ?? defaults.agent;
 
   return (
-    row.id === model &&
-    row.variant === undefined &&
+    step.model.id === model &&
+    step.model.variant === undefined &&
     (defaults.agent === undefined || agent === defaults.agent)
   );
 }
 
 /** The last counted response after `from`, its usage, and whether it ran as this request would. */
 function anchorOf(
-  steps: readonly Step[],
+  steps: readonly AdmittedStep[],
   from: number,
   model: string,
   defaults: RowDefaults,
 ): Anchor | undefined {
   for (let index = steps.length - 1; index > from; index -= 1) {
     const step = steps[index];
-    if (step === undefined) continue;
+    if (step === undefined || step.kind !== "agent") continue;
 
-    const where = stepPath(index);
-    const measured = measuredOf(step, defaults, where);
+    const measured = measuredOf(step, defaults);
     if (measured === undefined) continue;
 
-    return { index, measured, matching: isMatching(step, model, defaults, where) };
+    return { index, measured, matching: isMatching(step, model, defaults) };
   }
 
   return undefined;
@@ -1123,7 +1121,7 @@ function entriesSince(rows: StepRows, from: number, turnText: string | undefined
     if (index <= from) return;
 
     const text = recentText(rows, index);
-    if (text !== "") entries.push({ step: index, text, input: step.source === "user" });
+    if (text !== "") entries.push({ step: index, text, input: step.kind === "user" });
   });
   if (turnText !== undefined) {
     entries.push({ step: steps.length, text: `[User]: ${turnText}`, input: true });
@@ -1248,7 +1246,7 @@ function compactionMessages(
   const prompt = compactionPrompt(
     profiles,
     from >= 0,
-    (rows.steps[from]?.compaction?.summary ?? "").includes(LEGACY_HEADING),
+    (rows.steps[from]?.step.compaction?.summary ?? "").includes(LEGACY_HEADING),
     slots,
   );
   const { messages, sized } = compactionHistory(input, prompt);
@@ -1369,8 +1367,11 @@ function frameOf(live: Cloned): Frame {
  * @param placement - the user home and workspace whose instruction files and skills the request quotes
  * @param slots - every value for the request, the caller's fixed ones among them; `model` stands in for the trajectory's
  * @returns the request in the neutral shape, its messages in the parts the model's dialect renders
- * @throws {UnwritableDocumentError} what the document gives no request for, spelled by path as the writer does: no
- *   trajectory, a parented root, no root or slot model, an uncarriable step, part, or blob, an unmeasured compaction
+ * @throws {UnsupportedFieldsError} the document carries a field the store has no home for, every one named by its
+ *   path (the walk admits the document first, as the writer does)
+ * @throws {UnwritableDocumentError} what the document gives no request for past the walk, spelled by path as the
+ *   writer does: no trajectory, no root or slot model, a permission column the harness cannot decode, an unmeasured
+ *   compaction
  * @throws {Error} no live request of the turn's kind
  */
 export function deriveRequest(
@@ -1380,12 +1381,9 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
 ): Request {
-  const { trajectory, blobs } = document;
-  const root = rootTrajectory(trajectory);
-  if (root.trajectory.parent_trajectory_id !== undefined) {
-    throw refusal("parent_trajectory_id", ROOT_WITH_PARENT);
-  }
-  const model = slots.model ?? modelOf(trajectory);
+  // The walk admits the document first, as the writer does: the history is built from the root as admitted.
+  const { root } = admitted(document);
+  const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) {
     throw refusal(
       "agent.model.name",
@@ -1394,7 +1392,7 @@ export function deriveRequest(
   }
 
   const placed = realPlacement(placement);
-  const policy = policyOf(sessionRules(root.trajectory));
+  const policy = policyOf(sessionRules(root.entry.trajectory));
   // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
   // a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
   // the fill refuses rather than the project decision guessing.
@@ -1417,24 +1415,9 @@ export function deriveRequest(
   const { steps } = root;
   const { dialect, provider: pinned } = wireOf(model);
   const languageModel = languageModelOf(dialect, model);
-  const agentModel = root.trajectory.agent.model;
-  const defaults: RowDefaults = {
-    session:
-      agentModel === undefined
-        ? undefined
-        : modelSpelling(agentModel.name, agentModel.provider, fieldPath("agent")),
-    agent: agentOf(filled),
-    pinned,
-  };
+  const defaults: RowDefaults = { agent: agentOf(filled), pinned };
   const key = metadataKeyOf(languageModel);
-  const { rendered, boundary } = renderHistory({
-    root,
-    blobs,
-    model,
-    key,
-    defaults,
-    profile: filled,
-  });
+  const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
   const site: Regenerated = { placement: placed, project, model, policy, slots: values };
   const live = cloneLive(profiles, turn.type, site, harness);
   const { chosen, history, maxTokens } = turnHistory({
@@ -1449,8 +1432,8 @@ export function deriveRequest(
     profiles,
     slots: values,
   });
-  const ids = sessionIdsOf(root);
-  const head = headOf(chosen.head, ids, writtenProjectId(root, placed));
+  const ids = sessionIdsOf(root.entry);
+  const head = headOf(chosen.head, ids, writtenProjectId(root.entry, placed));
   const body = compile(chosen, languageModel, history, cacheAffinityOf(ids.affinity), maxTokens);
   const parsed = DIALECTS[dialect].parse(body, harness, head);
 

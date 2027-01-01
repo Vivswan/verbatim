@@ -16,14 +16,17 @@ import {
   type Action,
   type AtifTrajectory,
   type ContentPart,
+  type DataPart,
   type ErrorInfo,
   type MediaPart,
   type ModelMetadata,
   type Step,
   type StepMetrics,
+  type TextPart,
   type Trajectory,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
+  verbatimExtension,
 } from "../../../atif/document/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionWalk } from "../../contract/harness/harness.ts";
@@ -58,9 +61,10 @@ import {
   UNWRITTEN_NAMESPACE,
   type UnsupportedField,
   unspelledIds,
+  type WalkResult,
   withoutDescendants,
 } from "../../contract/walk/walk.ts";
-import { spellingOf } from "../harness/end-state.ts";
+import { spellingOf, withCalls } from "../harness/end-state.ts";
 import {
   absentAction,
   attachmentKindOf,
@@ -83,20 +87,34 @@ import {
   OPENCODE_VERSION,
   partIdentityOf,
   partPlacements,
+  type Refused,
   ROOT_WITH_PARENT,
   recordedMessageIds,
   refusal,
+  responseModel,
   stepKindOf,
   storedErrorOf,
   storedToolState,
   summaryOutcome,
   switchesWithinModel,
+  type ToolError,
   UNFINISHED_STATES,
   uncarriedValue,
   unfinishedAs,
   WITHIN_MODEL_SWITCH,
   ZERO_AS_ABSENT,
 } from "../harness/records.ts";
+import type {
+  AdmittedAttachment,
+  AdmittedCall,
+  AdmittedDocument,
+  AdmittedPart,
+  AdmittedReasoning,
+  AdmittedSession,
+  AdmittedStep,
+  CallOutcome,
+  CompactionState,
+} from "../session/admitted.ts";
 import { isReasoningTime, type RecordKind, recordFault } from "../store/record-schema.ts";
 
 type Out = UnsupportedField[];
@@ -1334,6 +1352,222 @@ export function unsupportedFields(given: AtifTrajectory, blobs: Blobs): Unsuppor
   // A field named under a record refused whole goes with it, its reason folded into the record's (the shared
   // fold), so the walk's one pass names each place once.
   return withoutDescendants(document, out);
+}
+
+/** One pass of the walk: the fields it names, and the document as admitted (session/admitted.ts) on the pass that names none; none on a pass that names a field, whose document no reader takes (the last pass is the readers', session/write.ts admitted). */
+export type Admission = WalkResult<AdmittedDocument | undefined>;
+
+// A shape the rules refuse, met on the pass that named nothing: the walk's own invariant, never a reader's guard.
+function unreachable(what: string, at: readonly FieldKey[], why: string): never {
+  throw new Error(
+    `the ${HARNESS_NAME} walk admitted ${fieldPath(...at)} and ${what} its rules refuse: ${why}`,
+  );
+}
+
+function held<T>(result: T | Refused, what: string, at: readonly FieldKey[]): T {
+  if (isRefused(result)) unreachable(what, at, result.detail);
+
+  return result;
+}
+
+function heldError(error: ErrorInfo | undefined, at: readonly FieldKey[]): ToolError | undefined {
+  if (error === undefined) return undefined;
+
+  return held(storedErrorOf(error, fieldPath(...at)), "an error", at);
+}
+
+// A call's result as the store holds it: its texts, which are all the rules leave of it.
+function heldOutput(action: Action, at: readonly FieldKey[]): readonly TextPart[] | undefined {
+  return action.output?.map((part, index): TextPart => {
+    if (part.type !== "text") unreachable("a result part", [...at, "output", index], TEXT_RESULTS);
+
+    return { type: "text", text: part.text };
+  });
+}
+
+// A call as its row writes it: failed by an error the store holds, completed by its texts, else unanswered in
+// the unfinished state the store read it in.
+function admittedCall(action: Action, at: readonly FieldKey[]): AdmittedCall {
+  const error = heldError(action.error, [...at, "error"]);
+  const output = heldOutput(action, at);
+  let outcome: CallOutcome;
+  if (error !== undefined) {
+    outcome =
+      output === undefined
+        ? { kind: "failed", status: "error", error }
+        : { kind: "failed", status: "error", error, output };
+  } else if (output === undefined) {
+    const status = unfinishedAs(storedToolState(action)) ?? unreachable("a call", at, UNANSWERED);
+    outcome = { kind: "unanswered", status };
+  } else {
+    outcome = { kind: "completed", status: "completed", output };
+  }
+
+  return { action, outcome };
+}
+
+// A reasoning row's text and native replay data as the rules admitted them (knownData).
+function admittedReasoning(
+  part: DataPart,
+  here: readonly FieldKey[],
+): Pick<AdmittedReasoning, "text" | "native"> {
+  const { data } = part;
+  if (data.type !== "reasoning" || typeof data.text !== "string") {
+    unreachable("a data part", here, DATA_UNION);
+  }
+  if (data.native !== undefined && !isJsonObject(data.native)) {
+    unreachable("a reasoning row's native data", [...here, "data", "native"], NATIVE_OBJECT);
+  }
+
+  return { text: data.text, native: data.native };
+}
+
+// A response's parts in the rows' order (partPlacements): each text, reasoning row, and marker with the call it
+// names, typed as the rules admitted them.
+function admittedParts(step: Step, at: readonly FieldKey[]): AdmittedPart[] {
+  return partPlacements(step).map((placed): AdmittedPart => {
+    const { part, slot, identity } = placed;
+    const here = [...at, "content", slot];
+    if (part.type === "text") return { kind: "text", part, slot, identity };
+    if (part.type === "data") {
+      return { kind: "reasoning", part, ...admittedReasoning(part, here), slot, identity };
+    }
+    if (part.type !== "action") {
+      unreachable("a part", here, `a ${part.type} part has no row in an agent step`);
+    }
+    if (placed.action === undefined) unreachable("a marker", here, absentAction(part.action_id));
+
+    const call = admittedCall(placed.action, [...at, "actions", placed.call]);
+
+    return { kind: "call", part, slot, identity, call };
+  });
+}
+
+// A person's attachments with the record each takes (attachmentPlacements) and its bytes from the blobs.
+function admittedAttachments(
+  step: Step,
+  blobs: Blobs,
+  at: readonly FieldKey[],
+): AdmittedAttachment[] {
+  return attachmentPlacements(step).map(({ part, slot, kept }) => {
+    const { digest } = part.source;
+    const bytes = digest === undefined ? undefined : blobs.get(digest);
+    if (bytes === undefined) {
+      unreachable(
+        "an attachment",
+        [...at, "content", slot],
+        digest === undefined ? NO_DIGEST : NO_BLOB,
+      );
+    }
+
+    return { part, slot, kept, bytes };
+  });
+}
+
+// The finish the table spells for a response's stop reason (harness/end-state.ts), none where the step names
+// none: the spelling a rendered row takes; a row whose recorded finish still reads as the reason keeps its own
+// (write.ts).
+function spelledFinish(step: Step, at: readonly FieldKey[]): string | undefined {
+  if (step.stop_reason === undefined) return undefined;
+
+  const spelled = spellingOf(step.stop_reason, withCalls(step));
+  if (spelled.kind !== "finish") {
+    unreachable("a stop reason", [...at, "stop_reason"], `it spells no finish (${spelled.kind})`);
+  }
+
+  return spelled.finish;
+}
+
+// A compaction's state as the rules admitted it: failed with the error the store holds (the one it has where the
+// summary is none), else running or completed with its summary.
+function admittedCompaction(step: Step, at: readonly FieldKey[]): CompactionState {
+  const outcome = held(compactionOutcomeOf(step, fieldPath(...at)), "a compaction", at);
+  if (outcome === "failed") {
+    const error = heldError(step.error, [...at, "error"]);
+    if (error === undefined) unreachable("a failed compaction", at, NO_ERROR_LEFT);
+
+    return { outcome, error };
+  }
+
+  const summary = step.compaction?.summary;
+  if (summary === undefined) unreachable("a compaction", at, "it holds no summary");
+
+  return { outcome, summary };
+}
+
+// A step as the row it becomes, with what the rules settled of it: the record the reader kept (empty for a step
+// from elsewhere), and per kind its attachments, its model, error, finish and parts, or its state.
+function admittedStep(
+  step: Step,
+  at: readonly FieldKey[],
+  blobs: Blobs,
+  session: AdmittedSession["model"],
+): AdmittedStep {
+  const record = verbatimExtension("step", step)?.record ?? {};
+  const kind = held(stepKindOf(step, fieldPath(...at)), "a step", at);
+  switch (kind) {
+    case "user":
+      return { kind, step, record, attachments: admittedAttachments(step, blobs, at) };
+    case "agent":
+      return {
+        kind,
+        step,
+        record,
+        model: responseModel(step, session, fieldPath(...at), record.model),
+        error: heldError(step.error, [...at, "error"]),
+        spelledFinish: spelledFinish(step, at),
+        parts: admittedParts(step, at),
+      };
+    case "compaction":
+      return { kind, step, record, ...admittedCompaction(step, at) };
+    default:
+      return kind satisfies never;
+  }
+}
+
+// A session as its row and its steps' rows take it: the agent's model as the session row spells it (the one
+// every response naming none takes), and each step admitted under it.
+function admittedSession(
+  document: AtifTrajectory,
+  entry: TrajectoryWithSteps,
+  index: number,
+  blobs: Blobs,
+): AdmittedSession {
+  const at = trajectoryKeys(document, index);
+  const agent = entry.trajectory.agent.model;
+  const model =
+    agent === undefined
+      ? undefined
+      : modelSpelling(agent.name, agent.provider, fieldPath(...at, "agent"));
+  const steps = entry.steps.map((step, position) =>
+    admittedStep(step, [...at, "steps", position], blobs, model),
+  );
+
+  return { entry, index, model, steps };
+}
+
+// The document on the pass that names nothing, every session of it admitted (the rules refused every record the
+// reader would not walk, so each one left is a session the writer writes).
+function admittedOf(document: AtifTrajectory, blobs: Blobs): AdmittedDocument {
+  const sessions = document.trajectories.map((entry, index) =>
+    admittedSession(document, entry, index, blobs),
+  );
+  const rootAt = rootIndex(document);
+  const root = sessions[rootAt] ?? unreachable("the root", ["trajectories", rootAt], UNREACHABLE);
+
+  return { root, sessions };
+}
+
+/**
+ * One pass of the store's walk over the document and its blobs: every field it names (unsupportedFields), and
+ * the document as admitted when it names none, the one shape the rows and the derivation build from.
+ *
+ * @throws as `unsupportedFields`
+ */
+export function admission(document: AtifTrajectory, blobs: Blobs): Admission {
+  const fields = unsupportedFields(document, blobs);
+
+  return { fields, settled: fields.length === 0 ? admittedOf(document, blobs) : undefined };
 }
 
 /** The store's walk: this plug-in's rules over the document and its blobs. */

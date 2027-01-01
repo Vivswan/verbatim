@@ -19,7 +19,7 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { compactionOutcome } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
@@ -174,7 +174,7 @@ function laid(
 
   const at = root.steps.findIndex(
     (step, index) =>
-      step.compaction !== undefined && compactionOutcome(step, `steps[${index}]`) === "completed",
+      step.compaction !== undefined && compactionOutcomeOf(step, `steps[${index}]`) === "completed",
   );
   const compaction = root.steps[at];
   if (compaction === undefined) throw new Error("the fixture has no completed compaction");

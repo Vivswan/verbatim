@@ -363,7 +363,7 @@ test(
   STORE_CAP,
 );
 
-for (const { name, edit, path, writer } of ACTION_REFUSALS) {
+for (const { name, edit, paths } of ACTION_REFUSALS) {
   test(`the writer refuses ${name} by its path`, async () => {
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-refusal-"));
 
@@ -378,7 +378,7 @@ for (const { name, edit, path, writer } of ACTION_REFUSALS) {
     };
     const error = await refusalOf(document, home.path);
     expect(refusedPaths(error).toSorted()).toEqual(
-      (writer ?? [path]).map((own) => `steps[1].${own}`).toSorted(),
+      paths.map((own) => `steps[1].${own}`).toSorted(),
     );
     expect(existsSync(join(home.path, ".local"))).toBe(false);
   });

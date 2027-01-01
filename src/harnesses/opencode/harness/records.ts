@@ -6,7 +6,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { FinishReason } from "@opencode/schema/llm";
 import { Schema } from "effect";
-import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
   type Action,
@@ -15,7 +14,6 @@ import {
   type MediaPart,
   type Step,
   type StepMetrics,
-  type TextPart,
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
@@ -569,12 +567,6 @@ export interface ToolError {
   readonly message: string;
 }
 
-/** A call as the document has it: unanswered, answered with text, or failed, with any text it produced beside the error. */
-export type ToolOutcome =
-  | { readonly kind: "unanswered" }
-  | { readonly kind: "completed"; readonly output: readonly TextPart[] }
-  | { readonly kind: "failed"; readonly error: ToolError; readonly output?: readonly TextPart[] };
-
 /** A message row id a trajectory's records name, with the path of the field naming it under the trajectory record. */
 export interface RecordedMessageId {
   readonly id: string;
@@ -604,16 +596,6 @@ function refused(path: string, detail: string): Refused {
 /** Whether a classifier reported a refusal. */
 export function isRefused(value: unknown): value is Refused {
   return value instanceof Refused;
-}
-
-/**
- * The value, or the refusal thrown: the builders and the derivation meet a shape the writer's walk has refused only
- * as a defect, and the derivation refuses it by name.
- */
-export function thrown<T>(result: T | Refused): T {
-  if (isRefused(result)) throw refusal(result.path, result.detail);
-
-  return result;
 }
 
 /** Why a marker naming an action its step does not carry has no row. */
@@ -663,16 +645,6 @@ export function storedErrorOf(error: ErrorInfo, where: string): ToolError | Refu
   if (message === undefined) return refused(where, NO_MESSAGE);
 
   return { type: code, message };
-}
-
-/**
- * An error as the store's rows carry it, for the rows and the derivation alike.
- *
- * @param where - the error's path in the document, named by the refusal
- * @throws {Error} the error has no code or no message, which the walk refuses before a row is built
- */
-export function storedError(error: ErrorInfo, where: string): ToolError {
-  return thrown(storedErrorOf(error, where));
 }
 
 /** Whether a part is an attachment a user message carries: a media part of any kind, since the store holds any mime. */
@@ -805,16 +777,6 @@ export function unfinishedAs(state: JsonObject): (typeof UNFINISHED_STATES)[numb
   }
 
   return undefined;
-}
-
-/**
- * What a compaction step records, for the derivation and the rows.
- *
- * @param where - the step's path in the document, named by the refusal
- * @throws {Error} the step carries both a summary and an error, or neither, states the store never holds
- */
-export function compactionOutcome(step: Step, where: string): CompactionOutcome {
-  return thrown(compactionOutcomeOf(step, where));
 }
 
 function isTokens(value: unknown): value is MessageTokens {
@@ -1071,40 +1033,6 @@ export function stepKindOf(step: Step, where: string): StepKind | Refused {
   return step.source;
 }
 
-/**
- * Which row a step becomes, for the derivation and the rows.
- *
- * @param where - the step's path in the document, named by the refusal
- * @throws {Error} a system step without a compaction, or a user or agent step carrying one
- */
-export function stepKind(step: Step, where: string): StepKind {
-  return thrown(stepKindOf(step, where));
-}
-
-/**
- * The bytes of an attachment of any kind the store holds by mime (image, audio, video, document), from the blobs
- * under its digest, for the row to carry inline.
- *
- * @param where - the part's path in the document, named by the refusal
- * @throws {Error} the part names no blob the document carries, or names one that does not hash to its key
- */
-export function attachmentBytes(part: MediaPart, blobs: Blobs, where: string): Uint8Array {
-  const digest = part.source.digest;
-  const bytes = digest === undefined ? undefined : blobs.get(digest);
-  if (digest === undefined || bytes === undefined) {
-    throw refusal(
-      `${where}.source.digest`,
-      "the document carries no blob under it to carry inline",
-    );
-  }
-
-  if (sha256Urn(bytes) !== digest) {
-    throw refusal(`${where}.source.digest`, "the blob under it does not hash to it");
-  }
-
-  return bytes;
-}
-
 // The dialect a model's family speaks, by the id alone; a string outside every family takes the plug-in's own entry.
 function dialectOf(id: string): DialectName {
   if (id.includes("claude")) return "anthropic";
@@ -1195,71 +1123,6 @@ export function modelSpelling(
   }
 
   return { id: name, providerID };
-}
-
-// A result part that is not text has no row, so the part is refused by name.
-function textOutput(action: Action, where: string): readonly TextPart[] | undefined {
-  if (action.output === undefined) return undefined;
-
-  return action.output.map((part, index) => {
-    if (part.type !== "text") {
-      throw refusal(
-        `${where}.output[${index}]`,
-        `the store holds text results only, not a result part of type ${JSON.stringify(part.type)}`,
-      );
-    }
-
-    return { type: "text", text: part.text };
-  });
-}
-
-/**
- * Classify an action for the store and the request alike.
- *
- * @param where - the action's path in the document, named by the refusal
- * @throws {Error} `errored` is set without `error`, `error` is set with `errored: false`, the error lacks a code
- *   or a message, or a result part is not text
- */
-export function toolOutcome(action: Action, where: string): ToolOutcome {
-  if (action.errored === true && action.error === undefined) {
-    throw refusal(`${where}.errored`, FLAG_WITHOUT_ERROR);
-  }
-
-  if (action.errored === false && action.error !== undefined) {
-    throw refusal(`${where}.errored`, FLAG_FALSE_WITH_ERROR);
-  }
-
-  const output = textOutput(action, where);
-  if (action.error !== undefined) {
-    const error = storedError(action.error, `${where}.error`);
-
-    return output === undefined ? { kind: "failed", error } : { kind: "failed", error, output };
-  }
-
-  return output === undefined ? { kind: "unanswered" } : { kind: "completed", output };
-}
-
-/**
- * The actions of a step in the order its content names them, a call no part names after them (markedContent).
- *
- * @param where - the step's path in the document, named by the refusal
- * @throws {Error} the content names an action the step does not carry
- */
-export function namedActions(step: Step, where: string): Action[] {
-  const actions = new Map((step.actions ?? []).map((action) => [action.action_id, action]));
-  const named: Action[] = [];
-  for (const [index, part] of markedContent(step).entries()) {
-    if (part.type !== "action") continue;
-
-    const action = actions.get(part.action_id);
-    if (action === undefined) {
-      throw refusal(`${where}.content[${index}]`, absentAction(part.action_id));
-    }
-
-    named.push(action);
-  }
-
-  return named;
 }
 
 /**

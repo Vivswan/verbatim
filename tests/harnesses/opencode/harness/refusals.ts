@@ -1,6 +1,7 @@
-// The action shapes the store cannot hold: for each, the path under its step that the writer and the derivation
+// The action shapes the store cannot hold: for each, the paths under its step that the writer and the derivation
 // both refuse it at, in the one grammar (the root's paths bare). One table, exercised on both paths, so a shape
-// that slips past one of them while the other refuses it shows up.
+// that slips past one of them while the other refuses it shows up; the derivation admits the document by the
+// writer's walk, so the two name the same paths.
 //
 // The edited step is the second of the root trajectory: one action, named by its second part.
 import { expect } from "bun:test";
@@ -20,15 +21,13 @@ import { WORKSPACE } from "./foreign.ts";
 import { PROFILE } from "./store.ts";
 
 /**
- * One refusal: how to derive the offending step from a sound agent step and the path under it; where the writer
- * names other paths than the derivation (a call whose result has no text goes whole with its marker, and the
- * step's one call takes its list, the derivation refusing the part), `writer` lists them.
+ * One refusal: how to derive the offending step from a sound agent step, and the paths under it the walk names
+ * (a call whose result has no text goes whole with its marker, and the step's one call takes its list).
  */
 export interface Refusal {
   readonly name: string;
   readonly edit: (step: Step) => Step;
-  readonly path: string;
-  readonly writer?: readonly string[];
+  readonly paths: readonly string[];
 }
 
 function withActions(step: Step, edit: (action: Action) => Action): Step {
@@ -40,7 +39,7 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
   {
     name: "errored without error details",
     edit: (step) => withActions(step, (action) => ({ ...action, errored: true })),
-    path: "actions[0].errored",
+    paths: ["actions[0].errored"],
   },
   {
     name: "error details with errored false",
@@ -50,14 +49,13 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
         errored: false,
         error: { code: "tool.execution", message: "boom" },
       })),
-    path: "actions[0].errored",
+    paths: ["actions[0].errored"],
   },
   {
     name: "a non-text result part",
     edit: (step) =>
       withActions(step, (action) => ({ ...action, output: [{ type: "data", data: { a: 1 } }] })),
-    path: "actions[0].output[0]",
-    writer: ["actions", "content[1]"],
+    paths: ["actions", "content[1]"],
   },
   {
     name: "a non-text result part on a failed call",
@@ -68,8 +66,7 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
         error: { code: "tool.execution", message: "boom" },
         output: [{ type: "data", data: { a: 1 } }],
       })),
-    path: "actions[0].output[0]",
-    writer: ["actions[0].output"],
+    paths: ["actions[0].output"],
   },
   {
     name: "a content part naming an action the step lacks",
@@ -77,7 +74,7 @@ export const ACTION_REFUSALS: readonly Refusal[] = [
       ...step,
       content: [...(step.content ?? []), { type: "action", action_id: "call_absent" }],
     }),
-    path: "content[2]",
+    paths: ["content[2]"],
   },
 ];
 
@@ -165,4 +162,10 @@ export function expectUnwritable(run: () => unknown, path: string): void {
   const [refusal] = attempt(run);
   expect(refusal).toBeInstanceOf(UnwritableDocumentError);
   expect(refusal).toMatchObject({ path });
+}
+
+/** `run` refuses `paths` through the walk's typed refusal: the one value it throws, read by its class and the paths it names, in any order. */
+export function expectRefused(run: () => unknown, paths: readonly string[]): void {
+  const [refusal] = attempt(run);
+  expect(refusedPaths(refusal).toSorted()).toEqual([...paths].toSorted());
 }

@@ -3,7 +3,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
-import { compactionOutcome } from "../../../../src/harnesses/opencode/harness/records.ts";
+import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
@@ -32,7 +32,7 @@ test("every message names what it renders: the checkpoint its compaction step, o
 
   const completed = root.steps.findLastIndex(
     (step, index) =>
-      step.compaction !== undefined && compactionOutcome(step, `steps[${index}]`) === "completed",
+      step.compaction !== undefined && compactionOutcomeOf(step, `steps[${index}]`) === "completed",
   );
   const reply = root.steps.findIndex((step, index) => index > completed && step.source === "agent");
   const turned = derive(place.document, { type: "user", text: "And now?" }, place);

@@ -31,26 +31,20 @@ import {
 import { Mime } from "@opencode/core/mime";
 import { Pdf } from "@opencode/core/pdf";
 import { estimate as estimateTokens } from "@opencode/core/util/token";
-import type { Blobs } from "../../../atif/document/blobs.ts";
-import { markedContent } from "../../../atif/document/model.ts";
-import type { Action, ContentPart, Step } from "../../../atif/document/records.ts";
-import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { ContentPart, Step } from "../../../atif/document/records.ts";
 import type { Origin } from "../../../request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { spellingOf, withCalls } from "../harness/end-state.ts";
-import {
-  attachmentBytes,
-  attachmentPlacements,
-  type MessageModel,
-  namedActions,
-  type PartPlacement,
-  partIdentityOf,
-  partPlacements,
-  responseModel,
-  takesPdf,
-  toolOutcome,
-} from "../harness/records.ts";
-import { callExecuted, callJudged, partAsRead, callInput as rowInput } from "../session/write.ts";
+import { takesPdf } from "../harness/records.ts";
+import type {
+  AdmittedAgentStep,
+  AdmittedCall,
+  AdmittedMarker,
+  AdmittedPart,
+  AdmittedReasoning,
+  AdmittedText,
+  AdmittedUserStep,
+} from "../session/admitted.ts";
+import { callExecuted, partAsRead, callInput as rowInput } from "../session/write.ts";
 
 // The harness counts a text by the core package's own estimate (util/token.ts), an image and a pdf at a flat rate,
 // and audio and video by their base64 size (compaction.ts estimateMedia).
@@ -113,9 +107,8 @@ export interface Built {
   readonly naming: Naming;
 }
 
-/** What a response's row names where the step names none: the session's model as its row spells it, and the agent the probe ran as; `pinned` is the provider entry the request's model runs under. */
+/** What a response's row names where the step names none: the agent the probe ran as; `pinned` is the provider entry the request's model runs under. */
 export interface RowDefaults {
-  readonly session: Pick<MessageModel, "id" | "providerID"> | undefined;
   readonly agent: string | undefined;
   readonly pinned: string;
 }
@@ -408,17 +401,15 @@ function attachmentsContent(files: readonly StoredFile[]): UserPart[] {
   });
 }
 
-// The step's attachments as the store holds them: each part over the record it takes (attachmentPlacements, the
-// walk's and the writer's own resolution), a part without one as an inline file.
-function storedFiles(step: Step, blobs: Blobs, where: string): StoredFile[] {
-  return attachmentPlacements(step).map(({ part, slot, kept }) => {
+// The step's attachments as the store holds them: each part over the record it takes (the walk's placements, the
+// writer's own resolution), its bytes as the walk admitted them, a part without a record as an inline file.
+function storedFiles(step: AdmittedUserStep): StoredFile[] {
+  return step.attachments.map(({ part, kept, bytes }) => {
     const entry = kept?.record ?? {};
     const mention = isJsonObject(entry.mention) ? entry.mention.text : undefined;
 
     return {
-      data: Buffer.from(attachmentBytes(part, blobs, `${where}.content[${slot}]`)).toString(
-        "base64",
-      ),
+      data: Buffer.from(bytes).toString("base64"),
       mime: part.source.media_type,
       name: part.source.filename,
       description: typeof entry.description === "string" ? entry.description : undefined,
@@ -430,9 +421,8 @@ function storedFiles(step: Step, blobs: Blobs, where: string): StoredFile[] {
 
 // The texts of the skills a person's row activated (to-llm-message.ts userContent); the row keeps them under
 // `skills`, each with a `text` where it has one.
-function skillTexts(step: Step): string[] {
-  const record = verbatimExtension("step", step)?.record;
-  const skills = isJsonObject(record) && Array.isArray(record.skills) ? record.skills : [];
+function skillTexts(step: AdmittedUserStep): string[] {
+  const skills = Array.isArray(step.record.skills) ? step.record.skills : [];
 
   return skills.flatMap((skill) =>
     isJsonObject(skill) && typeof skill.text === "string" ? [skill.text] : [],
@@ -450,16 +440,11 @@ function userTexts(step: Step): string[] {
  * its own text unless empty, then its attachments; nothing where all that is empty, as the harness sends no message
  * for it. Whether the model takes each media is `prepared`'s question, asked of every message alike.
  */
-export function userBuilt(
-  step: Step,
-  stepId: number,
-  blobs: Blobs,
-  where: string,
-): Built | undefined {
+export function userBuilt(step: AdmittedUserStep, stepId: number): Built | undefined {
   const content: UserPart[] = [
     ...skillTexts(step).map(text),
-    ...userTexts(step).map(text),
-    ...attachmentsContent(storedFiles(step, blobs, where)),
+    ...userTexts(step.step).map(text),
+    ...attachmentsContent(storedFiles(step)),
   ];
   if (content.length === 0) return undefined;
 
@@ -485,47 +470,45 @@ export function textBuilt(value: string, origin: Origin): Built {
 }
 
 // A call the harness counts as run (runner/to-llm-message.ts ranTool): one with a start, or completed.
-function ranCall(action: Action): boolean {
-  return action.start_time !== undefined || toolOutcome(action, "").kind === "completed";
+function ranCall(call: AdmittedCall): boolean {
+  return call.action.start_time !== undefined || call.outcome.kind === "completed";
 }
 
 // A call the harness replays on a response it cut (runner/to-llm-message.ts assistant): one that ran, or one
 // whose error is the call's own input, which the model may reissue.
-function replayedOnCut(action: Action): boolean {
-  if (ranCall(action)) return true;
+function replayedOnCut(call: AdmittedCall): boolean {
+  if (ranCall(call)) return true;
 
-  const outcome = toolOutcome(action, "");
+  const { outcome } = call;
 
   return outcome.kind === "failed" && outcome.error.type.startsWith(INPUT_ERROR_PREFIX);
 }
 
 /**
- * The parts a response replays (runner/to-llm-message.ts assistant), each with its holder. One that ended early
- * (`cut`): a call it holds that never ran goes, unless its error is the call's input; after an error that is no
- * abort, everything past the last local call that ran goes too.
+ * The parts a response replays (runner/to-llm-message.ts assistant). One that ended early (`cut`): a call it
+ * holds that never ran goes, unless its error is the call's input; after an error that is no abort, everything
+ * past the last local call that ran goes too.
  */
-function replayedPlacements(
-  step: Step,
-  placements: readonly PartPlacement[],
+function replayedParts(
+  step: AdmittedAgentStep,
   cut: boolean,
   executed: ReadonlyMap<string, boolean | undefined>,
-): readonly PartPlacement[] {
-  if (!cut) return placements;
+): readonly AdmittedPart[] {
+  const { parts } = step;
+  if (!cut) return parts;
 
-  let kept = placements;
-  if (step.error !== undefined && step.error.code !== ABORTED) {
-    const last = placements.findLastIndex(
-      (placement) =>
-        placement.action !== undefined &&
-        executed.get(placement.action.action_id) !== true &&
-        ranCall(placement.action),
+  let kept = parts;
+  if (step.error !== undefined && step.error.type !== ABORTED) {
+    const last = parts.findLastIndex(
+      (part) =>
+        part.kind === "call" &&
+        executed.get(part.call.action.action_id) !== true &&
+        ranCall(part.call),
     );
-    kept = placements.slice(0, last + 1);
+    kept = parts.slice(0, last + 1);
   }
 
-  return kept.filter(
-    (placement) => placement.action === undefined || replayedOnCut(placement.action),
-  );
+  return kept.filter((part) => part.kind !== "call" || replayedOnCut(part.call));
 }
 
 /**
@@ -542,19 +525,15 @@ export interface Replay {
   readonly tail: ContentPart | undefined;
 }
 
-export function replayOf(step: Step, model: string, defaults: RowDefaults, where: string): Replay {
-  const row = responseModel(step, defaults.session, where);
-  const provider = row.providerID === defaults.pinned;
-  const cut =
-    step.error !== undefined ||
-    step.stop_reason === undefined ||
-    spellingOf(step.stop_reason, withCalls(step)).kind !== "finish";
+export function replayOf(step: AdmittedAgentStep, model: string, defaults: RowDefaults): Replay {
+  const provider = step.model.providerID === defaults.pinned;
+  const cut = step.error !== undefined || step.spelledFinish === undefined;
 
   return {
-    model: provider && row.id === model,
+    model: provider && step.model.id === model,
     provider,
     cut,
-    tail: cut ? markedContent(step).at(-1) : undefined,
+    tail: cut ? step.parts.at(-1)?.part : undefined,
   };
 }
 
@@ -571,20 +550,16 @@ function nativeOf(native: unknown, key: string, tool = false): { readonly native
 
 // A text as the response keeps it (to-llm-message.ts): an empty one goes, and on a cut response a blank one too
 // (meaningful); its native data follows from the producing model while the text is as read and not the tail.
-function textPart(
-  part: ContentPart & { type: "text" },
-  where: string,
-  replay: Replay,
-  key: string,
-): TextPart | undefined {
-  if (replay.cut ? part.text.trim() === "" : part.text === "") return undefined;
+function textPart(part: AdmittedText, replay: Replay, key: string): TextPart | undefined {
+  const { text: value } = part.part;
+  if (replay.cut ? value.trim() === "" : value === "") return undefined;
 
   const native =
-    replay.model && part !== replay.tail && partAsRead(part, undefined, where)
-      ? nativeOf(partIdentityOf(part).native, key)
+    replay.model && part.part !== replay.tail && partAsRead(part)
+      ? nativeOf(part.identity.native, key)
       : {};
 
-  return { type: "text", text: part.text, ...native };
+  return { type: "text", text: value, ...native };
 }
 
 // A reasoning row as the harness keeps it (to-llm-message.ts): nothing when a cut response has no call or
@@ -592,24 +567,21 @@ function textPart(
 // from another model its text alone, where it has one; nothing with neither. The row's data is what the writer
 // writes, so the same data renders the same whichever record the part came with.
 function reasoningPart(
-  part: ContentPart & { type: "data" },
-  after: readonly ContentPart[],
+  part: AdmittedReasoning,
+  after: readonly AdmittedPart[],
   replay: Replay,
   key: string,
 ): ReasoningPart | undefined {
-  const data = isJsonObject(part.data) ? part.data : {};
-  if (data.type !== "reasoning") return undefined;
-
   const ends =
     replay.cut &&
     !after.some(
-      (next) => next.type === "action" || (next.type === "text" && next.text.trim() !== ""),
+      (next) => next.kind === "call" || (next.kind === "text" && next.part.text.trim() !== ""),
     );
   if (ends) return undefined;
 
-  const value = typeof data.text === "string" ? data.text : "";
+  const value = part.text;
   if (replay.model) {
-    const native = nativeOf(data.native, key);
+    const native = nativeOf(part.native, key);
 
     return value === "" && native.native === undefined
       ? undefined
@@ -622,21 +594,20 @@ function reasoningPart(
 // A call's result as the harness carries it (to-llm-message.ts toolResult, completedResult): one text as text, or
 // as the JSON it encodes where the provider ran the call and marked the result so, several texts as content
 // items, a failure as its stored error whole (the row's own object while the call is as read, else the error in
-// the store's form, which toolOutcome spells) with the texts it produced; nothing for a call without a result.
+// the store's form, as the walk admitted it) with the texts it produced; nothing for a call without a result.
 function toolResult(
-  action: Action,
-  where: string,
+  marker: AdmittedMarker,
   jsonResult: boolean,
   asRead: boolean,
 ): ToolResultPart["result"] | undefined {
-  const outcome = toolOutcome(action, where);
+  const { outcome } = marker.call;
   if (outcome.kind === "unanswered") return undefined;
   if (outcome.kind === "failed") {
     const content = (outcome.output ?? []).map((part) => ({
       type: "text" as const,
       text: part.text,
     }));
-    const state = partIdentityOf(action).state;
+    const { state } = marker.identity;
     const stored =
       asRead && isJsonObject(state) && isJsonObject(state.error) ? state.error : undefined;
 
@@ -665,8 +636,8 @@ function toolResult(
   };
 }
 
-function hostedJson(action: Action, executed: boolean): boolean {
-  const native = partIdentityOf(action).native;
+function hostedJson(marker: AdmittedMarker, executed: boolean): boolean {
+  const { native } = marker.identity;
 
   return executed && isJsonObject(native) && native[HOSTED_JSON_RESULT_KEY] === true;
 }
@@ -675,29 +646,27 @@ function hostedJson(action: Action, executed: boolean): boolean {
 // executed flag on each as the row carries it, the call's native data from the producing model, a provider-run
 // result's from the producing provider.
 function callParts(
-  placement: PartPlacement & { readonly action: Action },
-  where: string,
+  marker: AdmittedMarker,
   replay: Replay,
   key: string,
   executed: boolean | undefined,
 ): AssistantPart[] {
-  const { part, action, call } = placement;
-  const at = `${where}.actions[${call}]`;
-  const asRead = callNative(part, action, at);
+  const { action } = marker.call;
+  const asRead = partAsRead(marker);
   const native = (allowed: boolean) =>
-    allowed && asRead ? nativeOf(partIdentityOf(action).native, key, true) : {};
+    allowed && asRead ? nativeOf(marker.identity.native, key, true) : {};
   const flag = executed === undefined ? {} : { providerExecuted: executed };
   const callPart: ToolCallPart = {
     type: "tool-call",
     id: action.action_id,
     name: action.name,
-    input: callInput(action, at),
+    input: callInput(marker),
     ...flag,
     ...native(replay.model),
   };
   if (executed !== true) return [callPart];
 
-  const result = toolResult(action, at, hostedJson(action, true), asRead);
+  const result = toolResult(marker, hostedJson(marker, true), asRead);
   if (result === undefined) return [callPart];
 
   return [
@@ -714,24 +683,15 @@ function callParts(
 }
 
 // A call's input as the harness sends it (to-llm-message.ts toolInput): the input its row writes, and where the
-// row's state is streaming, the text received so far decoded as JSON, or kept as the text where it is none; a call
-// no row can be judged for (callNative) sends its arguments.
-function callInput(action: Action, at: string): unknown {
-  if (!callJudged(action, at)) return action.arguments ?? {};
-  const { status, input } = rowInput(action, at);
+// row's state is streaming, the text received so far decoded as JSON, or kept as the text where it is none.
+function callInput(marker: AdmittedMarker): unknown {
+  const { status, input } = rowInput(marker);
   if (status !== "streaming" || typeof input !== "string") return input;
   try {
     return JSON.parse(input) as unknown;
   } catch {
     return input;
   }
-}
-
-// Whether a call's native data rides: on a call still as its record read it. A call with no result and no
-// unfinished state has no record to judge by: the walk refuses it before a row is built, and the derive sends it
-// without a result (GAPS `pending`), so it carries none.
-function callNative(marker: ContentPart, action: Action, at: string): boolean {
-  return callJudged(action, at) && partAsRead(marker, action, at);
 }
 
 /** A response as the harness builds it: its own message, where it keeps a meaningful part, and one tool message per result of a call it ran locally. */
@@ -741,71 +701,63 @@ export interface AgentBuilt {
 }
 
 export function agentBuilt(
-  step: Step,
+  step: AdmittedAgentStep,
   stepId: number,
-  where: string,
   replay: Replay,
   key: string,
   exemplar: JsonObject,
 ): AgentBuilt {
-  // The refusals for a marker naming no action and an action no marker names; the placements pair the rest.
-  namedActions(step, where);
-  const placements = partPlacements(step);
   // The executed flag as the row carries it, resolved once with the writer (callExecuted).
   const executed = new Map(
-    placements.flatMap((placement) =>
-      placement.action === undefined
-        ? []
-        : [
-            [
-              placement.action.action_id,
-              callExecuted(placement.action, exemplar, `${where}.actions[${placement.call}]`),
-            ] as const,
-          ],
+    step.parts.flatMap((part) =>
+      part.kind === "call"
+        ? [[part.call.action.action_id, callExecuted(part, exemplar)] as const]
+        : [],
     ),
   );
-  const kept = replayedPlacements(step, placements, replay.cut, executed);
-  const parts = kept.map((placement) => placement.part);
-  const content = kept.flatMap((placement, index): AssistantPart[] => {
-    const { part } = placement;
-    if (part.type === "text") {
-      const made = textPart(part, where, replay, key);
+  const kept = replayedParts(step, replay.cut, executed);
+  const content = kept.flatMap((part, index): AssistantPart[] => {
+    switch (part.kind) {
+      case "text": {
+        const made = textPart(part, replay, key);
 
-      return made === undefined ? [] : [made];
+        return made === undefined ? [] : [made];
+      }
+      case "reasoning": {
+        const reasoning = reasoningPart(part, kept.slice(index + 1), replay, key);
+
+        return reasoning === undefined ? [] : [reasoning];
+      }
+      case "call":
+        return callParts(part, replay, key, executed.get(part.call.action.action_id));
+      default:
+        return part satisfies never;
     }
-    if (part.type === "data") {
-      const reasoning = reasoningPart(part, parts.slice(index + 1), replay, key);
-
-      return reasoning === undefined ? [] : [reasoning];
-    }
-    if (placement.action === undefined) return [];
-    const flag = executed.get(placement.action.action_id);
-
-    return callParts({ ...placement, action: placement.action }, where, replay, key, flag);
   });
-  const results = kept.flatMap((placement): Built[] => {
-    const { action, call } = placement;
-    if (action === undefined || executed.get(action.action_id) === true) return [];
+  const results = kept.flatMap((part): Built[] => {
+    if (part.kind !== "call") return [];
 
-    const at = `${where}.actions[${call}]`;
-    const asRead = callNative(placement.part, action, at);
-    const result = toolResult(action, at, false, asRead);
+    const { action } = part.call;
+    if (executed.get(action.action_id) === true) return [];
+
+    const asRead = partAsRead(part);
+    const result = toolResult(part, false, asRead);
     if (result === undefined) return [];
 
     const flag = executed.get(action.action_id);
-    const part: ToolResultPart = {
+    const made: ToolResultPart = {
       type: "tool-result",
       id: action.action_id,
       name: action.name,
       result,
       ...(flag === undefined ? {} : { providerExecuted: flag }),
-      ...(replay.model && asRead ? nativeOf(partIdentityOf(action).native, key) : {}),
+      ...(replay.model && asRead ? nativeOf(part.identity.native, key) : {}),
     };
 
     return [
       {
-        message: Message.make({ role: "tool", content: [part] }),
-        estimate: estimatePart(part),
+        message: Message.make({ role: "tool", content: [made] }),
+        estimate: estimatePart(made),
         naming: { calls: stepId },
       },
     ];

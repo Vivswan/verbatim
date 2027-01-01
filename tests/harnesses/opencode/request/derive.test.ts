@@ -62,7 +62,12 @@ import {
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { FRESH, PIXEL } from "../harness/foreign.ts";
-import { ACTION_REFUSALS, expectUnwritable, PARENTED_ROOT } from "../harness/refusals.ts";
+import {
+  ACTION_REFUSALS,
+  expectRefused,
+  expectUnwritable,
+  PARENTED_ROOT,
+} from "../harness/refusals.ts";
 import {
   CHAT_PROFILE,
   PROFILE,
@@ -1399,18 +1404,17 @@ test("a document naming no model anywhere, with no model slot, is refused by the
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
 
+  // A response naming no model, its trajectory none, is the walk's own error (requireModel), so the history is a
+  // person's turn alone: the walk admits it, and the derive has no model to name.
+  const [user] = root.steps;
+  if (user === undefined) throw new Error("the fixture is short");
+
   const agent = omit(root.trajectory.agent, ["model"]);
   const nameless: SessionDocument = {
     blobs: place.document.blobs,
     trajectory: {
       ...place.document.trajectory,
-      trajectories: [
-        {
-          ...root,
-          trajectory: { ...root.trajectory, agent },
-          steps: root.steps.map((step) => omit(step, ["model"])),
-        },
-      ],
+      trajectories: [{ ...root, trajectory: { ...root.trajectory, agent }, steps: [user] }],
     },
   };
   const placement = {
@@ -1425,19 +1429,24 @@ test("a document naming no model anywhere, with no model slot, is refused by the
   );
 });
 
-for (const { name, edit, path } of ACTION_REFUSALS) {
-  test(`the derivation refuses ${name} by name`, async () => {
+// The derivation admits the document by the writer's walk, so each shape is refused by the walk's own paths, the
+// writer's exactly.
+for (const { name, edit, paths } of ACTION_REFUSALS) {
+  test(`the derivation refuses ${name} by the walk's paths`, async () => {
     using place = await scratch();
     const [root] = place.document.trajectory.trajectories;
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
     const steps = updateInUnsafe(root.steps.slice(0, 2), [1], edit) as Step[];
     const document = withSteps(place.document, steps);
-    expectUnwritable(() => wire(document, { type: "user", text: "x" }, place), `steps[1].${path}`);
+    expectRefused(
+      () => wire(document, { type: "user", text: "x" }, place),
+      paths.map((own) => `steps[1].${own}`),
+    );
   });
 }
 
-test("the derivation refuses what the writer refuses: a forged blob key, a bare system step, a user step with a compaction, a root naming a parent", async () => {
+test("the derivation refuses what the writer refuses: a forged blob key as the writer's own error, a bare system step, a user step with a compaction, and a root naming a parent by the walk's paths", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
@@ -1471,30 +1480,29 @@ test("the derivation refuses what the writer refuses: a forged blob key, a bare 
     start_time: user.start_time,
     content: [{ type: "text", text: "note" }],
   };
-  expectUnwritable(
+  expectRefused(
     () => wire(withSteps(place.document, [user, bare]), { type: "user", text: "x" }, place),
-    "steps[1]",
+    ["steps[1]"],
   );
 
   const userCompaction: Step = {
     ...user,
     compaction: { trigger: "auto", summary: "## Objective\n- x" },
   };
-  expectUnwritable(
+  expectRefused(
     () => wire(withSteps(place.document, [userCompaction]), { type: "user", text: "x" }, place),
-    "steps[0].compaction",
+    ["steps[0].compaction"],
   );
-  expectUnwritable(
+  expectRefused(
     () => wire(withSteps(place.document, [userCompaction]), { type: "compact" }, place),
-    "steps[0].compaction",
+    ["steps[0].compaction"],
   );
 
   const parented: SessionDocument = {
     blobs: place.document.blobs,
     trajectory: PARENTED_ROOT.edit(place.document.trajectory),
   };
-  const parentedWire = () => wire(parented, { type: "user", text: "x" }, place);
-  expectUnwritable(parentedWire, PARENTED_ROOT.path);
+  expectRefused(() => wire(parented, { type: "user", text: "x" }, place), [PARENTED_ROOT.path]);
 });
 
 // The instruction files are read under the tree and named where the harness has them, at the claim a live run shows
@@ -1649,8 +1657,9 @@ test(
     const foreign = withAgentModel(withSteps(place.document, [USER_STEP, counted(claude)]), claude);
     expect(compactionPrompt(responsesInput(foreign, place))).toBe(false);
 
-    // The agent names the gpt id: the writer spells the row's provider from the session's (write.ts assistantModel),
-    // and the pinned entry counts the row whatever its model id (compaction.ts hasMeasuredPrompt).
+    // The agent names the gpt id: the writer spells the row's provider from the session's (the walk's admitted
+    // step, through records.ts responseModel), and the pinned entry counts the row whatever its model id
+    // (compaction.ts hasMeasuredPrompt).
     const inherited = withAgentModel(withSteps(place.document, [USER_STEP, counted(claude)]), {
       name: "gpt-6.3-astra",
     });

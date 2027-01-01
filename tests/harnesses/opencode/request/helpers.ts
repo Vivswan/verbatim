@@ -1,5 +1,5 @@
 // What the request tests share: the scratch placement and its document, the derive as the CLI runs it, the stored and
-// unwalked inputs, the response and call builders, and the oracle over @opencode/core's own builders.
+// reduced inputs, the response and call builders, and the oracle over @opencode/core's own builders.
 
 import { expect } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
@@ -20,7 +20,9 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { takesPdf, wireOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/opencode/request/derive.ts";
 import {
@@ -29,7 +31,7 @@ import {
   replayOf,
   userBuilt,
 } from "../../../../src/harnesses/opencode/request/render.ts";
-import { exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { admitted, exemplarOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
@@ -306,15 +308,13 @@ export function stored(document: SessionDocument): SessionDocument {
   return document;
 }
 
-// The Responses input the derive gives the document as handed, past the walk: for a document the walk names a field
-// of, which the derive still renders by its own rules.
-export function unwalkedInput(
+export function responsesInput(
   document: SessionDocument,
   place: Roots,
   model = "gpt-6.3-astra",
 ): JsonObject[] {
   const request = derive(
-    document,
+    stored(document),
     { type: "user", text: "More." },
     place,
     { model },
@@ -324,12 +324,26 @@ export function unwalkedInput(
   return DIALECTS["openai-responses"].render(request).input as JsonObject[];
 }
 
-export function responsesInput(
+/**
+ * The Responses input the derive gives a document the walk names a field of, less what the store refuses: the one
+ * drop `request --drop-unsupported` takes and the build's turn derive shares (reduceSession), then the derive,
+ * which admits the reduced document itself.
+ */
+export async function reducedInput(
   document: SessionDocument,
   place: Roots,
   model = "gpt-6.3-astra",
-): JsonObject[] {
-  return unwalkedInput(stored(document), place, model);
+): Promise<JsonObject[]> {
+  const target = { home: place.home, workspace: place.workspace };
+  const { document: reduced } = await reduceSession(
+    harness,
+    document,
+    RESPONSES_PROFILE,
+    target,
+    true,
+  );
+
+  return responsesInput(reduced, place, model);
 }
 
 export function chatMessages(
@@ -463,33 +477,32 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
   const { dialect, provider } = wireOf(entry.model);
   const key = ORACLE_KEYS[dialect] ?? dialect;
   const { rows, back } = await oracleRows(stored(entry.document), workspace);
-  const session = { id: entry.model, providerID: provider };
   const exemplar = exemplarOf(PROFILE, "part.tool");
-  const built = (document: SessionDocument) => {
-    const [root] = document.trajectory.trajectories;
-    if (root === undefined) throw new Error(`${entry.name}: the document has no trajectory`);
+  // The steps as the walk admitted them, the one shape the derive builds from; a compaction row is none of
+  // core's history either.
+  const built = (document: SessionDocument) =>
+    prepared(
+      admitted(document).root.steps.flatMap((step, index) => {
+        switch (step.kind) {
+          case "user": {
+            const made = userBuilt(step, index + 1);
 
-    return prepared(
-      root.steps.flatMap((step, index) => {
-        const where = `steps[${index}]`;
-        if (step.source === "user") {
-          const made = userBuilt(step, index + 1, document.blobs, where);
+            return made === undefined ? [] : [made];
+          }
+          case "agent": {
+            const replay = replayOf(step, entry.model, { agent: undefined, pinned: provider });
+            const { assistant, results } = agentBuilt(step, index + 1, replay, key, exemplar);
 
-          return made === undefined ? [] : [made];
+            return [...(assistant === undefined ? [] : [assistant]), ...results];
+          }
+          case "compaction":
+            return [];
+          default:
+            return step satisfies never;
         }
-        const replay = replayOf(
-          step,
-          entry.model,
-          { session, agent: undefined, pinned: provider },
-          where,
-        );
-        const { assistant, results } = agentBuilt(step, index + 1, where, replay, key, exemplar);
-
-        return [...(assistant === undefined ? [] : [assistant]), ...results];
       }),
       entry.model,
     );
-  };
   const theirs = coreBoundMedia(
     unsupportedParts(
       toLLMMessages(rows as never, { providerID: provider, id: entry.model } as never, key),

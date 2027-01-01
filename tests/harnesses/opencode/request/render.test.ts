@@ -34,13 +34,13 @@ import {
   type OracleCase,
   ROW_TIME,
   recorded,
+  reducedInput,
   response,
   responsesInput,
   scratch,
   shapes,
   stored,
   USER_STEP,
-  unwalkedInput,
   wire,
   withSteps,
 } from "./helpers.ts";
@@ -177,10 +177,25 @@ test(
     const [root] = place.document.trajectory.trajectories;
     if (root === undefined) throw new Error("the fixture has no trajectory");
 
+    // An unanswered call the store holds: read while it ran, its record a running state with its input and
+    // metadata, so the walk admits it with no result and the compiler sends its placeholder for it.
     const pending = updateInUnsafe(
       root.steps.slice(0, 2),
       [1, "actions"],
-      (actions: readonly Action[]) => actions.map((action) => omit(action, ["output", "end_time"])),
+      (actions: readonly Action[]) =>
+        actions.map((action) => {
+          const record = verbatimExtension("action", action)?.record as JsonObject;
+          const created = Number((record.time as JsonObject).created);
+
+          return {
+            ...omit(action, ["output", "start_time", "end_time"]),
+            extensions: recorded({
+              ...record,
+              state: { status: "running", input: action.arguments ?? {}, metadata: {} },
+              time: { created },
+            }),
+          };
+        }),
     ) as Step[];
     const document = withSteps(place.document, pending);
     const request = derive(document, { type: "user", text: "x" }, place);
@@ -262,8 +277,9 @@ test("a Responses item id rides only on a part the producing model wrote, still 
   ]);
   // Another model string: nothing of the producing model's replays.
   expect(itemIds(responsesInput(doc([USER_STEP, first, last]), place, "gpt-6-astra"))).toEqual([]);
-  // An edited text beside its native data is named by the walk (the store's text-native rule), and the derive,
-  // handed the document as given, replays no id for it; a changed call loses its id; the rest keep theirs.
+  // An edited text beside its native data is named by the walk (the store's text-native rule), so the derive,
+  // which admits the document, meets it only less that data (the one drop) and replays no id for it; a changed
+  // call loses its id; the rest keep theirs.
   const editedText = response(3, [
     { text: "Done.", native: { itemId: "msg_x2" }, edited: "Done!" },
   ]);
@@ -271,7 +287,7 @@ test("a Responses item id rides only on a part the producing model wrote, still 
   expect(
     unsupportedFields(editedDoc.trajectory, editedDoc.blobs).map((field) => field.path),
   ).toEqual([`steps[2].content[0].extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.native`]);
-  expect(itemIds(unwalkedInput(editedDoc, place))).toEqual(["msg_x1", "fc_x1"]);
+  expect(itemIds(await reducedInput(editedDoc, place))).toEqual(["msg_x1", "fc_x1"]);
   const changedCall = response(2, [
     { text: "Reading.", native: { itemId: "msg_x1" } },
     { call: "call_a", path: "/p", native: { itemId: "fc_x1" }, edited: { path: "/q" } },
@@ -342,10 +358,12 @@ test("a text's phase replays as its item id does: from the producing model, on a
   });
 
   expect(item(phased(commentary))).toEqual({ ...plain("A"), id: "msg_1", phase: "commentary" });
-  // Edited (named by the walk, derived as given), another model's, or the tail of a cut response: the metadata goes
-  // whole, the phase with the id.
+  // Edited (named by the walk, derived less the named data), another model's, or the tail of a cut response: the
+  // metadata goes whole, the phase with the id.
   expect(
-    unwalkedInput(phased(commentary, {}, "A!"), place).find((entry) => entry.role === "assistant"),
+    (await reducedInput(phased(commentary, {}, "A!"), place)).find(
+      (entry) => entry.role === "assistant",
+    ),
   ).toEqual(plain("A!"));
   expect(item(phased(commentary), "gpt-6-astra")).toEqual(plain("A"));
   expect(item(phased(commentary, { stop_reason: undefined }))).toEqual(plain("A"));
