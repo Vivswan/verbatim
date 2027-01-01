@@ -13,7 +13,13 @@ import type {
   SlotValues,
   UnstableNamer,
 } from "../../../profile/store/records.ts";
-import type { DialectName, History, KeyHeader, Request } from "../../../request/records.ts";
+import type {
+  DialectName,
+  History,
+  KeyHeader,
+  Request,
+  ResultOrders,
+} from "../../../request/records.ts";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../../shared/error.ts";
 import {
@@ -505,6 +511,7 @@ export interface Harness {
     placement: Placement,
     slots: SlotValues,
     history: History,
+    resultOrders?: ResultOrders,
   ): Request;
 }
 

@@ -1438,6 +1438,73 @@ test("a task-notification row holding two parts, or an image part, refuses in th
   });
 });
 
+// The order the live request showed a response's results in (`resultOrders`) is the composer's over its own, so a
+// check derives a swapped batch again as the harness sent it, the folded reminder on the new last result; an entry
+// whose ids are not a response's leaves its order alone.
+test("a response's results compose in the live order given, the budget folded into the new last result under the reminders layout; an order naming other calls changes nothing", () => {
+  const steps: Step[] = [
+    userStep("Read both."),
+    agentStep("Reading both.", [
+      toolAction("call_1", "Read", { file_path: "/w/a" }, "  alpha\t"),
+      toolAction("call_2", "Read", { file_path: "/w/b" }, "beta"),
+    ]),
+    attachmentStep(
+      "b1",
+      { type: "total_tokens_reminder", text: PIECES.budget },
+      PIECES.budget,
+      "system",
+    ),
+    agentStep("Done."),
+  ];
+  const main = rootTrajectory(suiteDocument("ordered-doc", steps).trajectory);
+  const batchUnder = (resultOrders: readonly (readonly string[])[]): string[] => {
+    const [, , results] = composeMessages(main, new Map(), "reminders", "all", {
+      resultOrders,
+    }).messages;
+
+    return blockTexts(results as ComposedMessage);
+  };
+
+  expect(batchUnder([])).toEqual([
+    JSON.stringify("  alpha\t"),
+    JSON.stringify(`beta\n\n${wrapped(PIECES.budget)}`),
+  ]);
+  expect(batchUnder([["call_2", "call_1"]])).toEqual([
+    JSON.stringify("beta"),
+    JSON.stringify(`alpha\n\n${wrapped(PIECES.budget)}`),
+  ]);
+  expect(batchUnder([["call_2", "call_9"]])).toEqual(batchUnder([]));
+
+  // The derive hands the order to the composer: the derived request's results stand in it.
+  const document = suiteDocument("ordered-doc", steps);
+  const placement: Placement = {
+    home: "/w",
+    userHome: "/w",
+    workspace: WORKSPACE,
+    tree: WORKSPACE,
+  };
+  const resultsOf = (resultOrders: readonly (readonly string[])[]): string[] => {
+    const derived = deriveRequest(
+      document,
+      ownProfile(profile()),
+      { type: "user", text: "Next." },
+      placement,
+      fixtureValues(placement, {}),
+      "resumed",
+      resultOrders,
+    );
+    const results = (derived.messages ?? []).find((message) =>
+      message.parts.some((part) => part.type === "tool_result"),
+    );
+
+    return (results?.parts ?? []).flatMap((part) =>
+      part.type === "tool_result" ? [part.call_id] : [],
+    );
+  };
+  expect(resultsOf([])).toEqual(["call_1", "call_2"]);
+  expect(resultsOf([["call_2", "call_1"]])).toEqual(["call_2", "call_1"]);
+});
+
 // A ToolSearch result as the harness sends it on resume, measured in the fence on hand-authored sessions at
 // 2.1.353 (fable, the three 5-5 strings, sonnet-4-5) and by the field tier: each reference
 // naming a tool the run lacks goes, `Tool loaded.` follows the message's results once per result still referencing

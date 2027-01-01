@@ -77,6 +77,7 @@ test(
       note: "home-owned: tools 1",
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
+      reordered: [],
     });
     expect(Object.values(owned.steps).map((verdict) => verdict.outcome)).toEqual([
       "ok",
@@ -91,6 +92,7 @@ test(
       note: "no remainder",
       homeOwned: [],
       launcherOwned: [],
+      reordered: [],
     });
     expect(drifted.steps.check).toEqual({
       step: "check",
@@ -100,6 +102,7 @@ test(
       dropped: [],
       homeOwned: [],
       launcherOwned: [],
+      reordered: [],
     });
     expect(both.steps.check).toEqual({
       step: "check",
@@ -109,6 +112,7 @@ test(
       dropped: [],
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
+      reordered: [],
     });
   },
   BUILD_CAP,

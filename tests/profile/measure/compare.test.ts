@@ -10,6 +10,7 @@ import type { Owned } from "../../../src/harnesses/contract/records/records.ts";
 import {
   type Alignment,
   alignRequest,
+  checkedRequest,
   compareRequests,
   printMap,
   type SetAside,
@@ -24,8 +25,11 @@ import type {
   Message,
   NamedSpan,
   Origin,
+  Part,
   Request,
+  ResultOrders,
   SystemBlock,
+  ToolResultPart,
 } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
@@ -2208,6 +2212,234 @@ test("a message's blocks in another order are judged by an assignment, not a gre
   expect(withinReordered(["headers", "x-example"], mine, theirs, same)).toBe(false);
 });
 
-// Codex under its built-in provider stamps a fresh item with its creation time in fractional seconds, a number leaf,
-// which varies between two runs as a clock does: the walk reads a number pair by its decimal spellings and the
-// grammar names it, where a string against a number is a difference of shape and no leaf of both.
+// Two parallel results of one turn land as they finish (GAPS `result-order`), so a live batch holding them in the
+// other order is no drift: the check hands the live order back to the derive, which composes the batch again with
+// its own fold, and the second comparison decides. A batch the second comparison no longer differs under is named;
+// anything else is the real gap: a changed text beside the swap, a flag or a block only the live result carries
+// (the block has no derived site and is read by its live path), a text or an image carried by the other result,
+// results exchanged across two messages, a user message's texts, a system message's blocks, the texts inside one
+// chat tool message, an unswapped batch whose list merged two blocks, a changed separator before a folded piece.
+test("a live batch of tool results in another order is derived again in it: equal names the reorder; a changed text, a live-only flag or block, a moved text or image, another list's order, a merged block or a changed separator differ", async () => {
+  const result = (id: string, ...lines: string[]): ToolResultPart => ({
+    type: "tool_result",
+    call_id: id,
+    parts: lines.map((text) => ({ type: "text", text })),
+  });
+  const calls = (...ids: string[]): Message => ({
+    role: "assistant",
+    parts: ids.map((id) => ({
+      type: "tool_call",
+      id,
+      name: "read_file",
+      arguments: { path: `${id}.txt` },
+    })),
+  });
+  // The calls in id order whatever the results' order: the live side swaps results alone.
+  const oneTurn = (results: readonly Part[], before: readonly Message[] = []): Request => ({
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Read both." }] },
+      ...before,
+      calls(
+        ...results
+          .flatMap((part) => (part.type === "tool_result" ? [part.call_id] : []))
+          .toSorted(),
+      ),
+      { role: "user", parts: results },
+    ],
+  });
+  // A derive that honours the order as the composer does: the results of the one batch message permuted by id.
+  const deriveOf =
+    (derived: Request) =>
+    (orders: ResultOrders): Request => ({
+      ...derived,
+      messages: (derived.messages ?? []).map((message) => {
+        const ids = message.parts.flatMap((part) =>
+          part.type === "tool_result" ? [part.call_id] : [],
+        );
+        const order = orders.find(
+          (entry) => entry.length === ids.length && ids.every((id) => entry.includes(id)),
+        );
+        if (order === undefined || ids.length < 2) return message;
+
+        return {
+          ...message,
+          parts: order.flatMap((id) =>
+            message.parts.filter((part) => part.type === "tool_result" && part.call_id === id),
+          ),
+        };
+      }),
+    });
+  const check = (derived: Request, live: Request, dialect: Dialect = ANTHROPIC) =>
+    checkedRequest(
+      deriveOf(derived),
+      body(live, dialect),
+      dialect === ANTHROPIC ? PROMPT : { text: "Session abc. Be brief.", unstable: [] },
+      dialect,
+      NOTHING,
+      () => UNPLACED,
+    );
+  const milk = result("call_a", "Milk");
+  const eggs = result("call_b", "Eggs");
+
+  const swapped = await check(oneTurn([milk, eggs]), oneTurn([eggs, milk]));
+  expect(swapped).toEqual({
+    entries: [],
+    gaps: [],
+    launcherOwned: [],
+    reordered: ["body.messages[2].content"],
+    report: "reordered within one batch, the result-order reorder: body.messages[2].content\n",
+  });
+  const unswapped = await check(oneTurn([milk, eggs]), oneTurn([milk, eggs]));
+  expect(unswapped).toEqual({
+    entries: [],
+    gaps: [],
+    launcherOwned: [],
+    report: "",
+    reordered: [],
+  });
+
+  const notice: Message = {
+    role: "user",
+    parts: [{ type: "text", text: "A notice the live run added." }],
+  };
+  const shifted = await check(oneTurn([milk, eggs]), oneTurn([eggs, milk], [notice]));
+  expect(shifted.reordered).toEqual(["body.messages[2].content"]);
+  expect(shifted.gaps).toEqual([
+    { kind: "messages", note: "derived differs from live at body.messages[1]" },
+  ]);
+  // A key or an item only the live result carries keeps the batch a real gap whatever its live index: the flag is
+  // read at its derived site under the shifted batch, the block (no derived site) by its live path.
+  const shiftedFlag = await check(
+    oneTurn([milk, eggs]),
+    oneTurn([eggs, { ...milk, is_error: true }], [notice]),
+  );
+  expect(shiftedFlag.reordered).toEqual([]);
+  expect(shiftedFlag.gaps).toEqual([
+    {
+      kind: "messages",
+      note: "derived differs from live at body.messages[1], body.messages[3].content[1].is_error",
+    },
+  ]);
+  const liveBlock = await check(
+    oneTurn([milk, result("call_b", "Eggs", "More")]),
+    oneTurn([result("call_b", "Eggs", "More", "Reminder."), milk]),
+  );
+  expect(liveBlock.reordered).toEqual([]);
+  expect(liveBlock.gaps).toEqual([
+    {
+      kind: "messages",
+      note: "derived differs from live at body.messages[2].content[0].content[2]",
+    },
+  ]);
+
+  const changed = await check(
+    oneTurn([milk, eggs]),
+    oneTurn([eggs, result("call_a", "Milk, two pints")]),
+  );
+  // The second comparison reports the real difference alone, the swap composed away.
+  expect(changed.reordered).toEqual([]);
+  expect(changed.gaps).toEqual([
+    { kind: "messages", note: "derived differs from live at body.messages[2].content[1].content" },
+  ]);
+
+  const gamma = result("call_c", "Final");
+  const movedText = await check(
+    oneTurn([result("call_a", "Alpha"), result("call_b", "Beta\n\nOther"), gamma]),
+    oneTurn([result("call_b", "Beta"), result("call_a", "Alpha\n\nOther"), gamma]),
+  );
+  expect(movedText.reordered).toEqual([]);
+  expect(movedText.entries.length).toBeGreaterThan(0);
+  const withImage = (id: string, ...lines: string[]): Part => ({
+    type: "tool_result",
+    call_id: id,
+    parts: [
+      ...lines.map((text) => ({ type: "text" as const, text })),
+      { type: "image", source: { kind: "base64", media_type: "image/png", data: "cG5n" } },
+    ],
+  });
+  const movedImage = await check(
+    oneTurn([
+      result("call_a", "Alpha"),
+      result("call_b", "Beta", "More"),
+      withImage("call_c", "Gamma", "More"),
+    ]),
+    oneTurn([
+      result("call_a", "Alpha"),
+      result("call_c", "Gamma", "More"),
+      withImage("call_b", "Beta", "More"),
+    ]),
+  );
+  expect(movedImage.reordered).toEqual([]);
+  expect(movedImage.entries.length).toBeGreaterThan(0);
+  const merged = await check(
+    oneTurn([milk, result("call_b", "Eggs", "More")]),
+    oneTurn([milk, result("call_b", "Eggs\n\nMore")]),
+  );
+  expect(merged.reordered).toEqual([]);
+  expect(merged.entries.length).toBeGreaterThan(0);
+  const separator = await check(
+    oneTurn([milk, result("call_b", "Eggs\n\nReminder.")]),
+    oneTurn([result("call_b", "Eggs\n\n\nReminder."), milk]),
+  );
+  expect(separator.reordered).toEqual([]);
+  expect(separator.entries.length).toBeGreaterThan(0);
+
+  const twoTurns = (first: Part, second: Part): Request => ({
+    ...DERIVED,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Read both, one at a time." }] },
+      calls("call_a"),
+      { role: "user", parts: [first] },
+      calls("call_b"),
+      { role: "user", parts: [second] },
+    ],
+  });
+  const across = await check(twoTurns(milk, eggs), twoTurns(eggs, milk));
+  expect(across.reordered).toEqual([]);
+  expect(across.gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+
+  const texted = (first: string, second: string): Request => ({
+    ...DERIVED,
+    messages: [
+      {
+        role: "user",
+        parts: [
+          { type: "text", text: first },
+          { type: "text", text: second },
+        ],
+      },
+    ],
+  });
+  const swappedTexts = await check(
+    texted("Use XML.", "Use JSON."),
+    texted("Use JSON.", "Use XML."),
+  );
+  expect(swappedTexts.reordered).toEqual([]);
+  expect(swappedTexts.gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+  const chat = DIALECTS["openai-chat"];
+  const systemOf = (first: string, second: string): Request => ({
+    ...DERIVED,
+    dialect: "openai-chat",
+    system: [{ text: first }, { text: second }],
+  });
+  const swappedSystem = await check(
+    systemOf("Use XML.", "Use JSON."),
+    systemOf("Use JSON.", "Use XML."),
+    chat,
+  );
+  expect(swappedSystem.reordered).toEqual([]);
+  expect(swappedSystem.entries.length).toBeGreaterThan(0);
+  const toolMessage = (...lines: string[]): Request => ({
+    ...DERIVED,
+    dialect: "openai-chat",
+    messages: [
+      { role: "user", parts: [{ type: "text", text: "Read it." }] },
+      calls("call_a"),
+      { role: "user", parts: [result("call_a", ...lines)] },
+    ],
+  });
+  const swappedInside = await check(toolMessage("Milk", "Eggs"), toolMessage("Eggs", "Milk"), chat);
+  expect(swappedInside.reordered).toEqual([]);
+  expect(swappedInside.entries.length).toBeGreaterThan(0);
+});

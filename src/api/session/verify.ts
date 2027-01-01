@@ -5,7 +5,8 @@
 // thrown error, and a step whose input step failed is skipped. Both homes sit in the plug-in's default layout under
 // one root, the caller's `outDir` kept as it is, else a temp root removed before this returns. A check's differences
 // under a path the plug-in declares the home's own are counted by class on the row and fail nothing, as a leaf the
-// check set aside as the launcher's own is named on it; the rest is drift.
+// check set aside as the launcher's own is named on it, and so is a batch of results the live side holds in another
+// order; the rest is drift.
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
@@ -20,9 +21,10 @@ import type {
 import { sessionDocumentOf } from "../../harnesses/contract/records/stream.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import {
+  type Checked,
   type LauncherLeaf,
   launcherOwnedLines,
-  type Remainder,
+  reorderedLines,
   wireKind,
 } from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
@@ -107,10 +109,11 @@ export interface HomeOwnedCount {
   readonly entries: number;
 }
 
-/** What a check that ran set aside: the home's own differences counted by class, and the leaves the launcher owns, each with its class and path; neither fails the row. */
+/** What a check that ran set aside: the home's own differences counted by class, the leaves the launcher owns, each with its class and path, and the batches the live side holds in another order, by path; none fails the row. */
 export interface SetAsideClasses {
   readonly homeOwned: readonly HomeOwnedCount[];
   readonly launcherOwned: readonly LauncherLeaf[];
+  readonly reordered: readonly string[];
 }
 
 /** The `check` step's verdict; one that ran carries what it set aside, which fails nothing. */
@@ -386,23 +389,32 @@ function printHomeOwned(counts: readonly HomeOwnedCount[]): string {
   return `${HOME_OWNED_LABEL}: ${listed}`;
 }
 
-/** The classes a check set aside as its row lists them after the verdict, `home-owned: tools 1; launcher-owned: entrypoint at body.metadata.user_id`: the home's counted, then the launcher's leaves as the check named them; empty for none. */
+/**
+ * The classes a check set aside as its row lists them after the verdict, `home-owned: tools 1; launcher-owned:
+ * entrypoint at body.metadata.user_id`: the home's counted, then the launcher's leaves as the check named them,
+ * then the reordered batches; empty for none.
+ */
 export function printSetAside(classes: SetAsideClasses): string {
   return [
     ...(classes.homeOwned.length === 0 ? [] : [printHomeOwned(classes.homeOwned)]),
     ...launcherOwnedLines(classes.launcherOwned),
+    ...reorderedLines(classes.reordered),
   ].join("; ");
 }
 
 // The check's row once it ran: ok, the classes it set aside listed, where nothing else differs; else the drift's size
 // and roots, those classes after them, and, with no home given, where the live side ran.
 function checkVerdict(
-  remainder: Remainder,
+  remainder: Checked,
   classes: readonly CoveredClass[],
   home: string | undefined,
 ): CheckVerdict {
   const { homeOwned, drift } = partitioned(remainder.entries, classes);
-  const setAside: SetAsideClasses = { homeOwned, launcherOwned: remainder.launcherOwned };
+  const setAside: SetAsideClasses = {
+    homeOwned,
+    launcherOwned: remainder.launcherOwned,
+    reordered: remainder.reordered,
+  };
   const listed = printSetAside(setAside);
   if (drift.length === 0)
     return { ...ok("check", listed === "" ? NO_REMAINDER : listed), ...setAside };
@@ -513,7 +525,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     const remainder = await requestCheck(inputs);
     check = checkVerdict(remainder, classes, options.home);
   } catch (error) {
-    check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [] };
+    check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [], reordered: [] };
   }
 
   return result({ lay, from: read, to: wrote, derived, check });

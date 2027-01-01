@@ -48,9 +48,9 @@ import { fetchForFence } from "../../profile/build/build.ts";
 import {
   type Alignment,
   alignRequest,
-  compareRequests,
+  type Checked,
+  checkedRequest,
   printMap,
-  type Remainder,
 } from "../../profile/measure/compare.ts";
 import {
   fillPrompt,
@@ -78,6 +78,7 @@ import {
   type Origin,
   originsOf,
   type Request,
+  type ResultOrders,
   toolNames,
   withOrigins,
 } from "../../request/records.ts";
@@ -193,7 +194,7 @@ export interface RequestResult {
 }
 
 /** What a check found for the version it ran for: what remains between derived and live, the report, and what the write dropped. */
-export interface RequestCheckResult extends Remainder {
+export interface RequestCheckResult extends Checked {
   readonly harness: HarnessId;
   readonly dropped: readonly UnsupportedField[];
 }
@@ -838,6 +839,7 @@ async function derive(
   placement: Placement,
   values: SlotValues,
   history: History,
+  resultOrders: ResultOrders = [],
 ): Promise<Request> {
   const { plugin } = run.harness;
   const { document } = reduced;
@@ -850,6 +852,7 @@ async function derive(
       placement,
       values,
       history,
+      resultOrders,
     );
   } catch (error) {
     throw callerRefused(run, reduced, placement, error);
@@ -1175,15 +1178,15 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
   const remainder = await afterDrop(reduced.dropped, async () => {
     // A check runs resumed, which prepare held the asked history to.
     const values = liveValues(run, captured);
-    const derived = await derive(checked, reduced, placement, values, "resumed");
 
-    return compareRequests(
-      derived,
+    return checkedRequest(
+      (resultOrders) => derive(checked, reduced, placement, values, "resumed", resultOrders),
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
       DIALECTS[plugin.dialect(checked.settings.model)],
       { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
-      callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
+      (derived) =>
+        callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
     );
   });
 

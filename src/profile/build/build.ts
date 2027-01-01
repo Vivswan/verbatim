@@ -59,7 +59,7 @@ import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { integerOf, isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import { alignRequest, compareRequests, withinReordered } from "../measure/compare.ts";
+import { alignRequest, type Checked, checkedRequest, withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
 import {
   fillProfile,
@@ -1227,30 +1227,32 @@ async function turnGaps(
     history === "continuous"
       ? { ...turn.before, trajectory: authored(turn.before.trajectory) }
       : turn.before;
-  let derived: Request;
-  let document: SessionDocument;
+  let remainder: Checked;
   try {
-    document = await reducedForDerive(input.plugin, before, draft, placement);
-    derived = input.plugin.deriveRequest(
-      document,
-      { own: draft, named: new Map() },
-      turn.turn,
-      { ...placement, tree: turn.tree },
-      values,
-      history,
+    const document = await reducedForDerive(input.plugin, before, draft, placement);
+    remainder = await checkedRequest(
+      (resultOrders) =>
+        input.plugin.deriveRequest(
+          document,
+          { own: draft, named: new Map() },
+          turn.turn,
+          { ...placement, tree: turn.tree },
+          values,
+          history,
+          resultOrders,
+        ),
+      turn.first,
+      fillPrompt(draft.prompt, values, render),
+      DIALECTS[input.plugin.dialect(input.model)],
+      {
+        unstable: { paths: draft.unstable_leaves, namer: input.plugin },
+        owned: input.plugin.owned,
+      },
+      (derived) => alignRequest(derived, rootTrajectory(document.trajectory)),
     );
   } catch (error) {
     return [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}`, history }];
   }
-
-  const remainder = compareRequests(
-    derived,
-    turn.first,
-    fillPrompt(draft.prompt, values, render),
-    DIALECTS[input.plugin.dialect(input.model)],
-    { unstable: { paths: draft.unstable_leaves, namer: input.plugin }, owned: input.plugin.owned },
-    alignRequest(derived, rootTrajectory(document.trajectory)),
-  );
 
   return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}`, history }));
 }

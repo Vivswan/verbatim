@@ -197,7 +197,9 @@ The report's shape:
 
 A leaf the plug-in declares the launcher's own, where the two sides differ inside the declared token alone (Claude Code's entrypoint at its three sites, measured: a `-p` run rewrites a session's `cli` to `sdk-cli`), is named by class at the report's end, `launcher-owned: entrypoint at body.metadata.user_id, body.system[0].text, headers.user-agent`; [GAPS.md](GAPS.md) holds a `launcher-owned` row per harness whose launcher owns one.
 
-The exit is 1 on any difference remaining after the set-asides the `request` row names below (the slots, the unstable spans, the leaves the launcher owns), 0 on none.
+A batch of tool results the live side holds in another order (one turn's parallel results as they landed, the `result-order` row) is derived once more in that order and compared again; equal is a reorder, not a difference, named after the launcher-owned lines: `reordered within one batch, the result-order reorder: body.messages[2].content`.
+
+The exit is 1 on any difference remaining after the set-asides the `request` row names below (the slots, the unstable spans, the leaves the launcher owns, a batch's order), 0 on none.
 
 A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`), never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
 
@@ -221,9 +223,9 @@ verbatim profile build <harness>  builds the profile once per harness version an
 
 verbatim to                       reads the profile, and one per model string the session's request index records
 verbatim request                  derived from the profile; served under a history only where the build's derived
-                                  request equalled the probe's after the slots, the unstable spans, and the leaves
-                                  the launcher owns (the resumed one at a resume, the continuous one at the probe's
-                                  own later turns), else it refuses and names the open kinds
+                                  request equalled the probe's after the slots, the unstable spans, the leaves the
+                                  launcher owns, and a batch's order (the resumed one at a resume, the continuous
+                                  one at the probe's own later turns), else it refuses and names the open kinds
 verbatim request --live           the real binary, exact by construction
 ```
 

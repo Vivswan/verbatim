@@ -157,6 +157,7 @@ test(
       note: "home-owned: tools 1",
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
+      reordered: [],
     });
   },
   BUILD_CAP,
@@ -176,15 +177,32 @@ test("a failed check row carries the classes the check set aside after its class
   const entrypoint = { kind: "entrypoint", path: "body.metadata.user_id" } as const;
 
   expect(
-    rowOf({ ...failed, homeOwned: [{ kind: "tools", entries: 1 }], launcherOwned: [] }),
+    rowOf({
+      ...failed,
+      homeOwned: [{ kind: "tools", entries: 1 }],
+      launcherOwned: [],
+      reordered: [],
+    }),
   ).toEqual({ step: "check", outcome: "failed", cell: "remainder; home-owned: tools 1" });
-  expect(rowOf({ ...failed, homeOwned: [], launcherOwned: [entrypoint] })).toEqual({
+  expect(rowOf({ ...failed, homeOwned: [], launcherOwned: [entrypoint], reordered: [] })).toEqual({
     step: "check",
     outcome: "failed",
     cell: "remainder; launcher-owned: entrypoint at body.metadata.user_id",
   });
   expect(
-    rowOf({ ...failed, homeOwned: [{ kind: "tools", entries: 1 }], launcherOwned: [entrypoint] }),
+    rowOf({ ...failed, homeOwned: [], launcherOwned: [], reordered: ["body.messages[2].content"] }),
+  ).toEqual({
+    step: "check",
+    outcome: "failed",
+    cell: "remainder; reordered within one batch, the result-order reorder: body.messages[2].content",
+  });
+  expect(
+    rowOf({
+      ...failed,
+      homeOwned: [{ kind: "tools", entries: 1 }],
+      launcherOwned: [entrypoint],
+      reordered: [],
+    }),
   ).toEqual({
     step: "check",
     outcome: "failed",
@@ -199,6 +217,7 @@ test("a failed check row carries the classes the check set aside after its class
       dropped: [],
       homeOwned: [],
       launcherOwned: [],
+      reordered: [],
     }),
   ).toEqual({ step: "check", outcome: "failed", cell: "Error" });
 });

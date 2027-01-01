@@ -28,7 +28,7 @@
 // names, else all before it); the one function the check and `--map` both read.
 
 import { isDeepStrictEqual } from "node:util";
-import { partition, takeWhile, zip } from "es-toolkit";
+import { isSubset, partition, takeWhile, zip } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import { stepIdAt } from "../../atif/document/model.ts";
 import type { CompactionInfo, Step, TrajectoryWithSteps } from "../../atif/document/records.ts";
@@ -37,7 +37,7 @@ import type {
   LauncherOwnedKind,
   Owned,
 } from "../../harnesses/contract/records/records.ts";
-import { valueAt } from "../../harnesses/contract/walk/paths.ts";
+import { atOrUnder, valueAt } from "../../harnesses/contract/walk/paths.ts";
 import {
   BLOCK_SEPARATOR,
   callsOrigin,
@@ -46,6 +46,7 @@ import {
   type Message,
   type Origin,
   type Request,
+  type ResultOrders,
   type SiteFinder,
   type SystemBlock,
   type SystemOrigin,
@@ -108,8 +109,13 @@ const CONTENT_KEY = "content";
 // The live request's own key for its body: a leaf under it is the body's, and its gap kind is the body's top-level
 // key; a leaf beside it (the query, a header) is the head's, and its kind is that key.
 const BODY = "body" satisfies keyof LiveRequest;
+
 // The key a message keeps its blocks under, which a reorder reading walks.
 const BLOCKS = "content";
+
+// The report's line for a batch the live side holds in another order (GAPS `result-order`).
+const REORDERED_LABEL = "reordered within one batch, the result-order reorder";
+
 // The blank line a fold puts between a result's text and the piece it folds after it.
 const SEAM = "\n\n";
 
@@ -134,12 +140,33 @@ export interface LauncherLeaf {
   readonly path: string;
 }
 
-/** What a comparison left: the differing wire leaves, the gap per wire kind, the leaves set aside as the launcher's own, and the report. */
+/**
+ * What a live comparison leaves: the differing leaves after the set-asides and their gaps by kind, the leaves the
+ * launcher's own run decided, and the report that prints them.
+ */
 export interface Remainder {
+  /** The differing leaves left after the set-asides, as the diff gave them. */
   readonly entries: readonly DiffEntry[];
+
+  /** One gap per wire kind those leaves fall under. */
   readonly gaps: readonly Gap[];
+
+  /** The leaves the launcher's own run decided, by class. */
   readonly launcherOwned: readonly LauncherLeaf[];
+
+  /** The rendered diff, the launcher-owned lines after it. */
   readonly report: string;
+}
+
+/** A check's remainder with the batches the live side held in another order set apart: the second comparison's remainder, each batch the derive composed in the live order and then matched named by its wire path. */
+export interface Checked extends Remainder {
+  readonly reordered: readonly string[];
+}
+
+// A comparison's remainder with the leaves it kept, each at its derived site and its live keys.
+interface Compared {
+  readonly remainder: Remainder;
+  readonly kept: readonly Leaf[];
 }
 
 /**
@@ -414,11 +441,14 @@ export function launcherOwnedLines(leaves: readonly LauncherLeaf[]): string[] {
   );
 }
 
-// The lines as the report ends with them, each on its own.
-function printLauncherOwned(leaves: readonly LauncherLeaf[]): string {
-  return launcherOwnedLines(leaves)
-    .map((line) => `${line}\n`)
-    .join("");
+/** The batches the live side holds in another order as a report and a verify row list them, one line per batch, `reordered within one batch, the result-order reorder: body.messages[2].content`; none for none. */
+export function reorderedLines(batches: readonly string[]): string[] {
+  return batches.map((path) => `${REORDERED_LABEL}: ${path}`);
+}
+
+// Lines as the report ends with them, each on its own: the launcher's, then the reordered batches'.
+function printLines(lines: readonly string[]): string {
+  return lines.map((line) => `${line}\n`).join("");
 }
 
 /** An origin as a report or a map prints it. */
@@ -979,38 +1009,28 @@ export function withinReordered(
   );
 }
 
-/**
- * Compare a filled derived request with what the harness sent, on the wire: its head as the recorder kept it, its
- * body as the bytes spell it.
- *
- * @param live - the live request as the recorder parsed it, head included, and the body it parsed
- * @param setAside - the profile's leaves the two runs showed vary with the grammar settling a difference inside one,
- *   and the plug-in's owned declaration, whose launcher entries set a differing leaf aside by class
- * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
- * @returns empty everywhere when they agree; a render or a read back the dialect refuses is one entry and one gap
- * @throws {SyntaxError} the live body is not JSON
- */
-export function compareRequests(
+// The comparison with the leaves it kept after the set-asides, each at both sides' coordinates, which a check's
+// reorder reading decides by (`checkedRequest`); `compareRequests` is its remainder alone.
+function compared(
   derived: Request,
   live: { readonly request: Request; readonly body: string },
   prompt: FilledPrompt,
   dialect: Dialect,
   setAside: SetAside,
   alignment: Alignment,
-): Remainder {
+): Compared {
   const liveWire = JSON.parse(live.body) as JsonValue;
   const wire = rendered(derived, dialect);
-  if (typeof wire === "string") return refused(wire, undefined, liveWire);
+  if (typeof wire === "string") return { remainder: refused(wire, undefined, liveWire), kept: [] };
 
   const seen = parsed(wire, dialect, derived);
-  if (typeof seen === "string") return refused(seen, wire, liveWire);
+  if (typeof seen === "string") return { remainder: refused(seen, wire, liveWire), kept: [] };
 
   const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
-  if (typeof system === "string") return refused(system, wire, liveWire);
+  if (typeof system === "string") return { remainder: refused(system, wire, liveWire), kept: [] };
 
-  const leaves = listLeaves(
-    structuralDiff(wireOf(derived, system), wireOf(live.request, liveWire)),
-  );
+  const [derivedSide, liveSide] = [wireOf(derived, system), wireOf(live.request, liveWire)];
+  const leaves = listLeaves(structuralDiff(derivedSide, liveSide));
   const siteOf = dialect.sites(derived);
   const stamped = stampedOwnership(derived, siteOf, setAside.unstable.namer);
   const owned = ownedVariation(setAside.unstable, leaves);
@@ -1049,9 +1069,138 @@ export function compareRequests(
   };
 
   return {
-    entries,
-    gaps: gapsOf(kept),
-    launcherOwned,
-    report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLauncherOwned(launcherOwned)}`,
+    remainder: {
+      entries,
+      gaps: gapsOf(kept),
+      launcherOwned,
+      report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLines(launcherOwnedLines(launcherOwned))}`,
+    },
+    kept,
+  };
+}
+
+/**
+ * Compare a filled derived request with what the harness sent, on the wire: its head as the recorder kept it, its
+ * body as the bytes spell it.
+ *
+ * @param live - the live request as the recorder parsed it, head included, and the body it parsed
+ * @param setAside - the profile's leaves the two runs showed vary with the grammar settling a difference inside one,
+ *   and the plug-in's owned declaration, whose launcher entries set a differing leaf aside by class
+ * @param alignment - where the derived request's blocks and messages came from, which heads each leaf of the report
+ * @returns empty everywhere when they agree; a render or a read back the dialect refuses is one entry and one gap
+ * @throws {SyntaxError} the live body is not JSON
+ */
+export function compareRequests(
+  derived: Request,
+  live: { readonly request: Request; readonly body: string },
+  prompt: FilledPrompt,
+  dialect: Dialect,
+  setAside: SetAside,
+  alignment: Alignment,
+): Remainder {
+  return compared(derived, live, prompt, dialect, setAside, alignment).remainder;
+}
+
+/** A message of two or more tool results the live request holds in another order: the derived message's block list and the live message's, each as keys under the wire record's `body`, and the live order of its call ids. */
+interface ReorderCandidate {
+  readonly batch: readonly (string | number)[];
+  readonly liveBatch: readonly (string | number)[];
+  readonly liveOrder: readonly string[];
+}
+
+// The call ids of a message of two or more tool results alone, in order; none for any other message.
+function resultIdsOf(message: Message): readonly string[] | undefined {
+  if (message.parts.length < 2 || !message.parts.every((part) => part.type === "tool_result")) {
+    return undefined;
+  }
+
+  return callIds(message);
+}
+
+// The block list a leaf's derived site sits in, where that is a message's: `body.messages[i].content` as keys.
+function batchOfSite(
+  site: readonly (string | number)[] | undefined,
+): (string | number)[] | undefined {
+  const [root, list, element, blocks] = site ?? [];
+
+  return root === BODY && list === "messages" && typeof element === "number" && blocks === BLOCKS
+    ? [root, list, element, blocks]
+    : undefined;
+}
+
+// The derived messages of tool results a live message holds in another order, by their call ids as one set each
+// (isSubset both ways, the same count), among the batches the kept leaves differ under at their derived sites (a
+// message the comparison found equal is no candidate).
+function reorderCandidates(
+  derived: Request,
+  live: Request,
+  kept: readonly Leaf[],
+  siteOf: SiteFinder,
+): ReorderCandidate[] {
+  const liveBatches = (live.messages ?? []).flatMap((message, index) => {
+    const ids = resultIdsOf(message);
+
+    return ids === undefined ? [] : [{ ids, liveBatch: [BODY, "messages", index, BLOCKS] }];
+  });
+  const differing = new Map<number, (string | number)[]>();
+  for (const leaf of kept) {
+    const batch = batchOfSite(leaf.site);
+    const site = batch === undefined ? undefined : siteOf(batch.slice(1));
+    if (site?.kind === "message" && site.part === undefined && batch !== undefined) {
+      differing.set(site.message, batch);
+    }
+  }
+
+  return (derived.messages ?? []).flatMap((message, index) => {
+    const ids = resultIdsOf(message);
+    const batch = differing.get(index);
+    if (ids === undefined || batch === undefined) return [];
+
+    const found = liveBatches.find(
+      ({ ids: order }) =>
+        order.length === ids.length && isSubset(ids, order) && isSubset(order, ids),
+    );
+    if (found === undefined || isDeepStrictEqual(found.ids, ids)) return [];
+
+    return [{ batch, liveBatch: found.liveBatch, liveOrder: found.ids }];
+  });
+}
+
+// Whether a kept leaf sits under a candidate's batch: at its derived site, or, for an item only the live list holds
+// (no derived site), at the live side's path under the live message's block list.
+function underBatch({ batch, liveBatch }: ReorderCandidate): (leaf: Leaf) => boolean {
+  return (leaf) =>
+    leaf.site === undefined ? atOrUnder(leaf.liveKeys, liveBatch) : atOrUnder(leaf.site, batch);
+}
+
+/**
+ * The derived request against the live one with the result-order reorder read by the composer itself: a derived
+ * message of tool results the live request holds in another order (`reorderCandidates`) is derived once more
+ * through `derive` with that order given, and the second comparison is the remainder, each such batch no kept leaf
+ * sits under (`underBatch`) named by its wire path; with no candidate the one comparison stands.
+ */
+export async function checkedRequest(
+  derive: (resultOrders: ResultOrders) => Request | Promise<Request>,
+  live: { readonly request: Request; readonly body: string },
+  prompt: FilledPrompt,
+  dialect: Dialect,
+  setAside: SetAside,
+  alignOf: (derived: Request) => Alignment,
+): Promise<Checked> {
+  const first = await derive([]);
+  const once = compared(first, live, prompt, dialect, setAside, alignOf(first));
+  const candidates = reorderCandidates(first, live.request, once.kept, dialect.sites(first));
+  if (candidates.length === 0) return { ...once.remainder, reordered: [] };
+
+  const again = await derive(candidates.map((candidate) => candidate.liveOrder));
+  const twice = compared(again, live, prompt, dialect, setAside, alignOf(again));
+  const reordered = candidates
+    .filter((candidate) => !twice.kept.some(underBatch(candidate)))
+    .map(({ batch }) => pathOf(batch));
+
+  return {
+    ...twice.remainder,
+    reordered,
+    report: `${twice.remainder.report}${printLines(reorderedLines(reordered))}`,
   };
 }

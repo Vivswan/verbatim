@@ -29,7 +29,12 @@ import type {
   TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
 import { compareTimestamps, isTimestamp } from "../../../atif/document/util.ts";
-import { callsOrigin, type Head, type Origin } from "../../../request/records.ts";
+import {
+  callsOrigin,
+  type Head,
+  type Origin,
+  type ResultOrders,
+} from "../../../request/records.ts";
 import { atFoldSeam } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import {
@@ -1214,6 +1219,7 @@ class Composer {
   readonly #launches: ReadonlySet<string>;
   readonly #controls: TurnControls | undefined;
   readonly #composition: HistoryComposition;
+  readonly #resultOrders: ResultOrders;
   #dropped: ComposedMessage[] = [];
   #items: Item[] = [];
   #summarized = false;
@@ -1238,6 +1244,7 @@ class Composer {
     this.#launches = composing.launches ?? new Set();
     this.#controls = composing.controls;
     this.#composition = composing.history ?? ROWS;
+    this.#resultOrders = composing.resultOrders ?? [];
   }
 
   add(step: Step, index: number): void {
@@ -1477,7 +1484,9 @@ class Composer {
   #addAgent(step: Step, stepId: number, index: number): void {
     const process = this.#composition.kind === "process" ? this.#composition : undefined;
     const plan = resultPlanOf(step);
-    const answered = process === undefined ? inRowOrder(plan) : inCompletionOrder(plan);
+    const answered =
+      inLiveOrder(plan, this.#resultOrders) ??
+      (process === undefined ? inRowOrder(plan) : inCompletionOrder(plan));
     const actions = step.actions ?? [];
     const own = callsLast(responseBlocks(step, this.#blobs));
     const blocks = process === undefined ? own : own.map((block) => process.returned(block));
@@ -1652,6 +1661,23 @@ export function inRowOrder(plan: ResultPlan): Action[] {
   return plan.results.map((group) => group.action);
 }
 
+// A response's results in the order the live request showed them (ResultOrders), where an entry's ids are the
+// plan's answered calls and nothing else; none otherwise, the plan's own order then standing.
+function inLiveOrder(plan: ResultPlan, orders: ResultOrders): Action[] | undefined {
+  if (orders.length === 0) return undefined;
+
+  const byId = new Map(inRowOrder(plan).map((action) => [action.action_id, action] as const));
+  const order = orders.find(
+    (entry) => entry.length === byId.size && entry.every((id) => byId.has(id)),
+  );
+
+  return order?.flatMap((id) => {
+    const action = byId.get(id);
+
+    return action === undefined ? [] : [action];
+  });
+}
+
 // One process wrote a response's results as the calls finished: each answered call's `end_time`, which the reader
 // stamps from its result row, where every one carries it; the writer's order otherwise.
 function inCompletionOrder(plan: ResultPlan): Action[] {
@@ -1782,6 +1808,9 @@ export interface ComposeOptions {
 
   /** How the steps the harness never wrote compose (HistoryComposition); as the written rows will stand without it. */
   readonly history?: HistoryComposition;
+
+  /** The order the live request showed a response's results in, by call id, which a response whose calls are that set takes over the rows' or the completion order; empty, none does. */
+  readonly resultOrders?: ResultOrders;
 }
 
 /** The messages a trajectory's steps compose under `layout` with `tools` at hand, and what `options` adds to them. */

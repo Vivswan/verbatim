@@ -264,6 +264,14 @@ export type History = "resumed" | "continuous";
 export const HISTORIES = ["resumed", "continuous"] as const satisfies readonly History[];
 
 /**
+ * The order one response's results went out in, by call id, per response the live request showed in another order
+ * than the composer's own: a composer that picks a response's result order takes the entry whose ids are that
+ * response's over its rule. Empty, every response keeps the plug-in's order, the rows' or the completion order one
+ * process wrote.
+ */
+export type ResultOrders = readonly (readonly string[])[];
+
+/**
  * Where a path into a rendered body lands in the request it was rendered from: a system block, or a message and
  * the part the path reaches; the block or the part is absent where the path stops above one (a whole list, a
  * joined prompt).

@@ -53,6 +53,7 @@ import {
   type Origin,
   type PartOrigin,
   type Request,
+  type ResultOrders,
   type SystemOrigin,
   withOrigins,
 } from "../../../request/records.ts";
@@ -516,6 +517,9 @@ interface TurnInputs {
   /** The session's own file as the write lays it, which the harness reads back on resume. */
   readonly written: readonly StoreRow[];
   readonly fires: TaskFires;
+
+  /** The order the live request showed each response's results in, which the composer takes over its own (`ResultOrders`). */
+  readonly resultOrders: ResultOrders;
 }
 
 /** Where the task reminder fires in a history one process wrote (at a person's turn, after a response's results, by step index), and whether it is due at the turn. */
@@ -2259,6 +2263,7 @@ function compositionOf(inputs: TurnInputs): HistoryComposition {
  *   with no listing to place it in or on the turn after the harness's own compaction, a settings file out of
  *   shape or unmeasured, or under the continuous history a compaction step or a response without metrics
  */
+// biome-ignore lint/complexity/useMaxParams: the plug-in contract's positional shape, its seventh parameter the check's result order
 export function deriveRequest(
   document: SessionDocument,
   { own: profile }: RequestProfiles,
@@ -2266,12 +2271,13 @@ export function deriveRequest(
   placement: Placement,
   slots: SlotValues,
   history: History = "resumed",
+  resultOrders: ResultOrders = [],
 ): Request {
-  if (history !== "continuous") {
-    return composeRequest(document, profile, turn, placement, slots, history);
-  }
+  const asked: Asked = { history, resultOrders };
+  if (history !== "continuous")
+    return composeRequest(document, profile, turn, placement, slots, asked);
   try {
-    return composeRequest(document, profile, turn, placement, slots, history);
+    return composeRequest(document, profile, turn, placement, slots, asked);
   } catch (error) {
     throw withResumedWayOut(error);
   }
@@ -2329,6 +2335,7 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
       launches: launchedRows(file.rows),
       controls,
       history: compositionOf(inputs),
+      resultOrders: inputs.resultOrders,
     },
   );
   const messages = withTurnBreakpoint(
@@ -2358,13 +2365,19 @@ function requestOf(staged: StagedTurn, profile: Profile): Request {
   return withOrigins(parsed, composedOrigins(messages, parsed.system?.length ?? 0, replayed));
 }
 
+/** What a derive is asked beyond its inputs: the history to compose under, and the result order the live request showed each response in. */
+interface Asked {
+  readonly history: History;
+  readonly resultOrders: ResultOrders;
+}
+
 function composeRequest(
   document: SessionDocument,
   profile: Profile,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
-  history: History,
+  { history, resultOrders }: Asked,
 ): Request {
   const main = rootTrajectory(document.trajectory);
   refuseAutoMode(main);
@@ -2429,6 +2442,7 @@ function composeRequest(
     loaded,
     written: written.rows,
     fires: taskFiresOf(main, document.blobs, opened === "first-step"),
+    resultOrders,
   };
 
   return requestOf(
