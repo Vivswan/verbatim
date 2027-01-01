@@ -2,10 +2,10 @@
 // laid out once under the cache, as npm lays the package, and every run imports the cli from that copy, so the
 // bundles run as they do under npm (src/cli/app/version.ts reads the manifest above them, src/sandbox/process/util.ts
 // resolves the shipped scripts beside them). The executable is also their interpreter: started with an absolute
-// path to an existing script as its first argument, it runs that file as node would, which is what the fences and
-// the example's launcher spawn through process.execPath. main.ts is the executable's CommonJS main, in which a
-// library's `import.meta` cannot stand: this module imports node's builtins, src/shared/fs.ts and the store's cache
-// root alone, and scripts/build_executable.ts refuses a main that holds one.
+// path to an existing script as its first argument, it runs that file as node would, which is how a fence runs a
+// shipped script and a harness its fetched launcher, both through process.execPath. main.ts is the executable's
+// CommonJS main, in which a library's `import.meta` cannot stand: this module imports node's builtins,
+// src/shared/fs.ts and the store's cache root alone, and scripts/build_executable.ts refuses a main that holds one.
 
 import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -32,7 +32,7 @@ export const CLI_ASSET = `${PROGRAMS_DIR}/cli.js`;
 /** The executable's assets by their path under the laid-out root: the manifest, the notices, and each program's bytes. */
 export type Assets = ReadonlyMap<string, Uint8Array>;
 
-// The extensions node runs a file of as a script, the shipped programs' (.js) and the example's fetched launcher's (.mjs).
+// The extensions node runs a file of as a script, the shipped programs' (.js) and a fetched launcher's (.mjs).
 const SCRIPT_EXTENSIONS = [".js", ".mjs", ".cjs"];
 
 // The builtin is read by name, never imported: bun has no node:sea, and only the executable reaches this line. The
