@@ -29,8 +29,8 @@ import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { PROFILE, readFixtureDocument, withRoot, withSteps } from "../harness/fixtures.ts";
 import {

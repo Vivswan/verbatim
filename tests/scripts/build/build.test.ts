@@ -173,7 +173,7 @@ test(
       const text = readFileSync(join(dist, file), "utf8");
       for (const plugin of HARNESSES) {
         expect(text).toMatch(
-          new RegExp(`"?${RegExp.escape(plugin.name)}"?:\\s*"${rulesDigest(plugin.name)}"`),
+          new RegExp(`"?${RegExp.escape(plugin.name)}"?:\\s*"${await rulesDigest(plugin.name)}"`),
         );
       }
       // The stamp stands in the rules module's place, so bun's import scanner, which a checkout reads the derive

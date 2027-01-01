@@ -411,7 +411,7 @@ test.concurrent(
     expect(profile.sessions.process).not.toBe("");
     expect(["bwrap", "unshare", "container", "none"]).toContain(profile.fence);
     expect(profile.probe_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(profile.rules_digest).toBe(rulesDigest(example.name));
+    expect(profile.rules_digest).toBe(await rulesDigest(example.name));
     expect(profile.gaps.open).toEqual([]);
     expect(profile.gaps.unstable).toEqual([]);
     expect(profile.gaps.settled).toEqual([SETTLED]);
@@ -1776,9 +1776,15 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
 // The derive digest covers what a derive imports, read from the plug-in's harness.ts and the measure and probe
 // modules by bun's import scanner: a module a derive reaches outside the request, session and store folders (codex's
 // resumed/ catalog, claude-code's shell slot, the slot filling every derive shares) once changed derive output under
-// a standing digest. The scratch tree plants one plug-in, and each edit says whether the digest moves.
+// a standing digest. Of each file it covers the parse tree, never a comment or the space between tokens, so a landing
+// that edits only comments keeps every cached profile. The scratch tree plants one plug-in, and each edit says
+// whether the digest moves.
 const TOY_DERIVE =
   'import type { Shape } from "./types.ts";\nimport { fill } from "../../../profile/measure/slots.ts";\nimport { render } from "../../../request/anthropic.ts";\nexport const derive: Shape = [fill, render];\n';
+// The derive with its two rules swapped, one token moved; every trivia variant below is read against it.
+const TOY_SWAPPED = TOY_DERIVE.replace("[fill, render]", "[render, fill]");
+// The derive importing a module that arrived unimported.
+const TOY_ASIDE = `${TOY_DERIVE}import { aside } from "./aside.ts";\n`;
 const TOY_SOURCES: Readonly<Record<string, string>> = {
   "harnesses/toy/harness/harness.ts":
     'import { launch } from "../launch/launch.ts";\nimport { derive } from "../request/derive.ts";\nimport schema from "../store/record.schema.json" with { type: "json" };\nexport const toy = [derive, launch, schema];\n',
@@ -1798,10 +1804,43 @@ const TOY_EDITS: readonly [
   files: Readonly<Record<string, string>>,
   moves: boolean,
 ][] = [
+  ["a token of the derive", { "harnesses/toy/request/derive.ts": TOY_SWAPPED }, true],
   [
-    "a byte of the derive",
-    { "harnesses/toy/request/derive.ts": TOY_DERIVE.replace("[fill, render]", "[render, fill]") },
-    true,
+    "a comment line above the derive",
+    {
+      "harnesses/toy/request/derive.ts": `// The derive's rules, the renderer first.\n${TOY_SWAPPED}`,
+    },
+    false,
+  ],
+  [
+    "a JSDoc block on the derive's export",
+    {
+      "harnesses/toy/request/derive.ts": TOY_SWAPPED.replace(
+        "export const derive",
+        "/** The derive's rules. */\nexport const derive",
+      ),
+    },
+    false,
+  ],
+  [
+    "a comment after the derive's rules",
+    {
+      "harnesses/toy/request/derive.ts": TOY_SWAPPED.replace(
+        "[render, fill];",
+        "[render, fill]; // the renderer first",
+      ),
+    },
+    false,
+  ],
+  [
+    "a reflow of the space between the derive's tokens",
+    {
+      "harnesses/toy/request/derive.ts": TOY_SWAPPED.replace(
+        "derive: Shape = [render, fill];",
+        "derive: Shape =\n  [render,\n    fill];",
+      ),
+    },
+    false,
   ],
   [
     "a byte of the launch harness.ts imports",
@@ -1809,9 +1848,24 @@ const TOY_EDITS: readonly [
     true,
   ],
   [
+    "the launch as a function returning its value",
+    { "harnesses/toy/launch/launch.ts": "export function launch() { return 2; }\n" },
+    true,
+  ],
+  [
+    "a line break after the return, which the parser reads as the statement's end, the tokens unchanged",
+    { "harnesses/toy/launch/launch.ts": "export function launch() {\n  return\n  2;\n}\n" },
+    true,
+  ],
+  [
     "a byte of the store schema harness.ts imports",
     { "harnesses/toy/store/record.schema.json": '{"a":1}\n' },
     true,
+  ],
+  [
+    "the space inside the store schema",
+    { "harnesses/toy/store/record.schema.json": '{ "a": 1 }\n' },
+    false,
   ],
   ["a byte of the shared renderer", { "request/anthropic.ts": "export const render = 2;\n" }, true],
   ["a byte of the slot filling", { "profile/measure/slots.ts": "export const fill = 2;\n" }, true],
@@ -1837,19 +1891,28 @@ const TOY_EDITS: readonly [
     { "harnesses/toy/request/aside.ts": "export const aside = 1;\n" },
     false,
   ],
-  [
-    "the derive importing it",
-    { "harnesses/toy/request/derive.ts": `${TOY_DERIVE}import { aside } from "./aside.ts";\n` },
-    true,
-  ],
+  ["the derive importing it", { "harnesses/toy/request/derive.ts": TOY_ASIDE }, true],
   [
     "a byte of the module now imported",
     { "harnesses/toy/request/aside.ts": "export const aside = 2;\n" },
     true,
   ],
+  [
+    "the derive importing a text file",
+    {
+      "harnesses/toy/request/derive.ts": `${TOY_ASIDE}import prompt from "./prompt.txt" with { type: "text" };\n`,
+      "harnesses/toy/request/prompt.txt": "Say hello.\n",
+    },
+    true,
+  ],
+  [
+    "a space inside the text file, which the parser does not read and is its content",
+    { "harnesses/toy/request/prompt.txt": "Say  hello.\n" },
+    true,
+  ],
 ];
 
-test("the derive digest moves with a byte of any file the entries import, transitively, a JSON import included, and with a hashed file renamed; it stands under every edit outside the closure; a renamed import or an unknown plug-in refuses", () => {
+test("the derive digest moves with a token, a statement-ending line break or a rename inside the closure; it stands under a comment, a JSDoc block, a reflow and every edit outside it; a renamed import or an unknown plug-in refuses", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-rules-"));
   const src = join(scratch.path, "src");
   layUnder(src, TOY_SOURCES);
@@ -1865,22 +1928,22 @@ test("the derive digest moves with a byte of any file the entries import, transi
     "profile/probe/suite/fresh.ts",
     "request/anthropic.ts",
   ]);
-  let before = rulesDigest("toy", src);
+  let before = await rulesDigest("toy", src);
   expect(before).toMatch(/^sha256:[0-9a-f]{64}$/);
-  expect(rulesDigest("toy", elsewhere)).toBe(before);
+  expect(await rulesDigest("toy", elsewhere)).toBe(before);
   for (const [what, files, moves] of TOY_EDITS) {
     layUnder(src, files);
-    const after = rulesDigest("toy", src);
+    const after = await rulesDigest("toy", src);
     expect(after !== before, `${what} ${moves ? "moves" : "does not move"} the digest`).toBe(moves);
     before = after;
   }
   renameSync(join(src, "profile/probe/suite/fresh.ts"), join(src, "profile/probe/suite/first.ts"));
-  expect(rulesDigest("toy", src)).not.toBe(before);
+  expect(await rulesDigest("toy", src)).not.toBe(before);
   renameSync(
     join(src, "harnesses/toy/launch/launch.ts"),
     join(src, "harnesses/toy/launch/start.ts"),
   );
-  expect(() => rulesDigest("toy", src)).toThrow(
+  await expect(rulesDigest("toy", src)).rejects.toThrow(
     "harnesses/toy/harness/harness.ts imports ../launch/launch.ts, which is no file",
   );
   expect(() => rulesEntries(src, "other")).toThrow("harnesses/other/harness/harness.ts");

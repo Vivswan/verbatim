@@ -161,6 +161,9 @@ export const LIVE_REQUESTS: LiveRequests = {
   process: null,
 };
 
+/** The example's derive digest, read once: exampleProfile and the profile helpers are synchronous for their callers, and the digest is a parse under the installed typescript's own process. */
+export const EXAMPLE_RULES_DIGEST = await rulesDigest(harness.name);
+
 /** A turn that says `text` and stops. */
 export function textTurn(text: string): ScriptedTurn {
   return { text, tool_calls: [], stop: "end_turn", usage: USAGE };
@@ -186,7 +189,7 @@ export function exampleProfile(request: LiveRequests = LIVE_REQUESTS): Profile {
       os: "linux 6.0",
       built_at: "2026-01-02T00:00:00Z",
       probe_digest: probeDigest(harness, PROBE_MODEL),
-      rules_digest: rulesDigest(harness.name),
+      rules_digest: EXAMPLE_RULES_DIGEST,
       fence: "none",
       prompt: { text: EXAMPLE_PROMPT, slots: [], unstable: [] },
       tools: EXAMPLE_TOOLS,

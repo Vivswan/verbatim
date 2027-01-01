@@ -55,9 +55,9 @@ import type { LiveRequest, Profile } from "../../../../src/profile/store/records
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {

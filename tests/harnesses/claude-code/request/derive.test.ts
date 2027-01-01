@@ -47,9 +47,9 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines, plantSession } from "../../../helpers/sessions/claude_code.ts";
 import { planted } from "../../census/record-contract.ts";
 import {

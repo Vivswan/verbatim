@@ -50,7 +50,7 @@ Across harnesses, a workspace inside a repository (a `.git` above it, none at it
 
 Across harnesses, a live run lays the claimed workspace and each listed home path by a walk that copies nothing until every tree is walked, at most the entries per tree src/sandbox/process/placement.ts declares; a tree past that count, a link out of it leading back to a directory above, an entry gone when read, or a name outside UTF-8 is refused; binding the real tree read-only is unbuilt.
 
-Across harnesses, a profile records two digests and serves derived under the same two: the probe digest, over the suites, their trajectories, the slot rules, and the declared leaves, the grammar's and the launcher's; the rules digest, over the entries, the plug-in's harness.ts and every measure and probe module, and the sources they import, transitively, read by bun's import scanner, so an imported launch module counts.
+Across harnesses, a profile records two digests and serves derived under the same two: the probe digest, over the suites, their trajectories, the slot rules, and the declared leaves, the grammar's and the launcher's; the rules digest, over the plug-in's harness.ts, every measure and probe module, and what they import, transitively, each as its parse tree, so an imported launch module counts and a comment or reflow does not.
 
 Across harnesses, a stored profile under another digest is refused naming which changed, or rebuilt on first use with the binary installed, and `profile check` lists the moved digest as drift by its field's name.
 

@@ -48,7 +48,7 @@ import { documentRead } from "../../../helpers/atif/stream.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { REAL_ENDPOINT } from "../../../helpers/launch/endpoints.ts";
-import { authoredProfilePaths } from "../../../helpers/profile/fixtures.ts";
+import { authoredProfilePaths } from "../../../helpers/repo/authored.ts";
 import {
   gapRows,
   gapsPage,

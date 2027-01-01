@@ -120,7 +120,7 @@ test.concurrent.each(STALE_SEEDS)(
 
     expect(replaced).toMatchObject({ key, built: true, fetched: undefined });
     expect(fresh.probe_digest).toBe(probeDigest(example, PROBE_MODEL));
-    expect(fresh.rules_digest).toBe(rulesDigest(example.name));
+    expect(fresh.rules_digest).toBe(await rulesDigest(example.name));
     expect(kept).toMatchObject({ key, built: false });
   },
   BUILD_CAP,

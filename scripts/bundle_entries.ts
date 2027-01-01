@@ -44,14 +44,16 @@ export interface Bundle {
 
 // The rules module as the bundle carries it: each shipped plug-in's derive digest, computed from this checkout,
 // under the one export the bundled code reads.
-function stampedRules(): string {
+async function stampedRules(): Promise<string> {
   const digests = Object.fromEntries(
-    HARNESSES.map((plugin) => [plugin.name, rulesDigest(plugin.name)]),
+    await Promise.all(
+      HARNESSES.map(async (plugin) => [plugin.name, await rulesDigest(plugin.name)]),
+    ),
   );
 
   return [
     `const DIGESTS = ${JSON.stringify(digests)};`,
-    "export function rulesDigest(name) {",
+    "export async function rulesDigest(name) {",
     "  const digest = DIGESTS[name];",
     "  if (digest === undefined) {",
     '    throw new Error("no derive digest was stamped for " + name + " when this bundle was built");',
@@ -66,8 +68,8 @@ function stampedRules(): string {
  * The programs, then the library; a program opens with the shebang that makes it one. Both inline the rules module,
  * stamped once per call, so a module importing a path constant from here walks no rule folder.
  */
-export function bundles(): readonly Bundle[] {
-  const rules = { [RULES_MODULE]: stampedRules() };
+export async function bundles(): Promise<readonly Bundle[]> {
+  const rules = { [RULES_MODULE]: await stampedRules() };
 
   return [
     {

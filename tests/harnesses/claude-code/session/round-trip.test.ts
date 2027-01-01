@@ -41,8 +41,8 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/s
 import { asWritten } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import {

@@ -123,7 +123,6 @@ import {
   type CacheRoot,
   type ChangedDigests,
   DIGEST_KINDS,
-  type DigestKind,
   type Exemplars,
   type Fence,
   FIRST_TURN_KEYS,
@@ -1171,15 +1170,12 @@ export function probeDigest(plugin: Digested, model: string): string {
  * The digests a stored profile was built under that differ from the plug-in's now, so its verdicts no longer stand:
  * the probe digest, the rules digest, or both, in DIGEST_KINDS order; nothing when the profile is current.
  */
-export function staleDigests(profile: Profile, plugin: Digested): ChangedDigests | undefined {
-  const now: Record<DigestKind, string> = {
-    probe: probeDigest(plugin, profile.model),
-    rules: rulesDigest(plugin.name),
-  };
-  const stored: Record<DigestKind, string> = {
-    probe: profile.probe_digest,
-    rules: profile.rules_digest,
-  };
+export async function staleDigests(
+  profile: Profile,
+  plugin: Digested,
+): Promise<ChangedDigests | undefined> {
+  const now = { probe: probeDigest(plugin, profile.model), rules: await rulesDigest(plugin.name) };
+  const stored = { probe: profile.probe_digest, rules: profile.rules_digest };
   const [first, ...rest] = DIGEST_KINDS.filter((kind) => stored[kind] !== now[kind]);
 
   return first === undefined ? undefined : [first, ...rest];
@@ -1212,7 +1208,7 @@ export async function storedState(
 
   if (profile === undefined) return { state: "absent" };
 
-  const changed = staleDigests(profile, plugin);
+  const changed = await staleDigests(profile, plugin);
 
   return changed === undefined
     ? { state: "standing", profile }
@@ -1827,7 +1823,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     os: first.base.os,
     built_at: new Date().toISOString(),
     probe_digest: probeDigest(input.plugin, input.model),
-    rules_digest: rulesDigest(input.plugin.name),
+    rules_digest: await rulesDigest(input.plugin.name),
     fence: first.base.fence,
     prompt: { text: systemText(firstRequest(first.base)), slots: [], unstable: [] },
     tools: firstRequest(first.base).tools ?? [],

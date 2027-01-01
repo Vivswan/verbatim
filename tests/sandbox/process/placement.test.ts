@@ -34,10 +34,10 @@ import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/pro
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
 import { placedAt } from "../../helpers/contract/placement.ts";
+import { ownProfile } from "../../helpers/contract/profile-reads.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { byteNamesTaken } from "../../helpers/host/fs.ts";
-import { ownProfile } from "../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
 

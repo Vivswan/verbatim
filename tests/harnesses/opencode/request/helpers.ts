@@ -41,7 +41,7 @@ import type { DialectName } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import {
   buildStore,
   CHAT_PROFILE,

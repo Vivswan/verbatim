@@ -13,8 +13,8 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   AFTER_COMPACTION_SESSION,
   attributionAgain,

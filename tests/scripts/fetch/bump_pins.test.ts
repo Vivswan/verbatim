@@ -25,7 +25,7 @@ import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
-import { authoredProfilePaths, FIXTURES_PATH } from "../../helpers/profile/fixtures.ts";
+import { authoredProfilePaths, FIXTURES_PATH } from "../../helpers/repo/authored.ts";
 import { gapsPagePath, verifiedVersion } from "../../helpers/repo/gaps_rows.ts";
 import { cellsOf, pinnedModels, pinsOf } from "../../helpers/repo/pins.ts";
 import { listedVersion } from "../../helpers/repo/readme.ts";

@@ -59,8 +59,8 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
   AGENT_ID,

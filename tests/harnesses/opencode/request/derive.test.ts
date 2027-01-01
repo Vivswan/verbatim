@@ -49,6 +49,7 @@ import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../../helpers/host/fs.ts";
 import {
@@ -60,7 +61,6 @@ import {
   rewrittenRepository,
   SPELLED_ORIGIN,
 } from "../../../helpers/host/git.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { FRESH, PIXEL } from "../harness/foreign.ts";
 import {

@@ -155,7 +155,7 @@ export function withNotices(document: string, packages: readonly BundledPackage[
 }
 
 if (import.meta.main) {
-  const packages = await bundledPackages(bundles());
+  const packages = await bundledPackages(await bundles());
   const before = readFileSync(NOTICES, "utf8");
   const after = withNotices(before, packages);
   if (after !== before) writeFileSync(NOTICES, after);

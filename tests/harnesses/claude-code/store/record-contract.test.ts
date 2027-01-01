@@ -30,8 +30,8 @@ import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/wal
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   at,
   edited,

@@ -24,7 +24,7 @@ import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import {
   expectReadsBackAs,
   NEXT_TURN,

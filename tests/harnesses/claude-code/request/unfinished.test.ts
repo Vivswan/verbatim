@@ -23,8 +23,8 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   AGENT_ID,

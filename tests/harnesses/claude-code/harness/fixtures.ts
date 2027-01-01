@@ -66,8 +66,9 @@ import {
   mapStrings,
 } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile, underProfile } from "../../../helpers/contract/profile-reads.ts";
 import { result as toolResult } from "../../../helpers/profile/batch.ts";
-import { fixtureProfile, ownProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted } from "../../census/record-contract.ts";
 import { contentViolationsOf, mainSteps, violationsOf } from "../store/invariants.ts";

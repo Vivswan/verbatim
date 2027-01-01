@@ -53,21 +53,21 @@ const SOURCES = ["src", "scripts", "tests/helpers", "package.json"];
 // The example's probe source, which two copies edit.
 const PROBE_SOURCE = "src/harnesses/example/launch/probe.ts";
 
-// The probe source's first line is a comment: the edit that moves the rules digest alone, the probe source being in
-// the plug-in's import closure, with the probe digest standing.
+// The probe source's first line is a comment: the edit that moves neither digest, a comment being no part of the
+// rules digest, so the key and the cached profile under it stand.
 const COMMENT_EDIT = ["// The example's probe:", "// The example harness's probe:"] as const;
 
 // "Say hello." is a user step's text: the edit that moves the probe digest, and the rules digest with it, the probe
 // source being in the plug-in's import closure.
 const STEP_EDIT = ["Say hello.", "Say hi."] as const;
 
-// The example's derive rule the fourth copy edits: the request it sends, a file the rules digest reads as bytes.
+// The example's derive rule the fourth copy edits: the request it sends, a file of the rules closure.
 const RULE_SOURCE = "src/harnesses/example/request/request.ts";
 
-// The rule file's first line is a comment: the edit that must move the rules digest and nothing else.
+// A string the rule file throws: the one-token edit that must move the rules digest and nothing else.
 const RULE_EDIT = [
-  "// The request the example sends at a turn.",
-  "// The request the example sends at one turn.",
+  "the profile holds no compaction request to clone",
+  "the profile holds no compaction request to copy",
 ] as const;
 
 // A runner as its two variables spell one.
@@ -148,7 +148,7 @@ function copiedSources(
 }
 
 /** The derive digest of the example as the sources under `copy` stand. */
-function copiedRules(copy: string): string {
+function copiedRules(copy: string): Promise<string> {
   return rulesDigest(example.name, join(copy, "src"));
 }
 
@@ -158,7 +158,7 @@ function refused(message: string): Collected {
 }
 
 test(
-  "the key is both digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step moves the probe digest, a probe comment or a rule the rules digest; a provider keys by model@provider, an empty one as none",
+  "the key is both digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step moves the probe digest, a rule the rules digest, a probe comment neither; a provider keys by model@provider, an empty one as none",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
     const copies = {
@@ -196,8 +196,8 @@ test(
       MODEL,
     );
 
-    const rules = rulesDigest(example.name);
-    const ruledRules = copiedRules(copies.ruled);
+    const rules = await rulesDigest(example.name);
+    const ruledRules = await copiedRules(copies.ruled);
 
     const [committed, copied, commented, stepped, ruled] = await Promise.all(
       [REPO_ROOT, copies.asIs, copies.commented, copies.stepped, copies.ruled].map((cwd) =>
@@ -217,19 +217,13 @@ path=${path}
       stderr: "",
     });
     expect(copied).toEqual(committed);
-    expect(copiedRules(copies.commented)).not.toBe(rules);
-    expect(commented).toEqual({
-      code: 0,
-      stdout: `key=${named}-${probeDigest(example, MODEL)}-${copiedRules(copies.commented)}
-path=${path}
-`,
-      stderr: "",
-    });
+    expect(await copiedRules(copies.commented)).toBe(rules);
+    expect(commented).toEqual(committed);
     expect(steppedDigest).not.toBe(probeDigest(example, MODEL));
-    expect(copiedRules(copies.stepped)).not.toBe(rules);
+    expect(await copiedRules(copies.stepped)).not.toBe(rules);
     expect(stepped).toEqual({
       code: 0,
-      stdout: `key=${named}-${steppedDigest}-${copiedRules(copies.stepped)}
+      stdout: `key=${named}-${steppedDigest}-${await copiedRules(copies.stepped)}
 path=${path}
 `,
       stderr: "",

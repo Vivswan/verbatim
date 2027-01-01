@@ -248,7 +248,7 @@ test(
       `the probe suites, slot rules or declared leaves and the derive rules changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding ${path}`,
     );
     expect(rebuilt.probe_digest).toBe(probeDigest(exampleHarness, PROBE_MODEL));
-    expect(rebuilt.rules_digest).toBe(rulesDigest(exampleHarness.name));
+    expect(rebuilt.rules_digest).toBe(await rulesDigest(exampleHarness.name));
     expect(rebuilt.built_at).not.toBe(stale.built_at);
     expect(again).toEqual(rebuilt);
     expect(notices).toHaveLength(heard);
@@ -290,7 +290,7 @@ test(
     expect(notices[0]).toBe(
       `the profile's shape changed since the profile of example@1.0.0 under the model probe-model was built; rebuilding ${path}`,
     );
-    expect(rebuilt.rules_digest).toBe(rulesDigest(exampleHarness.name));
+    expect(rebuilt.rules_digest).toBe(await rulesDigest(exampleHarness.name));
     expect(
       await readProfile(cacheRoot(process.env), { harness: rebuilt.harness, model: PROBE_MODEL }),
     ).toEqual(rebuilt);

@@ -152,7 +152,7 @@ if (import.meta.main) {
   }
 
   const outputs: string[] = [];
-  for (const shipped of bundles()) outputs.push(...(await bundle(outdir, shipped)));
+  for (const shipped of await bundles()) outputs.push(...(await bundle(outdir, shipped)));
   const drift = dependencyDrift(Object.keys(manifest.dependencies), await externalImports(outputs));
   if (drift.length > 0) fail(...drift);
   emitDeclarations(outdir);

@@ -8,8 +8,8 @@
 // probeDigest (src/profile/build/build.ts) hashes, under the model: the probe suites, the dialect, the suite
 // trajectories and members, the slot rules' identity, the unstable-span leaves, the declared providers and the
 // continuous-history derivations.
-// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes the bytes of every source the plug-in's harness.ts
-// and the measure and probe modules import, comments included.
+// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes every source the plug-in's harness.ts and the measure
+// and probe modules import, as the parser reads it: a comment or the space between tokens moves nothing.
 // The key carries both since one alone restores a profile the build refuses as stale, and a hit never re-saves.
 // The fence is in the key since a profile records the fence it was built in.
 // The model is in the key since each matrix job builds one model's profile.
@@ -73,13 +73,13 @@ function routeOf(pin: Pin, model: string, provider: string | undefined): string 
   }
 }
 
-function printEntry(
+async function printEntry(
   file: string,
   harness: string,
   model: string,
   fence: Exclude<Fence, "none">,
   provider: string | undefined,
-): void {
+): Promise<void> {
   const os = runnerVariable("RUNNER_OS");
   const arch = runnerVariable("RUNNER_ARCH");
   const pin = pinOfFile(file, harness, model);
@@ -104,12 +104,12 @@ function printEntry(
     printHarnessRef(key.harness),
     keyFileName(key),
     probeDigest(pin.plugin, model),
-    rulesDigest(pin.plugin.name),
+    await rulesDigest(pin.plugin.name),
   ].join("-");
   process.stdout.write(`key=${name}\npath=${path}\n`);
 }
 
-new Command("profile_cache_key")
+await new Command("profile_cache_key")
   .argument("<pins file>", "the pins file the release tier reads")
   .argument("<harness>", "the job's harness, one the file pins")
   .argument("<model>", "the job's run: the probe name, or a string the pin lists")
@@ -119,4 +119,4 @@ new Command("profile_cache_key")
     "the provider identity the job's route is, one the plug-in declares; absent or empty, the launcher's own",
   )
   .action(printEntry)
-  .parse();
+  .parseAsync();

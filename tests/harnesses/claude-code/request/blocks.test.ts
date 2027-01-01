@@ -68,10 +68,10 @@ import { layoutOf, placementLayout } from "../../../../src/sandbox/process/place
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { git, initRepository, scratchRepositories } from "../../../helpers/host/git.ts";
-import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
   answeredForeign,

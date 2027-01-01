@@ -36,7 +36,8 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
-import { fixtureProfile, ownProfile } from "../../../helpers/profile/fixtures.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
 export const FIXTURES = join(import.meta.dir, "../../../fixtures/sessions/antigravity");
 export const CONVERSATION = join(FIXTURES, "conversation.json");

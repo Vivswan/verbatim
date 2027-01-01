@@ -72,10 +72,10 @@ import {
   textTurn,
 } from "../../harnesses/example/harness/fixtures.ts";
 import { documentRead } from "../../helpers/atif/stream.ts";
+import { ownProfile } from "../../helpers/contract/profile-reads.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
-import { ownProfile } from "../../helpers/profile/fixtures.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
 import { CLAIM, failedAs, measuredClaim } from "./fixtures.ts";
 

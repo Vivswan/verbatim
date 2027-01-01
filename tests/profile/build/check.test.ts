@@ -921,7 +921,7 @@ test.each([
 
 // A stored profile built under other derive rules is drift at that field's name, so `profile check` says which digest
 // moved before the bodies are read; a rebuild carries the current one.
-test("a stored profile built under other derive rules shows rules_digest as drift by name", () => {
+test("a stored profile built under other derive rules shows rules_digest as drift by name", async () => {
   const drift = profileDrift(
     exampleProfile({ rules_digest: "sha256:0" }),
     exampleProfile(),
@@ -931,7 +931,7 @@ test("a stored profile built under other derive rules shows rules_digest as drif
   expect(drift.entries.map((entry) => entry.path)).toEqual(["rules_digest"]);
   expect(drift.report).toContain("--- rules_digest\tstored\n+++ rules_digest\trebuilt\n");
   expect(drift.report).toContain("\n-sha256:0\n");
-  expect(drift.report).toContain(`\n+${rulesDigest(example.name)}\n`);
+  expect(drift.report).toContain(`\n+${await rulesDigest(example.name)}\n`);
 });
 
 test("a rebuild that differs only in built_at and binary is no drift", () => {

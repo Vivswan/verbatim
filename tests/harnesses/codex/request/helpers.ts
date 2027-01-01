@@ -21,8 +21,9 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
-import { fixtureProfile, ownProfile } from "../../../helpers/profile/fixtures.ts";
+import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 

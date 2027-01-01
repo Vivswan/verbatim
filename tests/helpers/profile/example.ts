@@ -13,7 +13,6 @@ import { profileBuild } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
-import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
@@ -36,6 +35,7 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
+import { EXAMPLE_RULES_DIGEST } from "../../harnesses/example/harness/fixtures.ts";
 
 /** One suite trajectory written as an ATIF file. */
 export interface SuiteFile {
@@ -60,7 +60,7 @@ export const EXAMPLE_FIELDS: ProfileFields = {
   os: "linux",
   built_at: "2026-01-02T10:00:00.000Z",
   probe_digest: probeDigest(example, PROBE_MODEL),
-  rules_digest: rulesDigest(example.name),
+  rules_digest: EXAMPLE_RULES_DIGEST,
   fence: "none",
   prompt: {
     text: "You are example, working in {cwd}.\nModel: {model}.",
