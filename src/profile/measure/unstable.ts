@@ -11,6 +11,7 @@ import { diffWordsWithSpace } from "diff";
 import { uniq, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import type { NamedSpan, Span } from "../../request/records.ts";
+import { pathReader } from "../../shared/json.ts";
 import type { Prompt, UnstableNamer, Variation } from "../store/records.ts";
 import { type DiffEntry, pathOf } from "./diff.ts";
 
@@ -28,13 +29,16 @@ export const ISO_TIMESTAMP: UnstableRule = {
 const INDEX = /\[\d+\]/g;
 const ANY_INDEX = "[*]";
 
-// A leaf pattern as a plug-in declares one: an opening key (no space, dot, or bracket), then keys after dots and
-// indices in brackets, an index its number or `*`; the second regex reads on from where the first ended.
-const OPENING_KEY = /^[^\s.[\]]+/;
-const NEXT_COMPONENT = /\.(?<key>[^\s.[\]]+)|\[(?<index>0|[1-9]\d*|\*)\]/y;
-
 // The index wildcard as a pattern's component, its own value, so that a key named `*` stays a key.
 const ANY = Symbol(ANY_INDEX);
+
+// A leaf pattern as a plug-in declares one: separator-free keys, an index in brackets its number or `*`.
+const LEAF_PATTERN = pathReader<typeof ANY>({
+  key: "[^\\s.[\\]]+",
+  quoted: false,
+  any: ANY,
+  called: "leaf pattern",
+});
 
 // The delimiter around a placement's label where a text's placements are masked; no text spells it.
 const MASK = "\u0000";
@@ -352,26 +356,6 @@ export function leafMatcher(patterns: readonly string[]): (path: string) => bool
   return (path) => matcher.test(path);
 }
 
-function malformed(pattern: string): Error {
-  return new Error(`malformed leaf pattern ${JSON.stringify(pattern)}`);
-}
-
-function patternComponents(pattern: string): Component[] {
-  const opening = OPENING_KEY.exec(pattern);
-  if (opening === null) throw malformed(pattern);
-
-  const components: Component[] = [opening[0]];
-  NEXT_COMPONENT.lastIndex = opening[0].length;
-  while (NEXT_COMPONENT.lastIndex < pattern.length) {
-    const groups = NEXT_COMPONENT.exec(pattern)?.groups;
-    if (groups === undefined) throw malformed(pattern);
-
-    components.push(groups.key ?? (groups.index === "*" ? ANY : Number(groups.index)));
-  }
-
-  return components;
-}
-
 // Whether `keys` are the components or sit under them: a key matched whole, an index its own or any under ANY.
 function coveredBy(components: readonly Component[], keys: readonly (string | number)[]): boolean {
   return (
@@ -394,7 +378,7 @@ function coveredBy(components: readonly Component[], keys: readonly (string | nu
 export function leafCoverage(
   patterns: readonly string[],
 ): (keys: readonly (string | number)[]) => boolean {
-  const compiled = patterns.map(patternComponents);
+  const compiled = patterns.map(LEAF_PATTERN.keysOf);
 
   return (keys) => compiled.some((components) => coveredBy(components, keys));
 }

@@ -10,7 +10,7 @@
 // The order Go's encoding/json and serde_json write an object's keys in, UTF-8 byte order, is one comparator here.
 // The field-path grammar: the keys from a value's root to a field spelled as one text (`steps[4].metrics`, a key no
 // identifier spells quoted in brackets) and read back, which every writer spells a refusal in, the walk's drop reads,
-// and a validator's fault is spelled in.
+// and a validator's fault is spelled in; its reader, compiled per grammar, serves the profile's leaf patterns too.
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
@@ -31,17 +31,15 @@ const NESTING_LIMIT = 1000;
 // a key no identifier spells (an extension namespace) per `["..."]` in JSON; another trajectory record whole, or a
 // field of it, under `trajectories[k]`. Every writer spells a refusal in this one grammar and `withoutFields` reads it
 // back, so what one names the other drops.
+
+// The identifier a bare key spells.
 const NAME = "[A-Za-z_][A-Za-z0-9_]*";
+
+// An index in brackets, in every key-path grammar: digits with no sign and no leading zero.
 const INDEX = "0|[1-9]\\d*";
+
+// A key as a JSON string in brackets, where a grammar spells one.
 const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
-// One token at the text's start: a bare name, a dotted name, an index, or a quoted key, the reader's step.
-const PATH_TOKEN = new RegExp(
-  `^(?:(?<first>${NAME})|\\.(?<key>${NAME})|\\[(?<index>${INDEX})\\]|\\[(?<quoted>${QUOTED})\\])`,
-);
-/** A path's shape in a text, the candidate a reader finds; `isFieldPath` decides it, the quoted keys read as JSON. */
-export const PATH_PATTERN = new RegExp(
-  `(?:${NAME}|\\[(?:${INDEX})\\]|\\[${QUOTED}\\])(?:\\.${NAME}|\\[(?:${INDEX})\\]|\\[${QUOTED}\\])*`,
-);
 
 // A key an identifier spells, which the grammar writes bare; any other is quoted.
 const IDENTIFIER = new RegExp(`^${NAME}$`);
@@ -107,6 +105,30 @@ export interface PairWalk {
 
   /** The order two records' keys are walked in, given as the walk found them; left out, that order stands. */
   readonly order?: (names: readonly string[]) => readonly string[];
+}
+
+/** How a key path is spelled; an index is `[n]` in every grammar. */
+export interface PathGrammar<Any = never> {
+  /** The bare key's grammar, a regex source with no capture group: what opens a path and follows each dot. */
+  readonly key: string;
+
+  /** Whether a key may be spelled as a JSON string in brackets, `["a.b"]`. */
+  readonly quoted: boolean;
+
+  /** What `[*]` reads as; left out, the grammar has no index wildcard. */
+  readonly any?: Any;
+
+  /** What a refusal calls a text outside the grammar: `malformed <called> "<text>"`. */
+  readonly called: string;
+}
+
+/** A grammar compiled once: the shape a finder matches in a text, and the reader that decides a candidate. */
+export interface PathReader<Any = never> {
+  /** A path's shape in a text, unanchored, with no capture group; `keysOf` decides it, the quoted keys read as JSON. */
+  readonly pattern: RegExp;
+
+  /** The keys a text spells, a key a string and an index a number; throws on a text outside the grammar, by `called`. */
+  readonly keysOf: (text: string) => (string | number | Any)[];
 }
 
 function isJsonNumberText(text: string): text is JsonNumberText {
@@ -356,48 +378,83 @@ export function spelledField(error: ReportedFault, value: unknown): string {
   return fieldPath(...keys, ...missing);
 }
 
-// The key one token of a path spells: a bare or dotted name, an index, or a JSON string in brackets; a quoted
-// token the JSON grammar refuses (a bad escape, a raw control character) is no key.
-function keyOfToken(groups: Record<string, string | undefined>): FieldKey | undefined {
-  const name = groups.first ?? groups.key;
-  if (name !== undefined) return name;
+// The bracket forms a grammar has, as regex alternatives: named where the reader tells them apart, bare for the
+// finder's pattern, which a caller may place inside a pattern of its own.
+function bracketForms(grammar: PathGrammar<unknown>, named: boolean): string {
+  const form = (name: string, body: string) => `\\[(${named ? `?<${name}>` : "?:"}${body})\\]`;
+  const forms = [form("index", INDEX)];
+  if (grammar.quoted) forms.push(form("quoted", QUOTED));
+  if (grammar.any !== undefined) forms.push(form("any", "\\*"));
+
+  return forms.join("|");
+}
+
+// The key one token spells. A bare key opens a path and nowhere else, and after the first token a key needs its
+// dot; a quoted token the JSON grammar refuses (a bad escape, a raw control character) is no key.
+function keyOfToken<Any>(
+  groups: Record<string, string | undefined>,
+  opening: boolean,
+  any: Any | undefined,
+): string | number | Any | undefined {
+  if (groups.first !== undefined) return opening ? groups.first : undefined;
+  if (groups.key !== undefined) return opening ? undefined : groups.key;
   if (groups.index !== undefined) return Number(groups.index);
+  if (groups.any !== undefined) return any;
+  if (groups.quoted === undefined) return undefined;
 
   try {
-    return JSON.parse(groups.quoted ?? '""') as string;
+    return JSON.parse(groups.quoted) as string;
   } catch {
     return undefined;
   }
 }
+
+/** The grammar compiled once: its shape for a finder, and the reader of a text's keys. */
+// Hand-written over es-toolkit's compat toPath: it never refuses (`tools[` reads as `["tools"]`), spells every
+// index as a string (`m[0]` and `m["0"]` both read `["m", "0"]`), reads `[*]` as a key named `*`, and drops the
+// backslash of a JSON escape (`["a\u0001b"]` reads `au0001b`); neotraverse's parseDotPath and @thi.ng/paths split
+// on dots alone, a bracket index left inside its key.
+export function pathReader<Any = never>(grammar: PathGrammar<Any>): PathReader<Any> {
+  const forms = bracketForms(grammar, false);
+  const pattern = new RegExp(`(?:${grammar.key}|${forms})(?:\\.(?:${grammar.key})|${forms})*`);
+  const token = new RegExp(
+    `(?<first>${grammar.key})|\\.(?<key>${grammar.key})|${bracketForms(grammar, true)}`,
+    "y",
+  );
+  const malformed = (text: string) =>
+    new Error(`malformed ${grammar.called} ${JSON.stringify(text)}`);
+  const keysOf = (text: string): (string | number | Any)[] => {
+    if (text === "") throw malformed(text);
+
+    const keys: (string | number | Any)[] = [];
+    token.lastIndex = 0;
+    while (token.lastIndex < text.length) {
+      const opening = token.lastIndex === 0;
+      const groups = token.exec(text)?.groups;
+      const key = groups === undefined ? undefined : keyOfToken(groups, opening, grammar.any);
+      if (key === undefined) throw malformed(text);
+
+      keys.push(key);
+    }
+
+    return keys;
+  };
+
+  return { pattern, keysOf };
+}
+
+// The field-path grammar compiled once: the reader every refusal's path goes through, and the shape a finder matches.
+const FIELD_PATH = pathReader({ key: NAME, quoted: true, called: "field path" });
+
+/** A path's shape in a text, the candidate a reader finds; `isFieldPath` decides it, the quoted keys read as JSON. */
+export const PATH_PATTERN = FIELD_PATH.pattern;
 
 /**
  * The keys of a path in the grammar.
  *
  * @throws {Error} the text is not a path in the grammar
  */
-export function fieldKeys(path: string): FieldKey[] {
-  const keys: FieldKey[] = [];
-  let rest = path;
-  while (rest !== "") {
-    const match = PATH_TOKEN.exec(rest);
-    // A bare name opens a path and nowhere else; after the first token a name needs its dot.
-    const opening = rest === path;
-    const misplaced = opening
-      ? match?.groups?.key !== undefined
-      : match?.groups?.first !== undefined;
-    const key = match?.groups === undefined || misplaced ? undefined : keyOfToken(match.groups);
-    if (match === null || key === undefined) {
-      throw new Error(`malformed field path ${JSON.stringify(path)}`);
-    }
-
-    keys.push(key);
-    rest = rest.slice(match[0].length);
-  }
-
-  if (keys.length === 0) throw new Error("an empty field path");
-
-  return keys;
-}
+export const fieldKeys: (path: string) => FieldKey[] = FIELD_PATH.keysOf;
 
 /** Whether `text` is a path of the grammar, whole: what `fieldKeys` reads without refusing. */
 export function isFieldPath(text: string): boolean {
