@@ -64,7 +64,7 @@ test("a row shows its stored profile versions, kept versions, each with the mode
   const outcome = await verbatimWith({ XDG_CACHE_HOME: cache.path }, "harnesses");
 
   expect(outcome.stdout).toMatch(
-    /^example .* {2}profile 9\.9\.9 \("claude-sonnet-4-5", "probe-model", "probe-model" under openai\) {2}kept 9\.9\.8 \("probe-model"\) {2}fetched 9\.9\.10 9\.9\.7$/m,
+    /^example .* {2}profile 9\.9\.9 \("claude-sonnet-4-5", "probe-model", "probe-model" under openai\) {2}kept 9\.9\.8 \("probe-model"\) {2}fetched 9\.9\.7 9\.9\.10$/m,
   );
 });
 
