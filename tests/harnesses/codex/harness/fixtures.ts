@@ -12,7 +12,6 @@ import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
 import { markedStep, modelOf, rootTrajectory } from "../../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -46,6 +45,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { type FieldKey, withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { DERIVED_HEADER } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
+import { dataUrlOf } from "../../../../src/shared/data-url.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";

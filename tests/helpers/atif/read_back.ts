@@ -19,7 +19,6 @@ import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { isEmptyObject, omit, pick, without } from "es-toolkit";
 import { documentBlobs } from "../../../src/api/session/atif.ts";
 import { type Blobs, sha256Urn } from "../../../src/atif/document/blobs.ts";
-import { dataUrlOf } from "../../../src/atif/document/data-url.ts";
 import { markedStep, stepIdAt } from "../../../src/atif/document/model.ts";
 import {
   type AtifTrajectory,
@@ -39,6 +38,7 @@ import {
 import { verbatimHolders } from "../../../src/harnesses/contract/walk/walk.ts";
 import { type DiffEntry, renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { compact } from "../../../src/request/util.ts";
+import { dataUrlOf } from "../../../src/shared/data-url.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
 import { ownNameOf } from "../repo/gaps_rows.ts";
 

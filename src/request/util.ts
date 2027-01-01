@@ -6,7 +6,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isUndefined, omitBy } from "es-toolkit";
 import { find } from "tree-visit";
-import { dataUrlOf } from "../atif/document/data-url.ts";
+import { dataUrlOf } from "../shared/data-url.ts";
 import {
   isJsonObject,
   isNumberLiteral,

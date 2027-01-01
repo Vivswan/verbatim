@@ -11,13 +11,13 @@ import { visit } from "neotraverse/safe";
 import { v5, validate } from "uuid";
 import { UUID } from "uuidv7";
 import { sha256Urn } from "../../../atif/document/blobs.ts";
-import { dataUrlOf, isMediaType } from "../../../atif/document/data-url.ts";
 import type { Sha256Urn, Step } from "../../../atif/document/records.ts";
 import {
   type ExtensionRecord,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../atif/document/records.ts";
 import { instantOf, parseTimestamp } from "../../../atif/document/util.ts";
+import { dataUrlOf, isMediaType } from "../../../shared/data-url.ts";
 import { isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";

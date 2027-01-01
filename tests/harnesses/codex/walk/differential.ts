@@ -5,7 +5,6 @@
 import { expect } from "bun:test";
 import { escapeRegExp } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { dataUrlOf } from "../../../../src/atif/document/data-url.ts";
 import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import type {
@@ -22,6 +21,7 @@ import { reduceSession } from "../../../../src/harnesses/contract/harness/harnes
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
+import { dataUrlOf } from "../../../../src/shared/data-url.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";

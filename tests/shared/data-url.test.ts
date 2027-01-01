@@ -3,8 +3,8 @@
 // fragment (RFC 3986 section 3.5) is no part of the payload.
 // Each case: the URL as written, and what the decoder gives for it.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { type DataUrl, dataUrlOf, isMediaType } from "../../../src/atif/document/data-url.ts";
-import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { type DataUrl, dataUrlOf, isMediaType } from "../../src/shared/data-url.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);
 

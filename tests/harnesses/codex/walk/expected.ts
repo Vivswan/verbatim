@@ -6,7 +6,6 @@ import { frequencies } from "@thi.ng/transducers";
 import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
 import { omit, pick } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
-import { dataUrlOf, isMediaType } from "../../../../src/atif/document/data-url.ts";
 import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
   type Action,
@@ -69,6 +68,7 @@ import {
   SESSION_DERIVED,
 } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { compact } from "../../../../src/request/util.ts";
+import { dataUrlOf, isMediaType } from "../../../../src/shared/data-url.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import {
   derivedMismatches,
