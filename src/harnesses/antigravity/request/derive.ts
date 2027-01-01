@@ -350,9 +350,11 @@ function systemBlocks(
   conversation: ConversationName | undefined,
   slots: SlotValues,
 ): SystemBlock[] {
+  // The prompt's own lines are the probe placement's, which lists its standard folders alone: those go, and a
+  // manifest's root, which may stand above the home's built-in lines, removes nothing.
   const roots = skillRoots(placement);
   const content: PlacementContent = {
-    roots: roots.map((root) => root.named),
+    roots: roots.flatMap((root) => (root.kind === "folder" && root.standard ? [root.named] : [])),
     skills: placementSkills(roots),
     rules: rulesBlock(placement),
   };

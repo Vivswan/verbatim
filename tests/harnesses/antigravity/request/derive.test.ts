@@ -1187,6 +1187,41 @@ test("a placement skill named like a built-in one replaces the built-in's line",
   );
 });
 
+// The prompt's own skill lines are the probe placement's, under its standard folders, and those alone go before
+// the placement's skills take their place: a manifest root at the workspace, above a home laid inside it, removes
+// none of the built-in lines under that home.
+test("a skills manifest root at the workspace above the home leaves the built-in lines in place while the probe's own line goes", async () => {
+  await withScratch(async (dir) => {
+    const workspace = join(dir, "workspace");
+    const home = join(workspace, ".home");
+    mkdirSync(join(workspace, ".agents"), { recursive: true });
+    mkdirSync(join(workspace, "own"), { recursive: true });
+    mkdirSync(home, { recursive: true });
+    writeFileSync(
+      join(workspace, ".agents", "skills.json"),
+      JSON.stringify({ entries: [{ path: "." }] }),
+    );
+    writeFileSync(
+      join(workspace, "own", "SKILL.md"),
+      "---\nname: own-skill\ndescription: The manifest's skill.\n---\nBody.\n",
+    );
+    const placement = placedAt(home, workspace);
+    const document = await readTrajectory(fixtureDb(dir));
+    const { profile, values } = filledFor(profileFixture(), document, placement);
+
+    const text =
+      deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values).system?.[0]
+        ?.text ?? "";
+    expect(text).toContain(
+      `- antigravity-guide (${join(home, ".gemini/antigravity-cli/builtin/skills/antigravity_guide/SKILL.md")})`,
+    );
+    expect(text).toContain(
+      `- own-skill (${join(workspace, "own/SKILL.md")}): The manifest's skill.`,
+    );
+    expect(text).not.toContain("probe-skill");
+  });
+});
+
 // Measured on 1.6.5: /compact on a seeded document agy had generated no step in went as a plain turn (a user step
 // `/compact`, the notice, a reply; no checkpoint), and only after one live reply did /compact compact.
 test("a compaction turn on a document agy generated no step in derives as a plain turn, the notice last and no summary instruction", async () => {

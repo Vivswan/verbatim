@@ -6,55 +6,42 @@
 // `.gemini/config` (the hooks, MCP, plug-ins and discovery pages, read 2026-12-31; no probe laid one). The home's two files are placement paths, so a live run meets them; the
 // home's plug-in folder and its personal manifests stay unlaid and unread (GAPS `rule-locations`), so neither side
 // activates them. Where a page leaves a shape open, the refusal fires on presence: an over-refusal is safe, a
-// missed run is not.
+// missed run is not. Every path is agy's own spelling, looked up in the view a fenced run reads (discovery.ts's
+// `Reader`); the folders, the markers, the personal folder and the manifest reader are discovery.ts's, shared with
+// the rule and skill reader.
 
-import { readdirSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
-import type { ErrorObject, SchemaObject } from "ajv";
-import Ajv2020 from "ajv/dist/2020.js";
-import { mapValues, memoize, uniq, uniqBy } from "es-toolkit";
-import { deepestError } from "../../../shared/ajv.ts";
-import {
-  isDirectorySync,
-  isFileSync,
-  isMissing,
-  isPresent,
-  isUnderFile,
-  repositoryDirectories,
-} from "../../../shared/fs.ts";
-import {
-  fieldPath,
-  isJsonObject,
-  type JsonObject,
-  loadedJson,
-  spelledField,
-} from "../../../shared/json.ts";
+import { basename, dirname, join, normalize, relative, resolve } from "node:path";
+import type { SchemaObject } from "ajv";
+import { mapValues, uniq, uniqBy } from "es-toolkit";
+import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
-import { callerUser } from "../../contract/harness/launch.ts";
+import type { HomePath, Placement } from "../../contract/records/records.ts";
 import {
-  claimedHostPath,
-  type HomePath,
-  laidPath,
-  type Placement,
-} from "../../contract/records/records.ts";
-import { REPOSITORY_MARKERS } from "./customizations.ts";
+  type AgentsFolder,
+  checkedBy,
+  configuredJson,
+  fileAt,
+  foldersIn,
+  homeReaderOf,
+  isDirectoryAt,
+  type ManifestEntry,
+  manifestIn,
+  namesUnder,
+  PLUGINS_MANIFEST,
+  personalDirectory,
+  placedUnder,
+  type Reader,
+  readerOf,
+  repositoryDirectories,
+  resolvedEntry,
+  under,
+} from "./discovery.ts";
 
 // The GAPS row every run names.
 const ROW = "external-runs";
 
-// The customization folders agy reads at each directory: `.agents`, and the three names the discovery page says it
-// also recognizes.
-const AGENTS_DIRS = [".agents", ".agent", "_agents", "_agent"];
-
 // The home's own customization folder, whose hooks and MCP files are laid.
 const CONFIG_DIR = join(".gemini", "config");
-
-// The repository's own config at its root (the discovery page), naming the personal customization folder: a path
-// from the root with `{user}` standing for the caller's account (`callerUser`, the fence handed the same), whose
-// customization folder is read before the project's, its manifests' relative paths from the root.
-const REPOSITORY_CONFIG = join(".gemini", "config.json");
-const PERSONAL_DIR_KEY = "personal_customization_dir";
-const USER_TOKEN = "{user}";
 
 // The hooks file of a folder (the hooks page).
 const HOOKS_FILE = "hooks.json";
@@ -64,9 +51,6 @@ const MCP_FILE = "mcp_config.json";
 
 // The folder of plug-ins (the plug-ins page).
 const PLUGINS_DIR = "plugins";
-
-// The discovery manifest naming more plug-ins (the discovery page).
-const PLUGINS_MANIFEST = "plugins.json";
 
 // A plug-in's manifest, in the order a refusal names them: the `.antigravity-plugin` one takes precedence over the
 // root one (the build-plugins page); the discovery page recognizes a `.gemini-plugin` folder too, its place against
@@ -91,23 +75,8 @@ const DISABLED_KEY = "disabled";
 // A hook set's switch, false disabling the set without removing it (the hooks page).
 const ENABLED_KEY = "enabled";
 
-// A discovery manifest's list of locations (the discovery page).
-const ENTRIES_KEY = "entries";
-
-// A discovery manifest's list of the manifests it inherits (the discovery page).
+// A discovery manifest's list of the manifests it inherits (the discovery page), the key a refusal names.
 const INHERITS_KEY = "inherits";
-
-// An entry's folder path, and an inherited manifest's (the discovery page).
-const PATH_KEY = "path";
-
-// An entry's list of the names it keeps alone (the discovery page).
-const INCLUDE_ONLY_KEY = "include_only";
-
-// An entry's, or a manifest's, list of the names it hides (the discovery page).
-const EXCLUDE_KEY = "exclude";
-
-// A manifest path's home prefix, expanded against the OS home.
-const HOME_PREFIX = "~";
 
 // What a refusal says of a server entry.
 const SERVER_EFFECT =
@@ -139,7 +108,6 @@ const INJECTING_EVENTS: Readonly<Record<string, string>> = {
 // names, and its `inherits` name paths. What is not read (another event, a handler's or a server's fields, an
 // entry's other keys) goes unchecked.
 const HANDLERS: SchemaObject = { type: "array" };
-const NAMES: SchemaObject = { type: "array", items: { type: "string" } };
 const INJECTING: Readonly<Record<string, SchemaObject>> = mapValues(
   INJECTING_EVENTS,
   () => HANDLERS,
@@ -162,44 +130,9 @@ const MCP_SCHEMA: SchemaObject = {
     },
   },
 };
-const PATHED: SchemaObject = {
-  type: "object",
-  properties: { [PATH_KEY]: { type: "string" } },
-  required: [PATH_KEY],
-};
-const MANIFEST_SCHEMA: SchemaObject = {
-  type: "object",
-  properties: {
-    [ENTRIES_KEY]: {
-      type: "array",
-      items: {
-        ...PATHED,
-        properties: { ...PATHED.properties, [INCLUDE_ONLY_KEY]: NAMES, [EXCLUDE_KEY]: NAMES },
-      },
-    },
-    [EXCLUDE_KEY]: NAMES,
-    [INHERITS_KEY]: { type: "array", items: PATHED },
-  },
-};
-
-const REPOSITORY_CONFIG_SCHEMA: SchemaObject = {
-  type: "object",
-  properties: { [PERSONAL_DIR_KEY]: { type: "string" } },
-};
-
-// The words a refusal gives a schema type.
-const TYPE_WORDS: Readonly<Record<string, string>> = {
-  array: "list",
-  boolean: "boolean",
-  object: "object",
-  string: "string",
-};
-
-// Each file's validator (`checkedBy`, a declaration hoisted above these), compiled on first use.
-const checkedRepositoryConfig = checkedBy<RepositoryConfig>(REPOSITORY_CONFIG_SCHEMA);
+// Each file's validator, compiled on first use.
 const checkedHooks = checkedBy<JsonObject>(HOOKS_SCHEMA);
 const checkedServers = checkedBy<JsonObject>(MCP_SCHEMA);
-const checkedManifest = checkedBy<ManifestFile>(MANIFEST_SCHEMA);
 
 /** The two files under the home a live run lays beside the rules and skills (`placementPaths`), each read here. */
 export const CONFIG_PATHS: readonly HomePath[] = [HOOKS_FILE, MCP_FILE].map((file) => ({
@@ -207,77 +140,10 @@ export const CONFIG_PATHS: readonly HomePath[] = [HOOKS_FILE, MCP_FILE].map((fil
   path: join(CONFIG_DIR, file),
 }));
 
-/** The repository's root config as its schema holds it. */
-interface RepositoryConfig {
-  readonly personal_customization_dir?: string;
-}
-
-/** A discovery manifest as its schema holds it. */
-interface ManifestFile {
-  readonly entries?: readonly {
-    readonly path: string;
-    readonly include_only?: readonly string[];
-    readonly exclude?: readonly string[];
-  }[];
-  readonly exclude?: readonly string[];
-  readonly inherits?: readonly { readonly path: string }[];
-}
-
-/** One location a discovery manifest's entry names: the folder, and the names it keeps or drops. */
-interface ManifestEntry {
-  readonly path: string;
-  readonly includeOnly: readonly string[] | undefined;
-  readonly exclude: readonly string[];
-}
-
-/** A file read under the tree: where it is read, and the path the harness names it by. */
+/** A configuration file read: where this host holds it, and the path the harness names it by. */
 interface Named {
-  readonly path: string;
+  readonly hostPath: string;
   readonly named: string;
-}
-
-/** A discovery manifest as the reader takes it: its entries, the names it hides in every location, and whether it inherits another. */
-interface Manifest {
-  readonly entries: readonly ManifestEntry[];
-  readonly exclude: readonly string[];
-  readonly inherits: boolean;
-}
-
-/** Where a customization folder stands, and where its manifests' relative paths are tried (the discovery page): beside the folder's own directory, where it has one to try, then from the repository root; the personal folder's from the root alone. */
-interface AgentsFolder {
-  readonly folder: string;
-  readonly beside: string | undefined;
-  readonly root: string;
-}
-
-// A field of another shape than the pages give refuses by name, the file named as the harness names it: a missing
-// field by what lacks it, one of the wrong type by the type the page gives; a derive never guesses what agy makes
-// of it.
-function malformed(named: string, error: ErrorObject, file: JsonObject): Error {
-  const field = spelledField(error, file);
-  const fault =
-    error.keyword === "required"
-      ? `leaves ${field} unset`
-      : `sets ${field} to no ${TYPE_WORDS[String(error.params.type)] ?? error.keyword}`;
-
-  return new Error(
-    `${named} ${fault}, a shape the pages do not give and the derive does not guess; run with --live, under which agy reads it`,
-  );
-}
-
-// A file held to `schema`, compiled on first use so the CLI starts without it; a file of another shape refuses.
-function checkedBy<T>(schema: SchemaObject): (named: string, file: JsonObject) => JsonObject & T {
-  const validator = memoize(() => new Ajv2020({ strict: true }).compile<T>(schema));
-
-  return (named, file) => {
-    const validate = validator();
-    if (validate(file)) return file;
-
-    const error = deepestError(validate.errors);
-    if (error === undefined) throw new Error("the validator refused and named no error");
-
-    throw malformed(named, error, file);
-  };
 }
 
 // The injecting events of one hook set whose list holds a handler, each a run named under the set's key.
@@ -296,18 +162,11 @@ function injectingEvents(
   });
 }
 
-// A configuration file as agy loads it (`loadedJson`): nothing where agy loads nothing, a file under a file counting
-// as missing (agy itself leaves `mcp_config.json` empty in a fresh home at its first start, seen on 1.6.6); a file
-// this process cannot read refuses by name; a JSON object of another shape than the pages give refuses by its schema.
-function configuredJson(path: string, named: string): JsonObject | undefined {
-  return loadedJson(path, named, (error) => isMissing(error) || isUnderFile(error));
-}
-
 // The runs a hooks.json names: an injecting event at the top level, and under every object value a named hook set
 // (the hooks page nests the events under a set's name; a set named like an event is read as a set too), a set with
 // `enabled` false passed over, as the page says it disables the set without removing it.
-function hookRuns({ path, named }: Named): ExternalRun[] {
-  const read = configuredJson(path, named);
+function hookRuns({ hostPath, named }: Named): ExternalRun[] {
+  const read = configuredJson(hostPath, named);
   if (read === undefined) return [];
 
   const file = checkedHooks(named, read);
@@ -321,8 +180,8 @@ function hookRuns({ path, named }: Named): ExternalRun[] {
 }
 
 // The servers an mcp_config.json names under its root `mcpServers` map (the MCP page), those not `disabled`.
-function serverRuns({ path, named }: Named): ExternalRun[] {
-  const read = configuredJson(path, named);
+function serverRuns({ hostPath, named }: Named): ExternalRun[] {
+  const read = configuredJson(hostPath, named);
   if (read === undefined) return [];
 
   const servers = checkedServers(named, read)[MCP_SERVERS_KEY];
@@ -343,29 +202,27 @@ function serverRuns({ path, named }: Named): ExternalRun[] {
   );
 }
 
-// The manifest a plug-in folder holds: the first of the three locations that is a file holding a JSON object, the
-// nested one taking precedence (the build-plugins page); a directory in a location's place, or a manifest agy
-// cannot load, leaves the next location to name the plug-in; nothing for a folder with none, or for a path that is
-// no directory. A file this process cannot read refuses by name.
-function manifestOf(placement: Placement, folder: string): string | undefined {
-  if (!isDirectorySync(folder)) return undefined;
+// The manifest a plug-in folder holds, as agy spells it: the first of the three locations that is a file holding a
+// JSON object, the nested one taking precedence (the build-plugins page); a directory in a location's place, or a
+// manifest agy cannot load, leaves the next location to name the plug-in; nothing for a folder with none, or for a
+// path that is no directory. A file this process cannot read refuses by name.
+function manifestOf(reader: Reader, folder: string): string | undefined {
+  if (!isDirectoryAt(reader, folder)) return undefined;
 
-  return PLUGIN_MANIFESTS.map((manifest) => join(folder, manifest)).find(
-    (path) =>
-      isFileSync(path) && configuredJson(path, claimedHostPath(placement, path)) !== undefined,
-  );
+  return PLUGIN_MANIFESTS.map((manifest) => under(reader, folder, manifest)).find((named) => {
+    const hostPath = fileAt(reader, named);
+
+    return hostPath !== undefined && configuredJson(hostPath, named) !== undefined;
+  });
 }
 
 // The paths one level under `dir`, by name, files among them, since a hidden name is passed over before anything is
 // asked of it and `manifestOf` takes no manifest from a file; a manifest's own metadata folder passed over (it
 // holds a manifest, it is no plug-in); none where `dir` is no directory.
-function pathsUnder(dir: string): string[] {
-  if (!isDirectorySync(dir)) return [];
-
-  return readdirSync(dir)
-    .sort()
+function pathsUnder(reader: Reader, dir: string): string[] {
+  return namesUnder(reader, dir)
     .filter((name) => !MANIFEST_DIRS.has(name))
-    .map((name) => join(dir, name));
+    .map((name) => under(reader, dir, name));
 }
 
 // Whether a plug-in folder is among `names`, which match by folder name or by its path under the location
@@ -381,7 +238,7 @@ function among(folder: string, location: string, names: readonly string[]): bool
 // the two and a kept item refuses. A location has no path under itself, so its name alone decides; `manifestsAt`
 // hides a single plug-in so named and scans a collection.
 function hiddenEntry(entry: ManifestEntry, hidden: readonly string[], spelling: string): boolean {
-  const name = basename(spelling);
+  const name = basename(normalize(spelling));
 
   return (
     (entry.exclude.includes(name) || hidden.includes(name)) &&
@@ -394,96 +251,64 @@ function hiddenEntry(entry: ManifestEntry, hidden: readonly string[], spelling: 
 // name stays, since the page settles no order between the two and a kept item refuses. The location's own name is
 // `hiddenEntry`'s.
 function hiddenUnder(entry: ManifestEntry, hidden: readonly string[], folder: string): boolean {
-  const listed = entry.includeOnly !== undefined && among(folder, entry.path, entry.includeOnly);
+  // The names compare by the spellings agy sees, resolved, so a folder reached across the laid tree and a home laid
+  // apart inside the claim keeps the name `include_only` gave it.
+  const [spelledFolder, location] = [resolve(folder), resolve(entry.path)];
+  const listed =
+    entry.includeOnly !== undefined && among(spelledFolder, location, entry.includeOnly);
 
-  return (among(folder, entry.path, entry.exclude) || among(folder, entry.path, hidden)) && !listed;
+  return (
+    (among(spelledFolder, location, entry.exclude) || among(spelledFolder, location, hidden)) &&
+    !listed
+  );
 }
 
 // The plug-in manifests a location gives (the discovery page): the folder's own manifest where it holds one it can
 // load (a single plug-in), none where the location is hidden under its own name (`ownNameHidden`, its manifest read
-// to tell the plug-in from a collection), else the folders `include_only` names, nested ones included, or whatever
-// stands one level under it, a hidden name passed over before anything is asked of it, so a hidden folder's
-// manifest is never read and its shape never refuses.
+// to tell the plug-in from a collection), else the folders `include_only` names, nested ones included and one
+// climbing out of the repository `root` passed over (measured on 1.6.7), or whatever stands one level under it, a
+// hidden name passed over before anything is asked of it, so a hidden folder's manifest is never read and its
+// shape never refuses.
 function manifestsAt(
-  placement: Placement,
+  reader: Reader,
+  root: string,
   entry: ManifestEntry,
   hidden: readonly string[],
   ownNameHidden: boolean,
 ): string[] {
-  const own = manifestOf(placement, entry.path);
+  // An `include_only` whose names all cleaned away keeps nothing, the location's own manifest included.
+  if (entry.includeOnly !== undefined && entry.includeOnly.length === 0) return [];
+
+  const own = manifestOf(reader, entry.path);
   if (own !== undefined) return ownNameHidden ? [] : [own];
+  if (!isDirectoryAt(reader, entry.path)) return [];
 
   const children =
-    entry.includeOnly?.map((name) => join(entry.path, name)) ?? pathsUnder(entry.path);
+    entry.includeOnly?.flatMap((name) => placedUnder(reader, entry.path, name, root) ?? []) ??
+    pathsUnder(reader, entry.path);
 
   return children.flatMap((folder) => {
     if (hiddenUnder(entry, hidden, folder)) return [];
 
-    const manifest = manifestOf(placement, folder);
+    const manifest = manifestOf(reader, folder);
 
     return manifest === undefined ? [] : [manifest];
   });
 }
 
-// Whether anything stands at `path`, a file included; a path under a file stands nowhere.
-function stands(path: string): boolean {
-  try {
-    return isPresent(path);
-  } catch (error) {
-    if (isUnderFile(error)) return false;
-
-    throw error;
-  }
-}
-
-// A manifest entry's path as agy resolves it (the discovery page): a leading `~` against the user home; an
-// absolute path as given, a dot segment or a doubled separator resolved as the workspace resolves it; either where
-// the tree stands for the workspace (`laidPath`); a relative one beside the holder's own directory where it has one
-// and anything stands there, else from the repository root.
-//
-// untildify expands `~` against os.homedir(), the running user's, never the placement's user home.
-function resolvedEntry(path: string, holder: AgentsFolder, placement: Placement): string {
-  if (path === HOME_PREFIX || path.startsWith(`${HOME_PREFIX}/`)) {
-    return laidPath(placement, join(placement.userHome, path.slice(HOME_PREFIX.length)));
-  }
-  if (isAbsolute(path)) return laidPath(placement, resolve(path));
-
-  const beside = holder.beside === undefined ? undefined : join(holder.beside, path);
-
-  return beside !== undefined && stands(beside) ? beside : join(holder.root, path);
-}
-
-// A discovery manifest (`plugins.json`) as the reader takes it, its entries' paths as configured: nothing for a
-// folder without one.
-function manifestIn(holder: AgentsFolder, placement: Placement): Manifest | undefined {
-  const path = join(holder.folder, PLUGINS_MANIFEST);
-  const named = claimedHostPath(placement, path);
-  const read = configuredJson(path, named);
-  if (read === undefined) return undefined;
-
-  const file = checkedManifest(named, read);
-
-  return {
-    entries: (file.entries ?? []).map((entry) => ({
-      path: entry.path,
-      includeOnly: entry.include_only,
-      exclude: entry.exclude ?? [],
-    })),
-    exclude: file.exclude ?? [],
-    inherits: (file.inherits ?? []).length > 0,
-  };
-}
-
 // The plug-ins the workspace activates, each by its manifest, or a discovery manifest inheriting another by its
 // key: the folders under each customization folder's `plugins`, then the locations its `plugins.json` names, every
 // manifest's `exclude` hiding a name in every location; a manifest reached twice counts once.
-function pluginRuns(holders: readonly AgentsFolder[], placement: Placement): ExternalRun[] {
-  const read = holders.map((holder) => ({ holder, manifest: manifestIn(holder, placement) }));
+function pluginRuns(holders: readonly AgentsFolder[], reader: Reader): ExternalRun[] {
+  const read = holders.map((holder) => ({
+    holder,
+    manifest: manifestIn(reader, holder, PLUGINS_MANIFEST),
+  }));
   const hidden = read.flatMap(({ manifest }) => manifest?.exclude ?? []);
   const inheriting = read.filter(({ manifest }) => manifest?.inherits === true);
   const found = read.flatMap(({ holder, manifest }) => {
     const standard: ManifestEntry = {
-      path: join(holder.folder, PLUGINS_DIR),
+      path: under(reader, holder.folder, PLUGINS_DIR),
       includeOnly: undefined,
       exclude: [],
     };
@@ -491,26 +316,26 @@ function pluginRuns(holders: readonly AgentsFolder[], placement: Placement): Ext
     // A configured entry's own name is checked by its configured spelling, normalized, and by the spelling the
     // harness sees of the located path (the claim, not the laid directory); `manifestsAt` says what a hidden name
     // gives. The standard directory is no entry: a manifest-wide name hides its plug-in folders alone.
-    const located = (manifest?.entries ?? []).map((entry) => {
-      const at = { ...entry, path: resolvedEntry(entry.path, holder, placement) };
-      const ownNameHidden =
-        hiddenEntry(entry, hidden, normalize(entry.path)) ||
-        hiddenEntry(entry, hidden, claimedHostPath(placement, at.path));
+    const located = (manifest?.entries ?? []).flatMap((entry) => {
+      const path = resolvedEntry(reader, entry.path, holder);
+      if (path === undefined) return [];
 
-      return { entry: at, ownNameHidden };
+      const ownNameHidden =
+        hiddenEntry(entry, hidden, normalize(entry.path)) || hiddenEntry(entry, hidden, path);
+
+      return [{ entry: { ...entry, path }, ownNameHidden }];
     });
 
     return [{ entry: standard, ownNameHidden: false }, ...located].flatMap(
-      ({ entry, ownNameHidden }) => manifestsAt(placement, entry, hidden, ownNameHidden),
+      ({ entry, ownNameHidden }) => manifestsAt(reader, holder.root, entry, hidden, ownNameHidden),
     );
   });
-  const named = (path: string): string => claimedHostPath(placement, path);
 
   return [
     ...uniq(found).map(
       (manifest): ExternalRun => ({
         kind: "plug-in",
-        file: named(manifest),
+        file: manifest,
         effect: PLUGIN_EFFECT,
         row: ROW,
       }),
@@ -518,55 +343,13 @@ function pluginRuns(holders: readonly AgentsFolder[], placement: Placement): Ext
     ...inheriting.map(
       ({ holder }): ExternalRun => ({
         kind: "plug-in",
-        file: named(join(holder.folder, PLUGINS_MANIFEST)),
+        file: under(reader, holder.folder, PLUGINS_MANIFEST),
         key: INHERITS_KEY,
         effect: INHERITS_EFFECT,
         row: ROW,
       }),
     ),
   ];
-}
-
-// The customization folders agy reads under `directory`: each of the four names that is a directory, its
-// manifests' relative paths tried `beside` where that is given, then from `root`.
-function foldersIn(directory: string, beside: string | undefined, root: string): AgentsFolder[] {
-  return AGENTS_DIRS.map((name) => ({ folder: join(directory, name), beside, root })).filter(
-    (holder) => isDirectorySync(holder.folder),
-  );
-}
-
-// `directory` with `{user}` filled where it stands, the account resolved once and only then, since a host whose
-// account has no name (`callerUser`) refuses only a folder that asks for one, by the file that asks.
-function personalPath(directory: string, named: string): string {
-  if (!directory.includes(USER_TOKEN)) return directory;
-
-  const user = callerUser();
-  if (user === undefined) {
-    throw new Error(
-      `${named} names ${USER_TOKEN} in ${PERSONAL_DIR_KEY}, which no USER and no account name fills`,
-    );
-  }
-
-  return directory.replaceAll(USER_TOKEN, () => user);
-}
-
-// The repository's personal customization folder, where its root config names one (the discovery page): the path
-// from the root, an absolute one where the tree stands for the workspace (`laidPath`), `{user}` replaced by this
-// process's user where the token stands (an empty USER read as unset, GAPS `external-runs`); nothing without the
-// file or the key, a `.gemini` that is no directory included.
-function personalDirectory(root: string, placement: Placement): string | undefined {
-  const path = join(root, REPOSITORY_CONFIG);
-  if (!stands(path)) return undefined;
-
-  const named = claimedHostPath(placement, path);
-  const read = configuredJson(path, named);
-  const directory =
-    read === undefined ? undefined : checkedRepositoryConfig(named, read)[PERSONAL_DIR_KEY];
-  if (directory === undefined) return undefined;
-
-  const personal = personalPath(directory, named);
-
-  return isAbsolute(personal) ? laidPath(placement, resolve(personal)) : resolve(root, personal);
 }
 
 /**
@@ -581,30 +364,36 @@ function personalDirectory(root: string, placement: Placement): string | undefin
  *   nothing (`configuredJson`)
  */
 export function externalRuns(placement: Placement): ExternalRun[] {
-  const directories = repositoryDirectories(placement.tree, REPOSITORY_MARKERS);
-  const root = directories[0] ?? placement.tree;
-  const personal = personalDirectory(root, placement);
+  const reader = readerOf(placement);
+  const directories = repositoryDirectories(reader);
+  const root = directories[0] ?? reader.given;
+  const personal = personalDirectory(reader, root);
   // The personal folder first, as it takes priority; a folder reached twice (a personal directory that is the root
   // or a walked directory) counts once, as the personal one.
   const holders = uniqBy(
     [
-      ...(personal === undefined ? [] : foldersIn(personal, undefined, root)),
+      ...(personal === undefined ? [] : foldersIn(reader, personal, undefined, root)),
       ...directories.flatMap((directory) =>
-        foldersIn(directory, directory === root ? undefined : directory, root),
+        foldersIn(reader, directory, directory === root ? undefined : directory, root),
       ),
     ],
-    (holder) => holder.folder,
+    (holder) => resolve(holder.folder),
   );
-  // The home's file is named as read; a folder's under the claimed workspace.
+  // The home's file is read under the home in this host's view, a regular file alone, as the placement lays it,
+  // and named as read, whatever the claim (the placement contract); a folder's where the fenced view holds it,
+  // named as agy spells it.
+  const homeReader = homeReaderOf(placement);
   const files = (file: string): Named[] => {
     const home = join(placement.home, CONFIG_DIR, file);
+    const homeFile = fileAt(homeReader, home);
 
     return [
-      { path: home, named: home },
-      ...holders.map(({ folder }) => {
-        const path = join(folder, file);
+      ...(homeFile === undefined ? [] : [{ hostPath: homeFile, named: home }]),
+      ...holders.flatMap(({ folder }) => {
+        const named = under(reader, folder, file);
+        const hostPath = fileAt(reader, named);
 
-        return { path, named: claimedHostPath(placement, path) };
+        return hostPath === undefined ? [] : [{ hostPath, named }];
       }),
     ];
   };
@@ -612,7 +401,7 @@ export function externalRuns(placement: Placement): ExternalRun[] {
   return [
     ...files(HOOKS_FILE).flatMap(hookRuns),
     ...files(MCP_FILE).flatMap(serverRuns),
-    ...pluginRuns(holders, placement),
+    ...pluginRuns(holders, reader),
   ];
 }
 
