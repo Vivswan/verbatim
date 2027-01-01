@@ -147,6 +147,7 @@ import {
   USER_SKILLS,
 } from "./customizations.ts";
 import {
+  askedModelFields,
   boundedPayload,
   metadataText,
   TURN_METADATA,
@@ -380,8 +381,9 @@ interface ThreadIdentity {
 /**
  * What the turn's metadata is minted from: its ids, the identity the thread resumes under, the home whose
  * installation id it carries, the model, whether the request is a compaction (no execution metadata), the settled
- * effort (none where the live one stands), the home's extra entries, and the workspaces object (`workspacesOf`;
- * none outside a repository).
+ * effort (none where the live one stands), the home's extra entries, the workspaces object (`workspacesOf`; none
+ * outside a repository), and the fields the asked model's catalog entry decides, as the own profile's live string
+ * carries them (`askedModelFields`), whatever model composes the request.
  */
 interface TurnMetadata {
   readonly ids: TurnIds;
@@ -393,6 +395,7 @@ interface TurnMetadata {
   readonly effort: string | undefined;
   readonly extras: readonly (readonly [string, string])[];
   readonly workspaces: JsonObject | undefined;
+  readonly askedModel: Readonly<Record<string, JsonValue>>;
 }
 
 // The object with each key it has that `values` names set to that value; a key it lacks is not added, and a key
@@ -505,11 +508,14 @@ function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
     parent_thread_id: identity.parent,
     thread_source: identity.threadSource,
   };
-  // The home's `responses_api_metadata` entries go among the extras first (`set_responses_api_metadata`).
-  const configured = [...extras, ...Object.entries(identified)].reduce(
-    (object, [key, value]) => withField(object, key, value),
-    turnMetadata,
-  );
+  // The home's `responses_api_metadata` entries go among the extras first (`set_responses_api_metadata`), then the
+  // identity fields, then the asked model's catalog fields, which follow the turn's metadata state on either kind
+  // (measured on a compaction under the previous model: the live string carried the asked model's).
+  const configured = [
+    ...extras,
+    ...Object.entries(identified),
+    ...Object.entries(turn.askedModel),
+  ].reduce((object, [key, value]) => withField(object, key, value), turnMetadata);
   // An ordinary turn's execution metadata goes over them (`ExecutionMetadata::apply_to`): the model as run and
   // the effort in effect; a compaction's string takes none (`compaction_responses_metadata_for_window`; measured:
   // the recorded compaction request's string ends at `analytics_enabled` and `compaction`, the user turn's at
@@ -1584,6 +1590,7 @@ function composeRequest(thread: RestoredThread, under: Composed): Request {
     ...executionOf(asked, settled, under.reason),
     extras: configured.metadata,
     workspaces: workspacesOf(placement, slots),
+    askedModel: askedModelFields(thread.own.settled.wire.client_metadata),
   });
 
   const head = headOf(live, settled.wire.client_metadata, body.client_metadata, threadId);

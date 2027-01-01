@@ -11,7 +11,7 @@ import { isIPv4, isIPv6 } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { fullFormats } from "ajv-formats/dist/formats.js";
 import asciiJson from "ascii-json";
-import { mapValues, omit, partition, sortBy } from "es-toolkit";
+import { mapValues, omit, partition, pick, sortBy } from "es-toolkit";
 import stableStringify from "json-stable-stringify";
 import {
   ConfigError,
@@ -37,6 +37,7 @@ import {
   isJsonObject,
   type JsonObject,
   type JsonValue,
+  parsedObject,
 } from "../../../shared/json.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { checkoutOf } from "./trust.ts";
@@ -79,6 +80,15 @@ const TURN_METADATA_FIELDS: readonly string[] = [
   "history_ingest_requested",
   "analytics_enabled",
   "compaction",
+];
+
+// The payload fields Codex fills from the asked model's catalog entry once, when it makes the turn's metadata
+// state (`TurnMetadataState::new`, core/src/turn_metadata.rs: `computer_use_review_required` and
+// `node_repl_disabled` of the turn context's `ModelInfo`), and keeps through `with_model` (turn_context.rs); a
+// compaction's string takes no execution metadata, so under the previous model it carries the asked model's.
+const ASKED_MODEL_FIELDS: readonly string[] = [
+  "node_repl_auto_review_required",
+  "node_repl_disabled",
 ];
 
 /** The payload field holding the workspaces object: one entry per repository Codex's cwd sits in, keyed by its root. */
@@ -173,6 +183,14 @@ export function withField(
     ...sortBy(own, [([name]) => TURN_METADATA_FIELDS.indexOf(name)]),
     ...sortBy(extras, [([name]) => name]),
   ]);
+}
+
+/** The turn metadata fields the asked model's catalog entry decides (`ASKED_MODEL_FIELDS`), as the live client metadata `metadata` carries them in its string: each standing there with its value; none where it lacks them or no object decodes. */
+export function askedModelFields(metadata: JsonValue | undefined): Record<string, JsonValue> {
+  const text = isJsonObject(metadata) ? metadata[TURN_METADATA] : undefined;
+  const payload = typeof text === "string" ? parsedObject(text) : undefined;
+
+  return payload === undefined ? {} : pick(payload, ASKED_MODEL_FIELDS);
 }
 
 // The parts of a URL form, none where the text has no `://`: the authority to gix-url's boundary (the first slash,

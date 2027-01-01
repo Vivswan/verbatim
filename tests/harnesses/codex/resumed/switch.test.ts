@@ -615,6 +615,37 @@ function withPrevious(
   return { own, named: new Map(previous === undefined ? [] : [[model, previous]]) };
 }
 
+// The two turn metadata fields the asked model's catalog entry decides, as the pinned catalog gives gpt-6.3-astra
+// (`node_repl_auto_review_required` set, `node_repl_disabled` not), and the opposite pair, so a field copied into
+// the other's place shows; a built profile's live strings carry both, the fixture's neither.
+const ASKED_FIELDS = { node_repl_auto_review_required: true, node_repl_disabled: false };
+const PREVIOUS_FIELDS = { node_repl_auto_review_required: false, node_repl_disabled: true };
+
+/** `profile` with `fields` set in the live turn metadata of its turn and its compaction, in the body's string and in the header repeating it. */
+function withCatalogFields(profile: Profile, fields: JsonObject): Profile {
+  let flagged = profile;
+  for (const kind of ["turn", "compact"]) {
+    const path = ["request", kind, "body", "client_metadata", "x-codex-turn-metadata"];
+    const payload = JSON.parse(String(getInUnsafe(profile, path))) as JsonObject;
+    const text = JSON.stringify({ ...payload, ...fields });
+    flagged = setInUnsafe(flagged, path, text) as Profile;
+    flagged = setInUnsafe(flagged, ["request", kind, "headers", "x-codex-turn-metadata"], text);
+  }
+
+  return flagged;
+}
+
+/** A derived request's turn metadata payloads, the body's string and the header's. */
+function metadataPayloadsOf(request: Awaited<ReturnType<typeof requestUnder>>): {
+  readonly body: JsonObject;
+  readonly header: JsonObject;
+} {
+  return {
+    body: JSON.parse(String(metadataOf(request)["x-codex-turn-metadata"])) as JsonObject,
+    header: JSON.parse(String(request.headers["x-codex-turn-metadata"])) as JsonObject,
+  };
+}
+
 /** A compaction request under `model`: the prompt last, no switch item, the previous model's head mark where composed from its profile, and its reasoning effort where one is expected. */
 function expectCompaction(
   request: Awaited<ReturnType<typeof requestUnder>>,
@@ -763,6 +794,55 @@ test("a moved compaction compatibility hash composes the previous model's compac
   ).rejects.toThrow(
     `the derived request under the resumed history is off for ${printHarnessRef(PROFILE.harness)} (the profile of ${PREVIOUS}): open gaps input (input: notes user turn 1: derived differs from live)`,
   );
+});
+
+// Codex fills the turn's metadata state once from the asked model's catalog entry (`TurnMetadataState::new`,
+// turn_metadata.rs) and `with_model` keeps it (turn_context.rs), while a compaction's string takes no execution
+// metadata: the compaction under the previous model carries the asked model's `node_repl_auto_review_required`
+// and `node_repl_disabled`, whatever profile composes it. Measured on 0.180.0 in the fence, `request --check`
+// exact on the settings-record rollout (a gpt-5.5 thread, whose entry sets neither) under gpt-6.3-astra, whose
+// entry sets the first, and under its own string.
+test("the compaction under the previous model carries the asked model's catalog fields in its turn metadata string and in the header; the thread under its own string keeps its own", async () => {
+  const document = await readFixtureDocument("settings-record.jsonl");
+  const own = withCatalogFields(
+    withCatalog(
+      setInUnsafe(
+        PROFILE,
+        ["exemplars", "turn_context", "payload", "comp_hash"],
+        "3000",
+      ) as Profile,
+      LEVELS,
+    ),
+    ASKED_FIELDS,
+  );
+  const previous = withCatalogFields(previousProfile("2911", 258400), PREVIOUS_FIELDS);
+  const carrying = (fields: JsonObject) => ({
+    body: expect.objectContaining(fields),
+    header: expect.objectContaining(fields),
+  });
+
+  const under = await requestUnder(
+    document,
+    withPrevious(own, previous, "gpt-5.5"),
+    USER_X,
+    PLACEMENT,
+    SLOT,
+  );
+  expectCompaction(under, "gpt-5.5", true, "medium");
+  expect(reasonOf(under)).toBe("comp_hash_changed");
+  expect(metadataPayloadsOf(under)).toEqual(carrying(ASKED_FIELDS));
+
+  // The control: the same thread under its own string runs the turn from its own profile, the fields its own.
+  const control = await requestUnder(
+    document,
+    withPrevious(previous, undefined),
+    USER_X,
+    PLACEMENT,
+    RECORDED,
+  );
+  expect(control.model).toBe("gpt-5.5");
+  expect(reasonOf(control)).toBeUndefined();
+  expect(metadataPayloadsOf(control)).toEqual(carrying(PREVIOUS_FIELDS));
 });
 
 test("past the limit under a switch the previous model's window decides: the larger composes its compaction, a smaller or equal one leaves the asked model's own; no window or no profile refuses by name; at the limit exactly the own stands", async () => {

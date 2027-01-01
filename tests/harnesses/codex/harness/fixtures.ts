@@ -23,10 +23,12 @@ import {
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { turnEndOf } from "../../../../src/harnesses/codex/harness/end-state.ts";
 import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import type {
-  PartExtension,
-  StepExtension,
-  TrajectoryExtension,
+import {
+  type ContextLine,
+  type PartExtension,
+  type StepExtension,
+  type TrajectoryExtension,
+  writtenProvider,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { write } from "../../../../src/harnesses/codex/session/write.ts";
@@ -37,6 +39,7 @@ import {
   isKeptRecord,
   keptExtension,
   parseRolloutName,
+  providerOf,
   renderRolloutName,
 } from "../../../../src/harnesses/codex/store/util.ts";
 import { admittedStep } from "../../../../src/harnesses/codex/walk/steps.ts";
@@ -83,6 +86,7 @@ export const ROLLOUTS = [
   "local-shell.jsonl",
   "web-search.jsonl",
   "carried-items.jsonl",
+  "settings-record.jsonl",
 ];
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /**
@@ -587,11 +591,31 @@ export function stepsOf(document: SessionDocument): readonly Step[] {
   return document.trajectory.trajectories[0]?.steps ?? [];
 }
 
+// The newest rollout's own lines, the ones the reader takes the provider from (read.ts, `providerOf` over the
+// leaf): every kept line where the lineage is one file, else the lines after the leaf header's ordinal, since a
+// successor's header takes the first ordinal its base did not retain.
+function leafLines(kept: TrajectoryExtension): readonly ContextLine[] {
+  const { meta, lines, ancestors } = kept.rollout;
+
+  return ancestors === undefined ? lines : lines.filter((line) => line.ordinal > meta.ordinal);
+}
+
+// The provider the written file reads back: the edited agent's, or the written one where the newest rollout
+// retains a decodable settings event, which carries it whatever the agent names.
+function readBackProvider(
+  edited: TrajectoryWithSteps,
+  kept: TrajectoryExtension | undefined,
+): string | undefined {
+  const retained = kept !== undefined && providerOf({}, leafLines(kept)) !== undefined;
+
+  return retained ? writtenProvider(edited.trajectory) : edited.trajectory.agent.model?.provider;
+}
+
 // What the store holds of the trajectory itself: its id (a fresh UUID when the edited id is no UUID), its start
-// time (else the first step's), its provider as edited, its model (the last turn context's, which the writer sets
-// to the trajectory's; the document's where the trajectory names none, the store's own on read back), and its
-// base instructions as the base step has them (the session_meta mirror, the store's own where the trajectory
-// names none).
+// time (else the first step's), its provider as edited or the written one a retained settings event carries
+// (readBackProvider), its model (the last turn context's, which the writer sets to the trajectory's; the
+// document's where the trajectory names none, the store's own on read back), and its base instructions as the
+// base step has them (the session_meta mirror, the store's own where the trajectory names none).
 export function heldTrajectory(
   side: Side,
   trajectory: TrajectoryWithSteps,
@@ -619,9 +643,12 @@ export function heldTrajectory(
       edited.trajectory.start_time ?? edited.steps[0]?.start_time ?? STORE,
     ),
     model: side === "expected" ? model : trajectory.trajectory.agent.model?.name,
+    // A retained settings event names a provider (`model_provider_id`, required in `ThreadSettingsSnapshot`), so
+    // the writer puts the written one on it (the launcher's own where the agent names none) and the read-back
+    // carries it, as Codex's backfill reads it.
     provider:
       side === "expected"
-        ? edited.trajectory.agent.model?.provider
+        ? readBackProvider(edited, kept)
         : trajectory.trajectory.agent.model?.provider,
     system_instructions:
       side === "expected" ? baseTextOf(edited) : trajectory.trajectory.agent.system_instructions,
