@@ -18,7 +18,7 @@ import { outputFileSync } from "fs-extra/esm";
 import { callerPlaced } from "../../../../src/api/request/request.ts";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import type { Step } from "../../../../src/atif/document/records.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { SETTINGS_FILE } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -51,7 +51,7 @@ import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
 import { plantLines, plantSession } from "../../../helpers/sessions/claude_code.ts";
-import { planted } from "../../census/record-contract.ts";
+import { keysTo, planted } from "../../census/record-contract.ts";
 import {
   AFTER_COMPACTION_SESSION,
   AGENTS_ATTACHMENT,
@@ -421,9 +421,10 @@ test("a compaction after the harness's own boundary: the reminders before the pr
 
 // A user turn on a session continued by hand after the harness's own boundary, measured in the fence at 2.1.358
 // under claude-fable-5-1 (GAPS `reopening-rows`): each piece sent again follows the attachment rows since the
-// boundary, a person's turn since it changing nothing; the rows before the boundary count for nothing, an
-// instructions row there storing a type the derive does not lay included, which the same row since it refuses.
-test("a user turn after the harness's own boundary reads the rows since it: a piece goes again where its row is missing, the changed-date line over a date row, a snapshot row changes nothing, and a row before the boundary is not read", async () => {
+// boundary, a person's turn since it changing nothing; the rows before the boundary count for nothing unless the
+// boundary preserved them, an instructions row there storing a type the derive does not lay included, which the
+// same row since it refuses.
+test("a user turn after the harness's own boundary reads the rows since it: a piece goes again where its row is missing, the changed-date line over a date row, a snapshot row changes nothing, and a row before the boundary is read only where the boundary preserved it", async () => {
   const stored = await readSession(AFTER_COMPACTION_SESSION);
   const steps = stepsOf(stored);
   const summaryAt = steps.findIndex((step) => step.compaction !== undefined);
@@ -442,6 +443,18 @@ test("a user turn after the harness's own boundary reads the rows since it: a pi
   // Rows right after the summary, before the hand-written turn.
   const afterSummary = (rows: readonly JsonObject[]): SessionDocument =>
     withRowsBefore(stored, rows, summaryAt + 1);
+  // A row before the boundary that the boundary preserved: an automatic compaction keeps the last response and the
+  // turn that was running with its attachment rows, and the harness reads them as standing (a fenced check of a
+  // harness-compacted session at 2.1.358, GAPS `auto-compaction`).
+  const preservedBeforeCompaction = (attachment: JsonObject): SessionDocument => {
+    const uuid = "00000000-0000-4000-8000-0000000000c9";
+    const document = withStepsBefore(stored, [attachmentStep(uuid, attachment)], summaryAt);
+    const row = keysTo(["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries", 0, "row"]);
+    const preserved = (field: string) =>
+      row.step(summaryAt + 1, "compactMetadata", "preservedMessages", field);
+
+    return planted(planted(document, preserved("uuids"), [uuid]), preserved("allUuids"), [uuid]);
+  };
   await withScratch(async (scratch) => {
     const home = join(scratch, "home");
     const memory = join(home, memoryPath(WORKSPACE));
@@ -525,6 +538,14 @@ test("a user turn after the harness's own boundary reads the rows since it: a pi
         date: "afresh",
         model: true,
         agents: true,
+      },
+      {
+        name: "an agents row before the boundary that the boundary preserved",
+        document: preservedBeforeCompaction(AGENTS_ATTACHMENT),
+        reminders: true,
+        date: "afresh",
+        model: true,
+        agents: false,
       },
       {
         name: "a snapshot row since",

@@ -1901,11 +1901,22 @@ export function attachmentsOf(steps: readonly Step[], kind: string): JsonObject[
 }
 
 /**
- * The steps since the harness's last compaction boundary, all of them where there is none: the ones it looks in
- * for a snapshot row (after its own compaction with no row since, it built the prompt and tools afresh for the
- * string and the placement, measured under fable and sonnet-5-5 over a compacted fable session), and the ones
- * whose attachment rows a turn after the boundary reads its pieces against (GAPS `reopening-rows`).
+ * The steps in the harness's context after its last compaction boundary, all of them where there is none: the
+ * steps the boundary preserved (an automatic compaction keeps the last response and the turn that was running
+ * with its attachment rows, which the harness reads as standing: a fenced check of a harness-compacted session at
+ * 2.1.358, GAPS `auto-compaction`), then every step since it. They are the ones it looks in for a snapshot
+ * row (after its own compaction with no row since, it built the prompt and tools afresh for the string and the
+ * placement, measured under fable and sonnet-5-5 over a compacted fable session), and the ones whose attachment
+ * rows a turn after the boundary reads its pieces against (GAPS `reopening-rows`).
  */
 export function sinceCompaction(steps: readonly Step[]): readonly Step[] {
-  return steps.slice(steps.findLastIndex((step) => step.compaction !== undefined) + 1);
+  const at = steps.findLastIndex((step) => step.compaction !== undefined);
+  if (at === -1) return steps;
+
+  const { preserved } = compactMetadataOf(steps[at] as Step);
+  const kept = steps
+    .slice(0, at)
+    .filter((step) => rowUuids(step).some((uuid) => preserved.has(uuid)));
+
+  return [...kept, ...steps.slice(at + 1)];
 }
