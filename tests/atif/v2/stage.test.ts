@@ -31,6 +31,7 @@ import type {
   SessionStream,
 } from "../../../src/harnesses/contract/records/records.ts";
 import { sessionDocumentOf, streamOf } from "../../../src/harnesses/contract/records/stream.ts";
+import { type JsonObject, losslessJson } from "../../../src/shared/json.ts";
 import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { refusal, rejection } from "../../helpers/atif/refusal.ts";
@@ -158,12 +159,29 @@ const UNDEFINED_METRIC: AtifTrajectory = withOtherSteps([
     metrics: { input_tokens: 10, output_tokens: 1, extra: undefined } as unknown as Step["metrics"],
   },
 ]);
+// A tool call's arguments as a wire body spells them, a negative zero and a fraction past the double's digits kept
+// as their text (losslessJson); JSON.stringify spells a kept literal as that text, so both writers write the wire's
+// spelling. An integer past 2^53 is kept the same way, and the reader refuses its digits in any slot, so neither
+// writer writes it.
+const KEPT_ARGUMENTS = losslessJson('{"zero":-0,"ratio":0.1234567890123456789}') as JsonObject;
+const KEPT_LITERALS: AtifTrajectory = withOtherSteps([
+  {
+    source: "agent",
+    start_time: "2026-03-04T10:00:00Z",
+    content: [{ type: "action", action_id: "call-1" }],
+    actions: [{ action_id: "call-1", name: "shell", arguments: KEPT_ARGUMENTS }],
+  },
+]);
 const DOCUMENTS: readonly (readonly [name: string, session: SessionDocument])[] = [
   ["every record kind", { trajectory: EVERY_KIND, blobs: new Map() }],
   ["every record kind under an unknown meta field", { trajectory: UNKNOWN_META, blobs: new Map() }],
   [
     "a step with a metrics field left undefined",
     { trajectory: UNDEFINED_METRIC, blobs: new Map() },
+  ],
+  [
+    "a tool call whose arguments carry kept number literals",
+    { trajectory: KEPT_LITERALS, blobs: new Map() },
   ],
   ["a Delta grandchild", { trajectory: deltaGrandchild(), blobs: new Map() }],
   ["the full claude-code fixture with its image", FULL],
@@ -356,9 +374,10 @@ const LONG_TEXTS: { type: "text"; text: string }[] = Array.from({ length: 6 }, (
 // is spelled in pieces that concatenate to the one string JSON.stringify would give, through @discoveryjs/json-ext,
 // several pieces for a record past the library's buffer; the pieces carry no raw JSON, so an integer past the safe
 // range and below 1e21, which the one-string spelling writes in exponent notation, is refused by name there, while
-// one from 1e21 is spelled in exponent notation by both and goes through. The engine's refusal is stood in for by
-// a spelling that raises it.
-test("a record the engine refuses to spell as one string comes in pieces that concatenate to its text, an unsafe integer below 1e21 among them refused by name and one from 1e21 spelled as the one string spells it", () => {
+// one from 1e21 is spelled in exponent notation by both and goes through. A kept number literal, which the
+// one-string spelling writes as its text, is refused by name there too. The engine's refusal is stood in for by a
+// spelling that raises it.
+test("a record the engine refuses to spell as one string comes in pieces that concatenate to its text, an unsafe integer below 1e21 or a kept number literal refused by name and one from 1e21 spelled as the one string spells it", () => {
   const record = {
     type: "step",
     trajectory_id: "root",
@@ -391,6 +410,16 @@ test("a record the engine refuses to spell as one string comes in pieces that co
   if (!("pieces" in below)) throw new Error("spelled as one string");
   expect(() => [...below.pieces]).toThrow(
     `no piece holds the integer ${1e20}, past the safe range`,
+  );
+  // The fraction alone, since the walk refuses at its first literal and the staging test meets the zero.
+  const kept = { ...record, kept: { ratio: losslessJson("0.1234567890123456789") } };
+  const keptText = recordSpelling(kept);
+  if (!("text" in keptText)) throw new Error("spelled in pieces");
+  expect(keptText.text).toContain('"kept":{"ratio":0.1234567890123456789}');
+  const keptPieces = recordSpelling(kept, refusing);
+  if (!("pieces" in keptPieces)) throw new Error("spelled as one string");
+  expect(() => [...keptPieces.pieces]).toThrow(
+    "no piece holds the kept number literal 0.1234567890123456789",
   );
   expect(() =>
     recordSpelling(record, () => {
@@ -547,6 +576,16 @@ test("the staged pieces spelled in pieces are the one-string staging's bytes, an
     named(overflow.whole),
     overflow.direct.message,
   ]);
+
+  // A kept number literal in a tool call's arguments: the one-string staging spells the wire's text, and the
+  // staging in pieces refuses it by name, since json-ext would spell it as an object.
+  const keptSession: SessionDocument = { trajectory: KEPT_LITERALS, blobs: new Map() };
+  expect((await stagedText(keptSession)).text).toContain(
+    '"arguments":{"zero":-0,"ratio":0.1234567890123456789}',
+  );
+  await expect(stagedText(keptSession, refusing)).rejects.toThrow(
+    "no piece holds the kept number literal -0",
+  );
 });
 
 // A step's summary carries what the rollups and the document rules read and nothing a step can make large: of its

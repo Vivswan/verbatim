@@ -105,12 +105,19 @@ function spelledShape(value: JsonValue): JsonValue {
 /** A record's line as spelled: one string, or, where the engine holds none that long, pieces that concatenate to it. */
 export type RecordSpelling = { readonly text: string } | { readonly pieces: Iterable<string> };
 
+// The pieces' refusal of a leaf stringifyChunked spells otherwise than `spell` does.
+function noPieceHolds(leaf: string): Error {
+  return new Error(
+    `the streaming writer spells a record past the engine's maximum string in pieces, and no piece holds ${leaf}`,
+  );
+}
+
 /**
  * A record's line: the one string `spell` gives, or, where the engine refuses to build it (a RangeError, the record
  * past the engine's maximum string), the pieces @discoveryjs/json-ext's stringifyChunked spells it in, the same
  * text. The pieces take no raw JSON, so an integer past the safe range and below 1e21, which `spell` writes in
  * exponent notation where the pieces would write digits, is refused by name there; from 1e21 both spell the
- * exponent.
+ * exponent. A kept number literal, which `spell` writes as its text, is refused by name there too.
  */
 export function recordSpelling(record: JsonObject, spell: Spell = stringifyRecord): RecordSpelling {
   try {
@@ -119,16 +126,20 @@ export function recordSpelling(record: JsonObject, spell: Spell = stringifyRecor
     if (!(error instanceof RangeError)) throw error;
   }
 
+  // stringifyChunked's replacer returns a value, never a spelling, so no return keeps the text of every literal
+  // (1.1.0: replaceValue in src/utils.js, printEntry and pushPrimitive in src/stringify-chunked.js).
+  //   the literal itself -> walked as the object {"rawJSON":"-0"}
+  //   a number           -> String(value): "0" for -0, rounded past 2^53
+  //   a string           -> quoted
   const replacer = (_key: string, value: unknown): unknown => {
+    if (isNumberLiteral(value)) throw noPieceHolds(`the kept number literal ${value.rawJSON}`);
     if (
       typeof value === "number" &&
       Number.isInteger(value) &&
       !Number.isSafeInteger(value) &&
       Math.abs(value) < EXPONENT_FROM
     ) {
-      throw new Error(
-        `the streaming writer spells a record past the engine's maximum string in pieces, and no piece holds the integer ${value}, past the safe range`,
-      );
+      throw noPieceHolds(`the integer ${value}, past the safe range`);
     }
 
     return value;
