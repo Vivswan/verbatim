@@ -1,9 +1,10 @@
 // The skill listing is computed from the placement, never cloned: the config directory's skills come first, then the
-// workspace's, each named by its frontmatter or its folder; the probe's own skill leaves the cloned listing and the
-// bundled entries stay. A listing cloned whole would be right only for a placement with the probe's skills. The
-// rules pinned here are what 2.1.353 printed for a placement authored to show each one.
+// workspace's, each named by its folder with its accepted frontmatter name after it; the probe's own skill leaves
+// the cloned listing and the bundled entries stay. A listing cloned whole would be right only for a placement with
+// the probe's skills. The rules pinned here are what 2.1.353 and 2.1.358 printed for placements authored to show
+// each one.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   placementSkills,
@@ -54,27 +55,32 @@ test("frontmatter names and describes a skill as the binary reads it: yaml scala
   expect(
     skillOfText('---\nname: tally\ndescription: "Counts: every line, twice"\n---\n\nCount.\n', "x"),
   ).toEqual({
+    folder: "x",
     name: "tally",
     description: "Counts: every line, twice",
     listed: true,
   });
   expect(skillOfText("---\ndescription: >-\n  Folded\n  over two lines\n---\n", "zeta")).toEqual({
-    name: "zeta",
+    folder: "zeta",
+    name: undefined,
     description: "Folded over two lines",
     listed: true,
   });
   expect(skillOfText("\nSummarize the project.\nThen stop.\n", "plain")).toEqual({
-    name: "plain",
+    folder: "plain",
+    name: undefined,
     description: "Summarize the project.",
     listed: true,
   });
   expect(skillOfText("---\ndescription: [unterminated\n---\n\nBody line.\n", "broken")).toEqual({
-    name: "broken",
+    folder: "broken",
+    name: undefined,
     description: "[unterminated",
     listed: true,
   });
   expect(skillOfText("---\nname: : :\n: [\n---\n\nBody line.\n", "twice")).toEqual({
-    name: "twice",
+    folder: "twice",
+    name: undefined,
     description: "",
     listed: true,
   });
@@ -87,13 +93,14 @@ test("frontmatter names and describes a skill as the binary reads it: yaml scala
     `${heading.slice(2, 99)}...`,
   );
   expect(skillOfText("---\nname: named\n---\n\nFirst body line.\n", "x")).toEqual({
+    folder: "x",
     name: "named",
     description: "First body line.",
     listed: true,
   });
 });
 
-test("the placement's skills come config directory first, then workspace, each by name with letter case aside, a name listed once", async () => {
+test("the placement's skills come config directory first, then workspace, each by folder with letter case aside, a folder listed once", async () => {
   await withScratch((scratch) => {
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
@@ -107,10 +114,10 @@ test("the placement's skills come config directory first, then workspace, each b
     skill(join(workspace, ".claude", "skills"), "nod", "name: nod\ndescription: The workspace nod");
     skill(join(home, "skills"), "nod", "name: nod\ndescription: Nods");
     expect(placementSkills(placedAt(home, workspace))).toEqual([
-      { name: "nod", description: "Nods", listed: true },
-      { name: "alpha", description: "First by name", listed: true },
-      { name: "Beta", description: "Second by name", listed: true },
-      { name: "tally", description: "Counts the notes", listed: true },
+      { folder: "nod", name: "nod", description: "Nods", listed: true },
+      { folder: "alpha", name: "alpha", description: "First by name", listed: true },
+      { folder: "Beta", name: "Beta", description: "Second by name", listed: true },
+      { folder: "tally", name: "tally", description: "Counts the notes", listed: true },
     ]);
   });
 });
@@ -259,4 +266,80 @@ test("the page's boolean forms unlist a skill, and when_to_use joins the descrip
   expect(skillOfText("---\nname: s\nwhen_to_use: When asked.\n---\n", "x").description).toBe(
     "When asked.",
   );
+});
+
+// The listing names a skill by its folder, measured at 2.1.358 on placements authored for it (GAPS `skills`): the
+// frontmatter name follows in parentheses where it differs from the folder and is made of letters, digits, dashes,
+// underscores, dots and colons (a space, a tab, or a punctuation mark outside those dropped it), and is shown once,
+// the first folder claiming it; a folder once under its first root, the config directory's first; each root's
+// folders sorted with letter case aside.
+test("the listing names a skill by its folder, the frontmatter name in parentheses where it differs, is accepted and is not yet claimed", async () => {
+  await withScratch((scratch) => {
+    const home = join(scratch, "home");
+    const workspace = join(scratch, "work");
+    const own = join(workspace, ".claude", "skills");
+    skill(join(home, "skills"), "shared", "name: from-config\ndescription: Config folder shared");
+    skill(own, "shared", "name: from-workspace\ndescription: Workspace folder shared");
+    skill(own, "one", "name: same\ndescription: Folder one named same");
+    skill(own, "two", "name: same\ndescription: Folder two named same");
+    skill(own, "exact", "name: exact\ndescription: Folder and name equal");
+    skill(own, "Mixed", "name: mixed\ndescription: Folder with a capital");
+    skill(own, "zzz", "description: No name at all");
+    skill(own, "c1", "name: x!y\ndescription: Refused by its mark");
+    skill(own, "c2", "name: x y\ndescription: Refused by its space");
+    skill(own, "c3", "name: x.y_z:w-V9\ndescription: Kept whole");
+    skill(own, "c4", "name: caf\u00e9\ndescription: Kept with its letter");
+    skill(own, "second", "name: exact\ndescription: Named like the exact folder");
+    skill(own, "claimer", "name: from-config\ndescription: Named like the config folder's name");
+    // Folders the harness refuses as skills, and names at the cap: measured at 2.1.358, a bracket, a tab or two
+    // spaces in the folder refused it, a name of 257 characters dropped the name and one of 256 stood.
+    skill(own, "a<bad>", "name: same\ndescription: Refused by its bracket");
+    skill(own, "tab\tname", "name: tabbed\ndescription: Refused by its tab");
+    skill(own, "two  spaces", "name: spaced\ndescription: Refused by its spaces");
+    skill(own, "long", `name: ${"a".repeat(257)}\ndescription: A name past the cap`);
+    skill(own, "edge", `name: ${"b".repeat(256)}\ndescription: A name at the cap`);
+    // A reserved frontmatter name keeps the skill out, as the errors page says; a no-break space refuses the folder,
+    // where one inner space stands.
+    skill(own, "demo", "name: anthropic-skills:demo\ndescription: Refused by its reserved name");
+    skill(own, "bare", "name: anthropic-skills\ndescription: Refused by the bare reserved name");
+    skill(own, "a\u00a0bad", "name: fine\ndescription: Refused by its no-break space");
+    skill(own, "one space", "name: spaced-out\ndescription: One inner space stands");
+    // A folder named as a bundled skill takes the bundled entry's place, and a bundled name is claimed before the
+    // placement's (a fenced check at 2.1.358).
+    skill(own, "init", "name: custom-init\ndescription: Under the bundled folder name");
+    skill(own, "other", "name: dataviz\ndescription: Named like a bundled skill");
+    // A second folder that is a link to the first lists nothing: the harness lists a directory once by its real
+    // path (a fenced check at 2.1.358, exact).
+    symlinkSync("exact", join(own, "linked"));
+
+    expect(withSkillListing(CLONED, placedAt(home, workspace))).toBe(
+      [
+        "# Environment",
+        "You are powered by the model m.",
+        [
+          "The following skills are available for use with the Skill tool:",
+          "",
+          "- shared (from-config): Config folder shared",
+          "- c1: Refused by its mark",
+          "- c2: Refused by its space",
+          "- c3 (x.y_z:w-V9): Kept whole",
+          "- c4 (caf\u00e9): Kept with its letter",
+          "- claimer: Named like the config folder's name",
+          `- edge (${"b".repeat(256)}): A name at the cap`,
+          "- exact: Folder and name equal",
+          "- init (custom-init): Under the bundled folder name",
+          "- long: A name past the cap",
+          "- Mixed (mixed): Folder with a capital",
+          "- one (same): Folder one named same",
+          "- one space (spaced-out): One inner space stands",
+          "- other: Named like a bundled skill",
+          "- second: Named like the exact folder",
+          "- two: Folder two named same",
+          "- zzz: No name at all",
+          "- dataviz: Bundled one",
+        ].join("\n"),
+        "Today's date is 2026-03-04.",
+      ].join("\n\n"),
+    );
+  });
 });

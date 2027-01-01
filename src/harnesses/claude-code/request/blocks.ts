@@ -540,7 +540,7 @@ function present<T extends QuotedFile>(file: T): file is T & PresentFile {
   return file.content !== undefined;
 }
 
-/** A file's text as the harness quotes it, and whether it imports another: one text, parsed once. */
+/** A file's text as the harness quotes it, and whether it imports another, both read off one text. */
 interface QuotedBody {
   readonly content: string;
   readonly imports: boolean;
@@ -557,17 +557,18 @@ function outsideCode(text: string, spans: MarkdownCode["spans"]): string {
 }
 
 // One text for every reading of a file: a leading byte-order mark gone (the harness quotes none, measured), the
-// memory file's frontmatter gone where `frontmatter` says (an empty one too, measured), then parsed once for the
-// fences the comment stripper skips and the spans the import check skips, both on that same string.
+// memory file's frontmatter gone where `frontmatter` says (an empty one too, measured), parsed for the fences the
+// comment stripper skips; the import check reads the stripped text, parsed again for its spans only where a comment
+// went, since the harness strips a block comment before it expands imports (measured at 2.1.358, the same path
+// outside a comment the control, GAPS `instruction-comments`).
 function quotedBody(raw: string, frontmatter: boolean): QuotedBody {
   const bare = raw.startsWith(BOM) ? raw.slice(BOM.length) : raw;
   const text = frontmatter ? bare.replace(FRONTMATTER, "") : bare;
   const code = markdownCode(text);
+  const content = withoutBlockComments(text, code.fencedLines);
+  const spans = content === text ? code.spans : markdownCode(content).spans;
 
-  return {
-    content: withoutBlockComments(text, code.fencedLines),
-    imports: IMPORT.test(outsideCode(text, code.spans)),
-  };
+  return { content, imports: IMPORT.test(outsideCode(content, spans)) };
 }
 
 // Whether a stored file's text imports another, read as a file's would be.

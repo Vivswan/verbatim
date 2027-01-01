@@ -86,7 +86,9 @@ test("two members place different skills, so a listing cloned from one would be 
   const skillsOf = (name: string): string[] =>
     (PROBE.find((candidate) => candidate.name === name)?.files(PLACEMENT) ?? [])
       .filter((file) => file.path.endsWith("SKILL.md"))
-      .map((file) => skillOfText(file.text, "").name);
+      .map((file) => skillOfText(file.text, file.path.split("/").at(-2) ?? ""))
+      .filter((skill) => skill.listed)
+      .map((skill) => skill.folder);
   const fresh = skillsOf("fresh-session");
   const memory = skillsOf("with-memory");
   expect(fresh.length).toBeGreaterThan(0);

@@ -1077,6 +1077,29 @@ test("a fence opening the file after a byte-order mark keeps its comment, and a 
   });
 });
 
+// The harness strips a block comment before it expands imports: a workspace CLAUDE.md whose `@path` stood inside
+// one opened live with the comment gone and nothing imported, where the same `@path` outside a comment imported the
+// file (fenced openings at 2.1.358, GAPS `instruction-comments`). A code span after the comment keeps its `@path`
+// literal: the spans are read off the stripped text, where the comment's removal moved them.
+test("an @path inside a block-level comment is no import: the comment goes and the file is quoted", async () => {
+  await withScratch(async (home) => {
+    const document = await written(home, withFiles([]));
+    const body =
+      "# Example project\n\nAnswer tersely.\n\n<!-- @notes.txt -->\n\nKeep `@notes.txt` literal.\n";
+    const placement = placed(home, ELSEWHERE, {
+      "CLAUDE.md": body,
+      "notes.txt": "example notes\n",
+    });
+    const { user } = tail(derivedAt(document, placement));
+
+    expect(user[0]).toBe(
+      reminderOf(
+        `${REREAD_CHANGED}\n\nContents of ${ELSEWHERE}/CLAUDE.md (project instructions, checked into the codebase):\n\n# Example project\n\nAnswer tersely.\n\nKeep \`@notes.txt\` literal.`,
+      ),
+    );
+  });
+});
+
 // A path that is no directory holds no rules, and a directory standing where a file is read is no file: the
 // placement is read, never crashed on (the same checks the layout and the skills listing make).
 test("a regular file at .claude/rules holds no rules, and a directory named CLAUDE.md stands as no file", async () => {

@@ -1,11 +1,12 @@
 // The skill listing Claude Code puts in its system turn, computed from the placement as the harness computes it:
-// the skills under the config directory first, then the workspace's, each root by name with letter case aside,
-// each named by its SKILL.md frontmatter (or its folder) with the description beside it, then the skills the
-// binary itself bundles. The bundled entries are the ones in the profile's cloned listing that no probe suite
-// placed, since those are the version's own. Every rule here is what the 2.1.353 binary showed on a placement
-// authored for it; the skills page states fewer of them.
+// the skills under the config directory first, then the workspace's, each root by folder with letter case aside,
+// each entry its folder, the SKILL.md frontmatter name after it in parentheses where that differs, is accepted and
+// no earlier entry claimed it, with the description beside it, then the skills the binary itself bundles. The
+// bundled entries are the ones in the profile's cloned listing that no probe suite placed, since those are the
+// version's own; their names are claimed first, and a placement folder named as one takes its place. Each rule
+// names the binary it was measured on where that matters; the skills page states fewer of them (GAPS `skills`).
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
@@ -30,27 +31,42 @@ const DISABLE_MODEL_INVOCATION = "disable-model-invocation";
 const WHEN_TO_USE = "when_to_use";
 const WHEN_TO_USE_JOINER = " - ";
 const PATHS = "paths";
-// A paths glob that matches everything leaves the skill listed; any other hides it until a matching file is touched.
-const MATCH_ALL_GLOBS = new Set(["*", "**"]);
 const GLOB_TAIL = "/**";
-// The listing cuts the escaped description to the cap, the last character an ellipsis.
-const DESCRIPTION_CAP = 1536;
 const LISTING_TAIL = "\u2026";
-// A description taken from the body is its first non-empty line without a heading mark, cut to the cap with dots.
-const HEADING_MARK = /^#+\s+/;
+const NAME_OPEN = " (";
+const NAME_CLOSE = ")";
 const FALLBACK_CAP = 100;
 const FALLBACK_TAIL = "...";
 const LINE_BREAK = /\r?\n/g;
 const SYNCED_FOLDER = "synced";
 const RESERVED_FOLDER = "anthropic-skills";
 
+// A paths glob that matches everything leaves the skill listed; any other hides it until a matching file is touched.
+const MATCH_ALL_GLOBS = new Set(["*", "**"]);
+
+// The listing cuts the escaped description to the cap, the last character an ellipsis.
+const DESCRIPTION_CAP = 1536;
+
+// A description taken from the body is its first non-empty line without a heading mark, cut to the cap with dots.
+const HEADING_MARK = /^#+\s+/;
+
+// A shown name's characters: the kept and dropped sets measured, any other read as dropping the name (GAPS `skills`).
+const ACCEPTED_NAME = /^[\p{L}\p{N}_.:-]+$/u;
+
+// The errors page's cap on a name: a frontmatter name past it is dropped, a folder past it skipped (GAPS `skills`).
+const NAME_CAP = 256;
+
+// A folder the skills page's name rule refuses (GAPS `skills`: the characters measured, and those on the page's word).
+const REFUSED_FOLDER = /[<>\p{Cc}\p{Cf}\p{Co}\p{Cn}]|[^\S ]|^ | $| {2}/u;
+
 // The probe's own skills, read from the suites by the hoisted function below; a cloned listing's other entries are
 // the ones the binary bundles.
 const PROBE_SKILL_NAMES = probeSkillNames();
 
-/** One skill as the listing names it; `listed` is false where the harness keeps its description out of context. */
+/** One skill as the listing names it: its folder, its accepted frontmatter name where it has one; `listed` is false where the harness keeps its description out of context. */
 export interface Skill {
-  readonly name: string;
+  readonly folder: string;
+  readonly name: string | undefined;
   readonly description: string;
   readonly listed: boolean;
 }
@@ -95,75 +111,116 @@ function isSet(value: unknown): boolean {
   return typeof value === "string" && isSetWord(value);
 }
 
+// The reserved name, bare or as a prefix, which the errors page says keeps a skill from loading under either the
+// folder or the frontmatter (measured: a frontmatter name `anthropic-skills:demo` left its skill unlisted).
+function isReservedName(name: string): boolean {
+  return name === RESERVED_FOLDER || name.startsWith(`${RESERVED_FOLDER}:`);
+}
+
 /**
- * The skill a SKILL.md text declares: frontmatter `name` or `fallback`, frontmatter `description` or the first
- * non-empty line of the body, `when_to_use` joined after a dash, as the harness reads them; unlisted where
- * `disable-model-invocation` is set or `paths` names a glob that is not match-all.
+ * The skill a SKILL.md text under `folder` declares: the frontmatter `name` where it is a string the listing shows
+ * (ACCEPTED_NAME, within NAME_CAP), frontmatter `description` or the first non-empty line of the body,
+ * `when_to_use` joined after a dash, as the harness reads them; unlisted where `disable-model-invocation` is set,
+ * `paths` names a glob that is not match-all, or the name is reserved.
  */
-export function skillOfText(text: string, fallback: string): Skill {
+export function skillOfText(text: string, folder: string): Skill {
   const match = FRONTMATTER.exec(text);
   const fields = match === null ? {} : fieldsOf(match[1] ?? "");
-  if (fields === undefined) return { name: fallback, description: "", listed: true };
+  if (fields === undefined) return { folder, name: undefined, description: "", listed: true };
 
   const body = match === null ? text : text.slice(match[0].length);
-  const name = typeof fields.name === "string" ? fields.name : fallback;
+  const name =
+    typeof fields.name === "string" &&
+    fields.name.length <= NAME_CAP &&
+    ACCEPTED_NAME.test(fields.name)
+      ? fields.name
+      : undefined;
   const own =
     typeof fields.description === "string"
       ? oneLine(fields.description)
       : fallbackDescription(body);
   const when = typeof fields[WHEN_TO_USE] === "string" ? oneLine(fields[WHEN_TO_USE]) : "";
   const description = [own, when].filter((part) => part !== "").join(WHEN_TO_USE_JOINER);
-  const listed = !isSet(fields[DISABLE_MODEL_INVOCATION]) && !isConditional(fields[PATHS]);
+  const listed =
+    !isSet(fields[DISABLE_MODEL_INVOCATION]) &&
+    !isConditional(fields[PATHS]) &&
+    !(typeof fields.name === "string" && isReservedName(fields.name));
 
-  return { name, description, listed };
+  return { folder, name, description, listed };
 }
 
 // The folders the skills page says do not load as skills: `synced`, in any case, and the reserved `anthropic-skills`.
 function isReservedFolder(name: string): boolean {
-  return (
-    name.toLowerCase() === SYNCED_FOLDER ||
-    name === RESERVED_FOLDER ||
-    name.startsWith(`${RESERVED_FOLDER}:`)
-  );
+  return name.toLowerCase() === SYNCED_FOLDER || isReservedName(name);
 }
 
-// A regular file at the folder's path lists nothing, as a missing folder does.
-function skillsIn(root: string): Skill[] {
+// A regular file at the folder's path lists nothing, as a missing folder does. The folders are read in listing
+// order, and one whose real path `seen` holds lists nothing (a link to a folder listed already, as the harness
+// lists a directory once: a fenced check at 2.1.358 where the target sorted first; a link sorting before its target
+// is unmeasured) and adds its real path to it.
+function skillsIn(root: string, seen: Set<string>): Skill[] {
   if (!isDirectorySync(root)) return [];
 
   const skills: Skill[] = [];
-  for (const name of readdirSync(root)) {
-    const file = join(root, name, SKILL_FILE);
-    if (isReservedFolder(name)) continue;
-    if (!isDirectorySync(join(root, name)) || !isFileSync(file)) continue;
+  for (const name of readdirSync(root).sort(compareListedNames)) {
+    const folder = join(root, name);
+    const file = join(folder, SKILL_FILE);
+    if (isReservedFolder(name) || REFUSED_FOLDER.test(name) || name.length > NAME_CAP) continue;
+    if (!isDirectorySync(folder) || !isFileSync(file)) continue;
+
+    const real = realpathSync(folder);
+    if (seen.has(real)) continue;
+    seen.add(real);
 
     const skill = skillOfText(readFileSync(file, "utf8"), name);
     if (skill.listed) skills.push(skill);
   }
 
-  return skills.sort((a, b) => compareListedNames(a.name, b.name));
+  return skills;
 }
 
-/** The skills the placement holds as the harness lists them: the config directory's, then the workspace's, each root by name with letter case aside, a name listed once under its first root. */
+/** The skills the placement holds as the harness lists them: the config directory's, then the workspace's, each root by folder with letter case aside, a folder listed once under its first root, a directory once by its real path. */
 export function placementSkills(placement: Placement): Skill[] {
+  const seen = new Set<string>();
+
   return uniqBy(
     [
-      ...skillsIn(join(placement.home, CONFIG_SKILLS_DIR)),
-      ...skillsIn(join(placement.tree, WORKSPACE_SKILLS_DIR)),
+      ...skillsIn(join(placement.home, CONFIG_SKILLS_DIR), seen),
+      ...skillsIn(join(placement.tree, WORKSPACE_SKILLS_DIR), seen),
     ],
-    (skill) => skill.name,
+    (skill) => skill.folder,
   );
 }
 
+/** A skill under the label the listing shows it by. */
+interface Labeled {
+  readonly label: string;
+  readonly skill: Skill;
+}
+
+// The skills in listing order under their labels: each its folder, the frontmatter name after it in parentheses
+// where it differs from the folder and neither `claimed` nor an earlier skill holds it (two folders named `same`
+// listed the second bare; a name equal to a bundled skill's listed bare, 2.1.358); a name equal to its own folder
+// claims it too, and one equal to another folder is unmeasured.
+function labeled(skills: readonly Skill[], claimed: Set<string>): Labeled[] {
+  return skills.map((skill) => {
+    const { folder, name } = skill;
+    if (name === undefined || claimed.has(name)) return { label: folder, skill };
+    claimed.add(name);
+
+    return { label: name === folder ? folder : `${folder}${NAME_OPEN}${name}${NAME_CLOSE}`, skill };
+  });
+}
+
 // The listing shows angle brackets as entities, then cuts the text at the cap with an ellipsis as its last character.
-function entryOf(skill: Skill): string {
+function entryOf({ label, skill }: Labeled): string {
   const escaped = skill.description.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   const shown =
     escaped.length > DESCRIPTION_CAP
       ? `${escaped.slice(0, DESCRIPTION_CAP - LISTING_TAIL.length)}${LISTING_TAIL}`
       : escaped;
 
-  return `${ENTRY_PREFIX}${skill.name}${ENTRY_SEPARATOR}${shown}`;
+  return `${ENTRY_PREFIX}${label}${ENTRY_SEPARATOR}${shown}`;
 }
 
 /** The skill an entry of the listing names: the text between its dash and the colon-space before its description, so a plugin's `plugin:skill` keeps its colon. */
@@ -173,16 +230,16 @@ export function nameOfEntry(line: string): string {
   return line.slice(ENTRY_PREFIX.length, separator === -1 ? undefined : separator);
 }
 
+// The probe's own skills' labels, each suite's placement labeled on its own, as each runs.
 function probeSkillNames(): Set<string> {
   const names = new Set<string>();
   const placement: Placement = { home: "", userHome: "", workspace: "", tree: "" };
   for (const suite of PROBE) {
-    for (const file of suite.files(placement)) {
-      if (!file.path.endsWith(SKILL_FILE)) continue;
-
-      const folder = file.path.split("/").at(-2) ?? "";
-      names.add(skillOfText(file.text, folder).name);
-    }
+    const skills = suite
+      .files(placement)
+      .filter((file) => file.path.endsWith(SKILL_FILE))
+      .map((file) => skillOfText(file.text, file.path.split("/").at(-2) ?? ""));
+    for (const { label } of labeled(skills, new Set())) names.add(label);
   }
 
   return names;
@@ -220,8 +277,10 @@ function listingSectionOf(text: string): ListingSection | undefined {
 /**
  * The entries the skill listing holds for `placement`: the placement's skills as the harness lists them, then the
  * bundled entries the profile's `text` lists, the probe's own and those named in `hidden` left out (the harness
- * hides a bundled skill with the feature it documents), a bundled one under a placement skill's name too (the skills
- * page gives the custom skill precedence); none where `text` carries no listing.
+ * hides a bundled skill with the feature it documents). The bundled names are claimed before the placement's, and
+ * a placement folder named as a bundled skill takes its place (2.1.358: `init` holding `custom-init` listed as
+ * `init (custom-init)` with no bundled `init`, `other` holding `simplify` listed bare beside the bundled one; the
+ * skills page gives the custom skill precedence); none where `text` carries no listing.
  */
 export function listingEntries(
   text: string,
@@ -236,8 +295,11 @@ export function listingEntries(
 
     return !PROBE_SKILL_NAMES.has(name) && !hidden.includes(name);
   });
+  const skills = placementSkills(placement);
+  const folders = new Set(skills.map((skill) => skill.folder));
+  const placed = labeled(skills, new Set(bundled.map(nameOfEntry))).map(entryOf);
 
-  return uniqBy([...placementSkills(placement).map(entryOf), ...bundled], nameOfEntry);
+  return [...placed, ...bundled.filter((entry) => !folders.has(nameOfEntry(entry)))];
 }
 
 /**
