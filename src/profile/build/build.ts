@@ -16,7 +16,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { mapcat } from "@thi.ng/transducers-async";
 import { Effect, identity, Result, Semaphore } from "effect";
 import {
@@ -26,13 +25,10 @@ import {
   isEqual,
   memoize,
   partition,
-  takeWhile,
   uniq,
   uniqBy,
   uniqWith,
-  zip,
 } from "es-toolkit";
-import { createMatrix, munkres } from "munkres";
 import pMemoize from "p-memoize";
 import { authored, rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
@@ -51,11 +47,10 @@ import type {
   SessionDocument,
   Turn,
 } from "../../harnesses/contract/records/records.ts";
-import { documentKeys, valueAt } from "../../harnesses/contract/walk/paths.ts";
+import { documentKeys } from "../../harnesses/contract/walk/paths.ts";
 import type { Answered } from "../../recorder/records.ts";
 import { DIALECTS } from "../../request/dialects.ts";
 import { type History, type NamedSpan, type Request, systemText } from "../../request/records.ts";
-import { atFoldSeam } from "../../request/util.ts";
 import { pullImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice, PickedFence } from "../../sandbox/fence/select/records.ts";
@@ -64,7 +59,7 @@ import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { integerOf, isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import { alignRequest, compareRequests } from "../measure/compare.ts";
+import { alignRequest, compareRequests, withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
 import {
   fillProfile,
@@ -200,15 +195,6 @@ const NO_FRAMING_VARIATION: FramingVariation = { rows: [], unverified: [] };
 
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
-
-// The key every dialect keeps a message's blocks under: the one list whose order the harness itself varies.
-const BLOCKS = "content";
-
-// The live request's own key for its body, under which the body's leaves are named; its head's leaves stand beside.
-const BODY = "body" satisfies keyof LiveRequest;
-
-// The blank line a fold puts between a result's text and the piece it folds after it.
-const SEAM = "\n\n";
 
 // A command run of the binary (a listing, a catalog read) asks for no reply, so the launcher's variables point it
 // at a loopback port nothing listens on.
@@ -549,167 +535,6 @@ function placementPieces(
   }
 
   return pieces.sort((a, b) => a.start - b.start);
-}
-
-// A block read at the seam a fold leaves (atFoldSeam), so an unfolded block pairs with a lifted one only read this
-// way. A result's own content sits under the key a message keeps its blocks under.
-function atSeam(block: unknown): unknown {
-  if (!isJsonObject(block)) return block;
-
-  const content = block[BLOCKS];
-
-  return typeof content === "string" ? { ...block, [BLOCKS]: atFoldSeam(content) } : block;
-}
-
-// A block less the last `length` units of its content.
-function liftedOff(block: JsonObject, length: number): JsonObject {
-  const content = block[BLOCKS];
-  if (typeof content !== "string" && !Array.isArray(content)) return block;
-
-  return { ...block, [BLOCKS]: content.slice(0, content.length - length) };
-}
-
-// The units a content's end is read in: a string's UTF-16 units, what `slice` counts, or a list's items.
-function unitsOf(content: unknown): readonly unknown[] | undefined {
-  if (typeof content === "string") return content.split("");
-
-  return Array.isArray(content) ? content : undefined;
-}
-
-// How many units two contents of one shape share at their ends.
-function sharedEnd(mine: unknown, theirs: unknown): number {
-  const [ends, otherEnds] = [unitsOf(mine), unitsOf(theirs)];
-  if (ends === undefined || otherEnds === undefined || typeof mine !== typeof theirs) return 0;
-
-  return takeWhile(zip(ends.toReversed(), otherEnds.toReversed()), ([unit, other]) =>
-    isDeepStrictEqual(unit, other),
-  ).length;
-}
-
-// Whether the last `length` units of a content are a folded piece: whole items of a list; of a string, the
-// blank-line seam and text after it, so a tail of characters two changed results happen to share ("420" against
-// "10"), or whitespace alone after a blank line, lifts nothing.
-function isPiece(content: string | readonly unknown[], length: number): boolean {
-  if (typeof content !== "string") return length >= 1;
-
-  const start = content.length - length;
-
-  return content.startsWith(SEAM, start) && /\S/.test(content.slice(start + SEAM.length));
-}
-
-// The lengths a piece lifted off `last` could have for the rest of the block to pair with one of the other
-// side's blocks at its seam, each within what the two sides' last blocks share at their ends.
-function pieceLengths(last: JsonObject, others: readonly unknown[], shared: number): number[] {
-  const content = last[BLOCKS];
-  if (typeof content !== "string" && !Array.isArray(content)) return [];
-
-  const size = (block: unknown): number | undefined => {
-    const own = isJsonObject(block) ? block[BLOCKS] : undefined;
-
-    return typeof own === "string" || Array.isArray(own) ? own.length : undefined;
-  };
-
-  return others
-    .map((other) => size(atSeam(other)))
-    .filter((own): own is number => own !== undefined)
-    .map((own) => content.length - own)
-    .filter((length) => length <= shared && isPiece(content, length));
-}
-
-// Whether two lists hold the same elements under `same`, each as often, in any order: an assignment of the two
-// lists in which `same` holds at every pair. `same` is directional (each side masked by its own run's placements)
-// and one element may match several, so pairing the first match can strand a later element.
-function samePermutation(
-  mine: readonly unknown[],
-  theirs: readonly unknown[],
-  same: (mine: unknown, theirs: unknown) => boolean,
-): boolean {
-  const costs = createMatrix(mine, theirs, (item, other) => (same(item, other) ? 0 : 1));
-  const pairs = munkres(costs);
-
-  return pairs.length === mine.length && pairs.every(([row, column]) => costs[row]?.[column] === 0);
-}
-
-// Whether two block lists are one batch in another order with a piece folded onto each side's last block: the
-// last blocks that differ end in the piece, and with it lifted off they pair with the other side's blocks, the
-// unfolded block read at its seam, the lifted one as the fold left it, so a changed separator before the piece,
-// or a fold that kept the result's whitespace at either end, stays a difference. The piece's length is read off
-// the blocks it could pair with.
-function liftedPermutation(
-  mine: readonly unknown[],
-  theirs: readonly unknown[],
-  same: (mine: unknown, theirs: unknown) => boolean,
-): boolean {
-  const at = mine.findLastIndex((block, index) => !same(block, theirs[index]));
-  const [lastMine, lastTheirs] = [mine[at], theirs[at]];
-  if (!isJsonObject(lastMine) || !isJsonObject(lastTheirs)) return false;
-
-  const shared = sharedEnd(lastMine[BLOCKS], lastTheirs[BLOCKS]);
-  const rest = (list: readonly unknown[]): unknown[] => list.filter((_, index) => index !== at);
-  const lengths = new Set([
-    ...pieceLengths(lastMine, rest(theirs), shared),
-    ...pieceLengths(lastTheirs, rest(mine), shared),
-  ]);
-
-  for (const length of lengths) {
-    const liftedMine = liftedOff(lastMine, length);
-    const liftedTheirs = liftedOff(lastTheirs, length);
-    const lifted = new Set<unknown>([liftedMine, liftedTheirs]);
-    const pairs = (block: unknown, other: unknown): boolean => {
-      const liftedBlock = lifted.has(block);
-      if (liftedBlock === lifted.has(other)) return same(block, other);
-
-      return liftedBlock ? same(block, atSeam(other)) : same(atSeam(block), other);
-    };
-    if (samePermutation(mine.with(at, liftedMine), theirs.with(at, liftedTheirs), pairs)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-/**
- * Whether the blocks of one message (the `content` list of an element of the body's own list) holding a differing
- * leaf at `keys`, read from the live request's root, hold the same elements under `same` on both sides, so their
- * order alone differs: two tool results of one turn land as they finish, and a compaction's reminders came back in
- * either order. A piece the harness folds after the batch's last block (a budget reminder after the last tool
- * result) rides with the batch: lifted off whichever block is last, the blocks pair as before. Every other list
- * (the body's own items, messages, tools and system blocks, a namespace's tools, a schema's required names) is
- * the request's order, which the derive reads, so a swap there is a difference; a head's leaf is never in a list.
- */
-export function withinReordered(
-  keys: readonly (string | number)[],
-  mine: unknown,
-  theirs: unknown,
-  same: (mine: unknown, theirs: unknown) => boolean = isDeepStrictEqual,
-): boolean {
-  const [root, list, element, blocks, block] = keys;
-  const inBlocks =
-    root === BODY &&
-    typeof list === "string" &&
-    typeof element === "number" &&
-    blocks === BLOCKS &&
-    typeof block === "number";
-  if (!inBlocks) return false;
-
-  const path = [root, list, element, blocks];
-
-  // Own properties alone (`valueAt`), as the diff walked them: `@thi.ng/paths` getInUnsafe follows inherited
-  // ones, so a parsed `__proto__` key reads apart.
-  const [blocksOfMine, blocksOfTheirs] = [valueAt(mine, path), valueAt(theirs, path)];
-  if (
-    !Array.isArray(blocksOfMine) ||
-    !Array.isArray(blocksOfTheirs) ||
-    blocksOfMine.length !== blocksOfTheirs.length
-  ) {
-    return false;
-  }
-
-  return (
-    samePermutation(blocksOfMine, blocksOfTheirs, same) ||
-    liftedPermutation(blocksOfMine, blocksOfTheirs, same)
-  );
 }
 
 // The masked comparison of the two runs' strings, prepared once per turn pair.

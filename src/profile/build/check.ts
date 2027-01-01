@@ -14,6 +14,7 @@ import { atOrUnder } from "../../harnesses/contract/walk/paths.ts";
 import { BLOCK_SEPARATOR } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { ownValue } from "../../shared/json.ts";
+import { withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
 import { sessionAt } from "../measure/slots.ts";
 import {
@@ -42,7 +43,7 @@ import {
   type UnverifiedGap,
   wireKey,
 } from "../store/records.ts";
-import { type Concurrency, measureProfile, withinReordered } from "./build.ts";
+import { type Concurrency, measureProfile } from "./build.ts";
 
 // Not diffed: identity by construction, and the measurement itself, which the rules below read.
 const SET_ASIDE: readonly (readonly string[])[] = [

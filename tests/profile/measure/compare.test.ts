@@ -13,6 +13,7 @@ import {
   compareRequests,
   printMap,
   type SetAside,
+  withinReordered,
 } from "../../../src/profile/measure/compare.ts";
 import type { FilledPrompt } from "../../../src/profile/measure/slots.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
@@ -2186,3 +2187,27 @@ test("at a leaf a stamped rule declares, the derived part's stamps settle the di
     ),
   ).toEqual([]);
 });
+
+// `same` is directional (each side masked by its own run's placements), so one element may match two of the
+// other side's while a sibling matches one: a greedy walk that pairs the first match strands the sibling, and the
+// assignment pairs them all.
+test("a message's blocks in another order are judged by an assignment, not a greedy walk: an element matching two of the other side's leaves the sibling the one it alone matches", () => {
+  const body = (texts: readonly string[]): JsonObject => ({
+    body: { messages: [{ role: "user", content: [...texts] }] },
+  });
+  const keys = ["body", "messages", 0, "content", 0];
+  const same = (mine: unknown, theirs: unknown): boolean =>
+    mine === theirs || (mine === "both" && theirs === "second");
+  const mine = body(["both", "second"]);
+  const theirs = body(["second", "both"]);
+
+  expect(withinReordered(keys, mine, theirs, same)).toBe(true);
+  expect(withinReordered(keys, mine, body(["both", "both"]), same)).toBe(false);
+  expect(withinReordered(keys, body(["second", "second"]), mine, same)).toBe(false);
+  // A head's leaf is in no list of blocks, whatever stands at its path.
+  expect(withinReordered(["headers", "x-example"], mine, theirs, same)).toBe(false);
+});
+
+// Codex under its built-in provider stamps a fresh item with its creation time in fractional seconds, a number leaf,
+// which varies between two runs as a clock does: the walk reads a number pair by its decimal spellings and the
+// grammar names it, where a string against a number is a difference of shape and no leaf of both.
