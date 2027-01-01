@@ -16,6 +16,7 @@ import type {
   Part,
   Request,
   Role,
+  ToolCallPart,
   WireSite,
 } from "../../src/request/records.ts";
 import {
@@ -525,6 +526,63 @@ test("a function tool renders in each dialect's own tool shape from one neutral 
     {
       type: "function",
       function: { name: "read_file", description: "Read a file", parameters: READ_FILE_SCHEMA },
+    },
+  ]);
+});
+
+// The custom tool call's input is the text the model wrote, which the probe runner and the derive read as the
+// call's arguments text, and its output a tool result the runner reads by the call's id; both render back as the
+// custom items (the fixture loop above), and a call a caller re-wrote renders with its new text as the input.
+test("responses: a custom tool call parses as a call carrying its input as the arguments text and its output as a result, and an edited call renders as the custom item with the new input", () => {
+  const wire = new Map(fixtures("openai-responses")).get("custom-tool-call") as JsonObject;
+  const parsed = openaiResponses.parse(wire, HARNESS, HEAD);
+  const [, call, result] = parsed.messages ?? [];
+  const patched =
+    "*** Begin Patch\n*** Update File: notes.txt\n@@\n-milk\n+milk, eggs\n*** End Patch";
+
+  expect(call).toStrictEqual({
+    role: "assistant",
+    parts: [
+      {
+        type: "tool_call",
+        id: "call_1",
+        name: "apply_patch",
+        arguments_text: patched,
+        extras: { type: "custom_tool_call", id: "ctc_1", status: "completed" },
+      },
+    ],
+  });
+  expect(result).toStrictEqual({
+    role: "user",
+    parts: [
+      {
+        type: "tool_result",
+        call_id: "call_1",
+        parts: [{ type: "text", text: "Success. Updated the following files:\nM notes.txt" }],
+        extras: { type: "custom_tool_call_output" },
+      },
+    ],
+  });
+  const rewritten: ToolCallPart = {
+    type: "tool_call",
+    id: "call_1",
+    name: "apply_patch",
+    arguments_text: "*** Begin Patch\n*** End Patch",
+    extras: { type: "custom_tool_call", id: "ctc_1", status: "completed" },
+  };
+  const edited: Request = {
+    ...parsed,
+    messages: [...(parsed.messages ?? []).slice(0, 1), { role: "assistant", parts: [rewritten] }],
+  };
+  expect(openaiResponses.render(edited).input).toStrictEqual([
+    { role: "user", content: "Edit notes.txt" },
+    {
+      type: "custom_tool_call",
+      id: "ctc_1",
+      status: "completed",
+      call_id: "call_1",
+      name: "apply_patch",
+      input: "*** Begin Patch\n*** End Patch",
     },
   ]);
 });

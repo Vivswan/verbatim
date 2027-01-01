@@ -51,6 +51,9 @@ import {
 } from "./util.ts";
 
 const NAME = "openai-responses";
+/** The item a custom tool's call is (a tool sent with a `format`, a grammar or free text), its input the text the model wrote, and the item its output comes back as. */
+export const CUSTOM_TOOL_CALL = "custom_tool_call";
+const CUSTOM_TOOL_CALL_OUTPUT = "custom_tool_call_output";
 const BASE = "/v1";
 const PATH = `${BASE}/responses`;
 const CONTENT_TYPE = "application/json";
@@ -116,8 +119,24 @@ function parseFunctionCall(read: WireReader): Message {
   return { role: "assistant", parts: [call] };
 }
 
-function parseFunctionCallOutput(read: WireReader): Message {
-  read.skip("type");
+// A custom tool's call carries its input as the text the model wrote, never an object: the text is the call's
+// arguments as the Responses shape sends them, and the item's type stays in the extras so it renders back as custom.
+function parseCustomToolCall(read: WireReader): Message {
+  const id = read.string("call_id");
+  const name = read.string("name");
+  const arguments_text = read.string("input");
+  const call: ToolCallPart = withExtras(
+    { type: "tool_call", id, name, arguments_text },
+    read.rest(),
+  );
+
+  return { role: "assistant", parts: [call] };
+}
+
+// A function call's output and a custom tool call's output read the same way; the custom one keeps its type in the
+// extras, the function one drops it as the default.
+function parseToolCallOutput(read: WireReader, custom: boolean): Message {
+  if (!custom) read.skip("type");
   const call_id = read.string("call_id");
   const parts = requiredContent(read, "output", parseContentPart);
   const result: ToolResultPart = withExtras({ type: "tool_result", call_id, parts }, read.rest());
@@ -173,8 +192,12 @@ function parseItem(value: JsonValue): Message {
       return parseMessageItem(read);
     case "function_call":
       return parseFunctionCall(read);
+    case CUSTOM_TOOL_CALL:
+      return parseCustomToolCall(read);
     case "function_call_output":
-      return parseFunctionCallOutput(read);
+      return parseToolCallOutput(read, false);
+    case CUSTOM_TOOL_CALL_OUTPUT:
+      return parseToolCallOutput(read, true);
     case "reasoning":
       return parseReasoning(read);
     default:
@@ -303,22 +326,32 @@ function renderResultPart(part: ResultPart): JsonObject {
   return renderContentPart(part, "user");
 }
 
-// The output is required: a result a caller built with no parts writes empty text.
+// The output is required: a result a caller built with no parts writes empty text. The result of a custom tool's
+// call, whose extras keep the type, renders as the custom output item.
 function renderToolResult(part: ToolResultPart): JsonObject {
   const output =
     part.parts === undefined ? "" : (bareText(part.parts) ?? part.parts.map(renderResultPart));
+  const type =
+    part.extras?.type === CUSTOM_TOOL_CALL_OUTPUT
+      ? CUSTOM_TOOL_CALL_OUTPUT
+      : "function_call_output";
 
-  return wire({ type: "function_call_output", call_id: part.call_id, output }, part.extras);
+  return wire({ type, call_id: part.call_id, output }, part.extras);
 }
 
+// A call whose extras keep the custom type renders as the custom item, its text as `input`; any other as a function
+// call with its arguments text.
 function renderToolCall(part: ToolCallPart): JsonObject {
-  const [arguments_, extras] =
+  const [text, extras] =
     part.arguments_text === undefined
       ? argumentsText(part.arguments, part.extras)
       : [part.arguments_text, part.extras ?? {}];
+  if (extras.type === CUSTOM_TOOL_CALL) {
+    return wire({ type: CUSTOM_TOOL_CALL, call_id: part.id, name: part.name, input: text }, extras);
+  }
 
   return wire(
-    { type: "function_call", call_id: part.id, name: part.name, arguments: arguments_ },
+    { type: "function_call", call_id: part.id, name: part.name, arguments: text },
     extras,
   );
 }

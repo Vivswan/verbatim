@@ -33,7 +33,7 @@ import type {
   Request,
   SystemBlock,
 } from "../../../request/records.ts";
-import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { fieldPath, isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import { COPILOT_PROVIDER, PACKAGES, type ProviderEntry } from "../harness/provider.ts";
 import { refusal } from "../harness/records.ts";
@@ -474,20 +474,75 @@ export function metadataKeyOf(model: LanguageModel): string {
   return model.api.metadataKey ?? model.provider;
 }
 
-// The tools as the compiler takes them: the live body's, each a function with its schema; a tool of another shape
-// is unmeasured.
-function toolsOf(live: Cloned): ToolDefinition[] {
+// The free-form field of a custom tool: the one string argument the history's calls of it carry, the field the
+// model's text fills and a call replays as the item's input (openai-freeform.ts toRaw); `input` where nothing calls
+// it, a name the tool's declaration alone never sends.
+function freeformFieldOf(name: string, history: readonly Built[]): string {
+  for (const built of history) {
+    for (const part of built.message.content) {
+      if (part.type !== "tool-call" || part.name !== name || !isJsonObject(part.input)) continue;
+
+      const [field, ...rest] = Object.keys(part.input);
+      if (field !== undefined && rest.length === 0 && typeof part.input[field] === "string") {
+        return field;
+      }
+    }
+  }
+
+  return "input";
+}
+
+/** The schema the compiler declares a custom tool over: its one free-form string field, required (openai-freeform.ts resolve reads the field off it); the estimate counts the same schema (derive.ts toolText). */
+export function freeformSchema(field: string): JsonObject {
+  return { type: "object", properties: { [field]: { type: "string" } }, required: [field] };
+}
+
+// A custom tool's wire format back as the declaration the compiler sends it from (openai-freeform.ts grammar): a
+// lark or regex grammar, or free text; any other format is unmeasured.
+function freeformOf(name: string, format: JsonValue | undefined, field: string) {
+  if (isJsonObject(format)) {
+    if (format.type === "text") return { type: "text" as const, field };
+    if (format.type === "grammar" && typeof format.definition === "string") {
+      if (format.syntax === "lark")
+        return { type: "lark" as const, grammar: format.definition, field };
+      if (format.syntax === "regex") {
+        return { type: "regex" as const, pattern: format.definition, field };
+      }
+    }
+  }
+
+  throw new Error(
+    `the live request's custom tool ${name} carries the format ${JSON.stringify(format)}, which the derivation's compile has no declaration for`,
+  );
+}
+
+// The tools as the compiler takes them: the live body's, a function with its schema, or a custom tool (sent with a
+// format in place of parameters, as the compiler sends a tool declaring `freeform` to a model listed with the
+// format) with its format back as that declaration over a schema of its one free-form field; a tool of another
+// shape is unmeasured.
+function toolsOf(live: Cloned, history: readonly Built[]): ToolDefinition[] {
   return (live.request.tools ?? []).map((tool) => {
-    if (tool.type !== "function") {
+    if (tool.type === "function") {
+      return ToolDefinition.make({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.parameters ?? {},
+      });
+    }
+
+    const { name, description, format } = tool.body;
+    if (tool.body.type !== "custom" || typeof name !== "string") {
       throw new Error(
-        `the live request carries a tool of type ${JSON.stringify(tool.type)}, which the derivation's compile has no definition for`,
+        `the live request carries a tool of type ${JSON.stringify(tool.body.type)}, which the derivation's compile has no definition for`,
       );
     }
 
+    const field = freeformFieldOf(name, history);
     return ToolDefinition.make({
-      name: tool.name,
-      description: tool.description ?? "",
-      inputSchema: tool.parameters ?? {},
+      name,
+      description: typeof description === "string" ? description : "",
+      inputSchema: freeformSchema(field),
+      freeform: freeformOf(name, format, field),
     });
   });
 }
@@ -569,7 +624,7 @@ export function compile(
         model,
         system,
         messages: history.map((built) => built.message),
-        tools: toolsOf(live),
+        tools: toolsOf(live, history),
         ...(maxTokens === undefined ? {} : { maxTokens }),
         affinity,
         ...(typeof verbosity === "string" ? { native: { textVerbosity: verbosity } } : {}),

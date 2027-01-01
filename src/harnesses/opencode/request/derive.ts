@@ -35,9 +35,9 @@ import { DIALECTS } from "../../../request/dialects.ts";
 import type { Origin } from "../../../request/records.ts";
 import {
   type DialectName,
-  type FunctionTool,
   type Message,
   type Request,
+  type Tool,
   withOrigins,
 } from "../../../request/records.ts";
 import { isMissing, isUnderFile } from "../../../shared/fs.ts";
@@ -103,6 +103,7 @@ import {
   cacheAffinityOf,
   compile,
   dialectOf,
+  freeformSchema,
   headOf,
   type LanguageModel,
   languageModelOf,
@@ -320,7 +321,7 @@ const NUDGE =
 /** The prompt's texts and the live body's tools: what the harness's character estimate counts beyond the messages. */
 interface Frame {
   readonly system: readonly string[];
-  readonly tools: readonly FunctionTool[];
+  readonly tools: readonly Tool[];
 }
 
 /**
@@ -843,17 +844,11 @@ function preparedEntries(entries: readonly Rendered[], takes: Takes): Rendered[]
 }
 
 // The system blocks and the tools as the harness counts them (compaction.ts estimateRequest). The schema counted is
-// the one the live body carries, which may differ from the harness's own by a few characters.
+// the one the live body carries for a function tool, and the one-field schema the compiler declares a custom tool
+// over (wire.ts freeformSchema); either may differ from the harness's own by a few characters.
 function estimateFrame(frame: Frame): number {
   const system = frame.system.reduce((sum, text) => sum + estimateTokens(text), 0);
-  const tools = frame.tools.reduce(
-    (sum, tool) =>
-      sum +
-      estimateTokens(
-        `${tool.name}${String(tool.description ?? "")}${JSON.stringify(tool.parameters)}`,
-      ),
-    0,
-  );
+  const tools = frame.tools.reduce((sum, tool) => sum + estimateTokens(toolText(tool)), 0);
 
   return system + tools;
 }
@@ -1415,12 +1410,21 @@ function cloneLive(
   };
 }
 
-// The prompt's texts and the live body's tools, what the harness's estimate counts beyond the messages.
+// The prompt's texts and the live body's tools, every one the compiler is handed (the vendor's estimateRequest
+// counts each definition before lowering), what the harness's estimate counts beyond the messages.
 function frameOf(live: Cloned): Frame {
-  return {
-    system: systemOf(live),
-    tools: (live.request.tools ?? []).flatMap((tool) => (tool.type === "function" ? [tool] : [])),
-  };
+  return { system: systemOf(live), tools: live.request.tools ?? [] };
+}
+
+// The text a tool's definition is estimated by: a function's name, description and schema; a custom tool's name,
+// description and the one-field schema the compiler declares it over (wire.ts freeformSchema), under the field's
+// fallback name, the session's own counting for little and being unknown here.
+function toolText(tool: Tool): string {
+  if (tool.type === "function") {
+    return `${tool.name}${String(tool.description ?? "")}${JSON.stringify(tool.parameters)}`;
+  }
+
+  return `${String(tool.body.name ?? "")}${String(tool.body.description ?? "")}${JSON.stringify(freeformSchema("input"))}`;
 }
 
 /** The model a resume continues on, as the written store reads: the model, and the path of the record it comes from. */

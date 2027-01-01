@@ -86,8 +86,9 @@ export interface TextPart {
 /**
  * A call's arguments in one of two forms, never both: `arguments`, the object the model's text encodes; or
  * `arguments_text`, that text itself where it encodes no object (a text that encodes one is the object form on
- * parse). The Responses dialect sends the text as the model wrote it; the other two take the object form alone
- * and refuse such a call by its id.
+ * parse), and the whole input of a Responses custom tool's call whatever it encodes, the text being the call. The
+ * Responses dialect sends the text as the model wrote it; the other two take the object form alone and refuse
+ * such a call by its id.
  */
 export type ToolCallArguments =
   | { readonly arguments: JsonObject; readonly arguments_text?: never }

@@ -1,6 +1,11 @@
 // The Responses voice against the provider's documented shapes: an output item the SDKs' schemas reject, an
 // event missing from the sequence the streaming reference lists, a sequence number off by one, or usage written
-// under the wrong detail key would pass the recorder and fail inside the harness.
+// under the wrong detail key would pass the recorder and fail inside the harness. A call of a tool the request
+// declares custom (a grammar or free text in place of parameters) is a custom tool call item whose input is the
+// text: answered as a function call, the harness ran the tool all the same and sent its output back as a
+// `custom_tool_call_output` item, which the dialect read as an opaque part and the probe runner, reading tool
+// results alone, took for no result (opencode 2.7.0 sends `patch` that way to a model listed with
+// `capabilities.freeform`, and the build stopped at its edit step).
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { openaiResponsesVoice } from "../../src/recorder/openai-responses.ts";
 import type { ScriptedTurn, SseEvent, Stamp } from "../../src/recorder/records.ts";
@@ -94,6 +99,29 @@ const CUT_RESPONSE: JsonObject = {
 };
 const TEXT_PLACE = { item_id: "msg_000007_0", output_index: 0, content_index: 0 };
 const CALL_PLACE = { item_id: "fc_000007_1", output_index: 1 };
+// A request declaring `apply_patch` custom, and the one scripted call of it: one string argument, the tool's
+// free-form field, which goes out as the item's input.
+const CUSTOM_REQUEST = openaiResponses.parse(
+  WIRES.get("custom-tool-call") as JsonObject,
+  HARNESS,
+  HEAD,
+);
+const PATCH = "*** Begin Patch\n*** Update File: notes.txt\n@@\n-milk\n+milk, eggs\n*** End Patch";
+const CUSTOM_TURN: ScriptedTurn = {
+  text: "",
+  tool_calls: [{ id: "call_2", name: "apply_patch", arguments: { patchText: PATCH } }],
+  stop: "tool_use",
+  usage: USAGE,
+};
+const CUSTOM_ITEM: JsonObject = {
+  type: "custom_tool_call",
+  id: "ctc_000007_0",
+  status: "completed",
+  call_id: "call_2",
+  name: "apply_patch",
+  input: PATCH,
+};
+const CUSTOM_PLACE = { item_id: "ctc_000007_0", output_index: 0 };
 
 function event(sequence_number: number, type: string, fields: JsonObject): SseEvent {
   return { event: type, data: { type, sequence_number, ...fields } };
@@ -181,4 +209,58 @@ test("a turn cut by max_tokens is an incomplete response, and the stream closes 
 
   expect(openaiResponsesVoice.message(CUT_TURN, REQUEST, STAMP)).toStrictEqual(CUT_RESPONSE);
   expect(last).toStrictEqual(event(8, "response.incomplete", { response: CUT_RESPONSE }));
+});
+
+test("a call of a tool the request declares custom is a custom tool call item carrying the one string argument as its input, streamed as the custom input events; the same call under a function tool of that name stays a function call", () => {
+  const response = openaiResponsesVoice.message(CUSTOM_TURN, CUSTOM_REQUEST, STAMP);
+  const stream = openaiResponsesVoice.events(CUSTOM_TURN, CUSTOM_REQUEST, STAMP);
+  const asFunction = openaiResponses.parse(
+    {
+      ...TOOL_CALL_WIRE,
+      tools: [{ ...(TOOL_CALL_WIRE.tools as JsonObject[])[0], name: "apply_patch" }],
+    },
+    HARNESS,
+    HEAD,
+  );
+
+  expect(response.output).toStrictEqual([CUSTOM_ITEM]);
+  expect(stream.slice(2, 6)).toStrictEqual([
+    event(2, "response.output_item.added", {
+      output_index: 0,
+      item: { ...CUSTOM_ITEM, status: "in_progress", input: "" },
+    }),
+    event(3, "response.custom_tool_call_input.delta", { ...CUSTOM_PLACE, delta: PATCH }),
+    event(4, "response.custom_tool_call_input.done", { ...CUSTOM_PLACE, input: PATCH }),
+    event(5, "response.output_item.done", { output_index: 0, item: CUSTOM_ITEM }),
+  ]);
+  expect(openaiResponsesVoice.message(CUSTOM_TURN, asFunction, STAMP).output).toStrictEqual([
+    {
+      type: "function_call",
+      id: "fc_000007_0",
+      status: "completed",
+      call_id: "call_2",
+      name: "apply_patch",
+      arguments: JSON.stringify({ patchText: PATCH }),
+    },
+  ]);
+});
+
+test("a scripted call of a custom tool with other than one string argument is refused by the call's id, the probe's own defect: the keys where the count is off, the key and its value's type where the one value is no string", () => {
+  const twoFields: ScriptedTurn = {
+    ...CUSTOM_TURN,
+    tool_calls: [
+      { id: "call_3", name: "apply_patch", arguments: { patchText: PATCH, dryRun: true } },
+    ],
+  };
+  const notText: ScriptedTurn = {
+    ...CUSTOM_TURN,
+    tool_calls: [{ id: "call_4", name: "apply_patch", arguments: { patchText: 42 } }],
+  };
+
+  expect(() => openaiResponsesVoice.message(twoFields, CUSTOM_REQUEST, STAMP)).toThrow(
+    'the scripted call call_3 of apply_patch, a custom tool of the request, must carry one string argument, the tool\'s free-form field; it carries ["patchText","dryRun"]',
+  );
+  expect(() => openaiResponsesVoice.message(notText, CUSTOM_REQUEST, STAMP)).toThrow(
+    "the scripted call call_4 of apply_patch, a custom tool of the request, must carry one string argument, the tool's free-form field; its patchText is number",
+  );
 });

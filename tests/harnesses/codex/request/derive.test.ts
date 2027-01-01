@@ -453,7 +453,7 @@ test("a model name outside ASCII is \\u-escaped in the turn metadata string, in 
   expect((JSON.parse(spelled) as JsonObject).model).toBe(model);
 });
 
-test("a request read off the wire with a custom tool call is placed by the call id its opaque items carry: the call and its output name the action, the reasoning and the reply their steps", async () => {
+test("a request read off the wire with a custom tool call is placed by the call id its items carry: the call and its output name the action, the reasoning and the reply their steps", async () => {
   const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const root = rootTrajectory(document.trajectory);
   const derived = await requestFor(
@@ -471,12 +471,7 @@ test("a request read off the wire with a custom tool call is placed by the call 
 
   const placed = alignRequest(withoutOrigins(derived), root).messages;
 
-  expect(kinds.slice(4, 8)).toEqual([
-    "reasoning",
-    "custom_tool_call",
-    "custom_tool_call_output",
-    "text",
-  ]);
+  expect(kinds.slice(4, 8)).toEqual(["reasoning", "tool_call", "tool_result", "text"]);
   expect(placed.slice(4, 8)).toEqual([
     { from: "step", step: 4 },
     { from: "action", step: 4, action: "call_1" },

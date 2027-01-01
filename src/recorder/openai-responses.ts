@@ -11,8 +11,12 @@
 //   store is echoed although the schema lists it on the request alone: the reference's sample payloads carry it
 //   access_programs is never echoed: null on every response
 //   every output_text part carries empty logprobs, the schema listing the field as required
+//   a custom tool call streams as the reference names its events and fields (the item added with an empty input,
+//   custom_tool_call_input.delta, custom_tool_call_input.done, the item done); the reference gives no complete
+//   trace or ordering for them; the sequence is the one the harnesses' own Responses protocols accept, measured
+//   by the fenced builds their pages record
 
-import { openaiResponses } from "../request/openai-responses.ts";
+import { CUSTOM_TOOL_CALL, openaiResponses } from "../request/openai-responses.ts";
 import type { Request } from "../request/records.ts";
 import type { JsonObject, JsonValue } from "../shared/json.ts";
 import type { ScriptedTurn, SseEvent, Stamp, Voice } from "./records.ts";
@@ -72,16 +76,60 @@ type FunctionCallItem = {
   readonly arguments: string;
 };
 
-type Item = MessageItem | FunctionCallItem;
+type CustomToolCallItem = {
+  readonly type: typeof CUSTOM_TOOL_CALL;
+  readonly id: string;
+  readonly status: ItemStatus;
+  readonly call_id: string;
+  readonly name: string;
+  readonly input: string;
+};
+
+type Item = MessageItem | FunctionCallItem | CustomToolCallItem;
 
 interface Draft {
   readonly type: string;
   readonly fields: JsonObject;
 }
 
-// A turn with nothing to say has no message item, as the provider answers a bare function call. A turn cut by
-// max_tokens was cut in its last item, which is the one marked incomplete.
-function items(turn: ScriptedTurn, stamp: Stamp): Item[] {
+// The names of the tools the request declares as custom (`type: "custom"`, a grammar or free text in place of
+// parameters), whose calls the provider answers as custom tool call items; the dialect carries such a tool opaque.
+function customToolNames(request: Request): Set<string> {
+  const names = (request.tools ?? []).flatMap((tool) =>
+    tool.type === "opaque" && tool.body.type === "custom" && typeof tool.body.name === "string"
+      ? [tool.body.name]
+      : [],
+  );
+
+  return new Set(names);
+}
+
+// A custom tool's call carries one text, the value of the tool's free-form field: the one string argument the probe
+// scripts for it. A script with any other arguments under a custom tool has no wire form, the probe's own defect.
+function customInput(call: ScriptedTurn["tool_calls"][number]): string {
+  const entries = Object.entries(call.arguments);
+  const [first] = entries;
+  if (first === undefined || entries.length !== 1) {
+    throw new Error(
+      `the scripted call ${call.id} of ${call.name}, a custom tool of the request, must carry one string argument, the tool's free-form field; it carries ${JSON.stringify(entries.map(([key]) => key))}`,
+    );
+  }
+
+  const [key, value] = first;
+  if (typeof value !== "string") {
+    throw new Error(
+      `the scripted call ${call.id} of ${call.name}, a custom tool of the request, must carry one string argument, the tool's free-form field; its ${key} is ${value === null ? "null" : typeof value}`,
+    );
+  }
+
+  return value;
+}
+
+// A turn with nothing to say has no message item, as the provider answers a bare function call. A call of a tool
+// the request declares custom is a custom tool call item with the text as its input, the rest function calls. A
+// turn cut by max_tokens was cut in its last item, which is the one marked incomplete.
+function items(turn: ScriptedTurn, request: Request, stamp: Stamp): Item[] {
+  const custom = customToolNames(request);
   const output: Item[] = [];
   if (turn.text !== "") {
     output.push({
@@ -94,14 +142,25 @@ function items(turn: ScriptedTurn, stamp: Stamp): Item[] {
   }
 
   for (const call of turn.tool_calls) {
-    output.push({
-      type: "function_call",
-      id: `fc_${serialDigits(stamp.serial)}_${output.length}`,
-      status: "completed",
-      call_id: call.id,
-      name: call.name,
-      arguments: JSON.stringify(call.arguments),
-    });
+    output.push(
+      custom.has(call.name)
+        ? {
+            type: CUSTOM_TOOL_CALL,
+            id: `ctc_${serialDigits(stamp.serial)}_${output.length}`,
+            status: "completed",
+            call_id: call.id,
+            name: call.name,
+            input: customInput(call),
+          }
+        : {
+            type: "function_call",
+            id: `fc_${serialDigits(stamp.serial)}_${output.length}`,
+            status: "completed",
+            call_id: call.id,
+            name: call.name,
+            arguments: JSON.stringify(call.arguments),
+          },
+    );
   }
 
   const last = output.at(-1);
@@ -156,7 +215,7 @@ function envelope(
 }
 
 function message(turn: ScriptedTurn, request: Request, stamp: Stamp): JsonObject {
-  return envelope(items(turn, stamp), turn, request, stamp);
+  return envelope(items(turn, request, stamp), turn, request, stamp);
 }
 
 function draft(type: string, fields: JsonObject): Draft {
@@ -178,26 +237,59 @@ function messageItemDrafts(item: MessageItem, output_index: number): Draft[] {
   ];
 }
 
-function functionCallDrafts(item: FunctionCallItem, output_index: number): Draft[] {
+/** How a call item streams its payload: the key the item carries it under, and the delta and done events. */
+interface CallStream {
+  readonly key: "arguments" | "input";
+  readonly delta: string;
+  readonly done: string;
+}
+
+const FUNCTION_CALL_STREAM: CallStream = {
+  key: "arguments",
+  delta: "response.function_call_arguments.delta",
+  done: "response.function_call_arguments.done",
+};
+const CUSTOM_TOOL_CALL_STREAM: CallStream = {
+  key: "input",
+  delta: "response.custom_tool_call_input.delta",
+  done: "response.custom_tool_call_input.done",
+};
+
+// A call item's events as the provider streams them: the item opened with its payload empty, the payload as one
+// delta, the done event with it whole, the item closed whole; a function call's payload is its arguments under the
+// function-call events, a custom tool call's its input under the custom-input events.
+function callDrafts(
+  item: FunctionCallItem | CustomToolCallItem,
+  output_index: number,
+  stream: CallStream,
+): Draft[] {
   const place = { item_id: item.id, output_index };
-  const opening = { ...item, status: "in_progress", arguments: "" };
+  const payload = item.type === "function_call" ? item.arguments : item.input;
 
   return [
-    draft("response.output_item.added", { output_index, item: opening }),
-    draft("response.function_call_arguments.delta", { ...place, delta: item.arguments }),
-    draft("response.function_call_arguments.done", { ...place, arguments: item.arguments }),
+    draft("response.output_item.added", {
+      output_index,
+      item: { ...item, status: "in_progress", [stream.key]: "" },
+    }),
+    draft(stream.delta, { ...place, delta: payload }),
+    draft(stream.done, { ...place, [stream.key]: payload }),
     draft("response.output_item.done", { output_index, item }),
   ];
 }
 
 function itemDrafts(item: Item, output_index: number): Draft[] {
-  if (item.type === "message") return messageItemDrafts(item, output_index);
-
-  return functionCallDrafts(item, output_index);
+  switch (item.type) {
+    case "message":
+      return messageItemDrafts(item, output_index);
+    case "function_call":
+      return callDrafts(item, output_index, FUNCTION_CALL_STREAM);
+    case CUSTOM_TOOL_CALL:
+      return callDrafts(item, output_index, CUSTOM_TOOL_CALL_STREAM);
+  }
 }
 
 function events(turn: ScriptedTurn, request: Request, stamp: Stamp): SseEvent[] {
-  const output = items(turn, stamp);
+  const output = items(turn, request, stamp);
   const final = envelope(output, turn, request, stamp);
   const opening = {
     ...final,

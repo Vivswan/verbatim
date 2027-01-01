@@ -205,7 +205,7 @@ A batch of tool results the live side holds in another order (one turn's paralle
 
 The exit is 1 on any difference remaining after the set-asides the `request` row names below (the slots, the unstable spans, the leaves the launcher owns, a batch's order), 0 on none.
 
-A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`), never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
+A call carries `arguments`, the object the model's text encodes, or `arguments_text`, that text itself where it encodes no object (`not json`) or where the call is a Responses custom tool's, whose input is text whatever it encodes, never both; the Responses dialect sends the text as the model wrote it, and the Anthropic and chat dialects take the object form alone and refuse such a call by its id.
 
 `params` holds what the dialects share: `max_tokens`, `stream`, `reasoning`, and `temperature`, which the two OpenAI dialects take; any other provider key rides in the nearest record's `extras`, so a rendered body differs from the parsed one only in key order.
 

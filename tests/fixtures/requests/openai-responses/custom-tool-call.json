@@ -1,0 +1,36 @@
+{
+  "model": "example-model",
+  "max_output_tokens": 256,
+  "instructions": "You are a careful assistant.",
+  "tools": [
+    {
+      "type": "custom",
+      "name": "apply_patch",
+      "description": "Edit a file with a patch",
+      "format": {
+        "type": "grammar",
+        "syntax": "lark",
+        "definition": "start: \"*** Begin Patch\" LF line+ \"*** End Patch\"\nline: /[^\\n]*/ LF\nLF: \"\\n\""
+      }
+    }
+  ],
+  "input": [
+    {
+      "role": "user",
+      "content": "Edit notes.txt"
+    },
+    {
+      "type": "custom_tool_call",
+      "id": "ctc_1",
+      "status": "completed",
+      "call_id": "call_1",
+      "name": "apply_patch",
+      "input": "*** Begin Patch\n*** Update File: notes.txt\n@@\n-milk\n+milk, eggs\n*** End Patch"
+    },
+    {
+      "type": "custom_tool_call_output",
+      "call_id": "call_1",
+      "output": "Success. Updated the following files:\nM notes.txt"
+    }
+  ]
+}
