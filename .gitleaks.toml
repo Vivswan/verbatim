@@ -16,3 +16,5 @@ paths = ['''(^|/)(bun\.lock|bun\.lockb|package-lock\.json|uv\.lock|Cargo\.lock)$
 # Add further false-positive allowlists here; for a one-off finding,
 # prefer an inline "gitleaks:allow" comment on the flagged line -
 # finding-level, so it never excuses future secrets in the same file.
+# Dispatch scans read every commit. An inline comment cannot excuse an
+# earlier commit. Put that finding's fingerprint in .gitleaksignore.

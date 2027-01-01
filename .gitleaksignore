@@ -1,0 +1,3 @@
+# One fingerprint per line, commit:path:rule:line as the gitleaks report prints it. Each excuses that commit's line alone.
+# The recorder test's WebSocket handshake fixture: base64 of the sixteen bytes "example-nonce-16" (RFC 6455's client nonce), not a secret.
+2ddce810cea3b17be1fe648913f7afdf8dcda16a:tests/recorder/server.test.ts:generic-api-key:126
