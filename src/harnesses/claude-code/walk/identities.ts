@@ -4,6 +4,7 @@
 // step then writes fresh rows, the sidechain under its own id), a sidechain left with no transcript to write whole.
 
 import { uniq } from "es-toolkit";
+import { StaticDisjointSet } from "mnemonist";
 import { munkres } from "munkres";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
@@ -509,27 +510,20 @@ export function assigned(members: readonly Destination[]): Assignment {
 }
 
 // The sidechains grouped into colliding sets: two are one set when a stem either may land on is one both may, so
-// a sidechain alone in its set lands on its record's path with nothing to settle.
+// a sidechain alone in its set takes the landing it prefers with nothing to settle. The sets come in document
+// order of their first members, each in document order, as compile walks the indices.
 function collidingSets(sidechains: readonly Destination[]): Destination[][] {
-  const owner = sidechains.map((_sidechain, index) => index);
-  const root = (index: number): number =>
-    owner[index] === index ? index : root(owner[index] as number);
+  const sets = new StaticDisjointSet(sidechains.length);
   const byStem = new Map<string, number>();
   for (const [index, sidechain] of sidechains.entries()) {
     for (const stem of stemsOf(sidechain)) {
       const first = byStem.get(stem);
       if (first === undefined) byStem.set(stem, index);
-      else owner[root(index)] = root(first);
+      else sets.union(first, index);
     }
   }
-  const sets = new Map<number, Destination[]>();
-  for (const [index, sidechain] of sidechains.entries()) {
-    const set = sets.get(root(index)) ?? [];
-    set.push(sidechain);
-    sets.set(root(index), set);
-  }
 
-  return [...sets.values()];
+  return sets.compile().map((members) => members.map((index) => sidechains[index] as Destination));
 }
 
 // Every sidechain's transcript is one file of the session folder, and the meta file beside it one too, resolved as
