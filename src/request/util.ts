@@ -372,9 +372,13 @@ export function encodes(text: string, arguments_: JsonObject): boolean {
 }
 
 /**
- * Whether two JSON values are the same, a negative zero apart from a zero and a kept literal read by its text;
+ * Whether two JSON values are the same: a negative zero is no zero, and a kept literal reads by its text.
  * tree-visit walks the pairs from its own stack, since an arguments object may nest past the engine's, and stops at
  * the first pair of different shapes.
+ * Not neotraverse's equal or es-toolkit's isEqual and isEqualWith; what each gets wrong, and what answers here:
+ *   {n: 0} against {n: -0}                   -> one value to equal and isEqual (SameValueZero); Object.is at the leaf
+ *   a kept literal against a plain {rawJSON} -> one value to equal and isEqual (same properties); a shape of its own
+ *   a hundred thousand nested objects        -> RangeError from all three; true from the explicit stack
  */
 export function sameJson(a: JsonValue, b: JsonValue): boolean {
   const different = find<Compared>([a, b], {
