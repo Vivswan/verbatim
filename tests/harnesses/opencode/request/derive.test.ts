@@ -48,6 +48,7 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../../helpers/host/fs.ts";
 import {
@@ -1727,12 +1728,7 @@ test(
 
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-variant-"));
 
-    const files = await write(document, PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: place.workspace,
-      tree: place.workspace,
-    });
+    const files = await write(document, PROFILE, placedAt(home.path, place.workspace));
     const written = await readStore(home.path, files.sessionId);
     const again = derive(written, { type: "user", text: "More." }, place, {
       model: "claude-opus-5",

@@ -22,6 +22,7 @@ import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 import { WORKSPACE } from "./foreign.ts";
 
@@ -223,12 +224,7 @@ export async function rewritten(
 ): Promise<{ readonly source: string; readonly target: string }> {
   const source = buildStore(join(root, "source"), fixture<SchemaFixture>("schema.json"), rows);
   const document = await readStore(join(root, "source"));
-  const files = await write(edit(document), PROFILE, {
-    home: join(root, "target"),
-    userHome: join(root, "target"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(edit(document), PROFILE, placedAt(join(root, "target"), WORKSPACE));
 
   return { source, target: files.paths[0] ?? "" };
 }

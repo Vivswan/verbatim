@@ -19,6 +19,8 @@ import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);
 
+import { placedAt } from "../../../helpers/contract/placement.ts";
+
 // The tool names and required keys as the 2.7.0 request lists them, and the headings of its compaction template,
 // copied from the probe's evidence: the test guards the probe against a renamed tool, a wrong key, or a dropped
 // heading, not against the harness changing them.
@@ -35,12 +37,7 @@ const TOOLS: Readonly<Record<string, readonly string[]>> = {
 // One id per edit tool: the probe name takes edit, a gpt-5 id patch (model-policy.ts gates edit and write under it).
 const MODELS = [PROBE_MODEL, "gpt-6.3-astra"] as const;
 const PATH_KEYS = new Set(["path"]);
-const PLACEMENT = {
-  home: "/home/example",
-  userHome: "/home/example",
-  workspace: "/home/example/project",
-  tree: "/home/example/project",
-};
+const PLACEMENT = placedAt("/home/example", "/home/example/project");
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
 const TEMPLATE_HEADINGS = [
   "## Objective",

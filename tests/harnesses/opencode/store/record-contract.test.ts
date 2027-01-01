@@ -16,6 +16,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   at,
@@ -122,12 +123,7 @@ function editedStep(
 // The document written under a scratch home and read back through the store, the home removed either way.
 async function roundTrip(document: SessionDocument, profile = PROFILE): Promise<SessionDocument> {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-contract-"));
-  const files = await write(document, profile, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, profile, placedAt(home.path, WORKSPACE));
 
   return await readStore(home.path, files.sessionId);
 }

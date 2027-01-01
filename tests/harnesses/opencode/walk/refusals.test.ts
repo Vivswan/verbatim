@@ -30,6 +30,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT, refusalOf, refusedPaths } from "../harness/refusals.ts";
@@ -85,12 +86,7 @@ test(
     buildStore(target, fixture<SchemaFixture>("schema.json"), {
       project: [{ ...project, id: minted, worktree: "/home/example/clone" }],
     });
-    const thrown = await write(document, PROFILE, {
-      home: target,
-      userHome: target,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    }).then(
+    const thrown = await write(document, PROFILE, placedAt(target, WORKSPACE)).then(
       () => undefined,
       (error: unknown) => error,
     );
@@ -164,57 +160,26 @@ test(
       ),
     };
     const noExemplar = "has no exemplar message.assistant";
-    await expect(
-      write(FRESH, partial, {
-        home: home.path,
-        userHome: home.path,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(noExemplar);
+    await expect(write(FRESH, partial, placedAt(home.path, WORKSPACE))).rejects.toThrow(noExemplar);
     expect(existsSync(databasePath(home.path))).toBe(false);
     expect(existsSync(join(home.path, ".local"))).toBe(false);
 
     // A home named with a trailing slash keeps the home itself.
-    await expect(
-      write(FRESH, partial, {
-        home: `${home.path}/`,
-        userHome: `${home.path}/`,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(noExemplar);
+    await expect(write(FRESH, partial, placedAt(`${home.path}/`, WORKSPACE))).rejects.toThrow(
+      noExemplar,
+    );
     expect(existsSync(home.path)).toBe(true);
     expect(existsSync(join(home.path, ".local"))).toBe(false);
 
     // A directory that stood before the write stays; only what the write made goes.
     mkdirSync(join(home.path, ".local", "share"), { recursive: true });
-    await expect(
-      write(FRESH, partial, {
-        home: home.path,
-        userHome: home.path,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(noExemplar);
+    await expect(write(FRESH, partial, placedAt(home.path, WORKSPACE))).rejects.toThrow(noExemplar);
     expect(existsSync(join(home.path, ".local", "share"))).toBe(true);
     expect(existsSync(join(home.path, ".local", "share", "opencode"))).toBe(false);
 
     // The same document again is refused once the store exists, by the session id it already holds.
-    const files = await write(FRESH, PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
-    await expect(
-      write(FRESH, PROFILE, {
-        home: home.path,
-        userHome: home.path,
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      }),
-    ).rejects.toThrow(
+    const files = await write(FRESH, PROFILE, placedAt(home.path, WORKSPACE));
+    await expect(write(FRESH, PROFILE, placedAt(home.path, WORKSPACE))).rejects.toThrow(
       /refuses trajectory_id\b.*(?<![\w-])ses_fresh00000000000000000000001(?![\w-])/,
     );
     const back = await readStore(home.path, files.sessionId);
@@ -244,12 +209,7 @@ test("an agent step with no model name anywhere is the writer's own error before
       ],
     },
   };
-  const unwritten = write(nameless, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const unwritten = write(nameless, PROFILE, placedAt(home.path, WORKSPACE));
   await expect(unwritten).rejects.toBeInstanceOf(UnwritableDocumentError);
   await expect(unwritten).rejects.toMatchObject({ path: "steps[1]" });
   expect(existsSync(join(home.path, ".local"))).toBe(false);
@@ -279,19 +239,9 @@ test(
   async () => {
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-refuse-"));
 
-    await write(FRESH, PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    await write(FRESH, PROFILE, placedAt(home.path, WORKSPACE));
     // A collision is the destination's state: a plain error with its own message, not the document's class.
-    const collision = await write(FRESH, PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    }).then(
+    const collision = await write(FRESH, PROFILE, placedAt(home.path, WORKSPACE)).then(
       () => undefined,
       (thrown: unknown) => thrown,
     );
@@ -305,12 +255,7 @@ test(
     const rootless = await write(
       { ...FRESH, trajectory: { ...FRESH_TRAJECTORY, trajectories: [] } },
       PROFILE,
-      {
-        home: join(home.path, "rootless"),
-        userHome: join(home.path, "rootless"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      },
+      placedAt(join(home.path, "rootless"), WORKSPACE),
     ).then(
       () => undefined,
       (thrown: unknown) => thrown,
@@ -350,12 +295,7 @@ test(
       const less = await write(
         { blobs: FRESH.blobs, trajectory: withoutFields(trajectory, paths) },
         PROFILE,
-        {
-          home: join(home.path, `${name}-less`),
-          userHome: join(home.path, `${name}-less`),
-          workspace: WORKSPACE,
-          tree: WORKSPACE,
-        },
+        placedAt(join(home.path, `${name}-less`), WORKSPACE),
       );
       expect(less.sessionId).toBe("ses_fresh00000000000000000000001");
     }
@@ -448,12 +388,7 @@ test("a blob that does not hash to its digest is the document's defect, the writ
       })),
     },
   };
-  const unhashed = write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const unhashed = write(document, PROFILE, placedAt(home.path, WORKSPACE));
   await expect(unhashed).rejects.toBeInstanceOf(UnwritableDocumentError);
   await expect(unhashed).rejects.toMatchObject({ path: "steps[0].content[1].source.digest" });
   expect(existsSync(join(home.path, ".local"))).toBe(false);
@@ -489,12 +424,7 @@ test(
     const named = refusedPaths(await refusalOf(timed, join(root.path, "timed")));
     expect(named).toEqual(["steps[2].metrics.duration_ms"]);
     const dropped = { ...timed, trajectory: withoutFields(timed.trajectory, named) };
-    const files = await write(dropped, PROFILE, {
-      home: join(root.path, "less"),
-      userHome: join(root.path, "less"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const files = await write(dropped, PROFILE, placedAt(join(root.path, "less"), WORKSPACE));
     const back = await readStore(join(root.path, "less"), files.sessionId);
     expect(back.trajectory.trajectories[0]?.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
   },
@@ -533,12 +463,7 @@ test(
     const files = await write(
       { ...withExtensions, trajectory: withoutFields(withExtensions.trajectory, mapNamed) },
       PROFILE,
-      {
-        home: join(root.path, "ext"),
-        userHome: join(root.path, "ext"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      },
+      placedAt(join(root.path, "ext"), WORKSPACE),
     );
     const back = await readStore(join(root.path, "ext"), files.sessionId);
     expect(back.trajectory.trajectories[0]?.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
@@ -550,12 +475,7 @@ test(
     const named = refusedPaths(await refusalOf(withZero, join(root.path, "zero")));
     expect(named).toEqual(["steps[2].metrics.cache_read_tokens"]);
     const less = { ...withZero, trajectory: withoutFields(withZero.trajectory, named) };
-    const again = await write(less, PROFILE, {
-      home: join(root.path, "less"),
-      userHome: join(root.path, "less"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const again = await write(less, PROFILE, placedAt(join(root.path, "less"), WORKSPACE));
     const reduced = await readStore(join(root.path, "less"), again.sessionId);
     expect(reduced.trajectory.trajectories[0]?.steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
   },
@@ -607,12 +527,7 @@ test(
     const named = refusedPaths(await refusalOf(branded, join(root.path, "branded")));
     expect(named).toEqual([`steps[1].extensions[${NAMESPACE}].record.id`]);
     const less = { ...branded, trajectory: withoutFields(branded.trajectory, named) };
-    const files = await write(less, PROFILE, {
-      home: join(root.path, "less"),
-      userHome: join(root.path, "less"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const files = await write(less, PROFILE, placedAt(join(root.path, "less"), WORKSPACE));
     const ids = tableRows(files.paths[0] ?? "", "session_message", "seq").map((row) =>
       String(row.id),
     );
@@ -651,12 +566,7 @@ test(
       harness,
       document,
       PROFILE,
-      {
-        home: join(root.path, "inline"),
-        userHome: join(root.path, "inline"),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      },
+      placedAt(join(root.path, "inline"), WORKSPACE),
       async () => new Map(),
     );
     expect(refused.map((field) => field.path)).toEqual([
@@ -685,12 +595,7 @@ test(
       ...step,
       content: (step.content ?? []).filter((part) => part.type === "text"),
     }));
-    const gone = await write(dropped, PROFILE, {
-      home: join(root.path, "gone"),
-      userHome: join(root.path, "gone"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const gone = await write(dropped, PROFILE, placedAt(join(root.path, "gone"), WORKSPACE));
     expect(writtenData(gone.paths[0] ?? "", "session_message", messageRow(U2)).files).toEqual([]);
   },
   STORE_CAP,
@@ -724,12 +629,7 @@ test(
     const named = refusedPaths(await refusalOf(broken, join(root.path, "refused")));
     expect(named).toEqual(["steps[4].extensions"]);
     const less = { ...broken, trajectory: withoutFields(broken.trajectory, named) };
-    await write(less, PROFILE, {
-      home: join(root.path, "less"),
-      userHome: join(root.path, "less"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    await write(less, PROFILE, placedAt(join(root.path, "less"), WORKSPACE));
   },
   STORE_CAP,
 );
@@ -855,12 +755,11 @@ test(
       const named = refusedPaths(await refusalOf(edited, join(root.path, `${index}-refused`)));
       expect(named, name).toEqual([`steps[4].content[${index}]`]);
       const less = { ...edited, trajectory: withoutFields(edited.trajectory, named) };
-      const files = await write(less, PROFILE, {
-        home: join(root.path, `${index}-less`),
-        userHome: join(root.path, `${index}-less`),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      });
+      const files = await write(
+        less,
+        PROFILE,
+        placedAt(join(root.path, `${index}-less`), WORKSPACE),
+      );
       expect(writtenData(files.paths[0] ?? "", "session_message", messageRow(U2)).files).toEqual(
         [],
       );
@@ -893,12 +792,11 @@ test.each([
     expect(fields[0]?.why).toContain("count of milliseconds");
 
     const moved = `${start.slice(0, -2)}${start.at(-2) === "9" ? "0" : "9"}Z`;
-    const written = await write(retimed(moved), PROFILE, {
-      home: join(root.path, "target"),
-      userHome: join(root.path, "target"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const written = await write(
+      retimed(moved),
+      PROFILE,
+      placedAt(join(root.path, "target"), WORKSPACE),
+    );
     const back = await readStore(join(root.path, "target"));
     expect(written.paths.length).toBeGreaterThan(0);
     expect(back.trajectory.trajectories[0]?.steps[index]?.start_time).toBe(moved);
@@ -925,12 +823,7 @@ test("a millisecond spelled with ten fraction digits writes the column its digit
   }));
   expect(unsupportedFields(edited.trajectory, document.blobs)).toEqual([]);
   const home = join(root.path, "target");
-  const written = await write(edited, PROFILE, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const written = await write(edited, PROFILE, placedAt(home, WORKSPACE));
   const row = tableRows(written.paths[0] ?? "", "session_message", "seq").find(messageRow(A1));
   const back = await readStore(home);
   expect([row?.time_created, back.trajectory.trajectories[0]?.steps[index]?.start_time]).toEqual([
@@ -974,12 +867,7 @@ test("a completed response whose only call is refused keeps its stop reason and 
   expect(paths.toSorted()).toEqual([`steps[${last}].actions`, `steps[${last}].content[1]`]);
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-stop-"));
 
-  await write({ trajectory: reduced, blobs: new Map() }, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  await write({ trajectory: reduced, blobs: new Map() }, PROFILE, placedAt(home.path, WORKSPACE));
   const back = hydrate((await readStore(home.path)).trajectory).trajectories[0];
 
   expect(back?.steps[last]?.stop_reason).toBe("completed");
@@ -1019,12 +907,7 @@ test("an agent-switched entry without its agent takes the record whole, and the 
   expect(named).toEqual([`steps[${holder}].extensions`]);
   const reduced = { ...agentless, trajectory: withoutFields(agentless.trajectory, named) };
   const less = join(root.path, "less");
-  const files = await write(reduced, PROFILE, {
-    home: less,
-    userHome: less,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(reduced, PROFILE, placedAt(less, WORKSPACE));
   const kinds = tableRows(files.paths[0] ?? "", "session_message", "seq").map((row) => row.type);
   expect(kinds.filter((kind) => kind === "agent-switched")).toEqual([]);
 });

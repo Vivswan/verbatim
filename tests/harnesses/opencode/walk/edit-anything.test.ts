@@ -50,6 +50,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { derivedOf } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
 import { foreignDocument, PIXEL, WORKSPACE } from "../harness/foreign.ts";
@@ -1717,12 +1718,7 @@ function expectUnboundColumns(written: AtifTrajectory, back: AtifTrajectory, lab
 async function roundTrip(document: SessionDocument): Promise<SessionDocument> {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-edit-"));
 
-  const files = await write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(home.path, WORKSPACE));
 
   return await readStore(home.path, files.sessionId);
 }

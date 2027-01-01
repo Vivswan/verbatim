@@ -28,6 +28,7 @@ import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/w
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, pathWith } from "../../../helpers/host/env.ts";
 import { git, initRepository } from "../../../helpers/host/git.ts";
@@ -80,12 +81,7 @@ test("to(from(s)) writes the fixture rows back byte for byte", async () => {
     fixture<RowsFixture>("session.json"),
   );
   const document = await readStore(source);
-  const files = await write(document, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
   expect(files.sessionId).toBe("ses_example000000000000000000root");
   for (const [table, order] of TABLES) {
     expect(tableRows(files.paths[0] ?? "", table, order)).toEqual(
@@ -113,12 +109,7 @@ test("a destination holding the recorded project id under another worktree gets 
   buildStore(target, fixture<SchemaFixture>("schema.json"), {
     project: [{ ...project, worktree: "/home/example/clone" }],
   });
-  const files = await write(document, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
   const projects = tableRows(files.paths[0] ?? "", "project", "worktree");
   expect(projects.map((row) => [row.worktree, row.id])).toEqual([
     ["/home/example/clone", project.id],
@@ -152,12 +143,11 @@ test("a document written to an ATIF file and parsed back, the derived fields the
   expect(entry?.trajectory.ancestor_trajectory_ids).toBeDefined();
   expect(entry?.trajectory.final_metrics).toBeDefined();
 
-  const files = await write({ trajectory: fromFile, blobs: stored.blobs }, PROFILE, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(
+    { trajectory: fromFile, blobs: stored.blobs },
+    PROFILE,
+    placedAt(home, WORKSPACE),
+  );
   const back = await readStore(home, files.sessionId);
   expect(withoutNamespace(back.trajectory)).toEqual(withoutNamespace(document));
 });
@@ -165,12 +155,7 @@ test("a document written to an ATIF file and parsed back, the derived fields the
 test("from(to(x)) is x plus verbatim's namespace, and the session title the harness would otherwise ask a model for", async () => {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-fresh-"));
 
-  const files = await write(FRESH, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(FRESH, PROFILE, placedAt(home.path, WORKSPACE));
   const back = await readStore(home.path, files.sessionId);
   const [session] = FRESH_TRAJECTORY.sessions;
   const [entry] = FRESH_TRAJECTORY.trajectories;
@@ -244,12 +229,7 @@ test("a call no part names takes a part row after the content and reads back wit
   };
   for (const content of [[text], [text, marker("call_a")]]) {
     using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-unmarked-"));
-    const files = await write(appended(content), PROFILE, {
-      home: home.path,
-      userHome: home.path,
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    });
+    const files = await write(appended(content), PROFILE, placedAt(home.path, WORKSPACE));
     const back = await readStore(home.path, files.sessionId);
     const last = withoutNamespace(back.trajectory).trajectories[0]?.steps.at(-1);
     expect(last?.content).toEqual([text, marker("call_a"), marker("call_b")]);
@@ -273,12 +253,7 @@ test("a failed call keeps the text it produced beside its error", async () => {
         error: { code: "tool.execution", message: "exit 1" },
       })),
   );
-  const files = await write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(home.path, WORKSPACE));
   const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
     (part) => part.call_id === "call_shell_1",
   );
@@ -327,12 +302,7 @@ test("a call with neither output nor error is refused with its marker, and one t
     input: { command: "printf hi" },
     metadata: {},
   });
-  const files = await write(running, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(running, PROFILE, placedAt(home.path, WORKSPACE));
   const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
     (part) => part.call_id === "call_shell_1",
   );
@@ -380,12 +350,7 @@ test("a call read while its input streamed is written back streaming with that t
   ]);
   expect(existsSync(join(home.path, ".local"))).toBe(false);
 
-  const files = await write(streaming(false), PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(streaming(false), PROFILE, placedAt(home.path, WORKSPACE));
   const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
     (part) => part.call_id === "call_shell_1",
   );
@@ -425,12 +390,7 @@ test("a row's usage comes back in the shape it had: none for none, a cost withou
   expect(steps[1]?.metrics).toBeUndefined();
   expect(steps[2]?.metrics).toEqual({ cost_usd: 0.25 });
 
-  const files = await write(document, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
   const written = tableRows(files.paths[0] ?? "", "session_message", "seq");
   const dataOf = (id: string): Record<string, unknown> =>
     JSON.parse(String(written.find((row) => row.id === id)?.data)) as Record<string, unknown>;
@@ -469,12 +429,7 @@ test("a running compaction row is written back running without usage, its keys i
   expect(steps[compaction]?.metrics).toBeUndefined();
   expect(steps[compaction]?.compaction?.summary).toBeDefined();
 
-  const files = await write(document, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
   const written = tableRows(files.paths[0] ?? "", "session_message", "seq");
   const data = JSON.parse(
     String(written.find((row) => row.id === "msg_example0000000000000000c1")?.data),
@@ -564,12 +519,7 @@ test("to(from(s)) keeps every optional row key as read: native, executed, finish
   );
   const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
   const document = await readStore(source);
-  const files = await write(document, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
   for (const [table, order] of TABLES) {
     expect(tableRows(files.paths[0] ?? "", table, order), table).toEqual(
       tableRows(sourceDb, table, order),
@@ -802,19 +752,9 @@ test("a session row's and its project row's null columns come back null, and a d
     nulled,
   );
   const document = await readStore(join(root.path, "source"));
-  const written = await write(document, profile, {
-    home: join(root.path, "target"),
-    userHome: join(root.path, "target"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const written = await write(document, profile, placedAt(join(root.path, "target"), WORKSPACE));
   expectSameRows(source, written.paths[0] ?? "");
-  const files = await write(FRESH, profile, {
-    home: join(root.path, "fresh"),
-    userHome: join(root.path, "fresh"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(FRESH, profile, placedAt(join(root.path, "fresh"), WORKSPACE));
   const [session] = tableRows(files.paths[0] ?? "", "session_v2", "id");
   const [project] = tableRows(files.paths[0] ?? "", "project", "worktree");
   expect([session?.path, session?.idle_outcome]).toEqual(["", "succeeded"]);
@@ -930,12 +870,7 @@ test("to(from(s)) of a row whose finish says stop beside its tool parts writes t
   const document = await readStore(source);
   expect(document.trajectory.trajectories[0]?.steps[1]?.stop_reason).toBe("tools");
 
-  const files = await write(document, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
   expect(tableRows(files.paths[0] ?? "", "session_message", "seq")).toEqual(
     tableRows(sourceDb, "session_message", "seq"),
   );
@@ -1113,18 +1048,8 @@ test("a document whose id is no ses_ one writes under the same session id in two
       })),
     },
   };
-  const first = await write(foreign, PROFILE, {
-    home: join(root.path, "one"),
-    userHome: join(root.path, "one"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
-  const second = await write(foreign, PROFILE, {
-    home: join(root.path, "two"),
-    userHome: join(root.path, "two"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const first = await write(foreign, PROFILE, placedAt(join(root.path, "one"), WORKSPACE));
+  const second = await write(foreign, PROFILE, placedAt(join(root.path, "two"), WORKSPACE));
   const [trajectory] = foreign.trajectory.trajectories;
   if (trajectory === undefined) throw new Error("the fixture has no trajectory");
 
@@ -1152,12 +1077,7 @@ test("a document whose id is no ses_ one writes under the same session id in two
   expect(sessionIdOf(timeless)).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
   expect(sessionIdOf(timeless).slice(16)).toBe(tail);
 
-  const kept = await write(FRESH, PROFILE, {
-    home: join(root.path, "kept"),
-    userHome: join(root.path, "kept"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const kept = await write(FRESH, PROFILE, placedAt(join(root.path, "kept"), WORKSPACE));
   expect(kept.sessionId).toBe("ses_fresh00000000000000000000001");
 });
 

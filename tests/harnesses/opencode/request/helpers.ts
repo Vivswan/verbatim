@@ -40,6 +40,7 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { DialectName } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   buildStore,
@@ -403,12 +404,7 @@ async function oracleRows(
 ): Promise<{ readonly rows: JsonObject[]; readonly back: SessionDocument }> {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-oracle-"));
 
-  const files = await write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace,
-    tree: workspace,
-  });
+  const files = await write(document, PROFILE, placedAt(home.path, workspace));
   const database = files.paths[0] ?? "";
   const messages = tableRows(database, "session_message", "seq");
   const parts = tableRows(database, "session_part", "message_id, ordinal");

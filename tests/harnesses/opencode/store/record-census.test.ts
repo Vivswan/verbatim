@@ -36,6 +36,7 @@ import {
 import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import {
   covered,
@@ -196,12 +197,7 @@ function retainedOf(document: AtifTrajectory): Retained[] {
 // The document as the store gives it back, its records the reader's.
 async function stored(document: SessionDocument): Promise<SessionDocument> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-record-census-"));
-  const files = await write(document, PROFILE, {
-    home: scratch.path,
-    userHome: scratch.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(scratch.path, WORKSPACE));
 
   return await readStore(scratch.path, files.sessionId);
 }

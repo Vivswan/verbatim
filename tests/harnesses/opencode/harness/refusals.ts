@@ -17,6 +17,7 @@ import {
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { WORKSPACE } from "./foreign.ts";
 import { PROFILE } from "./store.ts";
 
@@ -139,12 +140,7 @@ export function endedDocument(between: readonly Step[]): AtifTrajectory {
 
 // The error a write throws, or nothing.
 export async function refusalOf(document: SessionDocument, home: string): Promise<unknown> {
-  return write(document, PROFILE, {
-    home,
-    userHome: home,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  }).then(
+  return write(document, PROFILE, placedAt(home, WORKSPACE)).then(
     () => undefined,
     (thrown: unknown) => thrown,
   );

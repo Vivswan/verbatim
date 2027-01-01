@@ -27,6 +27,7 @@ import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { WITHIN_MODEL_SWITCH } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { edited, keysTo } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, PIXEL, WORKSPACE } from "../harness/foreign.ts";
@@ -104,12 +105,7 @@ test("an edited step wins over the identity record it still carries: its times, 
     blobs: document.blobs,
     trajectory: { ...document.trajectory, trajectories: [{ ...root, steps }] },
   };
-  const files = await write(edited, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(edited, PROFILE, placedAt(target, WORKSPACE));
   const messages = tableRows(files.paths[0] ?? "", "session_message", "seq");
   expect(messages[1]?.time_created).toBe(1736935202250);
   const first = JSON.parse(String(messages[1]?.data)) as {
@@ -152,12 +148,7 @@ test("edited action times set the part row's times, the embedded ones included",
     blobs: document.blobs,
     trajectory: { ...document.trajectory, trajectories: [{ ...first, steps }] },
   };
-  const files = await write(edited, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(edited, PROFILE, placedAt(target, WORKSPACE));
   const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
     (part) => part.call_id === "call_read_1",
   );
@@ -198,12 +189,7 @@ test("an edited call's input drops the record's metadata, and an unchanged call 
     blobs: document.blobs,
     trajectory: { ...document.trajectory, trajectories: [{ ...entry, steps }] },
   };
-  const files = await write(edited, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(edited, PROFILE, placedAt(target, WORKSPACE));
   const parts = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal");
   const stateOf = (callId: string) =>
     (
@@ -242,12 +228,7 @@ test("a call renamed to another tool drops the record's metadata, its state keys
     blobs: document.blobs,
     trajectory: { ...document.trajectory, trajectories: [{ ...entry, steps }] },
   };
-  const files = await write(renamed, PROFILE, {
-    home: target,
-    userHome: target,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(renamed, PROFILE, placedAt(target, WORKSPACE));
   const parts = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal");
   const dataOf = (callId: string) =>
     JSON.parse(String(parts.find((row) => row.call_id === callId)?.data)) as {
@@ -284,12 +265,7 @@ test("a call recorded running that now carries an output is stored completed", a
       trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: running })),
     },
   };
-  const files = await write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(home.path, WORKSPACE));
   const row = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
     (part) => part.call_id === "call_shell_1",
   );
@@ -312,12 +288,7 @@ test("a step without a start time takes the session's creation for the row and t
       trajectories: FRESH_TRAJECTORY.trajectories.map((entry) => ({ ...entry, steps: edited })),
     },
   };
-  const files = await write(document, PROFILE, {
-    home: home.path,
-    userHome: home.path,
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(document, PROFILE, placedAt(home.path, WORKSPACE));
   const session = tableRows(files.paths[0] ?? "", "session_v2", "id")[0];
   const rows = tableRows(files.paths[0] ?? "", "session_message", "seq");
   for (const row of rows.slice(0, 2)) {
@@ -363,12 +334,7 @@ test("a completed compaction edited into a failed one keeps the row's metadata a
         },
       },
       PROFILE,
-      {
-        home: join(root.path, name),
-        userHome: join(root.path, name),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      },
+      placedAt(join(root.path, name), WORKSPACE),
     );
   const written = async (step: Step, name: string): Promise<Record<string, unknown>> => {
     const made = await edited(step, name);
@@ -436,7 +402,7 @@ test("a step moved to another model drops the record's variant, and one still on
       trajectory: { ...document.trajectory, trajectories: [{ ...entry, steps }] },
     },
     PROFILE,
-    { home: target, userHome: target, workspace: WORKSPACE, tree: WORKSPACE },
+    placedAt(target, WORKSPACE),
   );
   const rows = tableRows(files.paths[0] ?? "", "session_message", "seq");
   const modelOf = (id: string): unknown =>
@@ -733,12 +699,7 @@ async function writtenLessNamed(
     harness,
     document,
     PROFILE,
-    {
-      home: join(root, "target"),
-      userHome: join(root, "target"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    },
+    placedAt(join(root, "target"), WORKSPACE),
     async () => new Map(),
   );
 
@@ -889,12 +850,7 @@ test("a call with no start and no record is created with its part row, at the me
       omit(action, ["start_time", "end_time", "extensions"]),
     ),
   }));
-  const files = await write(timeless, PROFILE, {
-    home: join(root.path, "target"),
-    userHome: join(root.path, "target"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(timeless, PROFILE, placedAt(join(root.path, "target"), WORKSPACE));
   const part = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal").find(
     (row) => row.call_id === "call_read_1",
   );
@@ -961,12 +917,7 @@ test("a reasoning row's native replay data is refused beside an edited text, and
   const named = refusedPaths(await refusalOf(edited, join(root.path, "refused")));
   expect(named).toEqual(["steps[1].content[2].data.native"]);
   const less = { ...edited, trajectory: withoutFields(edited.trajectory, named) };
-  const files = await write(less, PROFILE, {
-    home: join(root.path, "less"),
-    userHome: join(root.path, "less"),
-    workspace: WORKSPACE,
-    tree: WORKSPACE,
-  });
+  const files = await write(less, PROFILE, placedAt(join(root.path, "less"), WORKSPACE));
   expect(writtenData(files.paths[0] ?? "", "session_part", partRow(A1, 2))).toEqual({
     type: "reasoning",
     text: "Edited.",
@@ -1198,12 +1149,7 @@ test("an attachment's record is matched by its bytes once its media reference is
   const files = await write(
     { ...swapped, blobs: new Map([...less.blobs, [sha256Urn(other), other]]) },
     PROFILE,
-    {
-      home: join(root.path, "swapped"),
-      userHome: join(root.path, "swapped"),
-      workspace: WORKSPACE,
-      tree: WORKSPACE,
-    },
+    placedAt(join(root.path, "swapped"), WORKSPACE),
   );
   const [written] = writtenData(files.paths[0] ?? "", "session_message", messageRow(U2))
     .files as Record<string, unknown>[];
