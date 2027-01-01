@@ -17,6 +17,5 @@
     "tests/**/*.test.ts",
     "biome/*.ts"
   ],
-  "project": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "biome/**/*.ts"],
-  "ignoreExportsUsedInFile": true
+  "project": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts", "biome/**/*.ts"]
 }
