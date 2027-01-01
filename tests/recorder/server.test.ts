@@ -1,7 +1,7 @@
 // The recorder through a harness's own door, fetch on loopback, once per dialect: a call routed to the wrong
 // voice, a stream framed so an SSE parser drops events, a queue that does not advance or advances on a side call,
 // or a call missing from requests.jsonl would each let a probe run finish green with the wrong profile.
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, setDefaultTimeout, test } from "bun:test";
 import { once } from "node:events";
 import * as fsPromises from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -21,8 +21,11 @@ import type { Recorder } from "../../src/recorder/server.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
 import type { KeyHeader } from "../../src/request/records.ts";
 import { isJsonObject, type JsonObject, losslessJson } from "../../src/shared/json.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
 import { fixtures, fixtureText, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // The overlap test watches bodies arrive and holds the recorder's first append back, so the two module mocks
 // stand before the server loads. The held append waits for its release; an append that arrives while it waits

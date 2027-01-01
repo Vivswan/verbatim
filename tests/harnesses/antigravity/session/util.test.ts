@@ -1,10 +1,13 @@
 // The store keeps instants as protobuf timestamps while ATIF carries RFC 3339 text in any offset or separator; a
 // conversion that read only one spelling, or lost the fraction, would shift a step's time silently on the way in.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   isoToTimestamp,
   timestampToIso,
 } from "../../../../src/harnesses/antigravity/session/util.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test.each([
   ["2026-01-01T00:00:01.500000000Z", { seconds: "1767225601", nanos: 500000000 }],

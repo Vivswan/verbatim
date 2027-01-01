@@ -1,13 +1,16 @@
 // The Chat voice against the provider's documented shapes: a finish_reason outside the provider's vocabulary, a
 // null-versus-empty content the SDKs treat differently, a chunk sequence an accumulator cannot rebuild, or a
 // stream without its [DONE] line would pass the recorder and fail inside the harness.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { openaiChatVoice } from "../../src/recorder/openai-chat.ts";
 import type { ScriptedTurn, SseEvent, Stamp, StopReason } from "../../src/recorder/records.ts";
 import { openaiChat } from "../../src/request/openai-chat.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { HEAD as BARE_HEAD, fixtures, HARNESS } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const WIRES = new Map(fixtures("openai-chat"));
 const TOOL_CALL_WIRE = WIRES.get("tool-call") as JsonObject;

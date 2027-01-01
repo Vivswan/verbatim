@@ -2,7 +2,7 @@
 // published package whose dist/ lacks a script has no executable to run; the library entry and its declarations
 // ship beside them, at the paths package.json's exports map names. Its dependencies are the packages the bundles
 // leave to run time, so the build refuses a list that differs from the outputs' import records.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
   existsSync,
@@ -26,7 +26,10 @@ import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../../src/harnesses/example/
 import { parseNetworkCheck } from "../../../src/sandbox/fence/control/network.ts";
 import { SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");

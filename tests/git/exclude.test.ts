@@ -10,15 +10,17 @@
 // otherwise than git, the reader refuses it by name, and this table grounds each refusal: a refused form is one
 // whose raw library verdicts differ from git's here; a form the library decides as git does composes. git is the
 // oracle: the harness prints its listing.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ignore from "ignore";
 import { ExcludeRefusal, ExcludeRules, patternList } from "../../src/git/exclude.ts";
-import { scaled } from "../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { gitEnv } from "../helpers/host/git.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const CAP = scaled(60_000);
 

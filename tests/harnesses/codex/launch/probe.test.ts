@@ -1,7 +1,10 @@
 // A path in a tool call that is this machine's rather than the sandbox's would make the probe pass here and fail
 // in the fence; the guard holds every path-valued argument to the workspace placeholder.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { PROBE } from "../../../../src/harnesses/codex/launch/probe.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const calls = PROBE.flatMap((suite) =>
   suite.steps.flatMap((step) => (step.type === "model" ? step.tool_calls : [])),

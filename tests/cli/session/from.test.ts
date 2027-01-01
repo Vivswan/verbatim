@@ -1,15 +1,18 @@
 // `from` is the only reader users run: a session read from the wrong home or id, an archive that does not read
 // back, or a round trip that changes a byte would each corrupt a user's trajectory silently.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { locate } from "../../../src/harnesses/example/session/locate.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixture } from "../app/fixture.ts";
 import { verbatim, verbatimUnread } from "../app/run.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 let fx: SuiteFixture;
 let home: string;

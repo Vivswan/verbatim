@@ -4,7 +4,7 @@
 // several-block and several-result rows among them. A drift in the rendered request here is exactly the diff
 // `request --check` would print.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
@@ -58,6 +58,7 @@ import type { SlotValues } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
@@ -123,6 +124,8 @@ import {
 } from "../harness/fixtures.ts";
 import { placed } from "../harness/lines.ts";
 import { recordOf, withAction, withRecord, withRow, withStep } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The full fixture's background agent rides on every resume as its notification, the seam newline on it where the
 // turn's text follows (GAPS `resume-announcements`).

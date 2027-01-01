@@ -1,10 +1,13 @@
 // The rollout schema is the census of a line's fields; the three tables here classify every one of them by what
 // the writer does with it, and a line kind or a property a later version adds fails here until it is classified.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { nodeAt } from "../../census/schema-objects.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The schema is the census of a line's fields, and the classification is total: every property path of every
 // line kind `$defs.line.oneOf` lists (named by its discriminator; `line.<field>` for the envelope,

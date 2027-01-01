@@ -5,7 +5,7 @@
 // run at its verdict. The key comes from the cell as the gate's tests take it (`keyOfCell`) and the build runs the
 // gate's own command (request.ts `buildFlags`), so the key the gate builds under is the one the written member
 // selects. The profile verdict itself is report.test.ts's.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,12 +21,15 @@ import {
   profileKeyOf,
 } from "../../../src/profile/store/records.ts";
 import { readProfile } from "../../../src/profile/store/store.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
 import { type Cell, keyOfCell } from "../../helpers/repo/pins.ts";
 import { failed } from "../../helpers/repo/verdict.ts";
 import { listedModelRun } from "./listed.ts";
 import { type Built, buildFlags, type Run, refusal, verbatimIn } from "./request.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // A string the example's pin would list: anything but the probe name.
 const LISTED = "example-string";

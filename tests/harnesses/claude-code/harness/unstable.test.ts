@@ -4,7 +4,7 @@
 // The launcher-owned declaration is the other grammar the comparison reads: a terminal session's `cli` entrypoint,
 // which a headless resume rewrites to `sdk-cli` at all three sites (the body's two measured on 2.1.353, the
 // user-agent's on 2.1.358), would otherwise fail every check of such a session.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { deleteInUnsafe, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { Row } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -20,6 +20,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import { ownProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
@@ -34,6 +35,8 @@ import {
   withScratch,
 } from "./fixtures.ts";
 import { placed } from "./lines.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const ANTHROPIC = DIALECTS.anthropic;
 const RECORDER = recorderEndpointOf(harness, "probe-model");

@@ -2,7 +2,7 @@
 // a tmpfs over a directory the host's root provides, bound a tree the claim covers, or left a needed tree under the
 // covered entry unbound would break the run inside the fence while the network control still passed. The bundle is
 // the mounts' alone and no needed tree; the claim over the package root is pinned where the table is made.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
@@ -25,7 +25,10 @@ import {
   treesFor,
 } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { Rebind } from "../../../../src/sandbox/fence/select/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The top-level entry the scratch trees stand under, read canonical (a TMPDIR behind a link, /var/tmp, /private), so
 // a claim beside them has the fence make the same entry fresh.

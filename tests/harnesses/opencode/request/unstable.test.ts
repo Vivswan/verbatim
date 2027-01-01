@@ -3,10 +3,13 @@
 // row fails the release tier's GAPS check, and a place no grammar holds fails the build naming both runs' slices; a
 // longer digit run is no epoch, whichever part of it varied.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { unstableSpan } from "../../../../src/harnesses/opencode/request/unstable.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test.each([
   {

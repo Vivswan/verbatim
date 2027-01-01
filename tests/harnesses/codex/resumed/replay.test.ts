@@ -6,7 +6,7 @@
 // turn context re-set after it; an unmatched abort or a late completion mistaken for the running turn; the window
 // taken from the header where a compaction names one; a contextual fragment read as a user turn; a call left
 // unanswered or an orphan output kept.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { updateInUnsafe } from "@thi.ng/paths";
 import type { WorldStateLine } from "../../../../src/harnesses/codex/harness/records.ts";
 import type { OriginatedItem } from "../../../../src/harnesses/codex/request/wire.ts";
@@ -23,6 +23,9 @@ import {
   withoutOrphanOutputs,
 } from "../../../../src/harnesses/codex/resumed/replay.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const WINDOW_A = "00000000-0000-7000-8000-0000000000a1";
 const WINDOW_B = "00000000-0000-7000-8000-0000000000a2";

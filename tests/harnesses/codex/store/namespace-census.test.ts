@@ -3,7 +3,7 @@
 // wrote, an empty record, no record at all), named at the namespace's path folded, at the key the record schema
 // names, or by an ancestor the walk refuses whole; the reduced document writes and reads back. Nothing under the
 // namespace is dropped in silence.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import {
@@ -20,6 +20,7 @@ import {
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { foldEmptied } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { type AtifShape, atifFields } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,
@@ -32,6 +33,8 @@ import { placed } from "../../census/placed.ts";
 import { covered } from "../../census/record-census.ts";
 import { readFixtureDocument, replacing, stepsOf, withHome } from "../harness/fixtures.ts";
 import { runCase } from "../walk/differential.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // Where each shape's holder sits on the fixtures: a step with metrics and a model, the compaction step for a
 // compaction, the step with a call for an action, the root for the trajectory and the agent.

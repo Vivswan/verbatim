@@ -2,7 +2,7 @@
 // as free JSON, read by position, so no identity-named key inside a tool's data is ever taken while an identity
 // field of a typed record is, at every depth, a modification keyed like an opaque or an identity field included;
 // and the comparison built on it sees a field added as much as one dropped.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../src/atif/document/blobs.ts";
@@ -15,6 +15,7 @@ import {
 } from "../../../src/atif/document/records.ts";
 import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { isJsonObject, type JsonObject } from "../../../src/shared/json.ts";
+import { STORE_CAP } from "../host/constants.ts";
 import {
   blobDefects,
   contentDiff,
@@ -26,6 +27,8 @@ import {
   readBackDefects,
   withoutIdentity,
 } from "./read_back.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // A namespace that is not verbatim's, whose payloads stay.
 const OTHER = "com.example.other";

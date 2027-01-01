@@ -3,7 +3,7 @@
 // trusted a backend's presence over its control would each let a probe reach the real network while the profile
 // said it did not. A backend skips here only when its own tool refuses to run, with that refusal in the test name,
 // so a production wrapper that breaks on a host where the tool runs fails instead of skipping; none always runs.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempDisposableSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,8 +33,11 @@ import {
 } from "../../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { within } from "../../../../src/shared/fs.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { scripted, stubRuntime } from "./fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // The tool's own smoke command, written apart from the production wrap so a broken wrapper fails the probe
 // instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's own

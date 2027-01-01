@@ -4,7 +4,7 @@
 //
 // The fetch runs for real against a registry on loopback: `latest` is this platform package's tag, and its
 // tarball at that version leaves the binary alone at the folder's top. The pipeline's own test holds the rest.
-import { expect, onTestFinished, test, vi } from "bun:test";
+import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
@@ -34,6 +34,7 @@ import {
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
 import {
@@ -48,6 +49,8 @@ import {
   WORKSPACE,
   withScratch,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const PLATFORM = hostPlatform();
 const FETCHED = "9.9.9";

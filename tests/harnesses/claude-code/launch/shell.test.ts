@@ -2,11 +2,14 @@
 // are hand-authored and exercise each branch of the reading: the override where it is there and where it is not,
 // the login shell, the default, the login-shell note, and each settings file's env block over the process's variable.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { shellLine } from "../../../../src/harnesses/claude-code/launch/shell.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { settingsPlacement, withScratch } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const INPUTS = {
   workspace: "/tmp/probe/work",

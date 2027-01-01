@@ -1,13 +1,16 @@
 // The Anthropic voice against the provider's documented shapes: a message key the SDK reads, the event sequence
 // the streaming reference lists, or a usage number written under the wrong provider name would pass the recorder
 // and fail inside the harness, where nothing points back here.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { anthropicVoice } from "../../src/recorder/anthropic.ts";
 import type { ScriptedTurn, Stamp } from "../../src/recorder/records.ts";
 import { anthropic } from "../../src/request/anthropic.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { fixtures, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const WIRES = new Map(fixtures("anthropic"));
 const REQUEST = anthropic.parse(WIRES.get("tool-call"), HARNESS, HEAD);

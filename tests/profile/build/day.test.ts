@@ -1,13 +1,16 @@
 // The day a build fills is the day the harness printed: each live call's instant formatted in the build's resolved
 // zone, the one the sandbox hands the harness as TZ, never the build's own clock. One field pass's opencode build
 // under claude-fable-5.1 straddled local midnight and came out inexact at the prompt's date line for that alone.
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { localDate, processZone } from "../../../src/profile/measure/slots.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, datedBinary } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** The tail of the dated example's prompt once the finder has made its day the `date` slot. */
 const DATED_PROMPT_END = "\nToday: {date}";

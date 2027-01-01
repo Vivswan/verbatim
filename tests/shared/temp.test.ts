@@ -2,7 +2,7 @@
 // through the handler the first live root installs, under bun and under node alike, the process still ending by
 // the signal; the roots a killed run left on a machine were the reason. Node runs the .ts child by type stripping,
 // on by default at Node 24, the package's floor and the unit job's node.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -22,7 +22,7 @@ import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../src/shared/temp.ts";
-import { scaled } from "../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { withVariable } from "../helpers/host/env.ts";
 import {
   byteNamesTaken,
@@ -32,6 +32,8 @@ import {
   type Spelling,
   spelledDirectory,
 } from "../helpers/host/fs.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const CHILD = resolve(import.meta.dir, "temp_child.ts");
 const SRC = resolve(import.meta.dir, "..", "..", "src");

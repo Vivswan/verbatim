@@ -2,7 +2,7 @@
 // and its meta file as the same JSON, and a document from another harness survives a pass through the store with only the namespace added.
 // A writer that reordered rows, dropped a side row, or re-spelled a block would pass every other test.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { deleteIn, setIn, updateIn } from "@thi.ng/paths";
@@ -40,6 +40,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { planted, withoutNamespace } from "../../census/record-contract.ts";
@@ -87,6 +88,8 @@ import {
   withPart,
   withStep,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 function stepsOf(document: AtifTrajectory): Step[] {
   return withoutNamespace([...(document.trajectories[0]?.steps ?? [])], ["steps"]);

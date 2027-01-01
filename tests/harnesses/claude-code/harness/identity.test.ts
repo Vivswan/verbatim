@@ -3,7 +3,7 @@
 // there or missing its subagent files, or a pick of the wrong session would each break the probe before its first
 // turn. The registry test holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home);
 // here the harness's own grammar and a home with another session in it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { validate, version } from "uuid";
@@ -16,8 +16,11 @@ import {
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FULL_SESSION, profile, WORKSPACE, withScratch, writeUnder } from "./fixtures.ts";
 import { placed } from "./lines.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const OTHER = "22222222-2222-4222-8222-222222222222";
 

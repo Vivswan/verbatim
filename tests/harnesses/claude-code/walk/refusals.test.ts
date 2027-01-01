@@ -6,7 +6,7 @@
 // The cases over the rows the records restore (shared result rows, tails, notices, the harness's own row, the
 // written-back singles) are rows.test.ts; the machinery both read is ../harness/refusal-cases.ts.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import type {
@@ -17,6 +17,7 @@ import type {
 } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import { AGENT_ID, SESSION_ID, WORKSPACE } from "../harness/fixtures.ts";
 import {
@@ -46,6 +47,8 @@ import {
   withSplitSummary,
   withStep,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The result row of step 6's call toolu_001, which a turn's tail may name.
 const RESULT_ROW = "00000000-0000-4000-8000-000000000009";

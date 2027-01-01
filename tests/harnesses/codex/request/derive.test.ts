@@ -6,7 +6,7 @@
 // at the turn missing (every block for a trajectory no Codex session wrote, the block whose state moved for a
 // moved placement or another day), or one injected where the world stands.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
@@ -54,6 +54,7 @@ import type { LiveRequest, Profile } from "../../../../src/profile/store/records
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
@@ -95,6 +96,8 @@ import {
   withPlacement,
   worldStatePath,
 } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const ATIF_FIXTURES = resolve(import.meta.dir, "../../../fixtures/atif");
 

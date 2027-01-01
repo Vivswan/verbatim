@@ -3,7 +3,7 @@
 // of order accepted, a {workspace} placeholder handed to the harness unfilled, or a turn the harness answered with
 // no model call dying on the log it never wrote instead of coming back with none, would each make the profile a
 // record of the wrong run or no record at all. The step types it dispatches on are checked at compile time below.
-import { beforeAll, expect, expectTypeOf, test } from "bun:test";
+import { beforeAll, expect, expectTypeOf, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +24,9 @@ import type { Answered } from "../../../../src/recorder/records.ts";
 import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
 import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { SANDBOX_CAP, scaled } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(SANDBOX_CAP);
 
 // The runner dispatches on a step's `type` alone, and TypeScript lets two union members share a tag: a second
 // `compact` shape would narrow to a union of both, compile through an exhaustive switch, and run as the first with

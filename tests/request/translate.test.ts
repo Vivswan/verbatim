@@ -2,7 +2,7 @@
 // caller's path and is listed, what it requires is refused and never invented, and the structure the target reads
 // (merged turns, paired calls, respelled ids and names) is the one it sends. The sweeps over every fixture and
 // ordered pair are in vocabulary.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { DIALECTS, reparsed } from "../../src/request/dialects.ts";
 import {
   type Message,
@@ -16,7 +16,10 @@ import {
 import { translate } from "../../src/request/translate.ts";
 import { compact } from "../../src/request/util.ts";
 import type { JsonObject, JsonValue } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { HARNESS, HEAD, refusing } from "./fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("a required field the request lacks refuses toward the shape, naming it, and no value is invented", () => {
   const chat = DIALECTS["openai-chat"].parse(

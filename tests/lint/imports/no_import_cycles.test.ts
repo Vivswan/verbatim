@@ -3,8 +3,11 @@
 // at error under src/harnesses/contract/ and src/harnesses/claude-code/, type-only edges counted). The plants sit
 // one folder down, where every module of a plug-in lives, so a scope cut to one level shows; a type-only cycle with
 // one end outside the scope shows the search following an import out of it, named at the guarded end alone.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { byLine, lintPlanted, namedErrors } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const CYCLE = "lint/suspicious/noImportCycles";
 const GUARDED = ["src/harnesses/contract", "src/harnesses/claude-code"];

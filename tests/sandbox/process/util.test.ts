@@ -1,5 +1,5 @@
 // The sandbox's own scripts are read from the tree this module runs in, and a spawn ends as its exit or its timeout says.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
@@ -22,7 +22,9 @@ import {
   SANDBOX_SCRIPTS,
 } from "../../../src/sandbox/process/util.ts";
 import { isRunning } from "../../../src/shared/temp.ts";
-import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, SANDBOX_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // The checkout, whose src/sandbox/process/util.ts is copied into each scratch tree and whose node_modules it imports from.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");

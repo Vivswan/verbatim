@@ -1,12 +1,15 @@
 // An exemplar that keeps an id, a timestamp, or a path would put the probe's identity into every file the
 // writer builds; a kind missing from the set would leave the writer with nothing to clone; and the harness's
 // own block standing in for the person's message would give fresh user turns the wrong passthrough.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { readRollout } from "../../../../src/harnesses/codex/store/rollout.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const FILES = {

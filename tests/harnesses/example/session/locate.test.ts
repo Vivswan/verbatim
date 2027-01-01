@@ -2,11 +2,14 @@
 // directory with the suffix winning, or an empty home answered with a path, would resume the wrong session or
 // none without a word; a path read back as a home it does not sit under would note a bogus home in a fresh session;
 // and an id that is not one path segment would write outside the sessions folder.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { locate, placedAs, sessionsDir } from "../../../../src/harnesses/example/session/locate.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("without an id the newest session file wins, whatever its name sorts as, over any directory and any name that is not an id", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-locate-test-"));

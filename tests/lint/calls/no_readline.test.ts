@@ -4,8 +4,9 @@
 // form is planted here under src/, under src/cli/ (whose allowlist names node's builtins back in), and under tests/,
 // where readline stays allowed; beside them the spellings that are no use of it (a comment, a string, a local
 // function named readLines, the method taken as a reference) and the escape a reader of our own takes.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mapValues } from "es-toolkit";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import {
   type BiomeDiagnostic,
   byLine,
@@ -15,6 +16,8 @@ import {
   type PlantedRow,
   plantedSource,
 } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 // Every plugin reports under `plugin`; each message names its own repair, which tells the two apart, so a suppressed

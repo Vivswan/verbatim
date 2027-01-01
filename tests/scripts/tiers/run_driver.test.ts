@@ -2,14 +2,17 @@
 // example turn under the node on PATH, and the verdict is read from the result and the recorder's log, so the
 // incident it closes, a call numbered null behind exit 0, fails by name, as do a stopped turn, a driver that
 // exits non-zero after a turn it called ran, and a directory with no driver. Nothing is left in TMPDIR either way.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { EXAMPLE_SCRIPT } from "../../../src/harnesses/example/harness/records.ts";
 import { runCollected, SANDBOX_SCRIPTS } from "../../../src/sandbox/process/util.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "run_driver.ts");

@@ -4,7 +4,7 @@
 // repository's, and its worktree's; an include followed where its condition is a plain directory or branch, and
 // refused where the reader cannot judge it; and the files a user-level configuration names beside itself. git
 // reads these files for the harness, so git is the oracle here.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -30,7 +30,10 @@ import {
   localIncludes,
 } from "../../src/git/config.ts";
 import { repositoryAt } from "../../src/git/repository.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
 import { gitEnv, scratchRepositories } from "../helpers/host/git.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const GRAMMAR = [
   "# a comment",

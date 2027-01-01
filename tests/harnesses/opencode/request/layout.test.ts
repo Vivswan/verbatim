@@ -1,12 +1,13 @@
 // What layout.ts names each wire message by: the built message it renders, under the protocols' own shape rules.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import { compactionOutcome } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
 import {
   blocks,
@@ -21,6 +22,8 @@ import {
   USER_STEP,
   withSteps,
 } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("every message names what it renders: the checkpoint its compaction step, one result its call, two results their step, and every system block the prompt", async () => {
   using place = await scratch();

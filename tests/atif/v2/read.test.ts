@@ -2,7 +2,7 @@
 // blobs it names resolve beside it, the leniencies the spec asks of a reader hold, and the two formats verbatim
 // does not read are refused by name. A cross-line refusal the conformance suite has a case for is the suite's;
 // the ones it has none for are pinned at the end, each with the control that differs by the least that is valid.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -17,7 +17,9 @@ import type { AtifTrajectory, RuleSlug, Step } from "../../../src/atif/document/
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V2_FIXTURES = readdirSync(FIXTURES)

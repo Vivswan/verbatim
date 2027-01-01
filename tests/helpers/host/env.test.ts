@@ -2,11 +2,14 @@
 // holding a scope left the next test TMPDIR at a folder since removed, and later the run's profile cache planted.
 // Held in a bun process under the suite's preload where a test really times out, and under the interleaving
 // replayed in this one.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { CHILD_CAP } from "./constants.ts";
 import { type FolderVariable, folderScope } from "./env.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const HELPER = resolve(import.meta.dir, "env.ts");
 const PRELOAD = resolve(import.meta.dir, "preload.ts");

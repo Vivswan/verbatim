@@ -5,14 +5,16 @@
 // reads as absent, where the CLI's choices would refuse the empty string. The cells the settled run fans out into
 // follow: every cell of the pin with no run named, the one cell named otherwise. All read process.env at load, so
 // each case loads the module in a child under its own environment.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { omit } from "es-toolkit";
 import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
-import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, CLI_CAP } from "../../helpers/host/constants.ts";
 import { CELL_VARIABLES, type Cell, cellsOf, pinnedModels } from "../../helpers/repo/pins.ts";
 import { PINS } from "./tier.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const TIER = join(import.meta.dir, "tier.ts");
 // The first pin stands in for the subject where none is named, so the printed cells are one pin's either way.

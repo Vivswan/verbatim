@@ -8,10 +8,11 @@
 // The `gated-models` row's reading, which the registry census holds to the pins: the row's own code spans past its
 // kind are the strings, a bullet's spans and a span spelled as text count for nothing, and a section without the
 // row, or with two, or a page without the section, fails by name.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
+import { STORE_CAP } from "../host/constants.ts";
 import {
   GAPS_FOLDER,
   gapsPagePath,
@@ -23,6 +24,8 @@ import {
   sectionsOf,
   strayRows,
 } from "./gaps_rows.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const PAGES = gapsPagesUnder(REPO_ROOT);

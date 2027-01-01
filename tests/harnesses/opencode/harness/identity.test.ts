@@ -3,7 +3,7 @@
 // left a WAL sidecar behind, or a pick of a child session would each break the probe before its first turn. The
 // registry test holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home); here the
 // by-id members' own grammar, the pick of the only root, a store without the session, and the file list.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,7 +12,10 @@ import { files, holds, pick } from "../../../../src/harnesses/opencode/session/l
 import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { mint, mintSlug } from "../../../../src/harnesses/opencode/session/write.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { buildStore, fixture, type RowsFixture, type SchemaFixture } from "./store.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const ROOT = "ses_example000000000000000000root";
 const CHILD = "ses_example00000000000000000child";

@@ -1,13 +1,16 @@
 // A probe step naming a tool agy lacks, or arguments its schema rejects, would fail only inside a profile build,
 // after the binary ran; these check each suite against the tool schemas the profile fixture carries, which mirror
 // agy's, and for the coverage the profile build counts on.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import Ajv from "ajv";
 import { PROBE } from "../../../../src/harnesses/antigravity/launch/probe.ts";
 import { RULE_FILES } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { ModelStep, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { profileFixture } from "../harness/shared.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PLACEMENT = {
   home: "/tmp/example-home",

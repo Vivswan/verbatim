@@ -4,7 +4,7 @@
 // tests nothing a reader can find from the source. A folder holding both files and folders, or listing more than
 // eight names, stops reading in one look. Every rule takes its roots, so the control at the end plants each drift
 // in a scratch tree and sees it named.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   type Dirent,
   mkdirSync,
@@ -17,6 +17,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { TEST_FILES } from "../../../scripts/run_tests.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // Three levels up: this file sits in tests/lint/repository/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");

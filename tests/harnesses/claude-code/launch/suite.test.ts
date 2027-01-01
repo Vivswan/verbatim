@@ -6,7 +6,7 @@
 // system turn, the notice inside the last result and the nested memory a block after it, under the reminders
 // layout all three inside the last result with the budget kept bare (GAPS `result-reminders`), so a build's live
 // run pins those placements.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
@@ -18,6 +18,9 @@ import {
   composeMessages,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
 import type { SuiteMembers } from "../../../../src/profile/probe/suite/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PLACEMENT = { home: "/tmp/example-home", workspace: "/tmp/example-work" };
 

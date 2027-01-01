@@ -9,7 +9,7 @@
 // The pieces and the per-turn control beside the conversation are pieces.test.ts, the reminders and the git status
 // regenerated from the placement blocks.test.ts, what the process left unfinished unfinished.test.ts.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
@@ -46,6 +46,7 @@ import {
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { plantLines, plantSession } from "../../../helpers/sessions/claude_code.ts";
@@ -113,6 +114,8 @@ import {
   withRow,
   withStep,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The probe's own first text, whose live billing suffix the fixture's header carries.
 const PROBE_FIRST_TEXT = "Read notes.txt, run hello.sh, then fix the greeting in it.";

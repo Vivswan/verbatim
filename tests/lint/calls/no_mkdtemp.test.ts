@@ -1,8 +1,9 @@
 // biome.local.jsonc refuses an import of mkdtemp or mkdtempSync under tests/ and biome/no_mkdtemp.grit the member
 // call, which no import shows. A rule that stopped firing passes `biome ci` on a clean tree as quietly as the ban it
 // guards, so each form is planted here where the ban reaches (tests/, tests/e2e/) and where it does not (src/).
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mapValues } from "es-toolkit";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import {
   type BiomeDiagnostic,
   byLine,
@@ -12,6 +13,8 @@ import {
   type PlantedRow,
   plantedSource,
 } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 

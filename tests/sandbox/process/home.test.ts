@@ -2,7 +2,7 @@
 // a harness home the plug-in puts outside the user home, a path that climbs out of its root being written, or a root
 // or the runtime directory left behind after a failure or a dispose would each pass unnoticed by a probe that
 // still ran.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -21,7 +21,10 @@ import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
 import { makeHome, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const HOME_MODULE = import.meta.resolve("../../../src/sandbox/process/home.ts");
 // Run under node: the module at argv[1] lays one copy of the file at argv[2] into a scratch tree under TMPDIR and

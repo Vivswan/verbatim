@@ -11,7 +11,7 @@
 // The chain the harness reads and the rows beside it are chain.test.ts; where a session is found under a home is
 // session/locate.test.ts.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { verbatimExtension } from "../../../../src/atif/document/records.ts";
@@ -26,6 +26,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { recordOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { readRows } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { versionNotice } from "../../../../src/harnesses/contract/harness/harness.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
 import { SESSION_MODEL, stepsOf, textBlock, withScratch } from "../harness/fixtures.ts";
 import { expectWrittenByteEqual } from "../harness/hand-built.ts";
@@ -41,6 +42,8 @@ import {
   withSession,
 } from "../harness/lines.ts";
 import { walkPaths } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // A version stamp is not a shape: the rows of another version are held to the one row shape, and the version they
 // were written by rides on the trajectory and its mark, where `from` names it against the verified one and the

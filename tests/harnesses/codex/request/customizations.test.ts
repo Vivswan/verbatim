@@ -4,11 +4,12 @@
 // Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
 // under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { PROFILE } from "../harness/fixtures.ts";
 import {
   FRESH_THREAD,
@@ -22,6 +23,8 @@ import {
   texts,
   withPlacement,
 } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // Measured on the binary with HOME and CODEX_HOME apart: the `.agents/skills` host root is HOME's, and a skill
 // under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.

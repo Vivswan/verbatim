@@ -2,7 +2,7 @@
 // none yet and the probe start a session over it. The kernel is the oracle for where a path under a root lands:
 // over a corpus of links, dots, and slashes, realInside must agree with realpath or a create, and be nothing
 // where the kernel refuses a name.
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   closeSync,
@@ -39,6 +39,7 @@ import {
   unmade,
   within,
 } from "../../src/shared/fs.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
 import {
   byteNamesTaken,
   listed,
@@ -47,6 +48,8 @@ import {
   SPELLINGS,
   spelledDirectory,
 } from "../helpers/host/fs.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const BYTE_NAMES = byteNamesTaken();
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");

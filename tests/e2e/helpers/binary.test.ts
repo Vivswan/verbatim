@@ -9,7 +9,7 @@
 //
 // The example's own discovery never looks in the folder, so the discovering variants below run the fetched launcher
 // for its version report.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,9 +22,11 @@ import { EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { within } from "../../../src/shared/fs.ts";
 import { npmRegistry } from "../../../src/shared/npm.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { withRegistry } from "../../helpers/host/npm.ts";
 import { type Cause, disposition, type Resolution, resolveBinary } from "./binary.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 async function reportedBy(binary: Binary): Promise<Binary> {
   const run = await runCollected([process.execPath, binary.path, "--version"], {

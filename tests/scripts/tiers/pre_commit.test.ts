@@ -1,7 +1,7 @@
 // The hook judged from the commit's side: a scratch repository wired to the checkout's hooks folder, its three
 // repository statics no-ops, so the verdict is the file-size step's. The unset case is the control, the same over-cap
 // line landing once the step is off. Git relays a hook's output on its own stderr, so every reading is of that stream.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -12,7 +12,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Collected, runCollectedSync } from "../../../src/sandbox/process/util.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // Three levels up from tests/scripts/tiers/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");

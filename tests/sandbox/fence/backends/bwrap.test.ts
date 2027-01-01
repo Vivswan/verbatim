@@ -1,9 +1,12 @@
 // The bwrap argv is the fence. A tmpfs missing or after the binds, a needed tree left under the fresh entry, the
 // bundle bound anywhere but where the program is started from, the tree bound anywhere but the claim, or the
 // program started outside it would run the harness in the wrong tree while the network control still passed.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { bwrap } from "../../../../src/sandbox/fence/backends/bwrap.ts";
 import type { RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
 const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];

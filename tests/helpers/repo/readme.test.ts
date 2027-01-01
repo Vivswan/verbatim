@@ -4,12 +4,15 @@
 // table fails by name; the models cell reads as the strings it lists, none for the probe name alone, and a cell off
 // its grammar fails by name; the version cell reads as its one code span, with the span's offsets. The table is the
 // first under `## Harnesses` alone; a name with no code span still names its row.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { toString as textOf } from "mdast-util-to-string";
 import type { Profile } from "../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../host/constants.ts";
 import { exampleProfile } from "../profile/example.ts";
 import { harnessTable, listedModels, listedVersion, requestCellVerdict } from "./readme.ts";
 import type { Verdict } from "./verdict.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PAGE = [
   "# A tool",

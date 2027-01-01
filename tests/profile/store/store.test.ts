@@ -1,7 +1,7 @@
 // The store is the one place a conversion reads a profile from: a write that could leave a half file, a read that
 // served another version's profile or a corrupt one, or a missing-profile message that did not name the command
 // that builds it would each let a conversion run with the wrong prompt.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,7 +23,10 @@ import {
   UnreadableProfileError,
   writeProfile,
 } from "../../../src/profile/store/store.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const HARNESS = { name: "example", version: "1.0.0" };
 const OTHER = { name: "example", version: "2.0.0" };

@@ -3,11 +3,14 @@
 // tell a defect from the host; every backend absent is a measured refusal carrying each probe; a working backend
 // after absent ones is placed. The backends are scripted, so the reading is observed apart from what this host can
 // mount.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import type { FenceBackend, FencedProgram } from "../../../src/sandbox/fence/select/records.ts";
+import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
 import { scripted } from "../fence/select/fixtures.ts";
 import { CLAIM, measuredClaim } from "./fixtures.ts";
+
+setDefaultTimeout(SANDBOX_CAP);
 
 const BINARY = await exampleBinary();
 

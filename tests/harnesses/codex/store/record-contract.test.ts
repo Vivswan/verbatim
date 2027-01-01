@@ -1,7 +1,7 @@
 // The retained-record contract of this plug-in over the hand-authored rollouts: the leaves the writer owns on read
 // back, what an edit rebuilds while the kept line's other keys ride, where a kept line's timestamp is the record's
 // own, and the GAPS rows this file settles, each test named after its row.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
@@ -12,6 +12,7 @@ import { fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import type { UnsupportedField } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   at,
   expectOwned,
@@ -29,6 +30,8 @@ import {
   withHome,
   writeInto,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 

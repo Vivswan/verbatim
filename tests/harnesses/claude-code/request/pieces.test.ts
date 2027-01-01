@@ -9,7 +9,7 @@
 // The rows that steer them: the rules row a session in auto mode carries, and the refusal of a session whose rows
 // record the mode; the control with the effort the rows record, the written file's last as the launcher reads it.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import { omit, uniq } from "es-toolkit";
@@ -29,6 +29,7 @@ import type {
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited } from "../../census/record-contract.ts";
 import {
@@ -80,6 +81,8 @@ import {
 } from "../harness/fixtures.ts";
 import { placed, responseMessage, rowObject, uuid } from "../harness/lines.ts";
 import { entriesOf, recordOf as recordAsGiven, withRecord } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // A document whose first response makes a task call and then says `after` more things, then one more response: the
 // rows the task reminder counts are `after + 1`, the call's own row excluded.

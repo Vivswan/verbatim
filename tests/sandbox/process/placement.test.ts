@@ -7,7 +7,7 @@
 // A setup that
 // fails after the temp root exists and leaves it behind is the leak the house rule names, and a stray unreadable
 // file under a caller's home must never be opened.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { once } from "node:events";
 import {
   accessSync,
@@ -33,9 +33,12 @@ import { makeHome } from "../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { byteNamesTaken } from "../../helpers/host/fs.ts";
 import { ownProfile } from "../../helpers/profile/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const HI: Turn = { type: "user", text: "Hi." };
 const BLOB = Buffer.from([0x89, 0x50, 0xff, 0xfe]);

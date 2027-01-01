@@ -2,7 +2,7 @@
 // under tasks/<session id>/ and shows in the task reminder (GAPS `task-list`): the files byte for byte, the list
 // text, the update rules the second probe measured, a rewrite replacing the folder, and a document with no task
 // calls leaving none. A replay that drifted would lay a store the live run lists differently from what the derive shows.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sessionOf } from "../../../../src/api/session/atif.ts";
@@ -24,8 +24,11 @@ import {
   userStep,
 } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { profile, TASKS_ATIF, WORKSPACE, withScratch, writeChecked } from "../harness/fixtures.ts";
 import { placed } from "../harness/lines.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const TASKS_SESSION_ID = "44444444-4444-4444-8444-444444444444";
 const SHAPES_SESSION_ID = "55555555-5555-4555-8555-555555555555";

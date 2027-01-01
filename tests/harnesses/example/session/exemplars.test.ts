@@ -1,13 +1,16 @@
 // A profile's exemplars are compared across builds: an exemplar that kept a session id, a step id, or a timestamp
 // would make two builds of the same harness differ, and a step kind missing from the set would leave the writer
 // of that kind unchecked.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exemplars } from "../../../../src/harnesses/example/session/exemplars.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile, sessionWith } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const STEPS = [
   {

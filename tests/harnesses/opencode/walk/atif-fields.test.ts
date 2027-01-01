@@ -5,10 +5,11 @@
 // is held to the census both ways, the walk's tables (KNOWN) to it too, and a carried field must stand on a
 // document the differential edits. The fallback bullet names the carried fields the store fills where the
 // document names none, and only those.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { omit } from "es-toolkit";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { KNOWN } from "../../../../src/harnesses/opencode/walk/walk.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   atifFieldsBullets,
   DERIVED_BULLET,
@@ -25,6 +26,8 @@ import {
 } from "../../census/atif-schema.ts";
 import { foreignDocument } from "../harness/foreign.ts";
 import { fixtureDocument, withReasoningRow } from "../harness/store.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 type AtifClass = "carried" | "refused" | "own" | "derived";
 

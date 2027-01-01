@@ -7,10 +7,13 @@
 // plug-in with its version and families in the file's order, an empty object of families included, and the two
 // readings of a pin's strings, the release reading being each family's first member, so a reordered family moves
 // its release string (the pick rule CONTRIBUTING.md states).
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
+import { STORE_CAP } from "../host/constants.ts";
 import { type Pin, pinnedModels, pinsOf, releaseModels } from "./pins.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const NONE = "{}";
 const FAMILY = '["claude-opus-5", "claude-sonnet-5"]';

@@ -3,7 +3,7 @@
 // session the store already holds, a destination holding the workspace's minted project id under another
 // worktree); and a record the walk holds whole. A refused write leaves a fresh home empty, and the document less
 // the refused paths writes. What writes is round-trip.test.ts and edited-rows.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -56,6 +56,8 @@ import {
   withRows,
   writtenData,
 } from "../harness/store.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const NAMESPACE = JSON.stringify(VERBATIM_EXTENSION_NAMESPACE);
 

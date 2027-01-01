@@ -1,12 +1,15 @@
 // What the grammar would get wrong silently: a span it names under the wrong kind or not at all, a kind the GAPS
 // rows do not name, or a minted id whose clock group moved under its prefix read as the harness's own change.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { uniq } from "es-toolkit";
 import { unstableSpan } from "../../../../src/harnesses/codex/request/unstable.ts";
 import { ownedThroughout, variations } from "../../../../src/profile/measure/unstable.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { vary } from "../../../helpers/profile/variation.ts";
 import { gapRows, gapsPagePath } from "../../../helpers/repo/gaps_rows.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // What Codex mints at the turn is what varies between two runs: a UUIDv7 is named whole with the prefix Codex
 // spells it under, the v4 sampling request id under its key inside the turn metadata string, and the millisecond

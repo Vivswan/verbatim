@@ -3,7 +3,7 @@
 // --live pointed at, while the same placement without it derives with its rule file quoted. The locations and the
 // shapes are the hooks, MCP, plug-ins and discovery pages' (read 2026-12-31), which no probe measured; a reader that
 // read the wrong folder, file, event, manifest, or flag would pass every other test and show only as a live diff.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { join, sep } from "node:path";
 import { attempt, attemptAsync } from "es-toolkit";
@@ -14,6 +14,7 @@ import {
 } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import {
@@ -23,6 +24,8 @@ import {
   requestFor,
   withScratch,
 } from "../harness/shared.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const RULES = "# AGENTS.md\n\nAnswer in one short line.\n";
 const HANDLER = { type: "command", command: "./scripts/init.sh" };

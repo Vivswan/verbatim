@@ -2,7 +2,7 @@
 // mount namespace too and hands the prelude the entry, the tree, the claim, the scratch, and the counted rebinds,
 // each with its mode, the bundle the last of them read-only, before the program, started from the bundle, in the
 // order the prelude reads them.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -18,6 +18,9 @@ import { join } from "node:path";
 import which from "which";
 import { PLACE_THEN_EXEC, unshare } from "../../../../src/sandbox/fence/backends/unshare.ts";
 import { CONTROL_FAILED, type RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
 const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];

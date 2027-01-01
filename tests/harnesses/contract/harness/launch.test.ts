@@ -1,7 +1,7 @@
 // The one launch the npm-published harnesses share, against hand-authored specs and a registry on loopback: what
 // each spec field changes about the launch, and what every refusal leaves behind. A pipeline defect would show in
 // every harness at once, and only in a real fetch.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -21,8 +21,11 @@ import {
   npmLaunch,
   USER_VARIABLE,
 } from "../../../../src/harnesses/contract/harness/launch.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, tmpdirScope, withVariable } from "../../../helpers/host/env.ts";
 import { platformPackage, withRegistry } from "../../../helpers/host/npm.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const VERSION_LINE = /^tool v(\S+)/;
 const FETCHED = "9.9.9";

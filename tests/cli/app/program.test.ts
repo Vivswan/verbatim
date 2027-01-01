@@ -1,7 +1,7 @@
 // The command tree is the surface: the README names commands and flags that must exist in it, under that command,
 // and the tree's own shape holds the checks a reader runs on it by eye, so a leaf cannot go missing from a listing,
 // a heading cannot grow past a look, two siblings cannot read alike, and a group title cannot become a sentence.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -9,6 +9,9 @@ import { Command, type CommandUnknownOpts } from "commander";
 import leven from "leven";
 import { labelOf, tree } from "../../../src/cli/app/help.ts";
 import { program } from "../../../src/cli/app/program.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const README = readFileSync(resolve(REPO_ROOT, "README.md"), "utf8");

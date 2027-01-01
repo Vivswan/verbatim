@@ -6,7 +6,7 @@
 // interrupted result (GAPS `dangling-call`); the background agents launched and never heard back from, named last
 // before the turn's text (GAPS `resume-announcements`).
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
@@ -23,6 +23,7 @@ import type { Profile, SlotValues } from "../../../../src/profile/store/records.
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { bareText } from "../../../../src/request/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
@@ -65,6 +66,8 @@ import {
   withStepsBefore,
   wrapped,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The turn after a max-turns stop (GAPS `max-turns-stop`), measured in the fence at 2.1.353 on hand-authored
 // sessions: the harness's own `-p` run that hit its limit leaves the last tool result pending under a

@@ -1,6 +1,6 @@
 // What every test gets from the launcher and never sees from inside it: the scratch HOME, the temp directory inside
-// it, the tier's PATH, the two marks, bun's default cap under VERBATIM_TEST_CAP_SCALE, and the sweep of homes left
-// by killed runs. A drift in any of them goes unnoticed by the tests it launches.
+// it, the tier's PATH, the two marks, the resolved VERBATIM_TEST_CAP_SCALE its declared cap goes through, and the
+// sweep of homes left by killed runs. A drift in any of them goes unnoticed by the tests it launches.
 //
 // The unit tier's PATH is pinned by what crosses it: a harness on the caller's PATH stays out, bun and git get in.
 // A group is pinned by the files that run under it, and the workflow's matrix by the launcher's groups: a group the
@@ -22,7 +22,7 @@
 //
 // The run's runtime directory goes before its home: one that refuses removal keeps the home with the record a later
 // sweep, under another runtime parent, finds the directory by.
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   chmodSync,
   copyFileSync,
@@ -71,8 +71,10 @@ import { RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
 import { lastLine } from "../../../src/sandbox/process/util.ts";
 import { isMissing, pathsUnder } from "../../../src/shared/fs.ts";
 import { isRunning, stagedPath } from "../../../src/shared/temp.ts";
-import { CAP_SCALE, scaled } from "../../helpers/host/constants.ts";
+import { CAP_SCALE, CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { byteNamesTaken, spelledDirectory } from "../../helpers/host/fs.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const LAUNCHER = join("scripts", "run_tests.ts");
@@ -229,8 +231,8 @@ const REFUSED_GROUPS = [
   ["the example, whose tests are core's", ["--group=example"]],
 ] as const;
 // The scale's routes into a run, and what the report (the scale the test process saw, the env file's mark) and the
-// slow test see under each: the launcher hands down the scale it resolved, so an env file bun loads for the test
-// process alone reaches neither the caps nor the default timeout, and a tiny scale still times out, at 1 ms.
+// slow test, whose declared cap goes through `scaled`, see under each: the launcher hands down the scale it resolved,
+// so an env file bun loads for the test process alone reaches no cap, and a tiny scale still times out, at 1 ms.
 const SCALE_RUNS = [
   ["no variable", [], undefined, 0, ["1", undefined], undefined],
   ["the environment at 0.002", [], "0.002", 1, ["0.002", undefined], "timed out after 10ms"],
@@ -289,7 +291,10 @@ test("hold", () => {
 });
 `;
 
-const SLOW_TEST = `import { test } from "bun:test";
+const SLOW_TEST = `import { setDefaultTimeout, test } from "bun:test";
+import { scaled } from "./helpers/host/constants.ts";
+
+setDefaultTimeout(scaled(5_000));
 
 test("sleeps", async () => {
   await Bun.sleep(60);
@@ -1638,7 +1643,7 @@ test("checks.yml runs the unit tier as one job per group the launcher defines, s
 });
 
 test.each(SCALE_RUNS)(
-  "%s: the report sees the scale the launcher resolved and whether the env file loaded, and the slow test runs under bun's default scaled by it",
+  "%s: the report sees the scale the launcher resolved and whether the env file loaded, and the slow test's declared cap scales with it",
   (_route, flags, scale, code, report, timeout) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
     const run = launch(scratch.path, [...flags, `./${UNIT_REPORT}`, `./${SLOW_FILE}`], { scale });

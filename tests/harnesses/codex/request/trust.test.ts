@@ -2,12 +2,15 @@
 // its `.git` is a directory, the main repository's root for a linked worktree, none for a directory outside any
 // repository, none behind a `.git` file without its `gitdir:` line or a `.git` entry or gitdir that is a link. The
 // lookup keys are the cwd and that root as the harness names them, the repository found in the supplied tree.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkoutTrustOf, trustLookup } from "../../../../src/harnesses/codex/request/trust.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { layRepositories, withPlacement } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The lookup keys of a placement, its checkout trust read as a derive reads it once.
 function lookup(placement: Placement): string[] {

@@ -3,7 +3,7 @@
 // link, a `.git` directory short of a piece, a gitfile naming nothing, a checkout declared bare, a tree on no
 // repository, and the two refs the status reminder names through their symbolic chains. The reader stands in for
 // `git rev-parse` in the derive, so git is the oracle here.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -28,7 +28,10 @@ import {
   remoteHeadBranch,
   repositoryAt,
 } from "../../src/git/repository.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
 import { gitEnv, scratchRepositories } from "../helpers/host/git.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // What `git rev-parse` prints for the three directories at `tree` under `env`, resolved as the reader resolves them.
 function gitDirectories(

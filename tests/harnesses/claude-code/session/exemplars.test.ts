@@ -1,7 +1,7 @@
 // The exemplars drawn from the plug-in's own session are what the writer clones: identity blanked, content emptied,
 // and enough kinds that a document from another harness writes under them. An identity left in would leak the
 // probe's own ids into every written session; a kind missing would make the writer refuse a foreign document.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
@@ -9,6 +9,7 @@ import { exemplars } from "../../../../src/harnesses/claude-code/session/exempla
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type { Exemplars } from "../../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   FULL_SESSION,
   FULL_SIDECHAIN,
@@ -20,6 +21,8 @@ import {
   writeChecked,
 } from "../harness/fixtures.ts";
 import { placed } from "../harness/lines.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const files = {
   sessionId: SESSION_ID,

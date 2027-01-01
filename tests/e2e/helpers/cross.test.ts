@@ -2,11 +2,12 @@
 // of two user turns that script a call, with that suite's files; a session counts only with an answered call and
 // text of its own; the session's texts are its own turns' after the last compaction, injected parts aside; and a
 // request lacking one of them in a text part is caught, a tool's argument or result not standing in.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Action, VERBATIM_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
 import type { ProbeSuite, ToolCall } from "../../../src/profile/probe/runner/records.ts";
 import { segmentsOf } from "../../../src/profile/probe/runner/segments.ts";
 import { documentWith } from "../../harnesses/example/harness/fixtures.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import {
   incompleteSession,
   missingTexts,
@@ -14,6 +15,8 @@ import {
   pinnedOutcome,
   sessionTexts,
 } from "./cross.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PLACEMENT = {
   home: "/tmp/home/.example",

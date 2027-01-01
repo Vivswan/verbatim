@@ -4,7 +4,7 @@
 // would keep a harness inexact for ever, a provider spelling lost between the neutral form and the wire would
 // pass as equal, a gap kind named wrongly would send the user to the wrong rule, and a leaf the launcher's own run
 // decides counted as drift would fail every check of a session the launcher cannot speak for.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import type { TrajectoryWithSteps } from "../../../src/atif/document/records.ts";
 import type { Owned } from "../../../src/harnesses/contract/records/records.ts";
 import {
@@ -27,6 +27,9 @@ import type {
   SystemBlock,
 } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const ANTHROPIC = DIALECTS.anthropic;
 // A derived request no derive named: the report's headers stay bare, which is what these cases pin.

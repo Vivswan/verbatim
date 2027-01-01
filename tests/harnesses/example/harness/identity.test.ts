@@ -2,7 +2,7 @@
 // a session the harness has not written instead of saying none yet, a file list for a session that is not there,
 // a file at the session's place that is no session passing as none yet, or a pick of the wrong session would each
 // break the probe before its first turn.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -10,7 +10,10 @@ import { SESSION_ID_GRAMMAR } from "../../../../src/harnesses/example/harness/re
 import { files, locate, mint, pick } from "../../../../src/harnesses/example/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile, SESSION_ID, sessionWith } from "./fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const STEPS = [{ source: "user", content: [{ type: "text", text: "Hello." }] }] as const;
 

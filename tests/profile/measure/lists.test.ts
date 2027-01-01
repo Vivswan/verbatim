@@ -2,9 +2,12 @@
 // every object's own key order around the one changed item (the claude-code full fixture under claude-sonnet-5-5,
 // whose live turn inserted a control message, printed that), and a leaf under a pair named by the wrong side's index
 // would send the reader to a message that is not there.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { structuralDiff } from "../../../src/profile/measure/diff.ts";
 import { type Leaf, listLeaves } from "../../../src/profile/measure/lists.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 type Message = Readonly<Record<string, unknown>>;
 const OPENING: Message = { role: "user", content: "Read the notes." };

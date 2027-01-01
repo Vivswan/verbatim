@@ -3,7 +3,7 @@
 // the written history, the `/compact` turn must send agy's summary instruction, and a fresh id must start a
 // conversation. The binary is the tier's pinned agy, installed or fetched into the tier's binary folder, and the fence
 // the tier's, settled before the binary runs at all; a binary the tier cannot have skips or fails by its rule.
-import { expect } from "bun:test";
+import { expect, setDefaultTimeout } from "bun:test";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
@@ -16,8 +16,10 @@ import {
   profileFixture,
   withScratch,
 } from "../../../harnesses/antigravity/harness/shared.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { tierProof } from "../../helpers/tier.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const MODEL = "example-model";
 const USAGE = {

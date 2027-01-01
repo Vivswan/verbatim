@@ -1,7 +1,7 @@
 // The two-run diff is what keeps a harness's own ids and timestamps out of the open gaps: a span missed would turn
 // derived off for every version, a span too wide would let a real prompt change pass as noise, and a shape match
 // that ignored the anchored ends would accept a prompt with extra text around it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/diff.ts";
 import {
   heldByStamps,
@@ -16,7 +16,10 @@ import {
   UUID_PATTERN,
   variations,
 } from "../../../src/profile/measure/unstable.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { vary } from "../../helpers/profile/variation.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** The diff entry at `path`, which the case must hold. */
 function entryAt(entries: readonly DiffEntry[], path: string): DiffEntry {

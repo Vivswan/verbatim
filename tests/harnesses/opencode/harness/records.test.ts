@@ -4,7 +4,7 @@
 // external facts the source cannot express: the routes the endpoint serves each family under (measured by one
 // fenced build per family and the host's own route table), and 2.7.0's tool gating by the id (tool/model-policy.ts).
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { gunzipSync } from "node:zlib";
 import { bundled } from "@opencode/core/models-dev/bundled";
 import {
@@ -15,6 +15,9 @@ import {
   wireOf,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import type { DialectName } from "../../../../src/request/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // One row per family the endpoint serves, the ids the GAPS gated-models row lists; the probe name and an id outside
 // every family take the plug-in's own entry.

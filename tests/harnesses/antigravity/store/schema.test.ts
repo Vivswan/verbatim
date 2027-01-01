@@ -3,7 +3,7 @@
 // against the field numbers two independent recoveries agree on, through the codec alone, and the limits of the
 // proto behind what the fidelity suite loses (the `suite` row of GAPS.md), so a rebuild that gains a field for one
 // of them fails here and reopens the row.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import protobuf from "protobufjs";
 import descriptor from "../../../../src/harnesses/antigravity/store/descriptor.json" with {
   type: "json",
@@ -14,7 +14,10 @@ import {
   STEP,
   STEP_METADATA,
 } from "../../../../src/harnesses/antigravity/store/schema.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { atifFields } from "../../census/atif-schema.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The messages the `suite` row's limits sit on, and the ATIF path prefix of a compaction's keys.
 const ERROR_DETAILS = "exa.cortex_pb.CortexErrorDetails";

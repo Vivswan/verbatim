@@ -13,7 +13,7 @@
 // The five tests at the end take the measured settings to the rendered request: the effort variable, its cap, the
 // betas switch, the attribution strings, and the workflows switch.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
@@ -29,6 +29,7 @@ import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   ATTRIBUTION_ATTACHMENT,
   ATTRIBUTION_ROW_FIELDS,
@@ -52,6 +53,8 @@ import {
   withRowsBeforeCompaction,
   withScratch,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The settings keys read, each at the values the reader keeps (every one measured; a capture measured a few more,
 // kept out as another file's words), the booleans at both: the followed keys at a value the derive renders; `$schema`, `permissions.allow`, `permissions.ask`, and `permissions.defaultMode` as

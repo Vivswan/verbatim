@@ -4,7 +4,7 @@
 // of a listed deferred tool or agent type the placement lacks (GAPS `listing-withdrawal`). A drift here is exactly
 // the diff `request --check` prints.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { omit } from "es-toolkit";
@@ -13,6 +13,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { agentStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   AFTER_COMPACTION_SESSION,
@@ -48,6 +49,8 @@ import {
   withSteps,
   wrapped,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The fixture's background agent rides on every resume: its notification, the seam newline on it, right before the text.
 const UNFINISHED = `${UNFINISHED_AGENT_NOTIFICATION}\n`;

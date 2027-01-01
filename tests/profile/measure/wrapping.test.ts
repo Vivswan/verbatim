@@ -3,10 +3,13 @@
 // message would each produce a derived request that differs from the live one on every turn. The first turn's
 // framing is read inside the user's block too: agy sends the user's text, the clock, and the settings change as
 // one text, and a reader that found the text only as a block of its own stored none of that.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { type WrappingEvidence, wrappingOf } from "../../../src/profile/measure/wrapping.ts";
 import type { FirstTurnFraming } from "../../../src/profile/store/records.ts";
 import type { Message, Request } from "../../../src/request/records.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const HARNESS = { name: "example", version: "1.0.0" };
 const NO_FRAMING = { blocks_before: [], text: { prefix: "", suffix: "" }, blocks_after: [] };

@@ -4,7 +4,7 @@
 // placement text the prompt quotes. A wrong name runs under a repair note, a wrong key fails as invalid arguments, a
 // summary off the template fails the compaction, and identical placements would let a cloned prompt pass as
 // derived. The edit step follows the tool the harness offers: patch under the gpt ids it gates, edit elsewhere.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { basename } from "node:path";
 import { Glob } from "bun";
 import { parse as parseYaml } from "yaml";
@@ -15,6 +15,9 @@ import type {
   ProbeSuite,
 } from "../../../../src/profile/probe/runner/records.ts";
 import { PROBE_MODEL } from "../../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The tool names and required keys as the 2.7.0 request lists them, and the headings of its compaction template,
 // copied from the probe's evidence: the test guards the probe against a renamed tool, a wrong key, or a dropped

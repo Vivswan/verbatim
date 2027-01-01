@@ -2,8 +2,9 @@
 // only through `scaled`: biome/no_literal_timeout.ts refuses it under tests/. The rule runs on biome's JavaScript
 // plugin runtime, a developer preview whose API may move in a patch release, and a plugin that stopped firing passes
 // `biome ci` as quietly as the ban it guards, so each form is planted here and linted through the installed biome.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mapValues } from "es-toolkit";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import {
   type BiomeDiagnostic,
   byLine,
@@ -13,6 +14,8 @@ import {
   type PlantedRow,
   plantedSource,
 } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // Every plugin reports under `plugin`; the message names the suppression, which tells this plugin's diagnostics apart.
 const PLUGIN = "plugin";

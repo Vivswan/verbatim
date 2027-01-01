@@ -6,13 +6,16 @@
 // version refuse by behavior name with the line, which is what a reader passes on; a gap, an overlap, and the
 // registry a line keeps are the registry census's controls. A line or a declaration out of grammar refuses at
 // construction, so a behavior file fails at load and never at a read.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   behavior,
   type Line,
   lineOf,
   type Rules,
 } from "../../../../src/harnesses/contract/harness/behavior.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const LINE = lineOf("0.172.0", "0.180.0");
 const TWO_ROWS = "two rows for one call";

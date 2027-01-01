@@ -17,7 +17,7 @@
 //
 // Its outcome is the `conformance` row under each harness, so the page says what a caller writing ATIF from the
 // spec alone meets at each store.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +66,8 @@ import { fixtureDb, withScratch } from "../../antigravity/harness/shared.ts";
 import { fixture as claudeCodeFixture } from "../../claude-code/harness/refusal-cases.ts";
 import { readFixtureDocument } from "../../codex/harness/fixtures.ts";
 import { fixtureDocument } from "../../opencode/harness/store.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The workspace a written session claims when the fixture's trajectory names no cwd.
 const WORKSPACE = "/home/example/project";

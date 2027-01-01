@@ -1,7 +1,7 @@
 // The CLI's contract with callers outside src/: the npm-build hook reads the --version line, scripts rely on exit 2
 // for every refusal and on a usage error naming its command, and a wrong flag is refused before any binary is
 // probed, whichever harness stands on the line.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import manifest from "../../../package.json" with { type: "json" };
 import { ancestry, labelOf, tree } from "../../../src/cli/app/help.ts";
@@ -10,6 +10,8 @@ import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { nonsenseClaude } from "./nonsense-claude.ts";
 import { verbatim, verbatimWith } from "./run.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 const FENCE_REFUSED = /option '--fence <fence>' argument 'bad' is invalid\. Allowed choices are /;
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [

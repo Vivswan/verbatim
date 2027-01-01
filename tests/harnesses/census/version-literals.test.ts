@@ -7,10 +7,11 @@
 // src/harnesses/, and under tests/, where the plugin does not reach. The allow entries in biome.local.jsonc are the
 // plug-ins' literals from before their behavior files; one whose file holds none is stale, so each file is linted
 // again at a path the entry does not cover, and a planted emptied file shows the check can fail.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { parse } from "jsonc-parser";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import {
   type BiomeDiagnostic,
   byLine,
@@ -20,6 +21,8 @@ import {
   type PlantedRow,
   plantedSource,
 } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const PLUGIN = "plugin";

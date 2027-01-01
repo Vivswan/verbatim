@@ -1,7 +1,7 @@
 // Every reader of a document must agree on which trajectory and model it means: a root picked by position where a
 // child sits first, or a model read from the agent alone where only the steps name one, would make one command
 // refuse a document another accepts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -20,6 +20,9 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // A new schema owner of `model` needs a decision on whether `modelOf` reads it: one not listed here fails the test.
 const MODEL_OWNERS = {

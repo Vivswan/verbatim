@@ -1,7 +1,7 @@
 // The canonical messages render.ts builds, measured through the derive: replay of a cut response, item ids and phases,
 // reasoning items, the joins each dialect makes, attachments, and equality with @opencode/core's own builders.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
@@ -17,7 +17,7 @@ import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
 import {
   bigImages,
@@ -44,6 +44,8 @@ import {
   wire,
   withSteps,
 } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The oracle runs @opencode/core's own builders over every case, far past bun's default cap on a loaded box.
 const ORACLE_CAP = scaled(60_000);

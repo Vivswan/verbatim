@@ -2,7 +2,7 @@
 // must give the bytes the second gives it, jsonl and archive, and refuse what the second refuses at the same line,
 // or `from` on a store that streams writes another file than `from` on one that reads whole. Nothing else holds the
 // two together: the step records are spelled before the headers exist, and the headers from summaries.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -35,7 +35,10 @@ import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
 import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { refusal, rejection } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const META = { schema_version: "ATIF-v2.0", document_type: "trajectories" } as const;
 const AGENT_STEP: Step = {

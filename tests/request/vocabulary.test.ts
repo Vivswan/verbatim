@@ -4,7 +4,7 @@
 // ordered pair, a hand-authored source body, the exact target body and the dropped paths; a census of every rendered
 // body's keys against the dialect's own table, same-dialect over its fixtures and across every pair, the target's
 // parse taking the body back; and an invented key at every site kept same-dialect and listed once across.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { deepStrictEqual } from "node:assert/strict";
 import { fieldPath } from "../../src/harnesses/contract/walk/paths.ts";
 import { DIALECTS } from "../../src/request/dialects.ts";
@@ -12,6 +12,7 @@ import type { DialectName } from "../../src/request/records.ts";
 import { translate } from "../../src/request/translate.ts";
 import { type JsonObject, losslessJson } from "../../src/shared/json.ts";
 import { covered } from "../harnesses/census/record-census.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import {
   fixtures,
   HARNESS,
@@ -23,6 +24,8 @@ import {
   REFUSED,
 } from "./fixtures.ts";
 import { extraKeysOf, outside, SAME_DIALECT_ONLY } from "./vocabulary.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // A minimal body per dialect, and the same body carrying every key the same-dialect exemption names.
 const CONTROLS: { readonly [N in DialectName]: readonly [JsonObject, JsonObject] } = {

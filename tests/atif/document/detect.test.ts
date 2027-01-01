@@ -1,10 +1,13 @@
 // The spec's format detection is an external fact: it decides which reader a file gets, and nothing else in the
 // repository would notice a v1 document routed into the v2 reader. Every fixture is classified, plus the
 // minified v1 form, which no fixture is stored as.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { type AtifFormat, detectAtifFormat } from "../../../src/atif/document/detect.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const EXPECTED: Readonly<Record<string, AtifFormat>> = {

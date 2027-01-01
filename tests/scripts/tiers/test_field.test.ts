@@ -8,7 +8,7 @@
 //
 // The example harness stands in for the shipped harnesses against a local provider stub behind a path prefix, the one
 // endpoint a unit test may post to; the stub takes the key under one header alone, as a gateway may require.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,9 +17,12 @@ import type { VerifyResult } from "../../../src/api/entry/index.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "test_field.ts");

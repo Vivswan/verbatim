@@ -6,7 +6,8 @@
 // spellings that would slip past a denylist: a new top-level folder, an api module behind the entry, two
 // dot-normalized paths, and the depths beside the CLI's own, one shallower and one deeper, from which the entry
 // and the shared modules are out of reach.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import {
   byLine,
   expectedNamed,
@@ -15,6 +16,8 @@ import {
   type PlantedRow,
   plantedSource,
 } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 const COMMONJS = "lint/style/noCommonJs";

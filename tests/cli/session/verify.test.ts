@@ -3,7 +3,7 @@
 // it, or exit 0 over a failed row would each hide what the owner asked to see. The example runs the whole chain
 // green; a codex rollout under a planted profile, with no binary to be had, shows the rows up to the check that
 // cannot run.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { VERIFY_STEPS, type VerifyResult } from "../../../src/api/entry/index.ts";
@@ -13,12 +13,15 @@ import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
 import { HOME_TOOL, writeToolsFile } from "../../harnesses/example/harness/fixtures.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { exampleSessionFile, fixture } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 const CODEX_ROLLOUT = resolve(import.meta.dir, "../../fixtures/sessions/codex/text-turn.jsonl");
 const CODEX = "codex@0.180.0";

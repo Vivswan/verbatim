@@ -1,8 +1,11 @@
 // The skills listing against Codex's budget (`render_catalog`, `build_aliased_catalog`, `aliased_render_is_better`):
 // a listing that fits whole under its roots table and costs less than by full paths passes; one Codex would spell
 // by full paths, or trim, refuses by name with its costs.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { checkListing, type ListedSkill } from "../../../../src/harnesses/codex/request/listing.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const INTRO =
   "A skill is a set of local instructions to follow that is stored in a `SKILL.md` file. Below is the list of skills that can be used. Each entry includes a name and a short path that can be expanded into an absolute path using the skill roots table.";

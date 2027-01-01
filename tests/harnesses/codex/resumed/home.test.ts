@@ -5,7 +5,7 @@
 // (`history/src/lib.rs`): the thread's newest owned compaction checkpoint decides over the session_meta's list, a
 // fresh compaction's own checkpoint from the writer's exemplar among them, another thread's not, ownership read as
 // a parsed UUID under the written identity or the kept original, each named by its source.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
 import { stringify as stringifyToml } from "smol-toml";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
@@ -19,7 +19,10 @@ import {
   restoredDynamicTools,
 } from "../../../../src/harnesses/codex/resumed/home.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { PROFILE_LITE } from "../request/helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PATH = "/home/example/.codex/config.toml";
 const PLACEMENT = {

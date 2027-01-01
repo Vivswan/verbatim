@@ -1,9 +1,12 @@
 // The transcript mirror is the one independent witness of what the decoder reads out of the database; a decoder
 // that misread a field would go unnoticed if the cross-check stopped comparing it or compared it loosely.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { fixtureDb, TRANSCRIPT, withScratch } from "../harness/shared.ts";
 import { mirrorDisagreements, readTranscript } from "./mirror.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("the fixture transcript agrees with the fixture database on every compared field", async () => {
   const conversation = await withScratch((dir) => readConversation(fixtureDb(dir)));

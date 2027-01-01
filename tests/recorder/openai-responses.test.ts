@@ -1,13 +1,16 @@
 // The Responses voice against the provider's documented shapes: an output item the SDKs' schemas reject, an
 // event missing from the sequence the streaming reference lists, a sequence number off by one, or usage written
 // under the wrong detail key would pass the recorder and fail inside the harness.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { openaiResponsesVoice } from "../../src/recorder/openai-responses.ts";
 import type { ScriptedTurn, SseEvent, Stamp } from "../../src/recorder/records.ts";
 import { openaiResponses } from "../../src/request/openai-responses.ts";
 import type { JsonObject, JsonValue } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { fixtures, HARNESS, HEAD } from "../request/fixtures.ts";
 import { toolTurn } from "./turns.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const WIRES = new Map(fixtures("openai-responses"));
 const TOOL_CALL_WIRE = WIRES.get("tool-call") as JsonObject;

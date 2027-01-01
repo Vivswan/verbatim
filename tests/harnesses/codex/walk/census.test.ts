@@ -3,7 +3,8 @@
 // the page, the one its class in ATIF_FIELDS calls for; a leaf under a holder refused, own, or derived whole rides
 // in the holder's name. Apart from differential.test.ts, which holds the differential, so that each file stays
 // readable at its size.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   atifFieldsBullets,
   DERIVED_BULLET,
@@ -14,6 +15,8 @@ import {
 } from "../../../helpers/repo/gaps_rows.ts";
 import { ATIF_SHAPES, atifFields, censusOf, placementFaults } from "../../census/atif-schema.ts";
 import { ATIF_FIELDS } from "./expected.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // GAPS `atif-fields` places every field the census offers in exactly one list: a refused field under its shape's
 // bullet (a leaf under a holder refused whole rides in the holder's name), the store's own under the own bullet,

@@ -3,10 +3,11 @@
 // carried by a case of the walk, refused under its shape's or the part bullet, the store's own on read back, or
 // derived by the file; the page is held to the census both ways, and the filled bullet names the carried fields the
 // store fills where the document names none: carried fields, and a sidechain's two links.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { isDeepStrictEqual } from "node:util";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   atifFieldsBullets,
   DERIVED_BULLET,
@@ -28,6 +29,8 @@ import {
   type Mutation,
   ruleRefusals,
 } from "./edit-anything.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The header fields carriedHeaderOf holds, in its order: each one's classification key and the keys the walk
 // refuses it under. A sidechain's links, which linksOf holds, are classified by the session's rule (refused) and

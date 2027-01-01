@@ -5,13 +5,16 @@
 // license file, a NOTICE, a directory named LICENSE, a `SEE LICENSE IN` file, a text holding a fence and opening on a
 // blank line of spaces, and a package with no license file each come out in the shape the file carries, and a
 // manifest naming its license in any form but a string is refused by path.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bundles } from "../../../scripts/bundle_entries.ts";
 import { BEGIN, bundledPackages, END, withNotices } from "../../../scripts/third_party_notices.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { layUnder } from "../../helpers/host/fs.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const NOTICES = join(resolve(import.meta.dir, "..", "..", ".."), "THIRD_PARTY_NOTICES.md");
 const PLANTED: Readonly<Record<string, string>> = {

@@ -4,7 +4,7 @@
 // blocks, which of them is an item of its own and which joins a run (`merge_world_state_updates`), the hash a
 // declaration is recorded under (`WorldStateHash::from_json`), the deferred namespaces listing a later turn
 // carries, and the shapes no probe measured, each refused by name.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
@@ -20,6 +20,7 @@ import type {
 } from "../../../../src/harnesses/contract/records/records.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { FIXTURES, linesOf, PROFILE, readFixtureDocument } from "../harness/fixtures.ts";
 import {
@@ -37,6 +38,8 @@ import {
   withPlacement,
   worldStatePath,
 } from "../request/helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const HASH = (letter: string): string => letter.repeat(40);
 

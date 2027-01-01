@@ -7,7 +7,7 @@
 // to the live side: a file not offered, or a malformed one posted, would hide the home's tools from a check. The
 // home's hooks file is the one thing the script starts outside the process: a command not run, run elsewhere than
 // the workspace, or its output left out of the prompt would make --live agree with a derive that refuses it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -32,6 +32,7 @@ import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import type { FunctionTool } from "../../../../src/request/records.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import {
   exampleProfile,
   FAILING_COMMAND,
@@ -49,6 +50,8 @@ import {
   writeHooksFile,
   writeToolsFile,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const ASK: { readonly type: "user"; readonly text: string } = {
   type: "user",

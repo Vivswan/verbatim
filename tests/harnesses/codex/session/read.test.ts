@@ -3,7 +3,7 @@
 // left inline instead of in the blobs, a reasoning item dropped, usage left off the step, a context line missing
 // from the extension, a rollout refused for its version alone, or a line out of shape read as if it fit instead of
 // refused by name.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -35,6 +35,7 @@ import { versionNotice } from "../../../../src/harnesses/contract/harness/harnes
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   type Line,
@@ -46,6 +47,8 @@ import {
   writeInto,
   writeRollout,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 const META_LINE =

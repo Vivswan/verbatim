@@ -1,6 +1,6 @@
 // A retained record out of the shape the reader wrote, one case per field the writer reads off it: the record goes
 // whole at its path with the schema's deepest fault as the reason, and the step writes fresh.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { getInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import {
@@ -14,6 +14,7 @@ import schema from "../../../../src/harnesses/claude-code/store/record.schema.js
 };
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   type Case,
   type Edit,
@@ -30,6 +31,8 @@ import {
   withRow,
   withStep,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The mark alone goes, by its path, on a text whose extras stand beside it.
 function injectedPath(part: string): string {

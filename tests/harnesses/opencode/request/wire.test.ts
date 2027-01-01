@@ -3,7 +3,7 @@
 // span aside on its own. The compile sends nothing, spells the Responses cache key as 2.7.0 does, and refuses by
 // name a live option it sets differently.
 
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Message } from "@opencode/ai";
 import { AI, ai } from "@opencode/ai/effect";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
@@ -22,10 +22,13 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Head } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { keysTo, planted } from "../../census/record-contract.ts";
 import { expectUnwritable } from "../harness/refusals.ts";
 import { PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
 import { derive, scratch, wire } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const sessionId = Schema.decodeUnknownSync(Session.ID);
 

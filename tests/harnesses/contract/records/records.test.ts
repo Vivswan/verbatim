@@ -2,7 +2,7 @@
 // is cached under, so a parse that let a path separator or a second "@" through, or a print that spelled a ref
 // differently from the input, would scatter the cache where no later lookup finds it. A field path is spelled by
 // the writers and read by the CLI's --drop-unsupported, which must agree on every key kind.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import type { SchemaKind } from "../../../../src/atif/schema/position.ts";
@@ -27,7 +27,10 @@ import {
   withoutFields,
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { twoTrajectories } from "../../../helpers/atif/lineage.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { freeJsonPositions } from "../../census/atif-schema.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const ROUND_TRIPS = [
   ["claude-code", { name: "claude-code" }],

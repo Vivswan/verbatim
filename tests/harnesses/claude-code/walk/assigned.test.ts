@@ -3,7 +3,7 @@
 // kept where one can be, then the fewest records dropped, ties by document order. The search stays here as the
 // model, so the two must agree on every colliding set the search still finishes, hand-built and generated, and
 // the assignment must finish a set the search cannot. A disagreement is a ruling moved.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import seedrandom from "seedrandom";
 import { SESSION_FILE_SUFFIX } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
@@ -13,6 +13,9 @@ import {
   type Landing,
 } from "../../../../src/harnesses/claude-code/walk/identities.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The regression case's size, a set the search would not finish; the solver proves the class, not this bound.
 const MANY = 30;

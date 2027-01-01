@@ -1,8 +1,11 @@
 // The schema reading takes a composition as the inventory of what its branches declare, so a definition wrapped in
 // a branch reads as what the branch says: a free object behind an allOf is free, and the fields of every branch
 // are the record's, whatever the branches would let a value hold together.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Placed, RECORD_SCHEMA, typedAt } from "../../../src/atif/schema/position.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("a composition reads as the inventory of its branches: free when one is, the fields of all of them, and nothing beyond", () => {
   const wrapped: Placed = {

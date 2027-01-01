@@ -11,9 +11,9 @@
 // builds would hold the gate alone) and core for every other file.
 // A group's files go to `bun test` as a list, so each file runs in exactly one group.
 //
-// Under VERBATIM_TEST_CAP_SCALE, bun's default per-test cap is raised by the same scale as the files' own caps.
-// The variable is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the resolved
-// scale goes to the test process under the same name, so an env file bun loads for that process cannot split the two.
+// VERBATIM_TEST_CAP_SCALE is read once here (tests/helpers/host/constants.ts, which refuses an invalid value) and the
+// resolved scale goes to the test process under the same name, so an env file bun loads for that process cannot set
+// another under the caps every test file declares.
 //
 // The test process gets the host threads its run may use under VERBATIM_THREADS, the library's own variable: the
 // host's divided by the test runs the machine runs at once, VERBATIM_TEST_LANES in the launcher's own environment,
@@ -53,7 +53,7 @@ import { messageOf } from "../src/shared/error.ts";
 import { directoryStandsAt, errorCode, isMissing, resolvedDirectory } from "../src/shared/fs.ts";
 import { integerOf } from "../src/shared/json.ts";
 import { isRunning, tempVariables } from "../src/shared/temp.ts";
-import { CAP_SCALE, SCALE_VARIABLE, scaled } from "../tests/helpers/host/constants.ts";
+import { CAP_SCALE, SCALE_VARIABLE } from "../tests/helpers/host/constants.ts";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const LAUNCHER_MARK = "VERBATIM_TEST_LAUNCHER";
@@ -62,11 +62,6 @@ const LANES_VARIABLE = "VERBATIM_TEST_LANES";
 const TIER_MARK = "VERBATIM_TEST_TIER";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
-// bun's own per-test cap, which --timeout replaces for the files that set none; a file's setDefaultTimeout wins over both.
-const BUN_DEFAULT_TIMEOUT = 5_000;
-// At 1 bun keeps its own default.
-const TIMEOUT_ARGS: readonly string[] =
-  CAP_SCALE === 1 ? [] : ["--timeout", String(scaled(BUN_DEFAULT_TIMEOUT))];
 // The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
 // rmdir through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
 // the staged write's tests hand to a reader. taskset pins the CLI to one host thread for the one-permit build.
@@ -655,7 +650,7 @@ async function runTests(run: Run, threads: number): Promise<number> {
   process.on("SIGINT", forward);
   process.on("SIGTERM", forward);
   try {
-    child = Bun.spawn([...run.command, ...TIMEOUT_ARGS, ...run.args, ...files], {
+    child = Bun.spawn([...run.command, ...run.args, ...files], {
       cwd: REPO_ROOT,
       env: launcherEnv(home, runDir, run.tier, threads),
       stdio: ["inherit", "inherit", "inherit"],

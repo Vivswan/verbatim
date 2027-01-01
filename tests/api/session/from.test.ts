@@ -1,7 +1,7 @@
 // `from` through the library hands back the document `to` wrote, the newest session when no id is given; serialized,
 // it is the ATIF v2 file the suite's trajectory was written from, as text or as an archive carrying the blobs, and
 // `writeAtif` lays it out by the path's suffix.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,8 +15,11 @@ import {
 } from "../../../src/api/entry/index.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { sessionDocumentOf } from "../../../src/harnesses/contract/records/stream.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const EXAMPLE = { name: "example" };
 

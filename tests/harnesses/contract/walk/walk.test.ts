@@ -2,7 +2,7 @@
 // folds a container's reasons over its children's, and judges a derived field on the document the other drops leave;
 // the encoding, the document's own records and verbatim's namespace are refused by the one rule every store calls.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
@@ -52,6 +52,9 @@ import {
 } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { twoTrajectories } from "../../../helpers/atif/lineage.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // Two rules meeting at one part name its path twice; a list that drops by path must see it once, or the drop
 // of the first shifts a neighbour under the second.

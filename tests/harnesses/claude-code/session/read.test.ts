@@ -1,7 +1,7 @@
 // Where each kind of row lands in ATIF: a mapping that slipped (a tool result on the wrong action, a thinking block
 // read as text, an image without its bytes, a sidechain detached from the call that spawned it) would still produce
 // a valid document.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { ContentPart, Step } from "../../../../src/atif/document/records.ts";
@@ -28,6 +28,7 @@ import {
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
@@ -55,6 +56,8 @@ import {
   sessionPath,
   uuidAt,
 } from "../harness/hand-built.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const HELLO_DIGEST = "urn:sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 

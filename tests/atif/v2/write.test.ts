@@ -1,7 +1,7 @@
 // What a harness reader may leave out and still get a valid file: the derived fields the writer fills, the
 // invalid in-memory documents it refuses instead of writing, and the two on-disk shapes, a file with a blobs/
 // tree and a .atif.tar.zst archive, each reading back to the same document and bytes.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   lstatSync,
   mkdirSync,
@@ -29,7 +29,7 @@ import { refusal, rejection } from "../../helpers/atif/refusal.ts";
 import { spelledTwice } from "../../helpers/atif/spelled_twice.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../../helpers/host/child.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import {
   byteNamesTaken,
   listed,
@@ -37,6 +37,8 @@ import {
   SPELLINGS,
   spelledDirectory,
 } from "../../helpers/host/fs.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const META = { schema_version: "ATIF-v2.0", document_type: "trajectories" } as const;
 const USER_STEP: Step = {

@@ -3,7 +3,7 @@
 // ATIF gains, or one the tables drop or take in, shows on the page the day it moves; and every field the schema
 // offers is in exactly one of the four classes (carried, refused, the store's own, derived by the file), each list
 // its own, so a field in two shows as two.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
@@ -21,6 +21,8 @@ import {
 } from "../../../helpers/repo/gaps_rows.ts";
 import { atifFields, atifPaths, censusOf, placementFaults } from "../../census/atif-schema.ts";
 import { FIXTURES, fixtureDb, withScratch } from "../harness/shared.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 type Kind = keyof typeof CARRIED;
 

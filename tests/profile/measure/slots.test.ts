@@ -4,7 +4,7 @@
 // two-run diff to show it. A value equal to a literal the request carries (a tag name, an item type, a piece
 // opening) marked away would lose the derive its boundary, with the build's own derivation, under the same value,
 // none the wiser.
-import { expect, onTestFinished, test, vi } from "bun:test";
+import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { platform, release, tmpdir, type } from "node:os";
 import { join } from "node:path";
@@ -47,9 +47,12 @@ import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store
 import { memberNameOf } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { git, initRepository, scratchRepositories } from "../../helpers/host/git.ts";
 import { censusNotes, markingOf } from "../../helpers/profile/census.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 /** A live request of `body` under no query and `headers`, none by default. */
 function live(body: JsonObject, headers: Record<string, string> = {}): LiveRequest {

@@ -5,7 +5,7 @@
 // base part on a step that goes whole, a kept usage line that would attach to an uncounted response, and a kept
 // turn whose steps all went. Apart from differential.test.ts, which holds the edit vocabulary, so that each file
 // stays readable at its size.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 
 import { join } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
@@ -38,6 +38,7 @@ import { pathUnder } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { freshDocument } from "../../../../src/profile/probe/runner/run.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   basePart,
@@ -61,6 +62,8 @@ import {
   writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "./differential.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const UNSPELLED = "a\uD800b";
 

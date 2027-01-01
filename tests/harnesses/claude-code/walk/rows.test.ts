@@ -4,7 +4,7 @@
 // the values the rows give back as given. Most cases write the document through the production writer and read it
 // back, a few read the walk alone; the case machinery is ../harness/refusal-cases.ts, the tables refusals.test.ts.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { omit } from "es-toolkit";
 import type {
@@ -25,6 +25,7 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/wa
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   OWN_ROWS_SESSION,
@@ -83,6 +84,8 @@ import {
   withStep,
   withTrajectory,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** The several-block document and its one-result control, read from the hand-authored home. */
 async function pair(home: string): Promise<{ several: SessionDocument; control: SessionDocument }> {

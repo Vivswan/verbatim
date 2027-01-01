@@ -10,7 +10,7 @@
 // VERBATIM_NPM_REGISTRY: `latest` is the launcher package's tag, the tarball at that version with this platform
 // appended, the vendor directory chosen for this platform among the others, and the package kept whole behind the
 // link; the pipeline's own test holds the rest.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -36,9 +36,12 @@ import {
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";
 import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const SESSION = "00000000-0000-4000-8000-000000000001";
 // The directory the platform package names for each platform: the spec the launcher's selection must meet.

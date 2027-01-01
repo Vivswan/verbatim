@@ -8,16 +8,19 @@
 //
 // The cache is the test's own scope, which the plant goes with, and the preload puts the launcher's variables
 // back after every test, so the build, the plant, and every run share the one test.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { resolveHarness, to, verify } from "../../../src/api/entry/index.ts";
 import { type CacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import { HOME_TOOL, writeToolsFile } from "../../harnesses/example/harness/fixtures.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const KEY = { harness: { name: "example", version: "1.0.0" }, model: PROBE_MODEL };
 const PLANTED = " Planted.";

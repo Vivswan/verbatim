@@ -3,7 +3,7 @@
 // kept header's provenance, a stored world's retained marker), and the refusals by name around it (a stored world
 // under a switch, a compaction Codex runs under the previous model, the built-in provider's passthrough).
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
 import type { StepExtension } from "../../../../src/harnesses/codex/harness/records.ts";
@@ -16,6 +16,7 @@ import type {
 } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { PROFILE, readFixtureDocument, withModel, withSteps } from "../harness/fixtures.ts";
 import {
@@ -32,6 +33,8 @@ import {
   withPlacement,
   worldStatePath,
 } from "../request/helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The model-switch tests share one reading of the text-turn fixture: the thread without its stored world (a
 // written session keeps none), the kept world lacking its `model` key, the history with its user step gone, the

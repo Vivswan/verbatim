@@ -5,11 +5,14 @@
 // end. What would drift silently: a byte count read as a character count, or a cut landing inside a multi-byte
 // character, which the pinned binary never writes.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   truncatedOutputItems,
   truncatedToTokens,
 } from "../../../../src/harnesses/codex/resumed/truncate.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const E = "\u00e9";
 

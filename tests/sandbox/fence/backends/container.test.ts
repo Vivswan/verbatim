@@ -1,7 +1,7 @@
 // The image pull is the one network step a container-fenced run needs and the fence itself never takes: a pull
 // through the wrong runtime, a pull that did not run the pull command, a failed pull passed over, or a missing
 // runtime reported vaguely would each leave the fenced run to fail later with the image absent.
-import { expect, onTestFinished, test, vi } from "bun:test";
+import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,8 +11,11 @@ import {
   pullImage,
 } from "../../../../src/sandbox/fence/backends/container.ts";
 import type { RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { stubRuntime } from "../select/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
 const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];

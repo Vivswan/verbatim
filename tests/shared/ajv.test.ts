@@ -1,10 +1,13 @@
 // The picker exists for a failing anyOf: Ajv reports each branch's error, the first branch's first. Each case is a
 // value against a union, the pick what a refusal then names, under allErrors false as every store validates; the
 // first case is the input src/shared/ajv.ts refuses better-ajv-errors on.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import Ajv2020 from "ajv/dist/2020.js";
 import { deepestError } from "../../src/shared/ajv.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // A record shape told apart by `type` and closed to its keys, as the stores' schemas have them.
 const BRANCH_A: JsonObject = {

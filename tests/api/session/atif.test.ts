@@ -4,7 +4,7 @@
 // The blobs are the ones the document names: a tool argument that merely looks like a blob reference is never
 // read as one, a walk that forgets a Modifiable owner drops a truncation blob in silence, and a blob in memory that
 // does not hash to its digest is refused as one beside a file is.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,6 +18,9 @@ import {
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { deltaGrandchild } from "../../helpers/atif/lineage.ts";
 import { rejection } from "../../helpers/atif/refusal.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const MEDIA_BYTES = new Uint8Array([1]);
 const MEDIA = sha256Urn(MEDIA_BYTES);

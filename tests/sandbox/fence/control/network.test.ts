@@ -2,13 +2,16 @@
 // no-route code proves a fence: a code mapped to the wrong reading, a check claiming a reading its code does not
 // support, or a decision taking an answered connect for isolation would each let a probe reach the real network
 // while the profile said it did not.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   fenceHolds,
   outboundReadingOf,
   parseNetworkCheck,
 } from "../../../../src/sandbox/fence/control/network.ts";
 import type { NetworkCheck } from "../../../../src/sandbox/fence/select/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const DECISIONS: readonly [loopback: boolean, code: string, holds: boolean][] = [
   [true, "ENETUNREACH", true],

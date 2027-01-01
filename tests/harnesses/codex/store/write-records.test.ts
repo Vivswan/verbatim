@@ -2,7 +2,7 @@
 // cannot take written back, a record not of the reader's shape (extension.schema.json) trusted, or a kept item
 // id or response id another holder carries. Apart from differential.test.ts, which holds the differential over
 // every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
   copyFileSync,
@@ -38,6 +38,7 @@ import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts"
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { edited, planted, without } from "../../census/record-contract.ts";
 import {
   baseTextOf,
@@ -61,6 +62,8 @@ import {
   writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "../walk/differential.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 

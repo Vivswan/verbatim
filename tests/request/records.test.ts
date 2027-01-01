@@ -1,7 +1,7 @@
 // The origins a derive lays on a request after its dialect's round trip: a count or an index that disagrees with
 // the request is a derive's defect, and one that passed silently would name the wrong step in every --check and
 // --map that followed.
-import { expect, expectTypeOf, test } from "bun:test";
+import { expect, expectTypeOf, setDefaultTimeout, test } from "bun:test";
 import {
   type Origins,
   originsOf,
@@ -10,6 +10,9 @@ import {
   type TextPart,
   withOrigins,
 } from "../../src/request/records.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const BARE: Request = {
   harness: { name: "example-harness", version: "1.0.0" },

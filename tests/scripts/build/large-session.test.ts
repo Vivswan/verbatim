@@ -9,7 +9,7 @@
 //            by name with the limit
 //   lineage -> a reverted codex thread whose retained prefix is six 100 MB rows: the prefix is read up to the
 //              offset line by line, and the writer lays each file line by line, the base offset counted as emitted
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -33,7 +33,7 @@ import { EXIT_USAGE } from "../../../src/cli/app/records.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { buildPackage, PACKAGE_BUILD_CAP, PACKAGE_BUILD_MS } from "../../helpers/repo/build.ts";
 import {
@@ -43,6 +43,8 @@ import {
   plantSession,
   writeGeneratedSession,
 } from "../../helpers/sessions/claude_code.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const V8_MAX_STRING_LENGTH = 0x1fffffe8;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";

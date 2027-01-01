@@ -2,7 +2,7 @@
 // workspace's, each named by its frontmatter or its folder; the probe's own skill leaves the cloned listing and the
 // bundled entries stay. A listing cloned whole would be right only for a placement with the probe's skills. The
 // rules pinned here are what 2.1.353 printed for a placement authored to show each one.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -10,7 +10,10 @@ import {
   skillOfText,
   withSkillListing,
 } from "../../../../src/harnesses/claude-code/listings/skills.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withScratch } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const CLONED = [
   "# Environment",

@@ -3,7 +3,7 @@
 // directory rules, the quoting of a path, the ignore files at each precedence under git's letter case, the mode
 // bits, submodules, the branch header, and the settings that reshape the listing; and the states the reader names
 // and refuses, each seen to differ from the matrix's own reading. git is the oracle: the harness prints its output.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
@@ -25,8 +25,10 @@ import { gitConfiguration } from "../../src/git/config.ts";
 import { recentCommits } from "../../src/git/history.ts";
 import { type Repository, repositoryAt } from "../../src/git/repository.ts";
 import { type StatusOutcome, shortStatus } from "../../src/git/status.ts";
-import { scaled } from "../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { committedRepository, git, gitEnv } from "../helpers/host/git.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPOSITORY_CAP = scaled(60_000);
 

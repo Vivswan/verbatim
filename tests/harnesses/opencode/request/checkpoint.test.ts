@@ -6,7 +6,7 @@
 // replayed one is not due for a compaction until a response is counted after it. No probe produced any of these, so
 // the package is the oracle for what it renders, and history.ts's rules are pinned by their shape.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Message } from "@opencode/ai";
 import {
   boundMedia as coreBoundMedia,
@@ -21,8 +21,11 @@ import {
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { compactionOutcome } from "../../../../src/harnesses/opencode/harness/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
 import { blocks, derive, scratch, shapes, wire, withSteps } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const SESSION = "ses_example000000000000000000root";
 const SUBAGENTS: JsonObject[] = [

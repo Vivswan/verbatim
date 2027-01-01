@@ -2,7 +2,7 @@
 // guess: a missing table or a column set that drifted would otherwise map rows to the wrong fields without a
 // word. The version column of a session row is no shape: rows another OpenCode wrote read, and the version they
 // carry rides on the trajectory, named against the verified one and taken back by the writer's walk.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { OPENCODE_VERSION } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { walk } from "../../../../src/harnesses/opencode/walk/walk.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   buildStore,
   fixture,
@@ -19,6 +20,8 @@ import {
   type RowsFixture,
   type SchemaFixture,
 } from "../harness/store.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const CASES: readonly {
   readonly name: string;

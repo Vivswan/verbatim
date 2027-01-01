@@ -2,7 +2,7 @@
 // catalog's own fields decide (a slug's visibility and route, the line a binary prints, the label beside a gateway
 // id), opencode's list is the source pins' union under the plug-in's own wire rule, and the order where a catalog
 // has none is the version rule. The binaries are read by scripts/pins_catalog.ts alone; nothing here runs one.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { wireOf } from "../../../src/harnesses/opencode/harness/records.ts";
 import {
   agyLabelCandidates,
@@ -18,7 +18,10 @@ import {
   opencodeStrings,
   versionOf,
 } from "../../helpers/repo/catalog.ts";
+import { STORE_CAP } from "../host/constants.ts";
 import type { Family } from "./pins.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const CODEX_CATALOG = {
   models: [

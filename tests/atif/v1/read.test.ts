@@ -1,6 +1,6 @@
 // The v1 migration as the spec's reference fixes it: each v1 fixture reads to its hand-written v2 twin, byte for
 // byte, and the files a v1 document names resolve beside it and nowhere else.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -14,7 +14,10 @@ import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../helpers/host/fs.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIXTURES = join(import.meta.dir, "..", "..", "fixtures", "atif");
 const V1_FIXTURES = readdirSync(FIXTURES)

@@ -2,7 +2,7 @@
 // workspace claimed from the wrong source, would make every converted session unusable without an error; a field
 // the store cannot carry written away in silence would make a converted session say less than its trajectory
 // without a word, so the refusal names every path and the one flag that drops them lists each.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,13 +28,15 @@ import { writeProfile } from "../../../src/profile/store/store.ts";
 import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
-import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
+import { CLI_CAP, STORE_CAP, scaled } from "../../helpers/host/constants.ts";
 import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { fixture, nestedRootFile } from "../app/fixture.ts";
 import { verbatim, verbatimWith } from "../app/run.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 // Fixture profiles are planted in the launcher's cache so `to codex@<verified>` and `to opencode@<verified>` need no
 // binary: codex's store cannot carry what the suite's trajectories say, and opencode's keys a session by an id it

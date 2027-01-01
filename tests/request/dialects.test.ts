@@ -1,7 +1,7 @@
 // The three dialects against their hand-authored bodies, one case list over all of them: a key the neutral form
 // forgets, a spelling render normalizes away, a usage detail read from the wrong level, or a malformed value passed
 // through instead of refused shows here before the recorder's live-vs-derived diff does.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { getInUnsafe } from "@thi.ng/paths";
 import { parse as losslessParse, stringify as losslessStringify } from "lossless-json";
 import { findAll } from "tree-visit";
@@ -25,6 +25,7 @@ import {
   type JsonValue,
   losslessJson,
 } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import {
   fixtures,
   fixtureText,
@@ -34,6 +35,8 @@ import {
   neutralForm,
   withoutOrigins,
 } from "./fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const READ_FILE_SCHEMA = { type: "object" };
 const COUNT_BODY: JsonObject = {

@@ -3,7 +3,7 @@
 // invalid case is refused naming one of the rules the case expects, a migration case upgrades to its golden
 // output, and the schema copies in src/atif/schema are the commit's. The cache is fetched, never checked in, and a
 // missing cache fails here with the command that fills it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ATIF_SPEC_CACHE } from "../../../scripts/fetch_atif_conformance.ts";
@@ -19,6 +19,9 @@ import {
 } from "../../helpers/atif/conformance.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const SCHEMA_DIR = join(ATIF_SPEC_CACHE, "spec", "v2.0", "schema");
 const SRC_ATIF = join(import.meta.dir, "..", "..", "..", "src", "atif", "schema");

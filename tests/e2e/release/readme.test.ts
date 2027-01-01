@@ -11,14 +11,14 @@
 //
 // A binary the tier cannot have is judged by the helper's one rule, as harness.test.ts judges its subject, the line
 // in the test's name either way. The variables that shape a run are read once in tests/e2e/helpers/tier.ts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT } from "../../../scripts/bundle_entries.ts";
 import { fenced } from "../../../scripts/markdown.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { PROBE_MODEL, type Profile, printProfileKey } from "../../../src/profile/store/records.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CLI_CAP, scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { type Cell, keyOfCell, type Pin } from "../../helpers/repo/pins.ts";
 import { requestCellVerdict } from "../../helpers/repo/readme.ts";
@@ -27,6 +27,8 @@ import { disposition, resolveBinary, unfetchedTest } from "../helpers/binary.ts"
 import { failuresOf, publishSummary } from "../helpers/report.ts";
 import { builtProfile, verbatimIn } from "../helpers/request.ts";
 import { BINARIES, CACHE, CI, cellRuns, MODEL, PINS, SUBJECT, tierFence } from "../helpers/tier.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 const README = readFileSync(join(REPO_ROOT, "README.md"), "utf8");
 const FENCE = await tierFence();

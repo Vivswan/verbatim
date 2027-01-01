@@ -1,9 +1,12 @@
 // The diff is what `profile check` and `request --check` print and exit on: a leaf it missed would hide drift, a
 // leaf it invented would fail a healthy check, and a report that printed whole sections instead of changed lines
 // would bury the one changed field.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { renderDiff, structuralDiff } from "../../../src/profile/measure/diff.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const LABELS = { labels: { before: "stored", after: "rebuilt" } };
 const LEAVES: readonly [name: string, before: unknown, after: unknown, paths: string[]][] = [

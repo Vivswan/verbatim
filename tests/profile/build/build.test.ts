@@ -6,7 +6,7 @@
 // it, and an unstable span named by a kind of the build's own instead of the plug-in's would have no row in
 // GAPS.md to match. The build's sandboxes run at once under the fence's cap; a build that drove them one after
 // another would pass every other test here, slower by the sum.
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, renameSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -96,7 +96,7 @@ import {
 import type { History, NamedSpan } from "../../../src/request/records.ts";
 import { pickFence } from "../../../src/sandbox/fence/select/pick.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
-
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { layUnder } from "../../helpers/host/fs.ts";
 import {
@@ -120,6 +120,8 @@ import {
   STAMPED_LEAF,
   UNDECLARED_NAMER,
 } from "./minting.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const SRC = resolve(import.meta.dir, "..", "..", "..", "src");
 // The members by their root id: the document a writer gets after a drop is a copy, so identity names nothing.

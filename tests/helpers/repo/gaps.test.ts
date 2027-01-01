@@ -5,11 +5,14 @@
 // it, each by its text, its opening, and the names its code spans spell in the field grammar, and nothing deeper
 // does. A settled atif-fields note is held to the row's refused bullets path by path, as the build spells it: the
 // member, then each path once.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Gap, type Profile, profileOf } from "../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../host/constants.ts";
 import { EXAMPLE_FIELDS } from "../profile/example.ts";
 import { bulletsName, gapKindVerdicts, settledFieldVerdicts } from "./gaps.ts";
 import { rowKindsUnder, rowsUnder, SPAN_MARK } from "./gaps_rows.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PAGE = [
   "# Gaps",

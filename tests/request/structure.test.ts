@@ -4,12 +4,15 @@
 // from the provider's page apart from the translation, and every translated body (the pair fixtures, every fixture
 // toward every other dialect, and the sweep below) must satisfy its target's checkers; the sweep pins, per class, the
 // drops a translation makes to get there.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { DIALECTS } from "../../src/request/dialects.ts";
 import type { DialectName, Part, Request, ToolCallPart } from "../../src/request/records.ts";
 import { translate } from "../../src/request/translate.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { fixtures, HARNESS, HEAD, NAMES, pairFixture, REFUSED } from "./fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 type Checker = (body: JsonObject) => string[];
 

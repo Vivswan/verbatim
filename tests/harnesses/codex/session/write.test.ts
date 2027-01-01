@@ -5,7 +5,7 @@
 // compaction summary, a step inserted between kept ones), a fresh file whose usage records carry blank
 // identities or per-response totals as cumulative, a fresh compaction restarting the window chain, or a profile
 // exemplar missing without a name in the refusal.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
@@ -47,6 +47,7 @@ import {
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { compact } from "../../../../src/request/util.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
@@ -81,6 +82,8 @@ import {
   writeRollout,
 } from "../harness/fixtures.ts";
 import { runCase } from "../walk/differential.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test.each(ROLLOUTS)(
   "to(from(%s)) is the same bytes when the target workspace is the recorded cwd",

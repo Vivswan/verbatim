@@ -4,7 +4,7 @@
 // that compared paths alone would pass a fence that made the claim an empty directory; one that compared the inode
 // alone would pass a directory of another filesystem with the same number; one that read nothing would pass a fence
 // whose run cannot read its own input.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,9 @@ import {
   placementMismatch,
   readPlacement,
 } from "../../../../src/sandbox/fence/control/placement.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("the reading is this process's cwd, real, its directory's device and inode as decimal strings, and the marker's text", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-placement-test-"));

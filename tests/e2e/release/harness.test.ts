@@ -32,7 +32,7 @@
 // under the launcher's scratch HOME, which scripts/run_tests.ts removes however the run ends (tests/helpers/host/preload.ts
 // refuses any other HOME).
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -74,7 +74,7 @@ import {
   READ_BACK_LABELS,
   readBackDefects,
 } from "../../helpers/atif/read_back.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { pathWith } from "../../helpers/host/env.ts";
 import { NORMALIZED_ORIGIN, rewrittenRepository } from "../../helpers/host/git.ts";
 import { type SuiteFile, suiteFiles } from "../../helpers/profile/example.ts";
@@ -122,6 +122,8 @@ import {
   SUBJECT,
   tierFence,
 } from "../helpers/tier.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const FENCE = await tierFence();
 const HARNESS_TIMEOUT_MS = scaled(30 * 60 * 1000);

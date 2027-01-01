@@ -2,7 +2,7 @@
 // and only bytes the manifest's digest vouches for; and a turn whose output is not one JSON result must refuse
 // without echoing it. The installed binary itself, env, resume, and compaction included, is the release
 // tier's, where the fence proves the gateway variables point agy at the recorder.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -23,10 +23,13 @@ import {
   launch,
   QUIET_VARIABLES,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { tarballOf } from "../../../helpers/host/npm.ts";
 import { REAL_ENDPOINT, recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import { withScratch } from "../harness/shared.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const RECORDER = recorderEndpointOf(harness, "probe-model");
 

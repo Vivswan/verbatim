@@ -3,7 +3,7 @@
 // rows from another session, or a sidechain's rows lacking its id, take the id the writer gives every restored
 // row. Every case asserts the typed refusal, the one-pass contract, and that the document less the refused paths
 // writes and reads back as the rule claims (refusal-cases.ts); the other classes are refusals.test.ts and rows.test.ts.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import { attempt, omit } from "es-toolkit";
@@ -16,6 +16,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
   AGENT_ID,
@@ -50,6 +51,8 @@ import {
   withStep,
   withTrajectory,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const SECOND_ID = "aaaa000000000002";
 const THIRD_ID = "aaaa000000000003";

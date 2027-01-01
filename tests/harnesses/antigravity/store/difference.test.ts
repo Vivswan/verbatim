@@ -1,8 +1,11 @@
 // The comparator behind the writer's read-back check and so the one place its two allowances live; a third
 // allowance, or either of the two reaching into a tool's JSON, would let a loss through every write.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { firstDifference } from "../../../../src/harnesses/antigravity/store/difference.ts";
 import type { FieldKey } from "../../../../src/harnesses/contract/walk/paths.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** The keys of an action, under which its arguments are free JSON. */
 const ACTION: readonly FieldKey[] = ["steps", 0, "actions", 0];

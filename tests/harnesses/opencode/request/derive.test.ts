@@ -4,7 +4,7 @@
 // and the cache mark on the last block. A rule that drifted from the harness's own rendering would make
 // `request --check` report a diff that no unit test had seen first.
 
-import { expect, onTestFinished, test, vi } from "bun:test";
+import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import {
   mkdirSync,
   mkdtempDisposableSync,
@@ -48,7 +48,7 @@ import { DIALECTS } from "../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../../helpers/host/fs.ts";
 import {
   git,
@@ -93,6 +93,8 @@ import {
   wire,
   withSteps,
 } from "./helpers.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // A test that spawns git on the host: init, config and remote calls stretch far past the default cap under load.
 const GIT_CAP = scaled(60_000);

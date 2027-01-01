@@ -3,7 +3,7 @@
 // that is not there, or a pick among several would each break the probe before its first turn. The registry test
 // holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home); here the harness's own
 // grammar and a home with another conversation in it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { validate, version } from "uuid";
@@ -12,7 +12,10 @@ import { files, locate, pick } from "../../../../src/harnesses/antigravity/sessi
 import { readSession } from "../../../../src/harnesses/antigravity/session/read.ts";
 import { mint } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { buildFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CONVERSATION, withScratch } from "./shared.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const ID = "c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c0";
 const OTHER = "d1d1d1d1-d1d1-4d1d-8d1d-d1d1d1d1d1d1";

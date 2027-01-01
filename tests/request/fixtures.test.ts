@@ -1,8 +1,11 @@
 // The fixture set's own invariant: every pinned neutral scenario is still exercised by at least two dialects, so
 // a scenario cannot drift out of the cross-dialect check without this noticing.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { DIALECTS } from "../../src/request/dialects.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
 import { fixtures, neutralScenarios, refusing } from "./fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("every pinned neutral scenario has a fixture in at least two dialects", () => {
   const coverage: [scenario: string, dialects: number][] = neutralScenarios().map((scenario) => [

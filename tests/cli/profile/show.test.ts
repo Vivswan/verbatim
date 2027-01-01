@@ -1,6 +1,6 @@
 // `profile show` is the one window into a stored profile: a section left out, a slot list or gap list not shown,
 // or a reference resolved to the wrong version would each hide what a conversion is about to use.
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,9 +8,11 @@ import { renderProfile } from "../../../src/cli/profile/show.ts";
 import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
-import { scaled } from "../../helpers/host/constants.ts";
+import { CLI_CAP, scaled } from "../../helpers/host/constants.ts";
 import { EXAMPLE_FIELDS, exampleProfile } from "../../helpers/profile/example.ts";
 import { verbatimWith } from "../app/run.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 const REFUSALS: readonly [name: string, args: string[], stderr: RegExp][] = [
   ["no reference", [], /^verbatim profile show: missing required argument 'harness'$/m],

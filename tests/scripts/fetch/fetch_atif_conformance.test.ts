@@ -3,7 +3,7 @@
 // suite then lands whole. A 5xx on every try is refused after ATTEMPTS, naming the URL and the status. A 404 is
 // refused at once: the pin is wrong, not GitHub. A suite already in the cache asks for nothing. The cache step in
 // checks.yml is held to the script, since a drifted path or key leaves the cache cold or stale in silence.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -18,6 +18,9 @@ import {
   fetchSuite,
 } from "../../../scripts/fetch_atif_conformance.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = fileURLToPath(import.meta.resolve("../../../scripts/fetch_atif_conformance.ts"));

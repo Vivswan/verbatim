@@ -5,7 +5,7 @@
 //
 // A document in memory writes what its file writes, and a malformed one is refused with the file's own error. The
 // command tests pin the printed lines; this pins the records a caller gets and the errors it catches.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync } from "node:fs";
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -43,11 +43,14 @@ import {
 import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
 import { rejection } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { listed, lockedDirectory } from "../../helpers/host/fs.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, type SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The codex fixture profile, planted in the launcher's cache so its version needs no binary: the one plug-in among
 // the CLI's with a store that cannot carry what the suite's trajectories say, and the two paths it names for LONG

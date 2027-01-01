@@ -2,7 +2,7 @@
 // directory where git keeps the file, and the index's entries through the library's manager carry the stages and
 // flags git's own listing shows, which the status matrix does not tell (an unmerged path there reads as a content
 // change, an intent-to-add or an assume-unchanged flag as nothing).
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +10,10 @@ import { join } from "node:path";
 import git from "isomorphic-git";
 import { IndexError, indexEntriesOf, repositoryFs } from "../../src/git/layout.ts";
 import { type Repository, repositoryAt } from "../../src/git/repository.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
 import { scratchRepositories } from "../helpers/host/git.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // `git ls-files --stage` as rows of mode, oid, stage, and path.
 function listedStages(tree: string, env: Readonly<Record<string, string | undefined>>): string[][] {

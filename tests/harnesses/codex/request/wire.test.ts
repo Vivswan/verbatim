@@ -2,7 +2,7 @@
 // live body shows it, a stored item's as stored less what Codex never replays, a fresh item's minted, the effort
 // update that closes the input, and the compaction refused where the provider's profile holds no compacted record.
 // The rollouts and profiles are the hand-authored fixtures under tests/fixtures/sessions/codex.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
@@ -18,6 +18,7 @@ import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajecto
 import { underModel } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted } from "../../census/record-contract.ts";
 import { PROFILE, withSteps } from "../harness/fixtures.ts";
 import {
@@ -36,6 +37,8 @@ import {
   requestFor,
   withPlacement,
 } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** The plain route under openai: the launcher's plain profile (no tools declaration opens its body) with the passthrough on every item and no provenance, as the plain route's live body shows it. */
 function plainOpenaiProfile(): Profile {

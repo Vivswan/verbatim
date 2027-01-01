@@ -4,7 +4,7 @@
 // since the stamp is no shape. Without these a foreign file would decode into an empty or wrong trajectory with no
 // error. The column numbers are the SQLite side of the contract, pinned against the values two independent
 // recoveries of agy's store agree on.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -15,7 +15,10 @@ import {
 } from "../../../../src/harnesses/antigravity/store/store.ts";
 import { verifiedAt } from "../../../../src/harnesses/contract/harness/harness.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { CONVERSATION, fixtureDb, withScratch } from "../harness/shared.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 function alter(path: string, sql: string): void {
   const db = new DatabaseSync(path);

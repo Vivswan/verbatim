@@ -1,8 +1,11 @@
 // withoutNamespace reads where the ATIF schema puts an extensions map, since a walk that read every key named
 // extensions as one erased the `extensions` a tool's own arguments carried (a review's probe caught it).
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withoutNamespace } from "./record-contract.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("withoutNamespace drops verbatim's namespace where the schema has an extensions map, keeps the other namespaces, and leaves a tool's own extensions key alone, verbatim's name under it included", () => {
   const step: Step = {

@@ -1,7 +1,7 @@
 // The record schema the walk holds every retained record to: the reader's output of the fixture passes for every
 // record kind, and a record off the reader's shape fails with the schema's first error as the reason, so a shape
 // the writer would meet is refused before anything dereferences it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { omit } from "es-toolkit";
 import {
   type Action,
@@ -15,8 +15,11 @@ import {
   recordFault,
 } from "../../../../src/harnesses/opencode/store/record-schema.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { PIXEL } from "../harness/foreign.ts";
 import { fixtureDocument, withReasoningRow } from "../harness/store.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const DIGEST = `urn:sha256:${"0".repeat(64)}`;
 const MEDIA = `media:${"0".repeat(64)}`;

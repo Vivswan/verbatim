@@ -1,6 +1,6 @@
 // The 70-word cap on a paragraph or a tight list item of the pages is the working-text probe's rule, a script run
 // from outside the repository, so nothing here held it: rows of 74 and 79 words passed every test and reached main.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { List, Nodes } from "mdast";
@@ -8,7 +8,10 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { ancestors, flat, visit } from "tree-visit";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { gapsPagePath, gapsPagesUnder } from "../../helpers/repo/gaps_rows.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // Three levels up: this file sits in tests/lint/repository/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");

@@ -2,7 +2,7 @@
 // plug-in states beside its limit. The one drop under --drop-unsupported runs under the store's write and its
 // admission through one rule, and a failure after the drop carries the dropped fields. The version notice `from`
 // prints is built from what the store said.
-import { expect, type Mock, mock, test } from "bun:test";
+import { expect, type Mock, mock, setDefaultTimeout, test } from "bun:test";
 import { lineOf } from "../../../../src/harnesses/contract/harness/behavior.ts";
 import {
   droppedBefore,
@@ -20,7 +20,10 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
 import { FRESH } from "../../../../src/profile/probe/suite/fresh.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile } from "../../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The reply before a compact step is one number a plug-in states beside the limit its env configures; a usage at
 // or past the window for a harness compacted through its own command makes the harness compact inside the turn

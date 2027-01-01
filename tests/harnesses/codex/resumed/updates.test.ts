@@ -4,7 +4,7 @@
 // opens a new run; and the catalog's updates placed under theirs, the declaration update under a fresh `at_` id,
 // refused whole under the built-in provider's shape, whose passthrough on them no probe has measured; and the
 // selected-environment skills notice drawn as Codex's section draws it against the stored world and the history.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import type { Minted, OriginatedItem } from "../../../../src/harnesses/codex/request/wire.ts";
 import {
   type Block,
@@ -13,7 +13,10 @@ import {
   mergeUpdates,
   selectedSkillsNotice,
 } from "../../../../src/harnesses/codex/resumed/updates.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { isUuid } from "../request/helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const block = (text: string, kind: Block["kind"] = "skills_instructions"): Block => ({
   kind,

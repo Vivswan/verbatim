@@ -3,7 +3,7 @@
 // the original's passthrough, a file that differs when written twice, a kept line moved out of file order, a part
 // with no form passing, or a blank id retaining a line. Apart from differential.test.ts, which holds the differential
 // over every edit, and write.test.ts, the rollout's shape, so that each file stays readable at its size.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
@@ -34,6 +34,7 @@ import {
 } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { without } from "../../census/record-contract.ts";
 import {
   baseStep,
@@ -61,6 +62,8 @@ import {
   writeInto,
   writeRollout,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The profile with exemplars generated over every fixture rollout, beside the fixture's own PROFILE: the two sources
 // a rendered item's keys may come from, built by the first test that reads it and shared with the rest.

@@ -6,9 +6,12 @@
 // control hashes with it (a harness-written session at 2.1.353 under a per-turn-effort string recorded the hash of
 // the whole message, `output_config` included, not of its role and content), else the first request of every such
 // session is pruned.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const DIGITS = "100000000000000000000";
 

@@ -1,6 +1,6 @@
 // The one fact about the reserved extension namespace nothing else enforces: the spec's own namespace grammar
 // accepts it, so a document carrying it writes, reads back, and the accessor returns what the harness stored.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   type AtifTrajectory,
   VERBATIM_EXTENSION_NAMESPACE,
@@ -8,6 +8,9 @@ import {
 } from "../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../src/atif/v2/read.ts";
 import { atifText } from "../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const HARNESS = { harness: { name: "example-harness", version: "1.2.3" } };
 const DOCUMENT: AtifTrajectory = {

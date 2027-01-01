@@ -2,13 +2,14 @@
 // folder name's cut and suffix for two workspaces alike in their first characters, and a session asked for before
 // the harness wrote it, which is none and so are its files, never a path that does not exist.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { basename, dirname, join } from "node:path";
 import {
   files,
   locate,
   sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { plantSession } from "../../../helpers/sessions/claude_code.ts";
 import {
   FULL_HOME,
@@ -18,6 +19,8 @@ import {
   withScratch,
 } from "../harness/fixtures.ts";
 import { OTHER_ID, row, withSession } from "../harness/lines.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("the one session in a home is located with or without its id; an id not written yet is none; two need the id; none is an error", async () => {
   expect(locate(FULL_HOME)).toBe(FULL_SESSION);

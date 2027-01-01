@@ -2,7 +2,7 @@
 // would send, and verbatim's namespace held at every holder kind the schema gives extensions. A writer that
 // restored a field from its record instead of the step, left a reference on a row that is gone, dropped a field in
 // silence, or refused twice would show here.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import type { AtifTrajectory, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
@@ -17,6 +17,7 @@ import {
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { type AtifField, type AtifShape, atifFields, shaped } from "../../census/atif-schema.ts";
 import {
   expectCoveredByPosition,
@@ -45,6 +46,8 @@ import {
   withAt,
   withOwn,
 } from "./edit-anything.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** What one write did: the files, the typed refusal, or the error. */
 type Outcome =

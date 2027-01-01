@@ -5,7 +5,7 @@
 // writer refuses, a compaction's count, must be one the file cannot hold, since the example is the template every
 // plug-in copies: a refusal of a field the file kept, or a file that kept a refused field, would make the specimen
 // a lie, and the build's settled gap for the suite's after-compaction member rests on it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ import {
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   COUNT_PATH,
   documentWith,
@@ -35,6 +36,8 @@ import {
   sessionWith,
   withSessionRecords,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("write then read gives the document back as the ATIF pair normalizes it, from the path locate names, with the home noted", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));

@@ -2,7 +2,7 @@
 // seeds from the rollout reaches the configured thresholds, and the request settings the thread's last owned record
 // and the home's config.toml settle, each rendered into the body as a fenced run of 0.180.0 measured Codex sends
 // it. The rollouts and profiles are the hand-authored fixtures under tests/fixtures/sessions/codex.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,6 +28,7 @@ import { structuralDiff } from "../../../../src/profile/measure/diff.ts";
 import { ownedVariation } from "../../../../src/profile/measure/unstable.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import { PROFILE, readFixtureDocument, withRoot, withSteps } from "../harness/fixtures.ts";
@@ -49,6 +50,8 @@ import {
   withPlacement,
   worldStatePath,
 } from "./helpers.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const GO_ON: Turn = { type: "user", text: "Go on." };
 

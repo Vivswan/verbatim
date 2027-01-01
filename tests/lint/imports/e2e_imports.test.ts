@@ -1,7 +1,8 @@
 // The unit tier is rooted at tests/ less tests/e2e/ (bunfig.toml), so a unit test importing from tests/e2e/ runs a
 // module of a tier it never runs. biome.local.jsonc names such an import, and a require() beside it; every form is
 // planted here at three depths, beside what must pass and the tier's own files on both sides of the exclusion.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import {
   byLine,
   expectedNamed,
@@ -10,6 +11,8 @@ import {
   type PlantedRow,
   plantedSource,
 } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const RESTRICTED = "lint/style/noRestrictedImports";
 const COMMONJS = "lint/style/noCommonJs";

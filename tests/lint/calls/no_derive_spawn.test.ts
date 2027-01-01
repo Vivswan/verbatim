@@ -4,10 +4,13 @@
 // request renderers. A spawn that creeps into a reading passes typecheck and lint alike, so the census holds it:
 // the imports as bun's own parser lists them (static, dynamic, or required, a comment or a string passed over),
 // and the collector's entry points by name.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SRC = resolve(REPO_ROOT, "src");

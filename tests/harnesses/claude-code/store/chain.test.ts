@@ -10,7 +10,7 @@
 // compaction's boundary; a prefix cut; a sidechain off the chain; the carried rows' links and times; every edit a
 // forked file admits; the notices and state rows the writer places back among the rows.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Array as Arr } from "effect";
@@ -46,7 +46,7 @@ import { refusalOf } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
   FORKED_SESSION,
@@ -95,6 +95,8 @@ import {
   withStep,
   withTrajectory,
 } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The main trajectory's system instructions as the document carries them.
 function systemInstructionsOf(read: SessionDocument): string | undefined {

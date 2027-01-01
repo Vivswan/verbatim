@@ -1,11 +1,14 @@
 // The checker's own guard: a fixture that holds every invariant passes it, and each relation broken alone, in a
 // copy of a fixture's lines, comes back named, and nothing else does. A checker that stopped checking something
 // would pass the broken file here and the write tests would be asserting nothing about it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join, resolve } from "node:path";
 import type { Mutable } from "../../../../src/atif/document/util.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { linesOf, ordinalOf, type Line as Written } from "../harness/fixtures.ts";
 import { brokenInvariants, RELATIONS } from "./invariants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 

@@ -2,11 +2,14 @@
 // environment context's `<timezone>` element prints (GAPS `timezone`): the /etc/localtime link's target past one
 // of four zoneinfo prefixes, else /etc/timezone's text, and never TZ; `Etc/UTC` is Codex's own where the crate
 // finds none. Each root is planted so the reading's branch is the test's own fact.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { linuxZone } from "../../../../src/harnesses/codex/launch/zone.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 /** What a case plants under the root's etc: the localtime link's target, a regular localtime file, the timezone file's text. */
 interface Planted {

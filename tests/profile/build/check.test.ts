@@ -1,7 +1,7 @@
 // The check's comparison decides the `profile check` exit code: a build time, a binary path, or the harness's own
 // run-to-run variation (an id minted at the turn, the text quoted in its unstable rows) counted as drift would fail
 // every healthy check of such a harness, and a changed prompt not counted would let the harness move unseen.
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
@@ -23,6 +23,7 @@ import {
 } from "../../../src/profile/store/records.ts";
 import type { Tool } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import {
   asBlocks,
   FIRST_RESULT,
@@ -47,6 +48,8 @@ import {
   mintingExample,
   STAMPED_LEAF,
 } from "./minting.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // A stored prompt with one unstable span, and two ids the minting grammar owns.
 const SPANNED = {

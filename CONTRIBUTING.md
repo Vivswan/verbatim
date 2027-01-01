@@ -113,9 +113,11 @@ A group's files reach `bun test` as a list, so an empty group fails and a filter
 
 Everything after the reserved argument goes to `bun test` unchanged: one file is `bun run test ./tests/cli/app/main.test.ts`, one test is `bun run test -t "<name pattern>"`, and `bun run test --group core --parallel` runs core's files across worker processes.
 
-On a loaded machine, `VERBATIM_TEST_CAP_SCALE=<n>` multiplies by `<n>`, for that run alone, every per-test cap that goes through `scaled` in `tests/helpers/host/constants.ts`, and bun's 5 s default for the tests that set none, each a whole number of milliseconds never under 1. CI never sets it.
+On a loaded machine, `VERBATIM_TEST_CAP_SCALE=<n>` multiplies by `<n>`, for that run alone, every per-test cap that goes through `scaled` in `tests/helpers/host/constants.ts`, each a whole number of milliseconds never under 1. CI never sets it.
 
 Every cap a test sets goes through it: a constant of `tests/helpers/host/constants.ts` or `tests/helpers/profile/constants.ts`, or `scaled` around a file's own figure. A bare number as a test's timeout is the defect, since the scale cannot reach it.
+
+Every test file under `tests/` sets its default through `setDefaultTimeout` at its top level with one of those constants (CHILD_CAP where the file spawns or serves, STORE_CAP where it lays or reads files or keeps to memory, CLI_CAP for the CLI, SANDBOX_CAP for the sandbox) or a sum of caps, so bun's 5 s default reaches no test; `tests/lint/repository/test_caps.test.ts` names a file whose top level sets none.
 
 `biome/no_literal_timeout.ts`, a JavaScript plugin, refuses that number under `tests/`: a literal, arithmetic of literals, or a name declared to one, as the options of `test`, `it`, or a hook, in the `timeout` member of those options, or as `setDefaultTimeout`'s argument. A number that is the test's stimulus takes `// biome-ignore lint/plugin/noLiteralTimeout: <reason>` on the line above it, and biome refuses the comment without a reason.
 

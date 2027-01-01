@@ -16,7 +16,7 @@
 // A compaction goes over the server's HTTP API: the stand-in `serve` prints the address on one stream and the
 // password on the other, as the launcher reads both, and records the SIGTERM that stops it; the routes are answered
 // by a server the test runs, which records what the launcher sent.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -36,6 +36,7 @@ import {
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { expectFetchedAtTop, platformPackage } from "../../../helpers/host/npm.ts";
 import {
@@ -50,6 +51,8 @@ import {
   type SchemaFixture,
   seedMessage,
 } from "../harness/store.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const RECORDER = recorderEndpointOf(harness, "probe-model");
 const BINARY = "opencode";

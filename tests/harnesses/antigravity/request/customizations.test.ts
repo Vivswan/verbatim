@@ -2,7 +2,7 @@
 // fence with a file at every location the docs name: a root left out, an order swapped, a trigger honored that agy
 // ignores, a cut at the wrong byte, or a name collision resolved the other way would pass every other test and only
 // show as a live diff.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -13,8 +13,11 @@ import {
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { repositoryDirectories } from "../../../../src/shared/fs.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { withScratch } from "../harness/shared.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PREAMBLE =
   "The following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\n" +

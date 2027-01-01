@@ -4,7 +4,7 @@
 // resolves it: tests/e2e/helpers/tier.ts settles the subject, the pin's binary and the fence before the proof
 // registers, so the probe never runs outside a fence (the npm launcher's `claude --version` runs on the host), and
 // a binary the tier cannot have skips or fails by its rule.
-import { expect } from "bun:test";
+import { expect, setDefaultTimeout } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
@@ -17,9 +17,11 @@ import {
   withScratch,
   writeUnder,
 } from "../../../harnesses/claude-code/harness/fixtures.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { openingSuite } from "../../helpers/cross.ts";
 import { tierProof } from "../../helpers/tier.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const TIMEOUT_MS = scaled(10 * 60 * 1000);
 

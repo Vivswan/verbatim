@@ -3,7 +3,7 @@
 // the abbreviation at git's default, under core.abbrev in git's integer grammar, its growth on a prefix collision
 // and past the packed-object threshold, a linked worktree, an unborn branch; and the states the reader names and
 // refuses. git is the oracle: the harness prints its output.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -19,8 +19,10 @@ import { join } from "node:path";
 import { gitConfiguration } from "../../src/git/config.ts";
 import { type HistoryOutcome, recentCommits } from "../../src/git/history.ts";
 import { repositoryAt } from "../../src/git/repository.ts";
-import { scaled } from "../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { committedRepository, git, gitEnv } from "../helpers/host/git.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const REPOSITORY_CAP = scaled(60_000);
 const COUNT = 5;

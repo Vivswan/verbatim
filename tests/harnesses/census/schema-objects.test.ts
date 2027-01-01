@@ -2,7 +2,7 @@
 // repository's own retained-record schemas with the records their census fixtures hold: a construct a schema
 // gains that the walk does not follow, a union it resolves wrongly, or a record root mapped wrongly would
 // otherwise surface only as a plug-in census that passes with a gap.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { join } from "node:path";
 import type { AtifTrajectory, ContentPart, Step } from "../../../src/atif/document/records.ts";
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../src/atif/document/records.ts";
@@ -18,10 +18,13 @@ import rollout from "../../../src/harnesses/codex/store/rollout.schema.json" wit
 import { isKeptRecord } from "../../../src/harnesses/codex/store/util.ts";
 import { RECORD_SCHEMA } from "../../../src/harnesses/opencode/store/record-schema.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../src/shared/json.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { FULL_SESSION } from "../claude-code/harness/fixtures.ts";
 import { FIXTURES } from "../codex/harness/fixtures.ts";
 import { fixtureDocument } from "../opencode/harness/store.ts";
 import { type RecordSchemas, schemaObjects, uncoveredObjects } from "./schema-objects.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const NS = VERBATIM_EXTENSION_NAMESPACE;
 // The `then` keyword by a computed key: biome refuses a literal `then` member as a thenable's.

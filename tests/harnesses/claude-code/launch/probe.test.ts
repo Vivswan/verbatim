@@ -2,7 +2,7 @@
 // read-before-edit check requires of its strictest models, two members with different skills so the listing is
 // seen computed, and the memory file where the store's slug rule puts it. None of these is visible in the suite
 // data alone.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { homeUnder } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { PROBE } from "../../../../src/harnesses/claude-code/launch/probe.ts";
@@ -23,7 +23,10 @@ import { materializeRepository } from "../../../../src/profile/probe/runner/repo
 import { laidText } from "../../../../src/profile/probe/runner/run.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { profile } from "../harness/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const PLACEMENT = {
   home: "/tmp/example-home",

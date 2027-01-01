@@ -15,7 +15,7 @@
 // A stored file the current build does not read as a profile (an older build's shape) is stale, left to the build,
 // which replaces it; a build that exits 0 leaving none is the build's failure, named, so it reaches the summary as a
 // verdict rather than end the test in a throw.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +31,7 @@ import {
 import { MissingProfileError, writeProfile } from "../../../src/profile/store/store.ts";
 import type { Collected } from "../../../src/sandbox/process/util.ts";
 import { verbatimWith } from "../../cli/app/run.ts";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import {
   builtExample,
@@ -39,6 +40,8 @@ import {
   olderProfileFile,
 } from "../../helpers/profile/example.ts";
 import { builtProfile, checkVerdict, neutralRequest, type Run, undroppedSuite } from "./request.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // The one field of the after-compaction member the example's store has no place for.
 const COMPACTION_COUNT = "steps[7].compaction.tokens_before";

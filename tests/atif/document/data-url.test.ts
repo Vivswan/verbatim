@@ -2,8 +2,11 @@
 // (section 3), the scheme and the flag are case-insensitive, the media type is `type/subtype` or absent, and a
 // fragment (RFC 3986 section 3.5) is no part of the payload.
 // Each case: the URL as written, and what the decoder gives for it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { dataUrlOf, isMediaType } from "../../../src/atif/document/data-url.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const A = [0x61];
 const CASES: readonly [

@@ -3,7 +3,7 @@
 // that is not there, or a pick among several would each break the probe before its first turn. The registry test
 // holds the lines every plug-in keeps (a fresh id each mint, none yet in an empty home); here the harness's own
 // grammar and a home with another thread in it.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,6 +12,9 @@ import { ROLLOUT_FILE_NAME } from "../../../../src/harnesses/codex/harness/recor
 import { files, pick } from "../../../../src/harnesses/codex/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/codex/session/read.ts";
 import { mint } from "../../../../src/harnesses/codex/session/write.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIXTURE = resolve(import.meta.dir, "../../../fixtures/sessions/codex/text-turn.jsonl");
 const OTHER = "00000000-0000-4000-8000-000000000002";

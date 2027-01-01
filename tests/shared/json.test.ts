@@ -8,7 +8,7 @@
 // spelling so a change in its reading, or in the platform's source text and raw JSON, shows here.
 // The byte-order comparator: JS sorts strings by UTF-16 code unit, which puts an astral character before U+FF5E,
 // where Go's encoding/json and serde_json, writing keys in UTF-8 byte order, put it after.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   byUtf8Bytes,
   isJsonObject,
@@ -19,6 +19,9 @@ import {
   mapStrings,
   stringLeaves,
 } from "../../src/shared/json.ts";
+import { STORE_CAP } from "../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const VALUE = JSON.parse(
   '{"a":["x",{"b":"y","n":1,"z":null,"__proto__":"p"}],"c":"","d":{},"e":[]}',

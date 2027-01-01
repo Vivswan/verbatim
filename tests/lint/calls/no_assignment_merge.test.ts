@@ -1,8 +1,11 @@
 // A plugin that never fires, or one no longer wired, passes `biome ci` as quietly as a clean tree does, so each shape
 // is linted through the installed biome under a scratch config that extends the repository's own.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mapValues } from "es-toolkit";
+import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { lintPlanted } from "../../helpers/lint/biome.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const MERGE = "export function merge(source: Record<string, number>): Record<string, number> {";
 const COPY_EACH = "  for (const [key, value] of Object.entries(source)) target[key] = value;";

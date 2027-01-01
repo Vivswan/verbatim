@@ -1,12 +1,15 @@
 // The Node floor is declared once, as engines.node, and read by @types/node and by every setup-node pin in the
 // repository's own workflows and composite actions. A higher @types/node major typechecks until code reaches an
 // API the floor lacks (a bump to 25 passed CI), so only this test holds the readers to the floor's major.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { mapValues } from "es-toolkit";
 import { coerce, minVersion } from "semver";
 import { parse as parseYaml } from "yaml";
 import manifest from "../../../package.json" with { type: "json" };
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const GITHUB = new URL("../../../.github/", import.meta.url);
 const SETUP_NODE = "actions/setup-node@";

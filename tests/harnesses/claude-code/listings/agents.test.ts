@@ -2,7 +2,7 @@
 // directory's, merged with the bundled entries by name with letter case aside, each with the tools it may use. A
 // listing cloned whole would be right only for a placement with no agents of its own. The rules pinned here are
 // what 2.1.353 printed for a placement authored to show each one.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
@@ -10,7 +10,10 @@ import {
   agentOfText,
   placementAgents,
 } from "../../../../src/harnesses/claude-code/listings/agents.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withScratch } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const CLONED = [
   "# Environment",

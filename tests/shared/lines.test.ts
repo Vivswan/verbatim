@@ -2,7 +2,7 @@
 // gives the same lines, a two-byte character split across two pieces included (the decoder carries the first byte
 // over), U+2028 inside a line left where JSON leaves it, a carriage return kept, an empty line kept, a final newline
 // ending the last line with no empty one after it, and a last line without a newline given as it stands.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   lstatSync,
   mkdirSync,
@@ -25,6 +25,9 @@ import {
   writeStaged,
 } from "../../src/shared/lines.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../helpers/host/child.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 // A child under node, the shipped runtime, writing lines that never end, so a signal finds the write in flight:
 // the first line written, then a pause the signal lands in, then lines without end.

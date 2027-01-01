@@ -1,6 +1,6 @@
 // The archive rules the spec's Security Considerations set for every reader of a .atif.tar.zst: the entries that
 // are refused, the layout that is accepted, and the same bytes out of the same input every time.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { buffer } from "node:stream/consumers";
 import { createSync, entriesSync, WriteEntry } from "tar";
 import {
@@ -11,6 +11,9 @@ import {
 } from "../../../src/atif/document/blobs.ts";
 import type { AtifText } from "../../../src/atif/document/records.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const TEXT =
   '{"type":"meta","meta":{"schema_version":"ATIF-v2.0","document_type":"trajectories"}}\n';

@@ -7,14 +7,17 @@
 //
 // The profile check's three verdicts, on constructed drift values: no entries is no drift, an entry is drift named
 // at its path with the report as the detail, and a rebuild that failed names why.
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Drift } from "../../../src/profile/build/check.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { exampleProfile } from "../../helpers/profile/example.ts";
 import { profileCheckVerdict, publishSummary, renderSummary } from "./report.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const REF = "example@1.0.0";
 // A drift of the prompt's text alone: the entry at its path, and an example report the verdict forwards as the detail.

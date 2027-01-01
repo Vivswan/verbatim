@@ -1,8 +1,11 @@
 // The epoch count of an RFC 3339 text is cut from its digits, never summed in binary64: a fraction of
 // `.999999999` added to a count near 1.7e12 lands on the next millisecond (the double's spacing there is about
 // a quarter of a microsecond), which a formatter printing the second would carry over.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { instantOf } from "../../../src/atif/document/util.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const SECOND = Date.UTC(2025, 0, 15, 10, 0, 2);
 

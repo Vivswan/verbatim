@@ -1,7 +1,7 @@
 // The retained-record contract of this plug-in over the full fixture: the leaves the writer owns on read back, what
 // an edit rebuilds while the rest of the row rides, and the GAPS rows this file settles, each test named after its
 // row.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
@@ -29,6 +29,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   at,
@@ -55,6 +56,8 @@ import {
 } from "../harness/fixtures.ts";
 import { placed } from "../harness/lines.ts";
 import { entriesOf, fixture, NS, walkPaths, withStep } from "../harness/refusal-cases.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const RECORD: Keys = ["extensions", NS, "record"];
 

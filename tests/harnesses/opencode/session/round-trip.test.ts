@@ -28,7 +28,7 @@ import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/w
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
-import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, pathWith } from "../../../helpers/host/env.ts";
 import { git, initRepository } from "../../../helpers/host/git.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
@@ -59,8 +59,8 @@ import {
   writtenData,
 } from "../harness/store.ts";
 
-// Every test builds the fixture store and writes it back, so the file runs under the store cap.
-setDefaultTimeout(STORE_CAP);
+// Every test builds the fixture store, writes it back, and reads it through git, so the file runs under the child cap.
+setDefaultTimeout(CHILD_CAP);
 
 const A2 = "msg_example0000000000000000a2";
 const U1 = "msg_example0000000000000000u1";

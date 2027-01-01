@@ -2,7 +2,7 @@
 // default root that drifted would pass every harness's fetch test, since each serves its own registry, and fail
 // only a real fetch; a variable CONTRIBUTING spelt otherwise would send a developer on a mirror-only machine to the
 // wrong name.
-import { expect, spyOn, test } from "bun:test";
+import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -14,8 +14,11 @@ import {
   NPM_REGISTRY_VARIABLE,
   npmRegistry,
 } from "../../src/shared/npm.ts";
+import { CHILD_CAP } from "../helpers/host/constants.ts";
 import { withVariable } from "../helpers/host/env.ts";
 import { tarballOf, withRegistry } from "../helpers/host/npm.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const CONTRIBUTING = resolve(import.meta.dir, "..", "..", "CONTRIBUTING.md");
 

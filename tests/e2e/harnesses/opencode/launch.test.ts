@@ -4,7 +4,7 @@
 // installed or fetched into the tier's binary folder, and the fence the tier's, settled before the binary runs at
 // all; a binary the tier cannot have skips or fails by its rule. A row the harness rejects, a flag it renamed, or a
 // route it moved shows here and nowhere in the unit tier.
-import { expect } from "bun:test";
+import { expect, setDefaultTimeout } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,8 +22,10 @@ import {
   type SchemaFixture,
   tableRows,
 } from "../../../harnesses/opencode/harness/store.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { tierProof } from "../../helpers/tier.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const BINARY = "opencode";
 const SUMMARY = [

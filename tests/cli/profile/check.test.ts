@@ -1,13 +1,16 @@
 // `profile check` compares a rebuild with the profile stored for the version, built moments or nights before: a
 // healthy rebuild reported as drift, or a changed prompt reported as none, would each break that reading.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
 import { fixture } from "../app/fixture.ts";
 import { verbatim } from "../app/run.ts";
+
+setDefaultTimeout(CLI_CAP);
 
 let fx: SuiteFixture;
 let exact: Profile;

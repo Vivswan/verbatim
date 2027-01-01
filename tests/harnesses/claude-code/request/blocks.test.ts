@@ -8,7 +8,7 @@
 // root's slug; the live layout's copy of each. The resume's announcements: the environment update, the date line,
 // the instruction files re-read, measured in the fence at 2.1.353 (GAPS `resume-announcements`).
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   appendFileSync,
   cpSync,
@@ -67,7 +67,7 @@ import { makeHome } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
-import { scaled } from "../../../helpers/host/constants.ts";
+import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { git, initRepository, scratchRepositories } from "../../../helpers/host/git.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
@@ -105,6 +105,8 @@ import {
   withScratch,
   wrapped,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(CHILD_CAP);
 
 const TURN: Turn = { type: "user", text: "And now?" };
 

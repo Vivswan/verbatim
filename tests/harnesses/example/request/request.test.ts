@@ -5,7 +5,7 @@
 // refusal would each make derived and live disagree while both still parsed; the placement's AGENTS.md fold is
 // pinned live, in the sandbox tests. Every message names the step it renders, the turn, or the call its result
 // answers, and the one system block the profile's prompt, which `request --map` and `--check` read.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import type { Placement, Turn } from "../../../../src/harnesses/contract/records
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
   exampleProfile,
@@ -26,6 +27,8 @@ import {
   sessionWith,
   writeHooksFile,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const PROFILE = exampleProfile();
 const THANKS: Turn = { type: "user", text: "Thanks." };

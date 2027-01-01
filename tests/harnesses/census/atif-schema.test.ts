@@ -1,6 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { differenceBy } from "es-toolkit";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { atifFields, atifPaths, censusOf, placementFaults, REQUIRED_KEYS } from "./atif-schema.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 test("the census fields are the editable paths, the required keys, and every leaf under an opened object or list, once each", () => {
   const fields = atifFields();

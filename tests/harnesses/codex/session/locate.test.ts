@@ -2,13 +2,16 @@
 // several, one alone must be found without an id, and more than one without an id must stop and say so. An id
 // with no rollout must locate to a path that is not there, since the launcher's seed and the profile build's
 // snapshot before a first turn test the located path's existence, as they do for every store.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { files, lay, locate, pick } from "../../../../src/harnesses/codex/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/codex/session/read.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FIXTURES } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const FIRST = "00000000-0000-4000-8000-000000000001";
 const SECOND = "00000000-0000-4000-8000-000000000002";

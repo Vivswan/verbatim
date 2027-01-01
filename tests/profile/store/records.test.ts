@@ -4,7 +4,7 @@
 // whole union, so a widened discriminant is caught too: the typecheck is their test. The cache layout is user-facing
 // (the README names it, and `profile build --keep` leaves files in it), so the paths are pinned where they leave the
 // program, under a root only `cacheRoot` can make.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   cacheRoot,
   type ExactProfile,
@@ -22,6 +22,9 @@ import {
   profileOf,
   profilePath,
 } from "../../../src/profile/store/records.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const HARNESS = { name: "example", version: "0.1.0" };
 const KEY = { harness: HARNESS, model: "example-model" };

@@ -2,7 +2,7 @@
 // session file, a file with no stamp or one below the floor, ATIF text that is not a valid document, or a blob under
 // a digest it does not hash to, would otherwise flow into the converter; a stamp above the current line reads, since
 // the store is newer than the verified version, and goes to `from`'s notice as the version the file was written by.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,10 @@ import { AtifError } from "../../../../src/atif/document/records.ts";
 import { line } from "../../../../src/harnesses/example/harness/lines.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { documentWith } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const VERSION = line.current;
 

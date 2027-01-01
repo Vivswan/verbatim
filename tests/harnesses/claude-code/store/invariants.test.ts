@@ -2,7 +2,7 @@
 // the guards would have caught it: each relationship the checker owns is broken once in a written file and the
 // checker names it; each writer bug is re-introduced on a written file and the read-back comparison fails.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { maxBy, omit } from "es-toolkit";
@@ -10,6 +10,7 @@ import type { Step } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { callIdsOf, resultBlocksOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { result as toolResult } from "../../../helpers/profile/batch.ts";
 import {
   FULL_SESSION,
@@ -23,6 +24,8 @@ import {
 import { placed } from "../harness/lines.ts";
 import { stepOf, withStep } from "../harness/refusal-cases.ts";
 import { contentViolationsOf, violationsOf } from "./invariants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 type Row = Record<string, unknown> & {
   type: string;

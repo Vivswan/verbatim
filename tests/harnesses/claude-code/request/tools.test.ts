@@ -3,7 +3,7 @@
 // `prompt-snapshot`, `tool-reference-result`, `settings-files`). A drift in the rendered request here is exactly the
 // diff `request --check` would print.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
@@ -29,6 +29,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Part, Request, SystemOrigin } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
 import {
@@ -68,6 +69,8 @@ import {
   withSteps,
   wrapped,
 } from "../harness/fixtures.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const RECORD_PATHS = keysTo(RECORD_KEYS);
 

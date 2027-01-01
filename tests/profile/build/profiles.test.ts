@@ -2,7 +2,7 @@
 // not installed: a profile not written, a binary fetched outside the cache's binaries folder or fetched twice, a kept
 // binary or kept evidence missing, or a rebuild that reused the old profile would each go unseen by the commands
 // that read the cache.
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from "node:fs";
 import { readdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -28,8 +28,11 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleBinary, exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 // The two strings of the overlap test, and how long the first string's build polls for the second string's
 // profile: far over any sandbox under load, so the poll giving up reads as the strings building one after another,

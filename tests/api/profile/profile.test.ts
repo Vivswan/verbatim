@@ -1,7 +1,7 @@
 // The profile operations through the library: profileBuild's outcome names the version and the path under the cache
 // root it wrote, and reports the profile present the second time; profileShow hands back the stored profile of the
 // settled version and refuses a version with none by type; profileCheck names the version beside the drift.
-import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   MissingProfileError,
   type Notice,
@@ -14,10 +14,13 @@ import {
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { profilePath } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, exampleProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
 import { freshPool } from "../../helpers/profile/pool.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const EXAMPLE = { name: "example" };
 
