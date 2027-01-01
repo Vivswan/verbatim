@@ -28,9 +28,10 @@
 // row's model, else its newest assistant message's where a configured provider serves it, and fails on a row's model
 // none serves, which a session converted from another harness may name.
 //
-// So a held session whose stored model is not the pin is moved to it with `--model`, while a new one takes the pin
-// as the default and one already on it keeps its row, variant included. A moved session's store then holds a
-// `model-switched` row the reader keeps as a turn row (GAPS `moved-store`); no live run reads its sandbox after the turn.
+// So a held session whose stored model is not the pin, its variant included (`default` and none being one), is moved
+// to it with `--model`, while a new one takes the pin as the default and one already on it keeps its row. A moved
+// session's store then holds a `model-switched` row the reader keeps as a turn row (GAPS `moved-store`); no live run
+// reads its sandbox after the turn.
 //
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.
@@ -38,7 +39,7 @@
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mergeHeaders } from "@opencode/core/aisdk-native";
-import { Ref } from "@opencode/schema/model";
+import { omit } from "es-toolkit";
 import { execa, type Result } from "execa";
 import { outputJsonSync } from "fs-extra/esm";
 import { processZone } from "../../../profile/measure/slots.ts";
@@ -74,6 +75,7 @@ import {
   pinnedModel,
   pinnedRow,
   providerEntryOf,
+  referenceOf,
 } from "../harness/provider.ts";
 import {
   CONTEXT_LIMIT,
@@ -95,7 +97,6 @@ const TARGETS: ReadonlySet<string> = new Set([
   "darwin-x64",
   "darwin-arm64",
 ]);
-const MODEL_SEPARATOR = "/";
 const SERVER_URL = /http:\/\/127\.0\.0\.1:\d+/;
 const SERVER_PASSWORD = /server password (\S+)/;
 const SERVER_USER = "opencode";
@@ -109,6 +110,8 @@ const SOCKET_DIR_VARIABLE = "OPENCODE_PTY_SOCKET_DIR";
 const SOCKET_CHILD_PREFIX = "opencode-pty-";
 const SOCKET_FILE_LENGTH = 32 + ".sock".length;
 const SOCKET_PATH_LIMIT = (process.platform === "darwin" ? 104 : 108) - 1;
+// The variant name the resolver reads as none (model-resolver.ts withVariant).
+const DEFAULT_VARIANT = "default";
 
 interface Server {
   readonly url: string;
@@ -163,25 +166,12 @@ function withoutCredential(headers: JsonObject): Record<string, string> {
   );
 }
 
-// The user's settings with the connection ones left out, the launch laying its own.
-function withoutConnection(settings: JsonObject): JsonObject {
-  return Object.fromEntries(
-    Object.entries(settings).filter(([name]) => !CONNECTION_SETTINGS.includes(name)),
-  );
-}
-
 // A row or an entry as read, its credential lines and key left out where it carries any.
 function stripped(record: JsonObject): JsonObject {
   return {
     ...record,
     ...(isJsonObject(record.headers) ? { headers: withoutCredential(record.headers) } : {}),
-    ...(isJsonObject(record.settings)
-      ? {
-          settings: Object.fromEntries(
-            Object.entries(record.settings).filter(([name]) => name !== "apiKey"),
-          ),
-        }
-      : {}),
+    ...(isJsonObject(record.settings) ? { settings: omit(record.settings, ["apiKey"]) } : {}),
   };
 }
 
@@ -226,11 +216,11 @@ function config(
   written: JsonObject,
 ): Record<string, unknown> {
   const { endpoint, model, window } = input;
-  const pinned = `${entry.id}${MODEL_SEPARATOR}${model}`;
-  // The row the harness reads for the selection is keyed by the model's id: a `#variant` suffix is read off the
-  // selection and applied from that row's `variants` (model-resolver.ts withVariant), so the launch's row goes
-  // under the id, as the derive's pin recognition reads the selection (provider.ts pinnedFile, Ref.parse).
-  const { id } = Ref.parse(pinned);
+  const pinned = referenceOf(entry.id, model);
+  // The row the harness reads for the selection is keyed by the model's id, the entry's listing's own: a `#variant`
+  // suffix is read off the selection and applied from that row's `variants` (provider.ts selectionOf), and the
+  // derive's pin recognition reads the selection the same way (provider.ts pinnedFile).
+  const { id } = entry.model;
   const entries = strippedEntries(written);
   const written_ = entries[entry.id];
   const own: JsonObject = isJsonObject(written_) ? written_ : {};
@@ -238,7 +228,9 @@ function config(
   const models = isJsonObject(own.models) ? own.models : {};
   const row_ = models[id];
   const row: JsonObject = isJsonObject(row_) ? row_ : {};
-  const rowSettings = isJsonObject(row.settings) ? withoutConnection(row.settings) : undefined;
+  const rowSettings = isJsonObject(row.settings)
+    ? omit(row.settings, CONNECTION_SETTINGS)
+    : undefined;
   const rowHeaders = isJsonObject(row.headers) ? withoutCredential(row.headers) : undefined;
   if (window !== undefined && window.kind !== "capacity") {
     throw new Error(
@@ -254,7 +246,10 @@ function config(
       ...entries,
       [entry.id]: {
         ...own,
-        settings: { ...withoutConnection(settings), baseURL: entryBase(endpoint.url, entry) },
+        settings: {
+          ...omit(settings, CONNECTION_SETTINGS),
+          baseURL: entryBase(endpoint.url, entry),
+        },
         models: {
           ...models,
           [id]: {
@@ -440,6 +435,11 @@ export function runEnvironmentOf(
   );
 }
 
+// A variant as the resolver reads one, `default` naming none, so a row under it is on a pin that names none.
+function variantOf(variant: string | undefined): string | undefined {
+  return variant === DEFAULT_VARIANT ? undefined : variant;
+}
+
 // The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
 function socketDir(runtimeDir: string): string {
   const { length, limit } = socketPathLength(runtimeDir);
@@ -505,7 +505,12 @@ export const launch: Launch = {
     if (session.held) {
       const pin = pinnedModel(homeEnv(input).OPENCODE_CONFIG);
       const { model } = session;
-      if (model === undefined || model.providerID !== pin.providerID || model.id !== pin.id) {
+      if (
+        model === undefined ||
+        model.providerID !== pin.providerID ||
+        model.id !== pin.id ||
+        variantOf(model.variant) !== variantOf(pin.variant)
+      ) {
         args.push("--model", pin.spelled);
       }
     } else args.push("--title", SESSION_TITLE);

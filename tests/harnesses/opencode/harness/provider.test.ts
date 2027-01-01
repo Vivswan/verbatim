@@ -1,8 +1,8 @@
 // The wire follows the provider entry's package as OpenCode 2.7.0 resolves it (packages/core/src/provider.ts,
 // github-copilot/models.ts), external facts the source cannot express: the catalog the installed package carries
-// routes each row as the vendor's rule says, the github-copilot plug-in's own route for each model of its row, the
-// vendor's schema decoding the configuration, and the name fallback's three readings the old name tables got wrong
-// (`gpt-5-mini`, the `grok-` and `mai-code-` prefixes, the id's case), held to the vendor's own `routeFor`.
+// routes each row as the vendor's rule says, the github-copilot plug-in's own route for each model of its row (the
+// vendor's `routeFor` under the endpoint the hook hands it, held here to that call over the raw listing), and the
+// vendor's schema decoding the configuration.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -33,7 +33,6 @@ import {
   type Configuration,
   catalogRows,
   configurationOf,
-  fallbackEndpoint,
   OWN_PROVIDER,
   PACKAGES,
   PROFILE_IDENTITIES,
@@ -1065,11 +1064,14 @@ test("github-copilot's gpt-5-chat-latest, disabled by the plug-in, resolves enab
       anthropic: { models: { "gpt-5-chat-latest": {} } },
     },
   });
+  const enabled = configured(join(root.path, "enabled"), {
+    providers: { [COPILOT_PROVIDER]: { models: { "gpt-5-chat-latest": { disabled: false } } } },
+  });
   const disabled = configured(join(root.path, "disabled"), {
     providers: { [COPILOT_PROVIDER]: { models: { "gpt-5-chat-latest": { disabled: true } } } },
   });
 
-  for (const laid of [configuration, undefined]) {
+  for (const laid of [configuration, enabled, undefined]) {
     expect(builtEntry(COPILOT_PROVIDER, "gpt-5-chat-latest", laid)).toMatchObject({
       under: COPILOT_PROVIDER,
       entry: {
@@ -1088,6 +1090,91 @@ test("github-copilot's gpt-5-chat-latest, disabled by the plug-in, resolves enab
     "github-copilot/gpt-5-chat-latest is disabled there",
   );
   expect(providerFor("gpt-5-chat-latest", "agent.model", configuration)).toBe("anthropic");
+});
+
+// A model string with a `#variant` suffix selects the row under the bare id, the key the harness reads for it, and
+// applies the variant from that row's `variants` (model-resolver.ts resolveModel: withVariant before any package
+// loads), `default` naming none: so a row the configuration disables refuses under the suffix as under the bare id,
+// a header the configuration lays on the row reaches the suffixed entry, a copilot listing keeps its route, a
+// catalog variant's settings ride on the entry's listing, and a variant the row lacks is refused with the resolver's
+// own words, since the harness fails on it before any request. Measured wrong before this: the suffixed string was
+// looked up as an unlisted model, so the disabled row resolved, the header went missing and the route fell to the
+// row's default.
+test("a variant-suffixed model resolves under the bare id's row: a disabled row refuses, a configured header reaches it, a copilot listing keeps its route, a catalog variant's settings apply, and a variant the row lacks is refused", () => {
+  using root = tempRoot("verbatim-opencode-provider-");
+  const disabled = configured(root.path, {
+    providers: { openai: { models: { "example-model": { disabled: true } } } },
+  });
+  const headed = configured(join(root.path, "headed"), {
+    providers: {
+      openai: { models: { "example-model": { headers: { "X-Example": "example" } } } },
+    },
+  });
+
+  for (const model of ["example-model", "example-model#default"]) {
+    expect(() => providerEntryOf("openai", model, disabled)).toThrow(
+      "openai/example-model is disabled there",
+    );
+    expect(providerEntryOf("openai", model, headed)).toMatchObject({
+      modelID: "example-model",
+      headers: { "X-Example": "example" },
+      model: { id: "example-model" },
+    });
+    expect(providerFor(model, "agent.model", headed)).toBe("openai");
+  }
+  expect(providerEntryOf(COPILOT_PROVIDER, "gemini-4-neon#default")).toMatchObject({
+    package: PACKAGES.compatible,
+    modelID: "gemini-4-neon",
+    model: { id: "gemini-4-neon" },
+  });
+  expect(builtEntry(COPILOT_PROVIDER, "gemini-4-neon#default", undefined).built.package).toBe(
+    PACKAGES.compatible,
+  );
+  const high = providerEntryOf(OWN_PROVIDER, "claude-opus-5#high");
+  expect(high.model.settings).toMatchObject({
+    thinking: { type: "adaptive", display: "summarized" },
+    effort: "high",
+  });
+  expect(providerEntryOf(OWN_PROVIDER, "claude-opus-5").model.settings?.effort).toBeUndefined();
+  expect(() => providerEntryOf("openai", "example-model#nope", headed)).toThrow(
+    "Variant unavailable for openai/example-model: nope",
+  );
+  // A configured alias of a row is served through the identity speaking its package, matched under the bare id: the
+  // openai row lists the variant where the anthropic row, tried first, has no such model and so no variant of it.
+  const aliased = configured(join(root.path, "aliased"), {
+    providers: { "my-gateway": { canonical: "openai" } },
+  });
+  expect(servedUnder("my-gateway", "gpt-6.3-astra#high", aliased)).toBe("openai");
+  expect(builtEntry("my-gateway", "gpt-6.3-astra#high", aliased)).toMatchObject({
+    under: "openai",
+    entry: { canonical: "openai", model: { settings: { reasoningEffort: "high" } } },
+    built: { package: PACKAGES.responses, model: { settings: { reasoningEffort: "high" } } },
+  });
+  // An alias whose model inherits its listing, variants included, through `modelID` is held to the serving row under
+  // the bare id first: the wire id the configuration moved off the row refuses before the row's variants are asked,
+  // which the row's own listing of the alias id lacks (`persistent` is the inherited listing's alone).
+  const aliasedId = configured(join(root.path, "aliased-id"), {
+    providers: {
+      "my-custom-alias": {
+        canonical: "openai",
+        models: { "my-alias": { modelID: "gpt-6.3-astra" } },
+      },
+    },
+  });
+  expect(providerEntryOf("my-custom-alias", "my-alias#persistent", aliasedId).modelID).toBe(
+    "gpt-6.3-astra",
+  );
+  expect(() => builtEntry("my-custom-alias", "my-alias#persistent", aliasedId)).toThrow(
+    "names my-alias#persistent gpt-6.3-astra on the wire under the my-custom-alias entry, while the profile was built under my-alias",
+  );
+  // A string that is no reference tail refuses at the model's own path, named as given, never as an error naming
+  // an entry the document did not supply.
+  expect(() => providerFor("gpt-5.6#none#extra", "agent.model", aliased)).toThrow(
+    UnwritableDocumentError,
+  );
+  expect(() => providerFor("gpt-5.6#none#extra", "agent.model")).toThrow(
+    'agent.model.name: "gpt-5.6#none#extra" is no model reference the harness reads: an id, then at most one #variant',
+  );
 });
 
 // The copilot plug-in registers before the config plug-in (ProviderPlugins pre and post), so its route runs over
@@ -1136,38 +1223,10 @@ test("under github-copilot a configured model's package and modalities overlay t
   );
 });
 
-// The vendor's own words (github-copilot/models.ts): GPT-5 and later except GPT-5 mini, Grok and MAI Code on
-// /responses, Gemini and the rest on /chat/completions; the hook routes the row's listed models with no package of
-// their own by that rule, and the port is held to the vendor's `routeFor` on ids of every reading, listed or not.
-const FALLBACKS: readonly [model: string, endpoint: "chat" | "responses"][] = [
-  ["gpt-5", "responses"],
-  ["gpt-10-terra", "responses"],
-  ["gpt-5-mini", "chat"],
-  ["gpt-5-mini-2026", "chat"],
-  ["gpt-4.1-2025-04-14", "chat"],
-  ["gpt-4o", "chat"],
-  ["grok-5", "responses"],
-  ["mai-code-3", "responses"],
-  ["mai-experimental-internal", "chat"],
-  ["xgrok-1", "chat"],
-  ["GPT-6-astra", "chat"],
-  ["claude-fable-9", "chat"],
-  ["gemini-9-neon", "chat"],
-];
-
-test.each(FALLBACKS)(
-  "the copilot name fallback routes %s to %s, as the vendor's routeFor does",
-  (model, endpoint) => {
-    expect(fallbackEndpoint(model)).toBe(endpoint);
-    expect(vendorRoute(model)).toBe(
-      endpoint === "chat" ? PACKAGES.compatible : PACKAGES.compatibleResponses,
-    );
-  },
-);
-
 // The hook runs over the row's own listing (GithubCopilotPlugin's provider hook iterates `item.models`), so the
-// listed gpt, grok and mai ids without a package take the name route, and a model the row does not list is outside
-// its reach: the configured or the row's own package (`openai/responses`) stands, as under any other entry.
+// listed gpt, grok and mai ids without a package take the vendor's name route (GPT-5 and later except GPT-5 mini,
+// Grok and MAI Code on /responses, the rest on /chat/completions), and a model the row does not list is outside its
+// reach: the configured or the row's own package (`openai/responses`) stands, as under any other entry.
 test.each([
   ["gpt-6.3-astra", PACKAGES.compatibleResponses],
   ["gpt-5.4-nano", PACKAGES.compatibleResponses],

@@ -345,7 +345,8 @@ test.each([".gitconfig", join(".config", "git", "config")])(
 // (placementPaths, the package's own `references`), so the fenced harness substitutes what the derive substituted:
 // the laid home's configuration reads the same value as the caller's; a token naming a file outside the user home
 // is refused by name, since no placement lays it; a token naming no regular file (a missing one, or the directory
-// an empty name resolves to) lays nothing and refuses nothing, both sides reading the empty string for it.
+// an empty name resolves to) lays nothing and refuses nothing, and the derive reads the empty string for it, as the
+// package's own substitution gives the harness.
 test("a file the configuration reads through a {file:} token is laid into the sandbox's user home, where the configuration reads the same value; one outside the user home is refused, one that is no file lays nothing", async () => {
   using place = await scratch();
   const file = join(place.userHome, CONFIG_PATH);
@@ -386,8 +387,10 @@ test("a file the configuration reads through a {file:} token is laid into the sa
   const laidPaths = () => placementPaths(placement).map((laid) => laid.path);
   writeFileSync(file, entry("{file:missing.txt}"));
   expect(laidPaths()).not.toContain(join(".config", "opencode", "missing.txt"));
+  expect(headersUnder(place.userHome)).toEqual({ "X-Team": "" });
   writeFileSync(file, entry("{file:{env:VERBATIM_EXAMPLE_UNSET}}"));
   expect(laidPaths()).not.toContain(join(".config", "opencode"));
+  expect(headersUnder(place.userHome)).toEqual({ "X-Team": "" });
 });
 
 // The instruction walk is the harness's own over the view: from the claim up to the user home when it holds the

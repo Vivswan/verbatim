@@ -6,13 +6,8 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { Message } from "@opencode/ai";
 import { AI, ai } from "@opencode/ai/effect";
-import * as anthropicEntry from "@opencode/ai/providers/anthropic";
 import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
-import * as responsesEntry from "@opencode/ai/providers/openai/responses";
-import * as compatibleEntry from "@opencode/ai/providers/openai-compatible";
-import * as compatibleResponsesEntry from "@opencode/ai/providers/openai-compatible/responses";
 import { supportsText } from "@opencode/core/model";
-import { fromCatalogModel, withoutToolUpdates } from "@opencode/core/model-resolver";
 import { decodeCompiledSnapshot } from "@opencode/core/models-dev";
 import { bundled } from "@opencode/core/models-dev/bundled";
 import { Session } from "@opencode/schema/session";
@@ -32,7 +27,11 @@ import {
   providerFor,
   registeredRows,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { headOf, languageModelOf } from "../../../../src/harnesses/opencode/request/wire.ts";
+import {
+  dialectOf,
+  headOf,
+  languageModelOf,
+} from "../../../../src/harnesses/opencode/request/wire.ts";
 import { sessionIdOf } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
@@ -413,30 +412,24 @@ test("a live option the compile sets differently is refused by name, nested valu
   ).toThrow('["include"] differ in value');
 });
 
-// The fold of a row into the entrypoint's model (wire.ts languageModelOf, resolvedModel) is the resolver's own
-// (model-resolver.ts loadCatalogPackage, constructPackageModel, resolveCatalogModel, then resolveModel's strip), held
-// here over every catalog model the entrypoints serve: the whole built model less the provider name (the resolver
-// sets its canonical one, the port the entry's canonical or the entry id), the api (its base URL is the settings'),
-// the auth (both carry the compile settings' type and key) and the transport settings, so a change of the vendor's
-// fold or a row field the port drops fails here. The vendor module runs under bun in this test alone: its import
-// graph carries the harness's package installer and a native addon the Node bundle cannot carry, so src ports the
-// fold instead.
+// The derive hands the resolver the fold's own row (wire.ts languageModelOf: the entry's package, the compile's
+// endpoint over the row's settings, the entry's body, its headers under the configuration's as the model service
+// merges them), so over every catalog model the entrypoints serve the resolver builds the entry's wire id on an API a
+// dialect parses, the row's body and headers among its options; the rows the derive compiles through are among the
+// served (the control), and a listed gpt row takes effort notes, the catalog's word the layout relies on.
 test(
-  "the resolved model equals the resolver's over every catalog model the entrypoints serve, the alias rows' wire id, body and headers included, and the openai gpt row takes effort notes",
+  "the resolver builds every catalog model the entrypoints serve from the entry's row: the wire id, an API a dialect parses, the alias rows' body and headers; the openai gpt row takes effort notes",
   () => {
     // What a provider entry refuses by name for a catalog row no request runs under: a model typed outside chat, and
     // a package that is no @opencode/ai entrypoint. Any other refusal is a defect of the census and fails the test.
     const OUTSIDE_A_REQUEST =
       /which no session's request takes|is no @opencode\/ai provider entrypoint/;
-    // The transport settings the resolver adds and the compile's capturing transport never reads.
-    const TRANSPORT_KEYS = ["timeout", "tls", "encoding"] as const;
-    const settings = { baseURL: "http://127.0.0.1:9/v1", apiKey: "compile-key" };
-    const entrypoints: Readonly<Record<string, unknown>> = {
-      [PACKAGES.anthropic]: anthropicEntry,
-      [PACKAGES.responses]: responsesEntry,
-      [PACKAGES.compatible]: compatibleEntry,
-      [PACKAGES.compatibleResponses]: compatibleResponsesEntry,
-    };
+    const compiled = new Set<string>([
+      PACKAGES.anthropic,
+      PACKAGES.responses,
+      PACKAGES.compatible,
+      PACKAGES.compatibleResponses,
+    ]);
     const entryOf = (provider: string, model: string) => {
       try {
         return providerEntryOf(provider, model);
@@ -445,47 +438,20 @@ test(
         throw error;
       }
     };
-    // The resolver always sets the transport settings, so a row without headers or body leaves an empty http record
-    // where the entrypoint set none: both read as none.
-    const comparable = (model: object, http: Readonly<Record<string, unknown>> | undefined) => {
-      const rest = http === undefined ? {} : omit(http, [...TRANSPORT_KEYS]);
-
-      return {
-        ...omit(model as Record<string, unknown>, ["provider", "api", "auth"]),
-        options: {
-          ...(model as { options?: Record<string, unknown> }).options,
-          http: Object.keys(rest).length === 0 ? undefined : rest,
-        },
-      };
-    };
     const served: string[] = [];
     // The rows as the harness registers them (registeredRows), which the test below holds to the raw snapshot.
     for (const row of registeredRows().values()) {
       for (const listed of row.models.values()) {
         const entry = entryOf(row.provider.id, listed.id);
-        const module = entry === undefined ? undefined : entrypoints[entry.package];
-        if (entry === undefined || module === undefined) continue;
+        if (entry === undefined || !compiled.has(entry.package)) continue;
 
-        const theirs = withoutToolUpdates(
-          Effect.runSync(
-            fromCatalogModel(
-              // The row's own settings under the compile's endpoint, as loadCatalogPackage hands them on.
-              {
-                ...listed,
-                package: entry.package,
-                settings: { ...listed.settings, ...settings },
-              } as never,
-              undefined,
-              { loadPackage: () => Effect.succeed(module as never) },
-            ),
-          ),
-        );
-        const ours = languageModelOf(entry);
-        expect(
-          comparable(ours, ours.options?.http as Record<string, unknown> | undefined),
-          `${row.provider.id}/${listed.id}`,
-        ).toEqual(comparable(theirs, theirs.options?.http as Record<string, unknown> | undefined));
-        served.push(`${row.provider.id}/${listed.id}`);
+        const built = languageModelOf(entry);
+        const where = `${row.provider.id}/${listed.id}`;
+        expect(String(built.id), where).toBe(entry.modelID);
+        expect(Object.keys(DIALECTS), where).toContain(dialectOf(built));
+        expect(built.options?.http?.body, where).toEqual(entry.body);
+        expect(built.options?.http?.headers, where).toEqual(listed.headers);
+        served.push(where);
       }
     }
     // The rows the derive compiles through, and an alias row with a body and a header, are among the served: the
@@ -499,6 +465,9 @@ test(
         "github-copilot/gpt-6.3-astra",
       ]),
     );
+    const fast = providerEntryOf("anthropic", "claude-opus-5-fast");
+    expect(fast.body).toEqual({ speed: "fast" });
+    expect(fast.model.headers).toEqual({ "anthropic-beta": "fast-mode-2026-02-01" });
     // The catalog's word the layout relies on: a listed gpt row takes an effort note (its supportsEffortUpdates).
     expect(
       languageModelOf(providerEntryOf("openai", "gpt-6.3-astra")).capabilities?.reasoning?.updates,
@@ -540,7 +509,7 @@ test("the catalog registers as the harness does: a deprecated alias falls to the
   );
 
   // Every registered row keeps exactly the active listings the vendor's own text predicate admits (model.ts
-  // supportsText, run here under bun), a chat listing the catalog types otherwise kept as is, the bedrock row's
+  // supportsText, the one the registration reads), a chat listing the catalog types otherwise kept as is, the bedrock row's
   // profile-only listings gone, filtered before the last listing of an id is taken, as the harness filters and
   // then indexes; the ported bedrock list names seven listings of this snapshot, each dropped.
   const profileOnly = (row: string, model: { id: unknown; modelID?: unknown }) =>

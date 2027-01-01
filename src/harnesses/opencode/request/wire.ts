@@ -7,23 +7,24 @@
 // parses the body that comes back.
 
 import { isDeepStrictEqual } from "node:util";
-import { ProviderID, ToolDefinition } from "@opencode/ai";
+import { ToolDefinition } from "@opencode/ai";
 import type { Model as AIModel } from "@opencode/ai/effect";
 import { AI, ai } from "@opencode/ai/effect";
-import { model as anthropicModel } from "@opencode/ai/providers/anthropic";
-import { model as responsesModel } from "@opencode/ai/providers/openai/responses";
-import { model as compatibleModel } from "@opencode/ai/providers/openai-compatible";
-import { model as compatibleResponsesModel } from "@opencode/ai/providers/openai-compatible/responses";
+import * as anthropic from "@opencode/ai/providers/anthropic";
+import * as responses from "@opencode/ai/providers/openai/responses";
+import * as compatible from "@opencode/ai/providers/openai-compatible";
+import * as compatibleResponses from "@opencode/ai/providers/openai-compatible/responses";
 import { mergeHeaders } from "@opencode/core/aisdk-native";
-import type { Info as ModelInfo } from "@opencode/core/model";
+import { fromCatalogModel, withoutToolUpdates } from "@opencode/core/model-resolver";
+import type { Package } from "@opencode/core/provider";
 import { SessionAffinity } from "@opencode/core/session/affinity";
-import { Settings as ProviderSettings } from "@opencode/schema/provider";
+import { ID as ProviderID } from "@opencode/schema/provider";
 import { Session } from "@opencode/schema/session";
 import { SessionFork } from "@opencode/schema/session-fork";
 import { getInUnsafe } from "@thi.ng/paths";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
 import { HttpClient, HttpTraceContext } from "effect/http";
-import { mapValues, omit } from "es-toolkit";
+import { mapValues } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import type {
@@ -87,30 +88,17 @@ const COMPILE_KEY = "verbatim";
 const COMPILE_SETTINGS = { baseURL: `${COMPILE_ENDPOINT}/v1`, apiKey: COMPILE_KEY };
 // The entrypoints the derive compiles through, by the package a provider entry names: the catalog's anthropic and
 // openai rows and the copilot route's three; a package outside them is unmeasured and refused by name.
-const COMPILERS: Readonly<
-  Record<string, (model: string, settings: CompileSettings) => LanguageModel>
+const ENTRYPOINTS: Readonly<
+  Record<
+    string,
+    { readonly model: (modelID: string, settings: typeof COMPILE_SETTINGS) => LanguageModel }
+  >
 > = {
-  [PACKAGES.anthropic]: (model, settings) => anthropicModel(model, settings),
-  [PACKAGES.responses]: (model, settings) => responsesModel(model, settings),
-  [PACKAGES.compatible]: (model, settings) => compatibleModel(model, settings),
-  [PACKAGES.compatibleResponses]: (model, settings) => compatibleResponsesModel(model, settings),
+  [PACKAGES.anthropic]: anthropic,
+  [PACKAGES.responses]: responses,
+  [PACKAGES.compatible]: compatible,
+  [PACKAGES.compatibleResponses]: compatibleResponses,
 };
-// The compatibility words the resolver folds into a model's capabilities and takes out of its compatibility
-// (model-resolver.ts CAPABILITY_KEYS), and the explicit cache targets per cache format (ANTHROPIC_TARGETS, QWEN_TARGETS).
-const CAPABILITY_KEYS = [
-  "supportsPromptCacheKey",
-  "streamUsage",
-  "supportsEffortUpdates",
-  "supportsSystemUpdates",
-  "supportsToolUpdates",
-  "supportsThinkingBlockBinding",
-  "cacheFormat",
-] as const;
-const ANTHROPIC_TARGETS = ["tools", "system", "messages"] as const;
-const QWEN_TARGETS = ["system", "messages"] as const;
-// The settings keys the harness reads for itself and keeps from an entrypoint (provider.ts nativeSettings); a row's
-// other keys (its `provider` word) go through to the entrypoint, which reads them for the provider's quirks.
-const OWN_SETTINGS_KEYS = Object.keys(ProviderSettings.schema.fields);
 // The dialect that parses each language API the entrypoints speak, by the name @opencode/ai gives the API.
 const API_DIALECTS: Readonly<Record<string, DialectName>> = {
   messages: "anthropic",
@@ -146,17 +134,6 @@ export interface Cloned {
 
 /** The model the body is compiled for, as the entry's entrypoint builds it. */
 export type LanguageModel = AIModel<"language">;
-type Capabilities = NonNullable<LanguageModel["capabilities"]>;
-type Compatibility = NonNullable<ModelInfo["compatibility"]>;
-
-/** What an entrypoint builds a model under: the compile's endpoint and key, the row's own headers and body where it carries them, and under the index the row's other settings the harness passes on (its `provider` word). */
-type CompileSettings = {
-  readonly baseURL: string;
-  readonly apiKey: string;
-  readonly headers?: ModelInfo["headers"];
-  readonly body?: ModelInfo["body"];
-  readonly [setting: string]: unknown;
-};
 
 // The trace context the harness sends with every request, minted as effect's HTTP client mints it (HttpClient.ts):
 // a request span under the fiber's current one, spelled by HttpTraceContext.toHeaders. A sampled span under a
@@ -393,113 +370,44 @@ export function cacheAffinityOf(affinity: string): string {
   return AFFINITY_HEX.test(affinity) ? affinity.slice(4) : affinity;
 }
 
-// The row's compatibility folded into the entrypoint's capabilities as the harness's resolver folds it
-// (model-resolver.ts capabilities): the cache format's targets and the prompt-cache affinity, the usage streaming,
-// the effort-update and thinking-binding words under reasoning, the system and tool updates; a word present on the
-// row lands even unset, as the resolver reads presence.
-function foldedCapabilities(
-  base: Capabilities | undefined,
-  compatibility: Compatibility,
-): Capabilities {
-  const explicit =
-    compatibility.cacheFormat === undefined
-      ? {}
-      : {
-          explicit: {
-            targets: compatibility.cacheFormat === "alibaba" ? QWEN_TARGETS : ANTHROPIC_TARGETS,
-          },
-        };
-  const affinity =
-    "supportsPromptCacheKey" in compatibility && base?.cache !== false
-      ? { affinity: compatibility.supportsPromptCacheKey }
-      : {};
-  const reasoning = {
-    ...("supportsEffortUpdates" in compatibility
-      ? { updates: compatibility.supportsEffortUpdates }
-      : {}),
-    ...("supportsThinkingBlockBinding" in compatibility
-      ? { blockBinding: compatibility.supportsThinkingBlockBinding }
-      : {}),
-  };
-  const cache = base?.cache === false ? {} : base?.cache;
-
-  return {
-    ...base,
-    ...(compatibility.cacheFormat !== undefined || "affinity" in affinity
-      ? { cache: { ...cache, ...affinity, ...explicit } }
-      : {}),
-    ...("streamUsage" in compatibility ? { streamUsage: compatibility.streamUsage } : {}),
-    ...(Object.keys(reasoning).length > 0
-      ? { reasoning: { ...base?.reasoning, ...reasoning } }
-      : {}),
-    ...("supportsSystemUpdates" in compatibility
-      ? { systemUpdates: compatibility.supportsSystemUpdates }
-      : {}),
-    ...("supportsToolUpdates" in compatibility
-      ? { tools: { ...base?.tools, updates: compatibility.supportsToolUpdates } }
-      : {}),
-  };
-}
-
-// The model as the harness's resolver hands it to the compiler (model-resolver.ts resolveCatalogModel, then
-// resolveModel with the `tool_updates` flag off, a release build's default): the provider the entry speaks as
-// (`resolved.canonical ?? resolved.providerID`, which the protocols read), the row's compatibility folded into the
-// entrypoint's capabilities, the row's freeform tools and temperature, the tool updates taken out again. The
-// resolver's own module stays out of src: its import graph carries the harness's run-time package installer and
-// the @parcel/watcher native addon, neither of which the Node 24 bundle runs; wire.test.ts holds this fold to it.
-function resolvedModel(built: LanguageModel, row: ModelInfo, provider: string): LanguageModel {
-  const { compatibility } = row;
-  const base =
-    compatibility === undefined
-      ? built.capabilities
-      : foldedCapabilities(built.capabilities, compatibility);
-  const { updates: _, ...tools } = { ...base?.tools, freeform: row.capabilities.freeform ?? [] };
-
-  return {
-    ...built,
-    provider: ProviderID.make(provider),
-    capabilities: {
-      ...base,
-      tools,
-      ...(row.capabilities.temperature === undefined
-        ? {}
-        : { temperature: row.capabilities.temperature }),
-    },
-    compatibility:
-      compatibility === undefined
-        ? built.compatibility
-        : { ...built.compatibility, ...omit(compatibility, [...CAPABILITY_KEYS]) },
-  };
-}
-
 /**
- * The model the body is compiled for, as the harness resolves a catalog model (model-resolver.ts
- * loadCatalogPackage, constructPackageModel): the entrypoint the entry's package names, the one the launch writes
- * into the provider entry, builds the entry's wire model (its `modelID`, the listing's or the configuration's, held
- * to the serving row's by builtEntry) under the compile's endpoint with the row's own settings, the entry's body (the
- * listing's under the configuration's, held the same way) and its headers under the configuration's (the harness's
- * own merge), and the row resolves over it (resolvedModel), so the protocols read the row's capabilities, an effort
- * note's replay among them.
+ * The resolver's language model for `entry`: the package's own resolution of the entry's row under the compile's
+ * endpoint and key (model-resolver.ts fromCatalogModel), the tool updates removed as a release build removes them
+ * (withoutToolUpdates). The row goes in as the model service hands one over: the entry's package, body and canonical
+ * row, its headers merged under the configuration's.
  *
- * @throws {Error} the package is not one the derive compiles through
+ * @throws {Error} the package is not one the derive compiles through; the resolver refused the row, in its own words
  */
 export function languageModelOf(entry: ProviderEntry): LanguageModel {
-  const compile = COMPILERS[entry.package];
-  if (compile === undefined) {
+  const module = ENTRYPOINTS[entry.package];
+  if (module === undefined) {
     throw new Error(
-      `the ${entry.id} entry's package ${entry.package} is not one the derive compiles through (${Object.keys(COMPILERS).join(", ")}); its request shape is unmeasured`,
+      `the ${entry.id} entry's package ${entry.package} is not one the derive compiles through (${Object.keys(ENTRYPOINTS).join(", ")}); its request shape is unmeasured`,
     );
   }
 
   const row = entry.model;
-  const built = compile(entry.modelID, {
-    ...omit(row.settings ?? {}, OWN_SETTINGS_KEYS),
-    ...COMPILE_SETTINGS,
-    headers: mergeHeaders(row.headers, entry.headers),
-    body: entry.body,
-  });
+  // The entrypoint in the resolver's loader's place (core provider.ts loadPackage).
+  const loaded: Package = {
+    model: (modelID, settings) => module.model(modelID, { ...settings, ...COMPILE_SETTINGS }),
+  };
 
-  return resolvedModel(built, row, entry.canonical ?? entry.id);
+  return withoutToolUpdates(
+    Effect.runSync(
+      fromCatalogModel(
+        {
+          ...row,
+          package: entry.package,
+          settings: { ...row.settings, ...COMPILE_SETTINGS },
+          headers: mergeHeaders(row.headers, entry.headers),
+          body: entry.body,
+          ...(entry.canonical === undefined ? {} : { canonical: ProviderID.make(entry.canonical) }),
+        },
+        undefined,
+        { loadPackage: () => Effect.succeed(loaded) },
+      ),
+    ),
+  );
 }
 
 /**

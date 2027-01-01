@@ -33,8 +33,9 @@ const STAMP_MODULE = join(SRC, "executable", "stamp.ts");
 const NODE_MODULES = join(REPO_ROOT, "node_modules");
 
 /**
- * The installed modules the bundles stand in for, the adapters: each a file the config provider plug-in's chunk
- * reaches (src/harnesses/opencode/harness/provider.ts) whose build for node one of the two runtimes cannot load.
+ * The installed modules the bundles stand in for, the adapters: each a file the package modules the opencode plug-in
+ * imports reach (its config provider plug-in's chunk, model resolver, model service and copilot route;
+ * src/harnesses/opencode/harness/provider.ts, request/wire.ts) whose build for node one of the two runtimes cannot load.
  * @opencode/util's runtime importer, whose node variant imports node:module's registerHooks, which Bun lacks, is stood
  * in for by one resolving through createRequire, which both have (the fold never calls it; the import goes through a
  * built function, so the import records read no specifier off it); jsonc-parser's UMD main, which a chunk of the

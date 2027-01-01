@@ -197,8 +197,13 @@ const HELD_CASES: readonly HeldCase[] = [
     moved: true,
   },
   {
-    name: "already on the pin names no model, so its row stands, variant included",
+    name: "on the pin's model under another variant is moved to the pin's with --model",
     rootModel: (pin) => ({ ...pin, variant: "high" }),
+    moved: true,
+  },
+  {
+    name: "on the pin's model under the variant default, which reads as none, stands",
+    rootModel: (pin) => ({ ...pin, variant: "default" }),
     moved: false,
   },
   {
@@ -830,8 +835,9 @@ test("runEnvironmentOf equals the environment the fence composes from env() for 
   // Inside the fence the launcher reads the configuration under the start the fence hands it, the account and zone
   // the run was given among it, never under a reading of this process's own: under a start naming another account,
   // the dialect finds an entry named by `{env:USER}` under that account, read before env() rewrites the file as the
-  // fence orders the two (inside.ts), and env() pins that entry and a header spelled by the token under the same
-  // account; this process's account differs (the control), so a read of its own would name no such entry.
+  // fence orders the two (inside.ts), and a run under that entry pins the model under it, the entry's header spelled
+  // by the token under the same account and its row carrying the credential; this process's account differs (the
+  // control), so a read of its own would name no such entry.
   const start = {
     ...roots,
     tempDir: input.tempDir,
@@ -851,21 +857,38 @@ test("runEnvironmentOf equals the environment the fence composes from env() for 
     }),
   );
   expect(harness.dialect("example-model", "gateway-example-user", start)).toBe("anthropic");
-  const pinned = JSON.parse(
-    readFileSync(
-      (await launch.env({ ...input, environment: start.environment })).OPENCODE_CONFIG ?? "",
-      "utf8",
-    ),
-  ) as { providers: Record<string, { headers?: Record<string, string> }> };
-  expect(pinned.providers["gateway-example-user"]?.headers).toEqual({ "X-User": "example-user" });
+  const gateway = await launch.env({
+    ...input,
+    environment: start.environment,
+    provider: "gateway-example-user",
+  });
+  const pinned = JSON.parse(readFileSync(gateway.OPENCODE_CONFIG ?? "", "utf8")) as {
+    model: string;
+    providers: Record<string, JsonObject>;
+  };
+  expect(pinned.model).toBe("gateway-example-user/example-model");
+  expect(pinned.providers["gateway-example-user"]).toEqual({
+    package: "@ai-sdk/anthropic",
+    headers: { "X-User": "example-user" },
+    settings: { baseURL: "http://127.0.0.1:1/v1" },
+    models: {
+      "example-model": {
+        headers: { authorization: "Bearer {env:VERBATIM_API_KEY}" },
+        limit: { context: CONTEXT_LIMIT, output: OUTPUT_LIMIT },
+        disabled: false,
+      },
+    },
+  });
   expect(pinned.providers).not.toHaveProperty(`gateway-${callerUser()}`);
 });
 
 // A model string with a `#variant` suffix pins the selection with the suffix and its row under the bare id, the key
 // the harness reads for it (model-resolver.ts withVariant applies the variant from that row's `variants`); the
 // derive's pin recognition reads the selection the same way (Ref.parse), so the written file reads back as the
-// launch's own pin on the next read, its keys beyond the read ones taken as the launch's.
-test("a variant-suffixed model pins its row under the bare id, the selection keeping the suffix, and the file reads back as the launch's pin", async () => {
+// launch's own pin on the next read, its keys beyond the read ones taken as the launch's. The entry resolves under
+// the bare id too, so a row the configuration disables refuses before any pin is written, as under the bare id;
+// before this the suffixed run pinned that row disabled and the harness refused it.
+test("a variant-suffixed model pins its row under the bare id, the selection keeping the suffix, the file reads back as the launch's pin, and a disabled row refuses before the pin", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
   const root = scratch.path;
   const userHome = join(root, "user-home");
@@ -874,12 +897,12 @@ test("a variant-suffixed model pins its row under the bare id, the selection kee
     home: join(root, "home"),
     userHome,
     workspace: join(root, "ws"),
-    endpoint: recorderEndpointOf(harness, "example-model#high", "openai"),
+    endpoint: recorderEndpointOf(harness, "gpt-6.3-astra#high", "openai"),
     window: launch.probeWindow,
     tempDir: join(root, "tmp"),
     runtimeDir: "/tmp/vs-example",
     environment: fenceStart(userHome, join(root, "tmp")),
-    model: "example-model#high",
+    model: "gpt-6.3-astra#high",
     provider: "openai",
     sessionId: SESSION,
   };
@@ -889,11 +912,17 @@ test("a variant-suffixed model pins its row under the bare id, the selection kee
     providers: Record<string, { models: Record<string, unknown> }>;
   };
 
-  expect(pin.model).toBe("openai/example-model#high");
-  expect(Object.keys(pin.providers.openai?.models ?? {})).toEqual(["example-model"]);
+  expect(pin.model).toBe("openai/gpt-6.3-astra#high");
+  expect(Object.keys(pin.providers.openai?.models ?? {})).toEqual(["gpt-6.3-astra"]);
   expect(
     configurationOf(userHome, runEnvironmentOf(input, input.tempDir, input.runtimeDir))?.model,
-  ).toEqual({ providerID: "openai", model: "example-model" });
+  ).toEqual({ providerID: "openai", model: "gpt-6.3-astra" });
+
+  const file = join(userHome, CONFIG_PATH);
+  const own = { providers: { openai: { models: { "gpt-6.3-astra": { disabled: true } } } } };
+  writeFileSync(file, JSON.stringify(own));
+  await expect(launch.env(input)).rejects.toThrow("openai/gpt-6.3-astra is disabled there");
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(own);
 });
 
 // A real provider's endpoint under each key form: the SDK appends /messages alone to baseURL, so the Anthropic base

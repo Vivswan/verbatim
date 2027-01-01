@@ -12,8 +12,12 @@ import { gunzipSync } from "node:zlib";
 import { mergeHeaders, mergeOverlay, packageName, rewrite } from "@opencode/core/aisdk-native";
 import { Plugin33 as ConfigProviderPlugin } from "@opencode/core/chunks/skill-r0djzgzk";
 import { Service as ConfigService } from "@opencode/core/config";
+import { routeFor } from "@opencode/core/github-copilot/models";
+import { resolveTypeDefault, supportsText } from "@opencode/core/model";
+import { withVariant } from "@opencode/core/model-resolver";
 import type { Snapshot } from "@opencode/core/models-dev";
 import { bundled } from "@opencode/core/models-dev/bundled";
+import { builtinPackages } from "@opencode/core/provider";
 import type { DeepMutable } from "@opencode/core/schema";
 import { Selection } from "@opencode/schema/config/model";
 import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
@@ -74,16 +78,11 @@ const PACKAGE_ALIASES: Readonly<Record<string, string>> = {
   [`${PACKAGE_SCOPE}openai-compatible-responses`]: PACKAGES.compatibleResponses,
 };
 
-// The package the copilot route gives each endpoint (github-copilot/models.ts PACKAGES).
-const COPILOT_ROUTE_PACKAGES: Readonly<Record<Endpoint, string>> = {
-  messages: PACKAGES.anthropic,
-  responses: PACKAGES.compatibleResponses,
-  chat: PACKAGES.compatible,
-  images: `${PACKAGE_SCOPE}openai-compatible/images`,
-};
-
 // The model type a session's request takes, the catalog's word for an unset one.
 const CHAT = "chat";
+
+// What parts a model reference's provider from its model (schema/model.ts Ref.parse).
+const MODEL_SEPARATOR = "/";
 
 // The input modality the copilot chat route drops.
 const PDF = "pdf";
@@ -285,9 +284,10 @@ export interface ProviderEntry {
   readonly name: string;
 
   /**
-   * The row the entry's requests speak as where the configuration names one (`canonical`): the provider id the
-   * resolver puts on the built model (model-resolver.ts `resolved.canonical ?? resolved.providerID`), which the
-   * protocols read (anthropic-messages.ts sends the `beta` query under `anthropic` alone); absent, the entry itself.
+   * The row the entry's requests speak as where the configuration names one (`canonical`, the provider's over the
+   * model's own, as the model service hands a model to the resolver): the provider id the resolver puts on the built
+   * model (model-resolver.ts `resolved.canonical ?? resolved.providerID`), which the protocols read
+   * (anthropic-messages.ts sends the `beta` query under `anthropic` alone); absent, the entry itself.
    */
   readonly canonical?: string;
 
@@ -317,8 +317,8 @@ export interface Row {
   models: Map<string, Listing>;
 }
 
-/** The endpoint the copilot route serves a model on (github-copilot/models.ts Endpoint). */
-type Endpoint = "messages" | "responses" | "chat" | "images";
+/** The endpoint a copilot listing's own package advertises to the plug-in's hook, handed to the vendor's route; none leaves the name to decide. */
+type Advertised = Parameters<typeof routeFor>[1];
 
 /**
  * The catalog the installed package carries, decoded once as the vendor decodes it (models-dev.ts
@@ -516,23 +516,9 @@ function refuseUnread(path: string, parsed: JsonObject, pinned: boolean): void {
   if (unread.length > 0) throw unreadRefusal(path, unread);
 }
 
-/**
- * The route the copilot integration gives a listed model whose own package advertises no endpoint
- * (github-copilot/models.ts fallbackEndpoint at v2.7.0), ported as spelled, the id as given. The vendor's
- * `routeFor` is the test's oracle, not an import: its module's graph makes the built CLI exit without output outside
- * node_modules (the build test).
- */
-export function fallbackEndpoint(model: string): Endpoint {
-  const gpt = /^gpt-(\d+)/.exec(model);
-  if (gpt !== null && Number(gpt[1]) >= 5 && !model.startsWith("gpt-5-mini")) return "responses";
-  if (model.startsWith("grok-") || model.startsWith("mai-code-")) return "responses";
-
-  return CHAT;
-}
-
 // The endpoint a copilot model's own package advertises to the plug-in's hook: an image model its images route,
 // the anthropic package messages, the bare openai package responses, any other none.
-function advertisedEndpoint(listing: Listing): Endpoint | undefined {
+function advertisedEndpoint(listing: Listing): Advertised {
   if (listing.type === "image") return "images";
   if (listing.package === PACKAGES.anthropic) return "messages";
   if (listing.package === PACKAGES.openai) return "responses";
@@ -541,12 +527,12 @@ function advertisedEndpoint(listing: Listing): Endpoint | undefined {
 }
 
 // A package specifier as the generated entrypoint it names: the vendor's own normalization (aisdk-native.ts
-// packageName: the old scope moved, the `aisdk:` prefix dropped), then the one alias; a specifier outside the native
-// entrypoints is refused by name (the fold rewrote an AI SDK module's name to its native entrypoint already).
-function nativePackage(specifier: string, entry: string): string {
-  const named = packageName(specifier);
-  const resolved = PACKAGE_ALIASES[named] ?? named;
-  if (!resolved.startsWith(PACKAGE_SCOPE)) {
+// packageName: the old scope moved, the `aisdk:` prefix dropped), then the one alias; none, or a specifier outside
+// the native entrypoints, is refused by name (the fold rewrote an AI SDK module's name to its native entrypoint already).
+function nativePackage(specifier: string | undefined, entry: string): string {
+  const named = specifier === undefined ? undefined : packageName(specifier);
+  const resolved = named === undefined ? undefined : (PACKAGE_ALIASES[named] ?? named);
+  if (resolved === undefined || !resolved.startsWith(PACKAGE_SCOPE)) {
     throw new Error(
       `the ${entry} entry's package ${JSON.stringify(specifier)} is no @opencode/ai provider entrypoint; the wire follows one`,
     );
@@ -555,48 +541,21 @@ function nativePackage(specifier: string, entry: string): string {
   return resolved;
 }
 
-// Two readings of the vendor's model.ts the fold leaves to the model service, ported: `@opencode/core/model` carries a
-// module that imports `registerHooks` from node:module, which the bundle's run under bun lacks (tests/scripts/build).
-
-// Whether a listing takes and gives text (model.ts supportsText): no modality listed, or one starting with `text`,
-// on the input and on the output.
-function supportsText(listing: Listing): boolean {
-  const { input, output } = listing.capabilities;
-
-  return (
-    (input.length === 0 || input.some((modality) => modality.startsWith("text"))) &&
-    (output.length === 0 || output.some((modality) => modality.startsWith("text")))
-  );
-}
-
-// The package a chat model with none of its own resolves to (model.ts resolveTypeDefault for `chat`): the row's,
-// else the openai-compatible entrypoint.
-function chatDefault(row: Row): string {
-  return row.provider.package || PACKAGES.compatible;
-}
-
-// The set the vendor's rewrite reads its native entrypoints from sits in the same module, so it is stood in for by
-// the specifier's own name where that is a native entrypoint (every member of the vendor's set is one): a native
-// name passes the rewrite as itself, a foreign one passes untranslated and the scope check refuses it.
-function builtins(specifier: string | undefined): ReadonlySet<string> {
-  const named = specifier === undefined ? undefined : packageName(specifier);
-
-  return new Set(named?.startsWith(PACKAGE_SCOPE) ? [named] : []);
-}
-
 // The copilot plug-in's hook over its row's own models, which runs before the config plug-in (ProviderPlugins pre
-// and post): the route by the endpoint the listing's package advertises, else by the wire id's name
-// (`routeFor(model.modelID ?? model.id)`), the package of that route, and no pdf on a chat route.
+// and post): the vendor's route for the wire id under the endpoint the listing's package advertises, as the hook
+// hands it (`routeFor(model.modelID ?? model.id, advertised, url)`), the package of that route, and no pdf on a chat
+// route. The route's base URL, and the headers an image route adds, are the connection's, which the launch lays as
+// its own (`settings`).
 function hooked(listing: Listing): Listing {
-  const endpoint = advertisedEndpoint(listing) ?? fallbackEndpoint(listing.modelID);
+  const route = routeFor(listing.modelID, advertisedEndpoint(listing), "");
   const { input } = listing.capabilities;
 
   return {
     ...listing,
-    package: COPILOT_ROUTE_PACKAGES[endpoint],
+    package: route.package,
     capabilities: {
       ...listing.capabilities,
-      input: endpoint === CHAT ? input.filter((item) => item !== PDF) : input,
+      input: route.endpoint === CHAT ? input.filter((item) => item !== PDF) : input,
     },
   };
 }
@@ -692,7 +651,7 @@ function providerEditorOver(rows: Map<string, Row>): ProviderEditor {
       update(row.provider);
       row.provider.id = ProviderID.make(id);
       rewrite(row.provider, {
-        builtins: builtins(row.provider.package),
+        builtins: builtinPackages,
         specifier: row.provider.package,
         providerID: id,
         canonical: row.provider.canonical,
@@ -736,10 +695,9 @@ function rewriteModel(
 ): void {
   model.id = ModelID.make(modelID);
   model.providerID = ProviderID.make(providerID);
-  const specifier = model.package ?? row.provider.package;
   rewrite(model, {
-    builtins: builtins(specifier),
-    specifier,
+    builtins: builtinPackages,
+    specifier: model.package ?? row.provider.package,
     providerID,
     canonical: model.canonical ?? row.provider.canonical,
     modelID: model.modelID ?? modelID,
@@ -877,25 +835,25 @@ export function pinnedRow(row: JsonObject): JsonObject {
   return { ...row, ...(row.disabled === undefined ? { disabled: false } : {}) };
 }
 
-// The configuration with `model` as a row of the entry `provider`, as the launch pins it (pinnedRow): under the
-// file's entry where it names one, under a bare entry where the provider is a catalog row the file leaves alone; the
-// file itself where the row already says of `disabled` what the pin would (a provider with neither is no entry,
-// which the read refuses).
-function withRow(configuration: Configuration, provider: string, model: string): Configuration {
+// The configuration with the model `id` as a row of the entry `provider`, as the launch pins it (pinnedRow, the row
+// under the bare id): under the file's entry where it names one, under a bare entry where the provider is a catalog
+// row the file leaves alone; the file itself where the row already says of `disabled` what the pin would (a provider
+// with neither is no entry, which the read refuses).
+function withRow(configuration: Configuration, provider: string, id: string): Configuration {
   const written = configuration.written[provider];
   if (!isJsonObject(written) && !registeredRows().has(provider)) return configuration;
 
   const item = isJsonObject(written) ? written : {};
 
   const models = isJsonObject(item.models) ? item.models : {};
-  const row = models[model];
+  const row = models[id];
   if (row !== undefined && (!isJsonObject(row) || row.disabled !== undefined)) return configuration;
 
   return variantOf(configuration, (providers) => ({
     ...providers,
     [provider]: {
       ...item,
-      models: { ...models, [model]: pinnedRow(isJsonObject(row) ? row : {}) },
+      models: { ...models, [id]: pinnedRow(isJsonObject(row) ? row : {}) },
     },
   }));
 }
@@ -1032,28 +990,36 @@ export function refuseProjectOverrides(
 
 // A model no session's request takes: typed outside chat by the configuration or its listing (an embedding, an
 // image model), or disabled by the configuration (model.ts, runner/model.ts leave it out).
-function refuseUnserved(provider: string, model: string, found: Listing): void {
+function refuseUnserved(provider: string, id: string, found: Listing): void {
   const type = found.type ?? CHAT;
   if (type !== CHAT) {
-    throw new Error(
-      `${provider}/${model} is typed ${type} there, which no session's request takes`,
-    );
+    throw new Error(`${provider}/${id} is typed ${type} there, which no session's request takes`);
   }
   if (!found.enabled) {
-    throw new Error(`${provider}/${model} is disabled there, which no session's request takes`);
+    throw new Error(`${provider}/${id} is disabled there, which no session's request takes`);
   }
 }
 
+/** The `<provider>/<model>` reference a selection spells, the form the harness reads a model reference from (schema/model.ts Ref.parse): the launch's pin and the resolution share the one spelling. */
+export function referenceOf(provider: string, model: string): string {
+  return `${provider}${MODEL_SEPARATOR}${model}`;
+}
+
+// A model string as a selection spells it past its entry, `<id>[#variant]`, read as the harness reads a model
+// reference: the id keys the row, the variant is applied from that row's `variants` (providerEntryOf).
+function selectionOf(provider: string, model: string): ReturnType<typeof Ref.parse> {
+  return Ref.parse(referenceOf(provider, model));
+}
+
 /**
- * The entry `model` runs under `provider`, as OpenCode 2.7.0 resolves it: the rows the plug-ins register
- * (registeredRows), the configuration laid over them by the vendor's own fold (overlaidRows), the request's model a
- * row of its entry as the launch pins it, under the file or under none (withRow), then the model's package, else the row's, else the
- * type's default (model.ts resolveTypeDefault: openai-compatible for chat, ported as chatDefault), the body the row's
- * merged under the model's (model.ts), and the headers the configuration lays (configuredHeaders). A model no row
- * lists starts from the vendor's default model (schema/model.ts Info.default).
+ * The entry `model` runs under `provider`: the enabled chat listing of the bare id's row with the selection's variant
+ * applied, with its package, wire id, modalities, name, body, canonical row and configured headers, each resolved as
+ * OpenCode 2.7.0 resolves it (selectionOf, registeredRows, overlaidRows, withRow, withVariant, resolveTypeDefault,
+ * configuredHeaders). A model no row lists starts from the vendor's default model (schema/model.ts Info.default).
  *
- * @throws {Error} no entry of that id in the configuration nor the catalog, a model the catalog or the
- *   configuration types outside `chat` (an embedding, an image model) or the configuration's own row disables, or
+ * @throws {Error} the model is no reference tail (schema/model.ts Ref.parse), no entry of that id in the
+ *   configuration nor the catalog, a model the catalog or the configuration types outside `chat` (an embedding, an
+ *   image model) or the configuration's own row disables, a variant the row lacks (the resolver's own refusal), or
  *   a package that is no @opencode/ai entrypoint
  */
 export function providerEntryOf(
@@ -1061,7 +1027,8 @@ export function providerEntryOf(
   model: string,
   configuration?: Configuration,
 ): ProviderEntry {
-  const laid = withRow(configuration ?? NO_CONFIGURATION, provider, model);
+  const { id, variant } = selectionOf(provider, model);
+  const laid = withRow(configuration ?? NO_CONFIGURATION, provider, id);
   const row = overlaidRows(laid).get(provider);
   if (row === undefined) {
     const where = configuration === undefined ? "no configuration" : configuration.path;
@@ -1070,12 +1037,27 @@ export function providerEntryOf(
     );
   }
 
-  const found = row.models.get(model) ?? defaultListing(provider, model);
-  refuseUnserved(provider, model, found);
-  const named = found.package ?? chatDefault(row);
+  const listed = row.models.get(id) ?? defaultListing(provider, id);
+  refuseUnserved(provider, id, listed);
+  // The variant as the resolver applies one before any package loads (model-resolver.ts resolveModel: withVariant
+  // merges its settings, headers and body over the listing's, `default` naming none); a variant the listing lacks
+  // fails the harness before any request, so the resolver's own refusal stands here.
+  const found = Effect.runSync(withVariant(listed, variant));
+  // A model with no package of its own takes the row's default for its type, as the model service reads it
+  // (model.ts resolveTypeDefault: for a chat model the row's package, else the openai-compatible entrypoint).
+  const named =
+    found.package ??
+    resolveTypeDefault(
+      ProviderID.make(provider),
+      row.provider,
+      row.models.values(),
+      found.type ?? CHAT,
+    ).package;
   const body = mergeOverlay(row.provider.body, found.body);
-  const { canonical } = row.provider;
-  const headers = configuredHeaders(laid, provider, model);
+  // The row the requests speak as, read as the model service hands a model to the resolver (model.ts): the
+  // provider's `canonical` over the model's own.
+  const canonical = row.provider.canonical ?? found.canonical;
+  const headers = configuredHeaders(laid, provider, id);
 
   return {
     id: provider,
@@ -1129,9 +1111,20 @@ export function configurationReferences(
  * and not disabled, its type the configured one's, else its listing's), else the one catalog row serving it as one;
  * `holder` is the path of the model naming none.
  *
- * @throws {UnwritableDocumentError} no entry lists the id, or several do, each named
+ * @throws {UnwritableDocumentError} the model is no reference tail, at the model's `name`; no entry lists the id, or
+ *   several do, each named, at its `provider`
  */
 export function providerFor(model: string, holder: string, configuration?: Configuration): string {
+  // The row a selection keys is the bare id's under any entry (selectionOf), the one the candidates are searched by;
+  // a string that is no reference tail is the field's own refusal, named as given.
+  const [, selection] = attempt(() => selectionOf(OWN_PROVIDER, model));
+  if (selection === null) {
+    throw refusal(
+      `${holder}.name`,
+      `${JSON.stringify(model)} is no model reference the harness reads: an id, then at most one #variant`,
+    );
+  }
+  const { id } = selection;
   // What a provider gives the model is the configured model's, else its listing's (providerEntryOf), in either
   // branch, so an entry the configuration types outside chat, or disables, is no candidate through the catalog
   // either, nor through the default selection.
@@ -1140,23 +1133,23 @@ export function providerFor(model: string, holder: string, configuration?: Confi
   // A row serves the model where it holds it enabled as a chat model: the default selection and a configured entry
   // count through the fold, a catalog row through its listing (Model.default needs an enabled model under a row).
   const serves = (provider: string): boolean => {
-    const found = rows.get(provider)?.models.get(model);
+    const found = rows.get(provider)?.models.get(id);
 
     return found?.enabled === true && (found.type ?? CHAT) === CHAT;
   };
   const selected = configuration?.model;
-  if (selected !== undefined && selected.model === model && serves(selected.providerID)) {
+  if (selected !== undefined && selected.model === id && serves(selected.providerID)) {
     return selected.providerID;
   }
 
   const configured = Object.keys(entries).filter(
-    (id) => entries[id]?.models?.[model] !== undefined && serves(id),
+    (entry) => entries[entry]?.models?.[id] !== undefined && serves(entry),
   );
   const candidates =
     configured.length > 0
       ? configured
       : [...registeredRows().values()]
-          .filter((row) => row.models.has(model) && serves(row.provider.id))
+          .filter((row) => row.models.has(id) && serves(row.provider.id))
           .map((row) => row.provider.id);
   if (candidates.length === 1 && candidates[0] !== undefined) return candidates[0];
 
@@ -1230,11 +1223,13 @@ export interface ServedEntry {
 
 // The identity whose profile serves `entry` (resolved for `model` under `provider`): a catalog row's own name; for
 // an entry the configuration alone defines, the profile identity whose catalog route for the model is the entry's
-// package, since the package picks the wire and the row's measured head stands for an entry of another name.
+// package, since the package picks the wire and the row's measured head stands for an entry of another name. The
+// routes are read under the bare id: an identity whose row lacks the model has no variant of it either, and would
+// refuse the selection's before the identity speaking the package is reached.
 function identityFor(provider: string, model: string, entry: ProviderEntry, where: string): string {
   if (registeredRows().has(provider)) return provider;
 
-  const routeOf = (identity: string): string => providerEntryOf(identity, model).package;
+  const routeOf = (identity: string): string => providerEntryOf(identity, entry.model.id).package;
   const speaking = PROFILE_IDENTITIES.find((identity) => routeOf(identity) === entry.package);
   if (speaking !== undefined) return speaking;
 
@@ -1265,7 +1260,7 @@ export function servedUnder(
  * of the identity serving it (servedUnder) gives the model (its package, its wire id, its body), since a profile is
  * built under that identity with no configuration laid, so no profile stands under another package, id or body;
  * the row's own resolution is the pinned one (withRow), a model a plug-in disables on the row enabled there as the
- * build's pin enables it.
+ * build's pin enables it. The package and the wire id are held under the bare id, the body under the selection.
  *
  * @throws {Error} as `servedUnder`, or the configuration gives the entry another package, another wire id or
  *   another body than the serving row does
@@ -1278,19 +1273,23 @@ export function builtEntry(
   const entry = providerEntryOf(provider, model, configuration);
   const where = configuration?.path ?? "the configuration";
   const under = identityFor(provider, model, entry, where);
-  const built = providerEntryOf(under, model);
-  if (entry.package !== built.package) {
+  // The serving row is read under the bare id first: a package or a wire id the configuration moved off the row is
+  // refused before the row's variants are asked, which the row's own listing of an alias id would lack.
+  const row = providerEntryOf(under, entry.model.id);
+  if (entry.package !== row.package) {
     throw new Error(
       `${where} gives the ${provider} entry the package ${entry.package} for ${model}, ` +
-        `while the profile was built under ${built.package}, the catalog's; a build lays no configuration, so no profile stands under that package`,
+        `while the profile was built under ${row.package}, the catalog's; a build lays no configuration, so no profile stands under that package`,
     );
   }
-  if (entry.modelID !== built.modelID) {
+  if (entry.modelID !== row.modelID) {
     throw new Error(
       `${where} names ${model} ${entry.modelID} on the wire under the ${provider} entry, ` +
-        `while the profile was built under ${built.modelID}, the catalog's; a build lays no configuration, so no profile stands under that id`,
+        `while the profile was built under ${row.modelID}, the catalog's; a build lays no configuration, so no profile stands under that id`,
     );
   }
+
+  const built = providerEntryOf(under, model);
   if (!isDeepStrictEqual(entry.body, built.body)) {
     throw new Error(
       `${where} overlays the request body of ${model} under the ${provider} entry, ` +
@@ -1301,11 +1300,12 @@ export function builtEntry(
   return { entry, under, built };
 }
 
-/** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (schema/model.ts Model.Ref.parse). */
+/** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (schema/model.ts Model.Ref.parse); the variant as spelled, `default` naming none (withVariant). */
 export interface PinnedModel {
   readonly spelled: string;
   readonly providerID: string;
   readonly id: string;
+  readonly variant?: string;
 }
 
 /**
@@ -1320,7 +1320,12 @@ export function pinnedModel(file: string): PinnedModel {
   }
   const reference = Ref.parse(model);
 
-  return { spelled: model, providerID: reference.providerID, id: reference.id };
+  return {
+    spelled: model,
+    providerID: reference.providerID,
+    id: reference.id,
+    ...(reference.variant === undefined ? {} : { variant: reference.variant }),
+  };
 }
 
 /** Whether the launcher can launch under `provider`: the catalog carries its row (the canonical one where the configuration names it), or the configuration names the entry. */
