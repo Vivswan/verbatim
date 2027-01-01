@@ -11,6 +11,7 @@ import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { PermissionPolicy } from "@opencode/core/permission/policy";
 import { kept as keptStored, messageToText } from "@opencode/core/session/recent-text";
+import { render as renderGuidance } from "@opencode/core/session/system-prompt";
 import { Permission } from "@opencode/schema/permission";
 import { Option, Schema } from "effect";
 import { modelOf, rootModelProvider, stepIdAt } from "../../../atif/document/model.ts";
@@ -111,10 +112,84 @@ import {
   systemOf,
 } from "./wire.ts";
 
-// A skill is listed while the session's effective policy does not deny the `skill` action on its id (skill.ts
-// available); the session's own rules, the row's `permission` column, come last (session/context.ts).
+// The action a skill's listing is evaluated under (skill.ts available).
 const SKILL_ACTION = "skill";
-const SKILL_TOOL = "skill";
+
+// The tools whose action is not their own name (tool/plugin/write.ts, patch.ts: `edit`).
+const TOOL_ACTIONS: ReadonlyMap<string, string> = new Map([
+  ["write", "edit"],
+  ["patch", "edit"],
+]);
+
+// The shell tool's action, whose universal deny takes its two guidance lines out (measured at 2.7.0).
+const SHELL_ACTION = "shell";
+
+// biome-ignore lint/suspicious/noTemplateCurlyInString: the harness's own placeholder line, which its renderer fills
+const GUIDANCE_PLACEHOLDER = "${OPENCODE_TOOL_GUIDANCE}";
+
+// The guidance while the shell tool alone is offered, the package's own rendering (session/system-prompt.ts).
+const SHELL_LINES: readonly string[] = renderGuidance(GUIDANCE_PLACEHOLDER, [SHELL_ACTION]).split(
+  "\n",
+);
+
+// Every guidance line the renderer has: the shell's two, one each for write and edit.
+const GUIDANCE_LINES: ReadonlySet<string> = new Set(
+  renderGuidance(GUIDANCE_PLACEHOLDER, [SHELL_ACTION, "write", "edit"]).split("\n"),
+);
+
+// A catalog entry's line (codemode/catalog.ts listing, tool-runtime.ts toolExpression): its path, then a signature, a description or nothing.
+const CATALOG_ENTRY = /^\s*- tools((?:\.[A-Za-z_$][A-Za-z0-9_$]*|\["[^"]+"\])+)(?:\(| \/\/|$)/;
+
+// One segment of an entry's path, a dotted name or a quoted one.
+const CATALOG_SEGMENT = /\.([A-Za-z_$][A-Za-z0-9_$]*)|\["([^"]+)"\]/g;
+
+// The catalog entries whose action is not their registered name (tool/plugin/opencode.ts: `edit`).
+const CATALOG_ACTIONS: ReadonlyMap<string, string> = new Map([
+  ["opencode_worktree_create", "edit"],
+  ["opencode_worktree_remove", "edit"],
+]);
+
+// The catalog's tools under each namespace at 2.7.0 on the release channel, by registered name (tool/plugin/*.ts).
+const NAMESPACE_TOOLS: ReadonlyMap<string, readonly string[]> = new Map([
+  [
+    "automation",
+    ["create", "delete", "list", "pause", "resume", "update"].map((name) => `automation_${name}`),
+  ],
+  [
+    "opencode",
+    [
+      "list_mcp_events",
+      "list_mcp_resources",
+      "models",
+      "read_mcp_resource",
+      "session_create",
+      "session_interrupt",
+      "session_move",
+      "session_prompt",
+      "session_rename",
+      "worktree_create",
+      "worktree_list",
+      "worktree_remove",
+    ].map((name) => `opencode_${name}`),
+  ],
+]);
+
+// A namespace's line in the catalog's namespace list, described or not, a pinned entry's line left out.
+const NAMESPACE_LINE = /^(\s*)- (?!tools[.[])(\S+)/;
+
+// The policy's wildcards (wildcard.ts match): `*` any run of characters, `?` one; a rule naming its action by one.
+const ACTION_WILDCARDS = /[*?]/;
+
+// The universal denies measured at 2.7.0 to reach past the tool list and the shell lines, refused with their effect.
+const UNBUILT_DENIES: ReadonlyMap<string, string> = new Map([
+  [
+    "edit",
+    "drops the catalog's worktree create and remove entries, the tools under it (write and edit, or patch) and the write and edit lines where the prompt carries them",
+  ],
+  ["execute", "drops Code Mode whole and offers its tools directly"],
+  ["webfetch", "rewrites the execute tool's description"],
+]);
+
 // The skill guidance's first line (skill/instructions.ts render): the source goes whole when no skill is listed.
 const SKILL_GUIDANCE_HEAD =
   "Skills provide specialized instructions and workflows for specific tasks.";
@@ -128,6 +203,7 @@ const BROWSER_DENIES: readonly Permission.Rule[] = [
   { action: "skill", resource: "browser", effect: "deny" },
 ];
 const PERMISSION_PATH = fieldPath(...RECORD_KEYS, "permission");
+const AGENT_PATH = fieldPath(...RECORD_KEYS, "agent");
 const NOT_RULES =
   "the session row's permission column is no JSON list of rules, each an action, a resource, and an effect of allow, deny, or ask, which is what the harness decodes it as (schema/src/permission.ts)";
 const NO_GUIDANCE =
@@ -158,7 +234,6 @@ const BROWSER_NAMESPACE_LINE = `- ${BROWSER_NAMESPACE} // ${BROWSER_NAMESPACE_DE
 // namespace in name order, nested lines indented, the list ending at a blank line.
 const NAMESPACE_INTRO =
   "A namespace is not a tool. Call `search({ namespace })` to find its tools.";
-const NAMESPACE_ENTRY = /^- (\S+)/;
 const SKILLS_OPEN = "<available_skills>";
 const SKILLS_CLOSE = "</available_skills>";
 // A listed name or description is interpolated raw (skill/instructions.ts), so an entry's fields run to their closing tag.
@@ -407,24 +482,66 @@ function listedSkill(id: string, policy: PermissionPolicy.Policy): boolean {
   return PermissionPolicy.evaluate(policy, SKILL_ACTION, id).effect !== "deny";
 }
 
-/** The catalog's namespace list with the browser namespace entered in name order (none of its tools is pinned, so one line) while the browser tools are offered (tool.ts snapshot). */
-function fillNamespaces(text: string, policy: PermissionPolicy.Policy): string {
-  const lines = text.split("\n");
+/** The catalog's namespace list as the prompt carries it: the line after its last entry, and each entry's name, depth and line. */
+interface NamespaceList {
+  readonly end: number;
+  readonly entries: readonly {
+    readonly name: string;
+    readonly depth: number;
+    readonly at: number;
+  }[];
+}
+
+// The namespace list read from the prompt's lines (codemode/catalog.ts namespaceBlocks): from the intro line to the
+// blank line after it, each entry's depth its indentation; nothing where the prompt carries no list.
+function namespaceList(lines: readonly string[]): NamespaceList | undefined {
   const intro = lines.indexOf(NAMESPACE_INTRO);
-  if (intro === -1 || PermissionPolicy.isActionDenied(policy, BROWSER_ACTION)) return text;
+  if (intro === -1) return undefined;
 
   const blank = lines.indexOf("", intro + 1);
   const end = blank === -1 ? lines.length : blank;
   const entries = lines.slice(intro + 1, end).flatMap((line, offset) => {
-    const name = NAMESPACE_ENTRY.exec(line)?.[1];
+    const match = NAMESPACE_LINE.exec(line);
 
-    return name === undefined ? [] : [{ name, at: intro + 1 + offset }];
+    return match === null
+      ? []
+      : [{ name: match[2] ?? "", depth: (match[1] ?? "").length, at: intro + 1 + offset }];
   });
-  if (entries.some((entry) => entry.name === BROWSER_NAMESPACE)) return text;
 
-  const at = entries.find((entry) => entry.name > BROWSER_NAMESPACE)?.at ?? end;
+  return { end, entries };
+}
+
+/** The catalog's namespace list with the browser namespace entered in name order (none of its tools is pinned, so one line) while the browser tools are offered (tool.ts snapshot). */
+function fillNamespaces(text: string, policy: PermissionPolicy.Policy): string {
+  const lines = text.split("\n");
+  const list = namespaceList(lines);
+  if (list === undefined || PermissionPolicy.isActionDenied(policy, BROWSER_ACTION)) return text;
+
+  const top = list.entries.filter((entry) => entry.depth === 0);
+  if (top.some((entry) => entry.name === BROWSER_NAMESPACE)) return text;
+
+  const at = top.find((entry) => entry.name > BROWSER_NAMESPACE)?.at ?? list.end;
 
   return [...lines.slice(0, at), BROWSER_NAMESPACE_LINE, ...lines.slice(at)].join("\n");
+}
+
+/**
+ * The session's agent, the row's `agent` column as the record kept it (a string or null, the shape the walk admits),
+ * refused where it names another agent than the profile's: the harness resumes a session under its own agent
+ * (session/context.ts selectAgent), whose rules layer under the session's and whose prompt may differ, and the
+ * profile was built under one agent alone.
+ *
+ * @throws {UnwritableDocumentError} the column names another agent
+ */
+function refuseOtherAgent(trajectory: Trajectory, agent: string | undefined): void {
+  const record = verbatimExtension("trajectory", trajectory)?.record;
+  const own = isJsonObject(record) ? record.agent : undefined;
+  if (agent === undefined || typeof own !== "string" || own === agent) return;
+
+  throw refusal(
+    AGENT_PATH,
+    `the session's agent is ${own}, and the derive carries the ${agent} agent's rules and prompt alone; that request is unbuilt`,
+  );
 }
 
 /**
@@ -444,10 +561,175 @@ function sessionRules(trajectory: Trajectory): readonly Permission.Rule[] {
   return rules.value;
 }
 
-// Whether a tool stays in the request under the session's rules (tool.ts snapshot): the skill tool goes under a
-// universal skill deny.
+// Whether a tool stays in the request under the session's rules (tool.ts snapshot): it goes once its action, the one
+// its options name (TOOL_ACTIONS) else its own name, is denied whole. Measured at 2.7.0 under a universal deny of
+// read, glob, grep, question, websearch, subagent, shell and skill, one tool gone each; a write deny moved nothing,
+// since no tool's action is `write`.
 function keptTool(name: string, policy: PermissionPolicy.Policy): boolean {
-  return name !== SKILL_TOOL || !PermissionPolicy.isActionDenied(policy, SKILL_ACTION);
+  return !PermissionPolicy.isActionDenied(policy, TOOL_ACTIONS.get(name) ?? name);
+}
+
+// The block with the shell lines taken out of its guidance where the session's rules deny the shell whole: the
+// guidance's other lines stay, and a guidance left empty stays as its blank line, as the placeholder renders.
+function withoutShellGuidance(block: string, policy: PermissionPolicy.Policy): string {
+  if (!PermissionPolicy.isActionDenied(policy, SHELL_ACTION)) return block;
+
+  const lines = block.split("\n");
+  const from = lines.findIndex((line) => GUIDANCE_LINES.has(line));
+  if (from === -1) return block;
+
+  let to = from;
+  while (to < lines.length && GUIDANCE_LINES.has(lines[to] ?? "")) to += 1;
+  const left = lines.slice(from, to).filter((line) => !SHELL_LINES.includes(line));
+
+  return [...lines.slice(0, from), ...(left.length === 0 ? [""] : left), ...lines.slice(to)].join(
+    "\n",
+  );
+}
+
+/** A catalog entry the prompt lists: its registered name (tool.ts effectiveName: the path's segments joined by underscores), the action the snapshot judges it by, and its expression. */
+interface CatalogEntry {
+  readonly name: string;
+  readonly action: string;
+  readonly path: string;
+}
+
+// The entries the prompt lists, each read from its line (codemode/catalog.ts listing).
+function catalogEntries(prompt: string): CatalogEntry[] {
+  const entries: CatalogEntry[] = [];
+  for (const line of prompt.split("\n")) {
+    const path = CATALOG_ENTRY.exec(line)?.[1];
+    if (path === undefined) continue;
+
+    const name = [...path.matchAll(CATALOG_SEGMENT)]
+      .map((match) => match[1] ?? match[2] ?? "")
+      .join("_");
+    entries.push({ name, action: CATALOG_ACTIONS.get(name) ?? name, path: `tools${path}` });
+  }
+
+  return entries;
+}
+
+// The namespaces the prompt's namespace list names.
+function listedNamespaces(prompt: string): Set<string> {
+  return new Set(namespaceList(prompt.split("\n"))?.entries.map((entry) => entry.name));
+}
+
+// A deny that may reach a tool of a namespace the derive holds no tools for: an action under the namespace's prefix
+// (tool.ts effectiveName) denied whole, the policy folded over that name, or a pattern over every resource, whatever
+// the rules after it say: the names it reaches there are unknown, so what a later rule clears of them is too.
+function unknownNamespaceDeny(
+  policy: PermissionPolicy.Policy,
+  rules: readonly Permission.Rule[],
+  namespace: string,
+): Permission.Rule | undefined {
+  const prefix = `${namespace.replaceAll(".", "_")}_`;
+  const reaches = (rule: Permission.Rule): boolean => {
+    if (rule.effect !== "deny") return false;
+    if (ACTION_WILDCARDS.test(rule.action))
+      return PermissionPolicy.isUniversalPattern(rule.resource);
+
+    return rule.action.startsWith(prefix) && PermissionPolicy.isActionDenied(policy, rule.action);
+  };
+
+  return rules.find(reaches);
+}
+
+// How a deny `unknownNamespaceDeny` found reads in the refusal: a pattern is held, not folded, there.
+function denyOf(rule: Permission.Rule): string {
+  return ACTION_WILDCARDS.test(rule.action)
+    ? `hold a deny of the ${rule.action} pattern over every resource`
+    : `deny the ${rule.action} action whole`;
+}
+
+/** What the catalog shows of a namespace over the tools the snapshot leaves it: its line while any tool is left, its search note while a listed tool and an unlisted one are (codemode/catalog.ts hasTools, more). */
+interface NamespaceShow {
+  readonly line: boolean;
+  readonly note: boolean;
+}
+
+// The catalog's two predicates read from the source rather than its builder, whose module carries a JS parser into
+// the bundle for the sake of two booleans.
+function namespaceShow(tools: readonly string[], listed: ReadonlySet<string>): NamespaceShow {
+  const pinned = tools.some((name) => listed.has(name));
+  const unlisted = tools.some((name) => !listed.has(name));
+
+  return { line: tools.length > 0, note: pinned && unlisted };
+}
+
+/**
+ * The denies that reach a listed namespace's lines, judged by what the catalog shows over the tools the policy
+ * leaves (`namespaceShow`): its line goes once no tool is left, its search note once no unlisted one is. The
+ * inventory is the release channel's (`NAMESPACE_TOOLS`: the `artifacts` and `sqlite_fts` flags, off there, keep
+ * the artifact and session search tools out, `machines` its namespace); under a listed namespace the derive holds
+ * no tools for, a universal literal deny prefixed by it, or a pattern deny over every resource, whatever follows
+ * it, may reach its lines. The browser namespace goes by its one action (`fillNamespaces`).
+ *
+ * @throws {UnwritableDocumentError} such a deny stands in the session's rules
+ */
+function refuseNamespaceDenies(
+  policy: PermissionPolicy.Policy,
+  rules: readonly Permission.Rule[],
+  entries: readonly CatalogEntry[],
+  namespaces: ReadonlySet<string>,
+): void {
+  const listed = new Set(entries.map((entry) => entry.name));
+  const kept = (name: string) =>
+    !PermissionPolicy.isActionDenied(policy, CATALOG_ACTIONS.get(name) ?? name);
+  for (const namespace of namespaces) {
+    if (namespace === BROWSER_NAMESPACE) continue;
+
+    const tools = NAMESPACE_TOOLS.get(namespace);
+    if (tools === undefined) {
+      const rule = unknownNamespaceDeny(policy, rules, namespace);
+      if (rule === undefined) continue;
+
+      throw refusal(
+        PERMISSION_PATH,
+        `the rules ${denyOf(rule)}, which may take a tool of the ${namespace} namespace the derive cannot name; that request is unbuilt`,
+      );
+    }
+    const whole = namespaceShow(tools, listed);
+    const left = namespaceShow(tools.filter(kept), listed);
+    if (left.line === whole.line && left.note === whole.note) continue;
+
+    const effect = left.line
+      ? `every unlisted tool of the ${namespace} namespace whole, under which the harness drops its search note`
+      : `every tool of the ${namespace} namespace whole, under which the harness drops its line from the catalog`;
+    throw refusal(PERMISSION_PATH, `the rules deny ${effect}; that request is unbuilt`);
+  }
+}
+
+/**
+ * A deny the derive does not carry, refused by name with the effect the harness has under it, each judged on the
+ * marked prompt, the placement's own text left out: a universal deny of an action of `UNBUILT_DENIES`; one of a catalog entry's action, which drops the entry the prompt lists
+ * (`catalogEntries`); and the namespace denies of `refuseNamespaceDenies`. A rule naming its action by a pattern is
+ * judged by the actions it reaches, as the policy folds them (permission/policy.ts isActionDenied). Any other
+ * action denied whole moves nothing the request shows (measured at 2.7.0 under write, patch, `opencode_api`,
+ * `external_directory` and the catalog's worktree create).
+ *
+ * @throws {UnwritableDocumentError} such a deny stands in the session's rules
+ */
+function refuseUnbuiltDenies(
+  policy: PermissionPolicy.Policy,
+  rules: readonly Permission.Rule[],
+  prompt: string,
+): void {
+  const entries = catalogEntries(prompt);
+  const effects = new Map(UNBUILT_DENIES);
+  for (const entry of entries) {
+    if (!effects.has(entry.action))
+      effects.set(entry.action, `drops the catalog's ${entry.path} entry`);
+  }
+  for (const [action, effect] of effects) {
+    if (PermissionPolicy.isActionDenied(policy, action)) {
+      throw refusal(
+        PERMISSION_PATH,
+        `the rules deny the ${action} action whole, under which the harness ${effect}; that request is unbuilt`,
+      );
+    }
+  }
+  refuseNamespaceDenies(policy, rules, entries, listedNamespaces(prompt));
 }
 
 function probeSkillIds(placement: Placement, model: string): Set<string> {
@@ -506,8 +788,9 @@ function renderInstructions(discovered: Discovered): string {
 function fillInjected(block: string, site: Regenerated): string {
   const { discovered, policy, slots } = site;
   const { project } = discovered;
-  // The namespace list's lines carry no value, so the browser line enters the marked block as it is.
-  const marked = fillNamespaces(block, policy);
+  // The namespace list's lines carry no value, so the browser line enters the marked block as it is, and the shell
+  // lines leave it as they are.
+  const marked = fillNamespaces(withoutShellGuidance(block, policy), policy);
   const splices: Splice[] = [];
   // The date line is looked for after the skills block, where it stands.
   const open = marked.indexOf(SKILLS_OPEN);
@@ -1109,17 +1392,17 @@ function cloneLive(
         };
   const markedLive = liveRequest(profiles.marked, kind);
   const marked = dialect.parse(markedLive.body, harness, markedLive);
+  const messages = marked.messages ?? [];
+  const leading = messages.findIndex((message) => !isDeveloper(message));
+  const lead = messages.slice(0, leading === -1 ? messages.length : leading);
+  const markedTexts = systemOf({ system: marked.system, prompt: lead });
   // Absent where the body carried no system key, as Responses bodies do, so the render writes none back.
   const system = marked.system?.map((block) => ({
     ...block,
     text: fillInjected(block.text, site),
     origin: { from: "prompt" } as const,
   }));
-  const messages = marked.messages ?? [];
-  const leading = messages.findIndex((message) => !isDeveloper(message));
-  const prompt = messages
-    .slice(0, leading === -1 ? messages.length : leading)
-    .map((message) => promptMessage(message, site));
+  const prompt = lead.map((message) => promptMessage(message, site));
 
   return {
     kind,
@@ -1128,6 +1411,7 @@ function cloneLive(
     head: { query: live.query, headers: live.headers },
     system,
     prompt,
+    marked: markedTexts,
   };
 }
 
@@ -1269,7 +1553,8 @@ export function deriveRequest(
   // The discovery over the placement once for the request: its view, its refusal and its walks serve the skill
   // listing, the instruction block and the project.
   const discovered = discoveryOf(placement);
-  const policy = policyOf(sessionRules(root.entry.trajectory));
+  const rules = sessionRules(root.entry.trajectory);
+  const policy = policyOf(rules);
   // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
   // a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
   // the fill refuses rather than the project decision guessing.
@@ -1293,12 +1578,14 @@ export function deriveRequest(
     configuration,
   );
   const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
+  refuseOtherAgent(root.entry.trajectory, defaults.agent);
   refuseResumeVariant(root, model, provider);
   const key = metadataKeyOf(languageModel);
   const { rendered, boundary } = renderHistory({ root, model, key, defaults, profile: filled });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
   const takes: Takes = { input: entry.input, api: languageModel.api.name };
   const live = cloneLive(profiles, turn.type, site, harness);
+  refuseUnbuiltDenies(policy, rules, live.marked.join("\n"));
   const { chosen, history, maxTokens } = turnHistory({
     rendered,
     rows: { steps, profile: filled, settledFrom: settledFromOf(steps) },

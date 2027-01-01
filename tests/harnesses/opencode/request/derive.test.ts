@@ -1464,6 +1464,20 @@ test.each<RulesCase>([
     namespace: false,
   },
   {
+    case: "a universal read deny drops the read tool and nothing else",
+    rules: [{ action: "read", resource: "*", effect: "deny" }],
+    skills: DEFAULT_LISTED_IDS,
+    namespace: false,
+    tools: ["shell", "skill"],
+  },
+  {
+    case: "a universal shell deny drops the shell tool",
+    rules: [{ action: "shell", resource: "*", effect: "deny" }],
+    skills: DEFAULT_LISTED_IDS,
+    namespace: false,
+    tools: ["read", "skill"],
+  },
+  {
     case: "a later skill deny by pattern unlists the skill and leaves the namespace",
     rules: [
       { action: "*", resource: "*", effect: "allow" },
@@ -1541,6 +1555,321 @@ test.each<RulesCase>([
   expect(long.split(BROWSER_NAMESPACE_LINE).length - 1).toBe(namespace ? 1 : 0);
 });
 
+// The guidance lines the prompt's harness section carries on its placeholder line (session/system-prompt.ts
+// render): the shell pair while the shell tool is offered, the write and edit lines while those are.
+const SHELL_LINES = [
+  "- Prefer dedicated tools over shell commands; fall back to the shell when a tool cannot do what you need.",
+  "- Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; the output becomes noisy in a way that makes the user's side of the conversation worse.",
+];
+const EDIT_LINES = [
+  "- Use the write tool to create files or completely replace their content. Prefer using the edit tool for targeted changes.",
+  "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
+];
+
+/** The fixture profile with its prompt's first block carrying `catalog` lines, then `guidance` on the placeholder's line, and the `offered` tools after its others. */
+function guidanceProfile(
+  guidance: readonly string[],
+  offered: readonly string[],
+  catalog: readonly string[] = [],
+): { profile: Profile; head: string } {
+  const body = PROFILE.request.turn.body;
+  const [first, ...rest] = body.system as JsonObject[];
+  if (first === undefined) throw new Error("the fixture profile has no system block");
+  const head = String(first.text);
+  const tools = body.tools as JsonObject[];
+  const read = tools.find((tool) => tool.name === "read");
+  if (read === undefined) throw new Error("the fixture profile has no read tool");
+  const turn = {
+    ...PROFILE.request.turn,
+    body: {
+      ...body,
+      system: [
+        {
+          ...first,
+          text: `${head}\n${[...catalog, ...guidance].join("\n")}\n\n# Next`,
+        },
+        ...rest,
+      ],
+      tools: [...tools, ...offered.map((name) => ({ ...read, name }))],
+    },
+  };
+
+  return { profile: { ...PROFILE, request: { ...PROFILE.request, turn } }, head };
+}
+
+test.each([
+  {
+    case: "the write and edit lines stay",
+    guidance: [...SHELL_LINES, ...EDIT_LINES],
+    offered: ["write", "edit"],
+    left: EDIT_LINES.join("\n"),
+  },
+  {
+    case: "a guidance of the shell lines alone leaves its blank line, as the placeholder renders",
+    guidance: SHELL_LINES,
+    offered: [],
+    left: "",
+  },
+])(
+  "a universal shell deny takes the shell lines out of the prompt's guidance with the tool: $case",
+  async ({ guidance, offered, left }) => {
+    using place = await scratch();
+    const { profile, head } = guidanceProfile(guidance, offered);
+    const first = (action: string) => {
+      const rules = JSON.stringify([{ action, resource: "*", effect: "deny" }]);
+      const request = derive(
+        withPermission(place.document, rules),
+        { type: "user", text: "x" },
+        place,
+        {},
+        profile,
+      );
+
+      return systemText(DIALECTS.anthropic.render(request), 0);
+    };
+
+    expect(first("read")).toBe(`${head}\n${guidance.join("\n")}\n\n# Next`);
+    expect(first("shell")).toBe(`${head}\n${left}\n\n# Next`);
+  },
+);
+
+// The derive of the scratch document under the given session rules and profile, deferred for an expectation.
+function denying(
+  place: Awaited<ReturnType<typeof scratch>>,
+  profile: Profile,
+  rules: readonly JsonObject[],
+): () => ReturnType<typeof derive> {
+  return () =>
+    derive(
+      withPermission(place.document, JSON.stringify(rules)),
+      { type: "user", text: "x" },
+      place,
+      {},
+      profile,
+    );
+}
+
+test("a session whose row names another agent is refused by the column: the harness resumes it under that agent's rules and prompt, and the profile was built under one agent alone (session/context.ts selectAgent)", async () => {
+  using place = await scratch();
+  const under = (agent: string | null) => () =>
+    wire(
+      planted(place.document, keysTo(RECORD_KEYS).header("agent"), agent),
+      { type: "user", text: "x" },
+      place,
+    );
+  expectUnwritable(under("general"), `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.agent`);
+  expect(under("general")).toThrow("the session's agent is general");
+  // A null column names no agent, so the profile's stands.
+  expect(under(null)).not.toThrow();
+});
+
+test("a universal deny of an action no tool or catalog entry carries moves nothing, and a deny of a catalog entry's action is refused by the entry", async () => {
+  using place = await scratch();
+  const { profile } = guidanceProfile(SHELL_LINES, ["write", "patch"]);
+  const under = (action: string) =>
+    denying(place, profile, [{ action, resource: "*", effect: "deny" }])();
+
+  // The write and patch tools carry the edit action, as the catalog's worktree create and remove entries do; a
+  // browser tool carries `browser`, and an access check's action (`external_directory`) no tool at all.
+  for (const action of [
+    "write",
+    "patch",
+    "opencode_worktree_create",
+    "opencode_worktree_remove",
+    "browser_tabs_open",
+    "external_directory",
+    "opencode_api",
+  ]) {
+    expect(
+      under(action).tools?.flatMap((tool) => (tool.type === "function" ? [tool.name] : [])),
+    ).toEqual(["read", "shell", "skill", "write", "patch"]);
+  }
+  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+  // The fixture prompt lists a root entry and a pinned one under the opencode namespace, each read by its line.
+  for (const [action, path] of [
+    ["opencode_worktree_list", "tools.opencode.worktree_list"],
+    ["example_tool", "tools.example_tool"],
+  ] as const) {
+    expectUnwritable(() => under(action), permission);
+    expect(() => under(action)).toThrow(
+      `deny the ${action} action whole, under which the harness drops the catalog's ${path} entry`,
+    );
+  }
+});
+
+test("a pattern deny is judged by the actions it reaches: one reaching an unbuilt action or a listed entry is refused for it, one reaching unlisted tools alone passes, and a later rule clears it as the policy folds", async () => {
+  using place = await scratch();
+  const { profile } = guidanceProfile(SHELL_LINES, ["write", "patch"]);
+  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+  const deny = (action: string, resource = "*"): JsonObject => ({
+    action,
+    resource,
+    effect: "deny",
+  });
+  const under = (rules: readonly JsonObject[]) => denying(place, profile, rules);
+
+  expectUnwritable(under([deny("*")]), permission);
+  expect(under([deny("*")])).toThrow("deny the edit action whole");
+  expectUnwritable(under([deny("opencode_worktree_*")]), permission);
+  expect(under([deny("opencode_worktree_*")])).toThrow(
+    "drops the catalog's tools.opencode.worktree_list entry",
+  );
+  expect(under([deny("opencode_list_mcp_*")])).not.toThrow();
+  expect(under([deny("*", "/tmp/*")])).not.toThrow();
+  // A later ask on a narrower pattern leaves worktree_list denied; one on the pattern itself, or on every action,
+  // clears it whatever its resource (the fold adds the effect beside the deny).
+  expect(
+    under([
+      deny("opencode_worktree_*"),
+      { action: "opencode_worktree_?", resource: "*", effect: "ask" },
+    ]),
+  ).toThrow("tools.opencode.worktree_list");
+  for (const later of [
+    { action: "opencode_worktree_*", resource: "*", effect: "ask" },
+    { action: "opencode_worktree_*", resource: "/tmp/*", effect: "allow" },
+    { action: "*", resource: "*", effect: "allow" },
+  ]) {
+    expect(under([deny("opencode_worktree_*"), later])).not.toThrow();
+  }
+});
+
+test("a deny of a catalog entry's action is refused by the entry as the prompt lists it, a root tool's line or a pinned signature, dotted, camel-cased, quoted or bare; an entry under edit passes", async () => {
+  using place = await scratch();
+  const { profile } = guidanceProfile(
+    SHELL_LINES,
+    ["write"],
+    [
+      "- tools.classify // A fast classifier.",
+      "- tools.myTool // A camel-cased root tool.",
+      '- tools["my-tool"] // A hyphenated root tool.',
+      "- tools.bare",
+      "  - tools.opencode.worktree_create({",
+      "    name: string,",
+      "  }): Promise<{ directory: string }> // Create a named worktree.",
+      '  - tools.opencode["worktree_remove"]({',
+      "    directory: string,",
+      "  }): Promise<{ removed: boolean }> // Remove a worktree.",
+    ],
+  );
+  const under = (action: string) =>
+    denying(place, profile, [{ action, resource: "*", effect: "deny" }]);
+  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+  for (const [action, path] of [
+    ["classify", "tools.classify"],
+    ["myTool", "tools.myTool"],
+    ["my-tool", 'tools["my-tool"]'],
+    ["bare", "tools.bare"],
+  ] as const) {
+    expectUnwritable(under(action), permission);
+    expect(under(action)).toThrow(`the harness drops the catalog's ${path} entry`);
+  }
+  for (const action of ["opencode_worktree_create", "opencode_worktree_remove"]) {
+    expect(under(action)).not.toThrow();
+  }
+});
+
+test("a deny of every tool of a namespace is refused for its line, one of every tool the prompt leaves unlisted for its search note; one tool fewer passes (codemode/catalog.ts hasTools, more)", async () => {
+  using place = await scratch();
+  // The fixture prompt lists the automation namespace with no pinned tool and the opencode namespace with
+  // worktree_list pinned; the four other pinned entries are added, so the unlisted ones are the release's seven below
+  // (the artifact and session search tools sit behind flags off on the release channel).
+  const { profile } = guidanceProfile(
+    SHELL_LINES,
+    ["write"],
+    [
+      "  - tools.opencode.session.create({ title?: string }): Promise<{ sessionID: string }> // Create a session.",
+      "  - tools.opencode.session.move({ directory: string }): Promise<{ sessionID: string }> // Move a session.",
+      "  - tools.opencode.worktree_create({ name: string }): Promise<{ directory: string }> // Create a worktree.",
+      "  - tools.opencode.worktree_remove({ directory: string }): Promise<{ removed: boolean }> // Remove one.",
+    ],
+  );
+  const denied = (actions: readonly string[]) =>
+    denying(
+      place,
+      profile,
+      actions.map((action) => ({ action, resource: "*", effect: "deny" })),
+    );
+  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+  const automation = ["create", "delete", "list", "pause", "resume", "update"].map(
+    (name) => `automation_${name}`,
+  );
+  expectUnwritable(denied(automation), permission);
+  expect(denied(automation)).toThrow("deny every tool of the automation namespace whole");
+  expect(denied(automation.slice(1))).not.toThrow();
+
+  const unlisted = [
+    "list_mcp_events",
+    "list_mcp_resources",
+    "models",
+    "read_mcp_resource",
+    "session_interrupt",
+    "session_prompt",
+    "session_rename",
+  ].map((name) => `opencode_${name}`);
+  expectUnwritable(denied(unlisted), permission);
+  expect(denied(unlisted)).toThrow("deny every unlisted tool of the opencode namespace whole");
+  expect(denied(unlisted.slice(1))).not.toThrow();
+});
+
+test("a universal literal deny under a listed namespace the derive holds no tools for is refused by the namespace's prefix, a later allow folded in; a narrow one, or another prefix, passes; a pattern over every resource is refused whatever follows it", async () => {
+  using place = await scratch();
+  // The console namespace enters the fixture's namespace list after the automation line.
+  const body = PROFILE.request.turn.body;
+  const system = (body.system as JsonObject[]).map((block) => {
+    const text = String(block.text);
+    if (!text.includes("- automation // Schedule jobs.")) return block;
+
+    return {
+      ...block,
+      text: text.replace(
+        "- automation // Schedule jobs.\n",
+        "- automation // Schedule jobs.\n- console // Watch the console.\n",
+      ),
+    };
+  });
+  const profile: Profile = {
+    ...PROFILE,
+    request: { ...PROFILE.request, turn: { ...PROFILE.request.turn, body: { ...body, system } } },
+  };
+  const under = (rules: readonly JsonObject[]) => denying(place, profile, rules);
+  const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+  const whole = [{ action: "console_watch", resource: "*", effect: "deny" }];
+  expectUnwritable(under(whole), permission);
+  expect(under(whole)).toThrow("may take a tool of the console namespace");
+  expect(under([{ action: "console_watch", resource: "/tmp/*", effect: "deny" }])).not.toThrow();
+  expect(under([{ action: "consoles_watch", resource: "*", effect: "deny" }])).not.toThrow();
+  // The literal is the policy's own fold: a later allow, however narrow, leaves it reachable.
+  expect(
+    under([...whole, { action: "console_watch", resource: "/tmp/*", effect: "allow" }]),
+  ).not.toThrow();
+  // A pattern over every resource may reach the namespace's tools, which the derive cannot name, so no later rule
+  // is read as clearing it, not even one on the same pattern.
+  const pattern = [{ action: "*_watch", resource: "*", effect: "deny" }];
+  expect(under(pattern)).toThrow("may take a tool of the console namespace");
+  expect(under([...pattern, { action: "*_watch", resource: "/tmp/*", effect: "allow" }])).toThrow(
+    "may take a tool of the console namespace",
+  );
+});
+
+test("a catalog entry is read from the prompt the request carries, the leading developer message under Responses, so a deny of its action is refused there too", async () => {
+  using place = await scratch();
+  const refused = () =>
+    derive(
+      stored(
+        withPermission(
+          place.document,
+          JSON.stringify([{ action: "example_tool", resource: "*", effect: "deny" }]),
+        ),
+      ),
+      { type: "user", text: "x" },
+      place,
+      { model: "gpt-6.3-astra" },
+      RESPONSES_PROFILE,
+    );
+  expectUnwritable(refused, `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`);
+  expect(refused).toThrow("the harness drops the catalog's tools.example_tool entry");
+});
+
 test("a new compaction sizes its kept tail by the settled text of an incomplete response, as the harness settles before it compacts (runner/llm.ts drain), so the tail's start moves with the abort's line", async () => {
   using place = await scratch();
   const claude = { name: "example-model", provider: "anthropic" };
@@ -1593,6 +1922,25 @@ test("a response at the ceiling with no completion time is settled on resume and
   expect(wire(counted(place.document, history, 83988), turn, place).max_tokens).toBe(3000);
   expect(wire(counted(place.document, incomplete, 83988), turn, place).max_tokens).toBe(4000);
 });
+
+test.each([
+  ["edit", "drops the catalog's worktree create and remove entries"],
+  ["execute", "drops Code Mode whole and offers its tools directly"],
+  ["webfetch", "rewrites the execute tool's description"],
+])(
+  "a universal %s deny is refused by name, its measured effect past the tool list unbuilt",
+  async (action, effect) => {
+    using place = await scratch();
+    const denied = withPermission(
+      place.document,
+      JSON.stringify([{ action, resource: "*", effect: "deny" }]),
+    );
+    const permission = `extensions["${VERBATIM_EXTENSION_NAMESPACE}"].record.permission`;
+    const refused = () => wire(denied, { type: "user", text: "x" }, place);
+    expectUnwritable(refused, permission);
+    expect(refused).toThrow(`deny the ${action} action whole, under which the harness ${effect}`);
+  },
+);
 
 test("a permission column that is no JSON list of rules is refused by its path, as the harness decodes one", async () => {
   using place = await scratch();

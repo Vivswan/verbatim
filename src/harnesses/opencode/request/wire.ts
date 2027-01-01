@@ -74,8 +74,9 @@ const decodeBoundary = Schema.decodeUnknownOption(
 );
 const sessionId = Schema.decodeUnknownSync(Session.ID);
 // The Responses body names the session in `prompt_cache_key`, as 2.7.0 spells its affinity (session/affinity.ts,
-// model-request.ts): the fork source's id where the session row keeps one, else the session's own, a `ses_` id of
-// 64 hex digits without its prefix; the compiler cuts the key to its length (protocols/shared.ts).
+// model-request.ts): a child's parent, else the fork source's id where the session row keeps one, else the
+// session's own, a `ses_` id of 64 lowercase hex digits without its prefix; the compiler cuts the key to its length
+// (protocols/shared.ts).
 const PROMPT_CACHE_KEY = "prompt_cache_key";
 const AFFINITY_HEX = /^ses_[0-9a-f]{64}$/;
 // The connection the compile builds a model on: a placeholder endpoint and key, which the body carries neither of;
@@ -138,6 +139,8 @@ export interface Cloned {
   readonly head: Head;
   readonly system: readonly SystemBlock[] | undefined;
   readonly prompt: readonly Message[];
+  /** The prompt's texts as the marked body carries them, before the regeneration fills the placement's sections in. */
+  readonly marked: readonly string[];
 }
 
 /** The model the body is compiled for, as the entry's entrypoint builds it. */
@@ -489,15 +492,15 @@ function toolsOf(live: Cloned): ToolDefinition[] {
   });
 }
 
-// The system texts the compiler is handed: the live system blocks, or the leading developer messages under
-// Responses, the regenerated prompt in either.
-export function systemOf(live: Cloned): string[] {
-  return [...(live.system ?? []).map((block) => block.text), ...promptTexts(live)];
+// The prompt's texts as a body carries them: its system blocks, or its leading developer messages under Responses;
+// the compiler is handed the regenerated prompt's, the deny refusals judge the marked body's.
+export function systemOf(body: Pick<Cloned, "system" | "prompt">): string[] {
+  return [...(body.system ?? []).map((block) => block.text), ...textsOf(body.prompt)];
 }
 
-// The regenerated prompt's texts where the dialect carries it as leading developer messages.
-function promptTexts(live: Cloned): string[] {
-  return live.prompt.flatMap((message) =>
+// The texts of the given messages' text parts, in order.
+function textsOf(messages: readonly Message[]): string[] {
+  return messages.flatMap((message) =>
     message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])),
   );
 }
