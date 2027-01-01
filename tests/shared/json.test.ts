@@ -94,6 +94,14 @@ test("a kept literal is a leaf to the one object check, an object whose key is n
   expect(isNumberLiteral(JSON.rawJSON("true"))).toBe(false);
 });
 
+// JSON.parse keeps the last of a repeated key, which src/request/translate.ts reports beside the literals.
+// A reader that refused the key (lossless-json's default on this input) would drop the body.
+test("a repeated key reads as its last value, the literals kept", () => {
+  expect(JSON.stringify(losslessJson('{"a": 1, "a": 2, "n": 9007199254740993}'))).toBe(
+    '{"a":2,"n":9007199254740993}',
+  );
+});
+
 function nested(depth: number): string {
   return `${"[".repeat(depth)}9007199254740993${"]".repeat(depth)}`;
 }

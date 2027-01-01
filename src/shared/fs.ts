@@ -241,6 +241,11 @@ function consume(walk: Walk, linked: readonly string[]): void {
 // walks it: `.` is nothing, `..` is the real parent, and a name after a file or a missing name ends the walk as
 // missing, with names unwalked. Only the split on the separator is lexical. What the filesystem refuses for other
 // reasons (permission, I/O) is thrown.
+//
+// path.resolve and is-path-inside (path.relative) read `link/..` as the link's own parent, where the kernel reaches
+// the target's parent.
+// realpathSync.native walks a whole path at once, so it can neither stop at `halt` nor name the directories the
+// links pass through.
 function walked(
   start: string,
   path: string,

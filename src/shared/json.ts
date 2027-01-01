@@ -143,6 +143,9 @@ function revived(text: string): JsonValue {
  * The value a wire body's text encodes, each number spelled outside the safe range kept as its literal, which renders
  * back byte for byte where `JSON.parse` alone had rounded it; a safe spelling (`1.0`) renders as the double spells it.
  *
+ * JSON.parse with `context.source` is the platform's own lossless read.
+ * lossless-json's parse reaches the same values through its options (by default a LosslessNumber leaf, a throw on `{"a":1,"a":2}`).
+ *
  * @throws {SyntaxError} the text is not JSON
  * @throws {Error} the body nests past `NESTING_LIMIT` levels, the depth and the limit named
  */
