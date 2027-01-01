@@ -903,14 +903,19 @@ test("a home config.toml that is a directory or not UTF-8 refuses by name as a l
 // project-layer) while the home's `max_context_tokens` beside it still reads; the same layer untrusted leaves the
 // switch on, so the listing itself goes where the workspace's differs from the stored one. A window opened anew
 // renders every section absent (`render_full`), so the switch leaves the listing's part out with nothing in its
-// place, where the untrusted control lists.
-test("a trusted layer's skills.include_instructions = false hides the listing over the home's skills table, on a window opened anew too, and the same layer untrusted sends the listing", async () => {
+// place, where the untrusted control lists. A home `skills = []` or `skills = false` under the layer's table reads
+// as the table alone (`merge_toml_values_at_path`); the library's own merge wrote the table's keys onto the array.
+test("a trusted layer's skills.include_instructions = false hides the listing over the home's skills table, on a window opened anew too and over a home skills value that is no table; untrusted over the home's table it sends the listing", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
-  const skillsBlocks = (level: string, started = document) =>
+  const skillsBlocks = (
+    level: string,
+    started = document,
+    home = "[skills]\nmax_context_tokens = 9000\n",
+  ) =>
     withPlacement(
       { "workspace/.codex/config.toml": "[skills]\ninclude_instructions = false\n" },
       async (laid) => {
-        trusting(laid, laid.workspace, level, "[skills]\nmax_context_tokens = 9000\n", "");
+        trusting(laid, laid.workspace, level, home, "");
         const request = await requestFor(
           started,
           PROFILE,
@@ -940,6 +945,9 @@ test("a trusted layer's skills.include_instructions = false hides the listing ov
   expect(await skillsBlocks("untrusted")).toEqual([["skills_instructions", "## Skills"]]);
   expect(await skillsBlocks("trusted", fresh())).toEqual([]);
   expect(await skillsBlocks("untrusted", fresh())).toEqual([["skills_instructions", "## Skills"]]);
+  for (const home of ["skills = []\n", "skills = false\n"]) {
+    expect(await skillsBlocks("trusted", fresh(), home), home).toEqual([]);
+  }
 });
 
 // Measured on 0.180.0 in a container fence, the trusted layer against the same layer untrusted (GAPS project-layer):
@@ -961,9 +969,17 @@ test("a trusted layer's time switch, compaction limit and prompt settle the requ
         RECORDED,
       );
 
+      // The laid root differs between two placements, so the skills roots it names are read under one name.
+      const root = dirname(laid.home);
+      const input = inputOf(request);
+
       return {
         environment: injectedTexts(request, "environment_context").join("\n"),
-        last: firstText(inputOf(request).at(-1)),
+        items: input.map((item) => [
+          item.role,
+          ...texts(item).map((text) => text.replaceAll(root, "<root>")),
+        ]),
+        last: firstText(input.at(-1)),
       };
     });
   const timeOff = "include_environment_context_time = false\n";
@@ -971,13 +987,13 @@ test("a trusted layer's time switch, compaction limit and prompt settle the requ
     'model_auto_compact_token_limit = 1\ncompact_prompt = "Layer compact prompt."\n';
   const removed = 'personality = "friendly"\ninclude_collaboration_mode_instructions = false\n';
 
-  expect((await under("trusted", timeOff)).environment).toContain(
-    '<current_date status="unavailable" />',
-  );
+  const timeless = (await under("trusted", timeOff)).environment;
+  expect(timeless).toContain('<current_date status="unavailable" />');
+  expect(timeless).not.toContain("<timezone>");
   expect((await under("untrusted", timeOff)).environment).toBe("");
   expect((await under("trusted", compaction)).last).toBe("Layer compact prompt.");
   expect((await under("untrusted", compaction)).last).toBe("Go on.");
-  expect((await under("trusted", removed)).last).toBe("Go on.");
+  expect(await under("trusted", removed)).toEqual(await under("untrusted", removed));
   await expect(under("trusted", 'personality = "none"\n')).rejects.toThrow(
     /workspace\/\.codex\/config\.toml sets personality = "none"; Codex strips the Personality section/,
   );

@@ -1980,13 +1980,14 @@ function layerRefusal(key: string, value: unknown): LayerRefusal | undefined {
 }
 
 // What a layer's value at a key becomes when folded over the table below it (`merge_toml_values_at_path` in
-// config/src/merge.rs): a table is left to the library, which merges it key by key into a table below and copies it
-// otherwise; an array and every other value replace what stood below, the array copied so no later fold writes into
-// a layer's own table.
-function takenFromAbove(_under: unknown, over: unknown): unknown {
-  if (Array.isArray(over)) return [...over];
+// config/src/merge.rs): two tables are left to the library, which merges them key by key; any other pair takes the
+// layer's value whole, a table or an array copied so no later fold writes into a layer's own table. Left to
+// itself the library would merge a table's keys onto an array below it, the array standing where Codex reads the
+// table.
+function takenFromAbove(under: unknown, over: unknown): unknown {
+  if (isPlainObject(over) && isPlainObject(under)) return undefined;
 
-  return isPlainObject(over) ? undefined : over;
+  return isPlainObject(over) || Array.isArray(over) ? cloneDeep(over) : over;
 }
 
 // One layer folded over the table below it as the loader folds a layer over the table so far
@@ -2058,9 +2059,9 @@ function checkLayerKeys(layer: ProjectLayer): void {
  * config.toml as Codex's loader reads it under the trusted project layers, in the loader's order
  * (`load_config_layers_state`, config/src/loader/mod.rs: the user layer, then the project layers, the project
  * root's first and the workspace's last): the layers' own fold judged by the value that won, the home's table folded
- * through each layer in that order (`effective_config`, config/src/state.rs, so a layer's scalar drops the home's
- * table under the key whole, as Codex drops it), and the result validated whole as the home's alone is, so a value
- * the derive refuses in the home or in a lower layer stands only where no higher layer sets the key.
+ * through each layer in that order (`effective_config`, config/src/state.rs: two tables merge key by key, any other
+ * pair takes the layer's value whole, as Codex's merge does), and the result validated whole as the home's alone is,
+ * so a value the derive refuses in the home or in a lower layer stands only where no higher layer sets the key.
  *
  * @param discovery - what the home alone decides, read once by `homeDiscovery`
  * @param stack - the trusted layers as `trustedLayers` loads them, none where the fence would hold none
