@@ -6,7 +6,9 @@
 // one root, the caller's `outDir` kept as it is, else a temp root removed before this returns. A check's differences
 // under a path the plug-in declares the home's own are counted by class on the row and fail nothing, as a leaf the
 // check set aside as the launcher's own is named on it, and so is a batch of results the live side holds in another
-// order; the rest is drift.
+// order; the rest is drift. The caller's notice hears each line once per run: the derived step and the check each
+// prepare the placement, and what `request` says about it before anything runs under it (a project configuration
+// the harness drops) is said at each prepare.
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { sumBy, uniq } from "es-toolkit";
@@ -176,8 +178,8 @@ export interface VerifyLayout {
  * over the trajectory's, an empty one none; `home` a copy of the user's harness home the derive reads and the live
  * side lays, a scratch home when absent; `userHome` the HOME the harness reads, whose configuration the write, the
  * derive and the check resolve the session's provider under, a scratch one when absent), `dropUnsupported` holds
- * for every write, and `outDir` is an empty or absent directory the homes and the ATIF file are kept under in place
- * of a temp root, where the kernel resolves it.
+ * for every write, `outDir` is an empty or absent directory the homes and the ATIF file are kept under in place
+ * of a temp root, where the kernel resolves it, and `notice` hears what the steps report, each line once.
  */
 export interface VerifyOptions {
   readonly harness: ResolvedHarness;
@@ -214,6 +216,19 @@ export interface VerifyResult {
   readonly launchRefusal: LaunchRefusal | undefined;
   readonly layout: VerifyLayout;
   readonly steps: VerifySteps;
+}
+
+// The run's notice: a line is said once, since the derived step and the check each prepare the placement and
+// `request` says what the plug-in says about it at each prepare. The Set closure is the standard library's own
+// once-filter; a transducer (distinct, sideEffect) was considered and would add a dependency's vocabulary to it.
+function saidOnce(notice: Notice): Notice {
+  const said = new Set<string>();
+
+  return (line) => {
+    if (said.has(line)) return;
+    said.add(line);
+    notice(line);
+  };
 }
 
 function layoutUnder(homeUnder: (userHome: string) => string, root: string): VerifyLayout {
@@ -583,6 +598,35 @@ function countsOf(document: SessionDocument): string {
   return `${document.trajectory.trajectories.length} trajectories, ${stepCount(document)} steps`;
 }
 
+/** The from step's verdict, with the document it read back where it ran as it should. */
+type FromStep =
+  | { readonly from: OkVerdict<"from">; readonly document: SessionDocument }
+  | { readonly from: FailedVerdict<"from"> };
+
+// The from step: the laid session read back through the plug-in and written as the ATIF file the later steps
+// read, what `from` says going to the run's notice; a failure of either is the row.
+async function readLaid(
+  options: VerifyOptions,
+  layout: VerifyLayout,
+  notice: Notice,
+): Promise<FromStep> {
+  try {
+    const document = await sessionDocumentOf(
+      await from({
+        harness: { name: options.harness.name },
+        home: layout.source.home,
+        id: options.id,
+        notice,
+      }),
+    );
+    await writeAtif({ session: document, path: layout.atif });
+
+    return { from: ok("from", countsOf(document)), document };
+  } catch (error) {
+    return { from: failedVerdict("from", error) };
+  }
+}
+
 // The user home as the kernel resolves it where the caller named one, as `request` holds its roots, read once for
 // the provider step, the write, the derive and the check; none where none is named.
 function resolvedUserHome(given: string | undefined): string | undefined {
@@ -611,7 +655,7 @@ async function rootedUnder(
  *   refuses its roots); an `outDir` that cannot be made or is not empty, like any step's own failure, is its row
  */
 export async function verify(options: VerifyOptions): Promise<VerifyResult> {
-  const notice = options.notice ?? SILENT;
+  const notice = saidOnce(options.notice ?? SILENT);
   const bound = bindHarness(options.harness);
   const { plugin } = bound;
   const classes = coveredClasses(plugin.owned);
@@ -638,25 +682,12 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
   const lay = rooted.refused ?? (await layInto(plugin, options, layout.source));
   if (lay.outcome !== "ok") return result(restAfter(lay, skippedVerdict("from", "lay"), "lay"));
 
-  let read: Verdict<"from">;
+  const fromStep = await readLaid(options, layout, notice);
+  if (!("document" in fromStep)) return result(restAfter(lay, fromStep.from, "from"));
+  const { document } = fromStep;
   // `to` writes under the trajectory's model; the request is derived for the caller's over it.
-  let recorded: string | undefined;
-  let document: SessionDocument;
-  try {
-    document = await sessionDocumentOf(
-      await from({
-        harness: { name: options.harness.name },
-        home: layout.source.home,
-        id: options.id,
-      }),
-    );
-    await writeAtif({ session: document, path: layout.atif });
-    recorded = modelOf(document.trajectory);
-    model = override ?? recorded;
-    read = ok("from", countsOf(document));
-  } catch (error) {
-    return result(restAfter(lay, failedVerdict("from", error), "from"));
-  }
+  const recorded = modelOf(document.trajectory);
+  model = override ?? recorded;
 
   const shared = {
     harness: options.harness,
@@ -700,5 +731,5 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [], reordered: [] };
   }
 
-  return result({ lay, from: read, to: wrote, derived, check });
+  return result({ lay, from: fromStep.from, to: wrote, derived, check });
 }

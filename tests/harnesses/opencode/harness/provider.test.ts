@@ -51,6 +51,11 @@ import { pathsUnder } from "../../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
+import {
+  droppedConfigurationLine,
+  MALFORMED_PROJECT_CONFIGURATION,
+  MALFORMED_PROJECT_ERRORS,
+} from "./store.ts";
 
 // The census runs the installed typescript's own process over the whole project.
 setDefaultTimeout(CHILD_CAP);
@@ -799,17 +804,12 @@ test("a project file the discovery finds over the view (the tree at the recorded
   // A file that is not JSONC is dropped as the harness drops it (config.ts parseInfo warns and runs on without it),
   // not refused for a key the parser's recovery reads: the run proceeds, the drop reported with the file and its
   // syntax errors at their offsets; a valid file beside it still refuses by its keys.
-  writeFileSync(join(tree, "opencode.json"), '{ "model": "openai/example-model" BAD');
+  writeFileSync(join(tree, "opencode.json"), MALFORMED_PROJECT_CONFIGURATION);
   expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
   const roots = { home: root.path, workspace: recorded, tree, userHome: root.path };
   expect(
     refuseProjectOverrides(projectConfigurationsOf(roots, runEnvironmentOf(roots, osTempDir()))),
-  ).toEqual([
-    {
-      path: join(recorded, "opencode.json"),
-      errors: "InvalidSymbol at offset 34, CloseBraceExpected at offset 37",
-    },
-  ]);
+  ).toEqual([{ path: join(recorded, "opencode.json"), errors: MALFORMED_PROJECT_ERRORS }]);
   writeFileSync(join(tree, "opencode.jsonc"), '{ "instructions": ["a.md"] }');
   expect(() => underProviders(document, target)).toThrow(
     refused(join(recorded, "opencode.jsonc"), "instructions"),
@@ -817,7 +817,7 @@ test("a project file the discovery finds over the view (the tree at the recorded
   rmSync(join(tree, "opencode.jsonc"));
   // The plug-in says the drop to a request's caller as the harness's warning would, naming the file.
   expect(harness.placementNotices?.(roots)).toEqual([
-    `the project configuration ${join(recorded, "opencode.json")} is not JSONC (InvalidSymbol at offset 34, CloseBraceExpected at offset 37); the harness drops it with a warning and runs on without its keys, and so does the derive`,
+    droppedConfigurationLine(join(recorded, "opencode.json")),
   ]);
   // A token the harness substitutes before the parse is substituted here by the package's own step: a file token
   // reads the file relative to the configuration's directory through the view, so the file parses and refuses by

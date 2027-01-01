@@ -20,6 +20,7 @@ import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
+import { probeDigest } from "../../../../src/profile/build/build.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
@@ -57,6 +58,16 @@ export const SECOND_PIXEL = "R0lGODlhAQABAAAAACw=";
 const MEDIA_BYTES = new Uint8Array(Buffer.from(SECOND_PIXEL, "base64"));
 export const MEDIA_HASH = createHash("sha256").update(MEDIA_BYTES).digest("hex");
 export const MENTION = { start: 0, end: 8, text: "@dot.png" };
+
+/** The model the fixture session's rows name. */
+export const SESSION_MODEL = "example-model";
+
+/** A project configuration file that is not JSONC, which the harness drops with a warning (config.ts parseInfo). */
+export const MALFORMED_PROJECT_CONFIGURATION = '{ "model": "openai/example-model" BAD';
+
+/** The malformed file's syntax errors at their offsets, as the plug-in names them. */
+export const MALFORMED_PROJECT_ERRORS =
+  "InvalidSymbol at offset 34, CloseBraceExpected at offset 37";
 
 /** The fixture schema: the tables the plug-in touches and the migration ids a bootstrapped store records. */
 export interface SchemaFixture {
@@ -112,6 +123,25 @@ export function buildStore(home: string, schema: SchemaFixture, rows: RowsFixtur
   }
 
   return database;
+}
+
+/** The fixture profile keyed under `model`, its probe digest restamped, so a cache planted with it serves the fixture session with nothing built. */
+export function profileUnder(model: string): Profile {
+  return { ...PROFILE, model, probe_digest: probeDigest(harness, model) };
+}
+
+/** The fixture store built at `dir` from the fixture schema and rows; the database path. */
+export function fixtureStore(dir: string): string {
+  return buildStore(
+    dir,
+    fixture<SchemaFixture>("schema.json"),
+    fixture<RowsFixture>("session.json"),
+  );
+}
+
+/** The line the plug-in says for the malformed file at `path` (placementNotices), which request and verify relay. */
+export function droppedConfigurationLine(path: string): string {
+  return `the project configuration ${path} is not JSONC (${MALFORMED_PROJECT_ERRORS}); the harness drops it with a warning and runs on without its keys, and so does the derive`;
 }
 
 /** Every row of a table as stored, in the order given. */

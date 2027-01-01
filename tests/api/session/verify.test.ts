@@ -10,15 +10,39 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { resolveHarness, to, verify } from "../../../src/api/entry/index.ts";
+import { outputFileSync, readJsonSync, writeJsonSync } from "fs-extra/esm";
+import {
+  resolveHarness,
+  to,
+  type VerifyOptions,
+  type VerifyResult,
+  verify,
+} from "../../../src/api/entry/index.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
-import { type CacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { binaryDir, type CacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
+import { NONE_NOTICE } from "../../../src/sandbox/fence/backends/none.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
+import { tempRoot } from "../../../src/shared/temp.ts";
 import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
-import { HOME_TOOL, writeToolsFile } from "../../harnesses/example/harness/fixtures.ts";
+import {
+  exampleProfile,
+  HELLO_STEPS,
+  HOME_TOOL,
+  sessionWith,
+  writeToolsFile,
+} from "../../harnesses/example/harness/fixtures.ts";
+import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";
+import {
+  droppedConfigurationLine,
+  fixtureStore,
+  MALFORMED_PROJECT_CONFIGURATION,
+  PROFILE as OPENCODE_PROFILE,
+  profileUnder,
+  SESSION_MODEL,
+} from "../../harnesses/opencode/harness/store.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { unreachableRegistry } from "../../helpers/host/npm.ts";
@@ -163,5 +187,71 @@ test("verify reports the id a label resolved to as the launch model even when th
   // The table resolves the label once, for the derived row; the check row takes the id and resolves nothing.
   expect(lines.filter((line) => line.includes("under the name"))).toEqual([
     `${printHarnessRef(authored.harness)} shows labeled-id under the name "Labeled Id (High)", so the model is labeled-id`,
+  ]);
+});
+
+// The derived step and the check each prepare the placement, and `request` says what the plug-in says about it
+// before anything runs under it; verify's notice says it once. opencode carries the case, the one plug-in with
+// the hook: its fixture store under a workspace holding the file, its profile planted under the session's model,
+// the registry unreachable so the check fails on its fetch, after its placement is prepared. The example's run
+// carries what `from` says (its file stamped above the verified version) to the same notice.
+test("verify says a project configuration the harness drops as malformed once per run; a file that parses and a plug-in without the hook say nothing of one, and what from says reaches the caller", async () => {
+  using cache = cacheScope();
+  using root = tempRoot("verbatim-verify-notices-");
+  const unreachable = await unreachableRegistry();
+  const runOf = async (options: VerifyOptions) => {
+    const lines: string[] = [];
+    const result: VerifyResult = await withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
+      verify({ ...options, notice: (line) => lines.push(line) }),
+    );
+
+    return { lines, result };
+  };
+
+  await writeProfile(cache.root, profileUnder(SESSION_MODEL));
+  const workspace = join(root.path, "workspace");
+  const project = join(workspace, "opencode.json");
+  const opencode = {
+    harness: { ...OPENCODE_PROFILE.harness, binary: undefined },
+    file: fixtureStore(join(root.path, "store")),
+    workspace,
+  };
+  outputFileSync(project, MALFORMED_PROJECT_CONFIGURATION);
+  const malformed = await runOf(opencode);
+  writeJsonSync(project, { $schema: "https://opencode.ai/config.json" });
+  const valid = await runOf(opencode);
+
+  await writeProfile(cache.root, exampleProfile());
+  const example = { ...exampleProfile().harness, binary: undefined };
+  const written = await to({
+    harness: example,
+    atif: sessionWith(HELLO_STEPS, PROBE_MODEL),
+    home: join(root.path, "example-home"),
+  });
+  const [file = ""] = written.paths;
+  const stamped = readJsonSync(file) as { version: string };
+  writeJsonSync(file, { ...stamped, version: "1.1.0" });
+  const hookless = await runOf({ harness: example, file, fence: "none" });
+
+  // Each run's derive ran, so its prepare said what it had; the check's fetch comes after its own prepare.
+  const prepared = { derived: { outcome: "ok" } };
+  expect(malformed.result.steps).toMatchObject({
+    ...prepared,
+    to: { outcome: "ok" },
+    check: { outcome: "failed", detail: expect.stringContaining("binary could not be fetched: ") },
+  });
+  expect(valid.result.steps).toMatchObject(prepared);
+  expect(hookless.result.steps).toMatchObject(prepared);
+  const fetching = (harness: { name: string; version: string }) =>
+    `fetching ${printHarnessRef(harness)} into ${binaryDir(cache.root, harness)}`;
+  expect(malformed.lines).toEqual([
+    droppedConfigurationLine(join(RECORDED_WORKSPACE, "opencode.json")),
+    fetching(OPENCODE_PROFILE.harness),
+  ]);
+  expect(valid.lines).toEqual([fetching(OPENCODE_PROFILE.harness)]);
+  expect(hookless.lines).toEqual([
+    `example session written by 1.1.0; this plug-in is verified at ${example.version}`,
+    fetching(example),
+    NONE_NOTICE,
   ]);
 });
