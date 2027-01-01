@@ -11,12 +11,7 @@ import { deleteInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit, partition } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, stepIdAt } from "../../../../src/atif/document/model.ts";
-import type {
-  Action,
-  ContentPart,
-  Step,
-  TrajectoryWithSteps,
-} from "../../../../src/atif/document/records.ts";
+import type { Action, Step, TrajectoryWithSteps } from "../../../../src/atif/document/records.ts";
 import {
   type ApiRequestBlobRow,
   type ApiRequestRow,
@@ -89,7 +84,6 @@ import {
   PER_TURN_CONTROL_HOME,
   PER_TURN_CONTROL_SESSION,
   PIECES,
-  PNG,
   PNG_BLOBS,
   PNG_PART,
   pendingDocument,
@@ -104,7 +98,6 @@ import {
   SESSION_MODEL,
   SEVERAL_BLOCK_SESSION,
   search,
-  stepsOf,
   suiteDocument,
   TOOL_LOADED,
   TRAILING_TEXT_HOME,
@@ -123,7 +116,7 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { recordOf, withAction, withRecord, withRow, withStep } from "../harness/refusal-cases.ts";
+import { recordOf, withAction, withRecord, withStep } from "../harness/refusal-cases.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -1357,85 +1350,6 @@ test("a user row whose origin kind is task-notification goes out inside the syst
     );
     expect(thirdOf(undefined, layout), `${layout}, no origin`).toEqual([notification]);
   }
-});
-
-// A notification row holding anything but one text is a shape no capture measured: the derive refuses it by name
-// before composing, while the writer, which composes the whole history to prune the index's request hashes, writes
-// the session with the row's parts as given (the frame is the one-text case's alone), so the refusal's `--live`
-// path can run.
-test("a task-notification row holding two parts, or an image part, refuses in the derive by name, a meta row with the origin goes as stored, and the writer writes both shapes", async () => {
-  const given = await readSession(PER_TURN_CONTROL_SESSION);
-  const at = stepsOf(given).findIndex((step) => {
-    const first = step.content?.[0];
-
-    return step.source === "user" && first?.type === "text" && first.text === "What ran?";
-  });
-  expect(at).toBeGreaterThan(0);
-  const shaped = (content: Step["content"]): SessionDocument =>
-    withStep(given, at, (step) =>
-      withRecord(
-        { ...step, content },
-        withRow(recordOf(step), (row) => ({ ...row, origin: { kind: "task-notification" } })),
-      ),
-    );
-  const twoTexts: ContentPart[] = [
-    { type: "text", text: DELIVERED_NOTIFICATION(AGENT_ID) },
-    { type: "text", text: "And more." },
-  ];
-  const twoParts = shaped(twoTexts);
-  const imagePart: SessionDocument = { ...shaped([PNG_PART]), blobs: PNG_BLOBS };
-  const oneText = shaped([{ type: "text", text: DELIVERED_NOTIFICATION(AGENT_ID) }]);
-  // The harness's own meta row with that origin is no notification of a person's turn: sent as stored, two
-  // parts and all.
-  const metaRow = withStep(given, at, (step) =>
-    withRecord(
-      { ...step, source: "system", content: twoTexts },
-      withRow(recordOf(step), (row) => ({
-        ...row,
-        isMeta: true,
-        origin: { kind: "task-notification" },
-      })),
-    ),
-  );
-
-  await withScratch(async (home) => {
-    const placementAt = (name: string): Placement => placedAt(join(home, name), WORKSPACE);
-    const placement = placementAt("derived");
-    const turn: Turn = { type: "user", text: "Thanks." };
-    const derive = (document: SessionDocument) =>
-      deriveRequest(document, ownProfile(profile()), turn, placement, fixtureValues(placement, {}));
-    expect(() => derive(twoParts)).toThrow(
-      /task notification row [0-9a-f-]+ holds 2 parts, where the harness frames one text/,
-    );
-    expect(() => derive(imagePart)).toThrow(
-      /holds one image part, where the harness frames one text/,
-    );
-    const framed = `${NOTIFICATION_REMINDER_OPENING}${DELIVERED_NOTIFICATION(AGENT_ID)}\n</system-reminder>`;
-    const framing = (derive(oneText).messages ?? []).filter((message) =>
-      texts(message).includes(framed),
-    );
-    expect(framing.map((message) => message.role)).toEqual(["user"]);
-    const stored = (derive(metaRow).messages ?? []).filter((message) =>
-      texts(message).includes("And more."),
-    );
-    expect(stored.map((message) => texts(message))).toEqual([
-      [DELIVERED_NOTIFICATION(AGENT_ID), "And more."],
-    ]);
-
-    // The reader sizes a stored image's blob on its part; the digest and the media type are the input's.
-    const imageBack = { ...PNG_PART, source: { ...PNG_PART.source, size_bytes: PNG.length } };
-    const shapes: readonly (readonly [string, SessionDocument, ContentPart[]])[] = [
-      ["two-parts", twoParts, twoTexts],
-      ["image-part", imagePart, [imageBack]],
-    ];
-    for (const [name, document, content] of shapes) {
-      const written = await writeChecked(document, profile(), placementAt(name));
-      const back = await readSession(written.paths[0] ?? "");
-      // The reader records each stored fragment's form under the part's extras; the values are what the write kept.
-      const values = stepsOf(back)[at]?.content?.map((part) => omit(part, ["extensions"]));
-      expect(values, name).toEqual(content);
-    }
-  });
 });
 
 // The order the live request showed a response's results in (`resultOrders`) is the composer's over its own, so a

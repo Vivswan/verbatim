@@ -1016,12 +1016,10 @@ function joiningOf(kind: unknown): Joining {
   return typeof kind === "string" && OWN_BLOCK_KINDS.has(kind) ? "block" : "fold";
 }
 
-/**
- * Whether `step` is the user row the harness stores for a task notification: a person's step over a row whose
- * origin kind names it (TASK_NOTIFICATION_ORIGIN), whose one text every request frames in the system-notification
- * reminder. A meta row with that origin is the harness's own text, sent as stored.
- */
-export function isTaskNotification(step: Step): boolean {
+// Whether `step` is the user row the harness stores for a task notification: a person's step over a row whose
+// origin kind names it (TASK_NOTIFICATION_ORIGIN), whose one text every request frames in the system-notification
+// reminder. A meta row with that origin is the harness's own text, sent as stored.
+function isTaskNotification(step: Step): boolean {
   const row = recordOf(step)?.entries[0]?.row;
 
   return (
@@ -1032,9 +1030,7 @@ export function isTaskNotification(step: Step): boolean {
 }
 
 // The blocks a user row sends: a task notification's one text inside the system-notification reminder, measured
-// under fable-5-1, opus-4-7, haiku-4-5 and sonnet-5 alike; any other row's as given, and so a notification's
-// holding anything but one text, which the derive refuses as unmeasured before composing and the writer composes
-// only to prune its request hash.
+// under fable-5-1, opus-4-7, haiku-4-5 and sonnet-5 alike; any other row's as given.
 function userBlocksOf(step: Step, blobs: Blobs): Block[] {
   const blocks = blocksOf(step.content ?? [], blobs);
   if (!isTaskNotification(step)) return blocks;
