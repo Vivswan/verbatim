@@ -3,19 +3,20 @@
 // sits, never by its name. A composition reads as the inventory of its branches: free when any branch types it so,
 // with every branch's properties.
 
-import type { JsonValue } from "../../shared/json.ts";
+import pointer from "json-pointer";
+import { isJsonObject, type JsonValue } from "../../shared/json.ts";
 import atifRecord from "./atif-record.schema.json" with { type: "json" };
 import canonicalActions from "./canonical-actions.schema.json" with { type: "json" };
 import commonDefs from "./common-defs.schema.json" with { type: "json" };
 
-/** The file the record definitions live in, where every path into the document starts. */
-export const RECORD_SCHEMA = "atif-record.schema.json";
+/** The file the record definitions live in, by its $id, where every path into the document starts. */
+export const RECORD_SCHEMA = atifRecord.$id;
 
-// The three schema files by name, as their references spell them.
+// The three schema files by $id, which their relative references resolve against.
 const SCHEMA_FILES: Readonly<Record<string, SchemaFile>> = {
-  [RECORD_SCHEMA]: atifRecord as unknown as SchemaFile,
-  "common-defs.schema.json": commonDefs as unknown as SchemaFile,
-  "canonical-actions.schema.json": canonicalActions as unknown as SchemaFile,
+  [atifRecord.$id]: atifRecord as unknown as SchemaFile,
+  [commonDefs.$id]: commonDefs as unknown as SchemaFile,
+  [canonicalActions.$id]: canonicalActions as unknown as SchemaFile,
 };
 
 // Each node's answers, found once: the schema is static, and the walks ask at every key of a document.
@@ -95,20 +96,21 @@ export type SchemaKind =
   "fields" | "list" | "namespaces" | "keyed" | "free" | "timestamp" | "scalar" | "none";
 
 /**
- * The definition a reference names, `file#/$defs/Name` or `#/$defs/Name` in the file `from`; read over own
- * properties alone, so a name the prototype would answer for is no definition.
+ * The node a reference names: the reference resolved against the $id of the file `from` (RFC 3986), its fragment
+ * a JSON pointer (RFC 6901) into that file.
  *
- * @throws {Error} no such definition
+ * @throws {Error} no such file or node
  */
 export function definition(ref: string, from: string): Placed {
-  const [file = "", hash = ""] = ref.split("#");
-  const source = file === "" ? from : file;
-  const name = hash.replace("/$defs/", "");
-  const defs = Object.hasOwn(SCHEMA_FILES, source) ? SCHEMA_FILES[source]?.$defs : undefined;
-  const node = defs !== undefined && Object.hasOwn(defs, name) ? defs[name] : undefined;
-  if (node === undefined) throw new Error(`no ATIF definition ${ref}`);
+  const url = new URL(ref, from);
+  const segments = pointer.parse(decodeURIComponent(url.hash.slice(1)));
+  url.hash = "";
+  const file = SCHEMA_FILES[url.href];
+  const node: unknown =
+    file !== undefined && pointer.has(file, segments) ? pointer.get(file, segments) : undefined;
+  if (!isJsonObject(node)) throw new Error(`no ATIF definition ${ref}`);
 
-  return { node, from: source };
+  return { node: node as unknown as SchemaNode, from: url.href };
 }
 
 /** A node's subschemas that describe the same value, as the validator expands them; `if` is a predicate, not a shape. */
