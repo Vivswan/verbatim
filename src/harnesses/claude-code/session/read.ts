@@ -821,6 +821,8 @@ async function* stepsOf(
   return trajectoryHeaderOf(source, built);
 }
 
+// A walk of its own, not pathsUnder: that sorts whole paths, which puts a-b/ before a/ where nested sidechains
+// read in directory order.
 function sidechainFiles(dir: string): string[] {
   if (!existsSync(dir)) return [];
 

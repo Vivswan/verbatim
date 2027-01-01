@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import { projectPathToHash } from "cc-session-io";
 import { Schema } from "effect";
 import { v5 } from "uuid";
-import { isDirectorySync, isPresent } from "../../../shared/fs.ts";
+import { isDirectorySync, isPresent, pathsUnder } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import { fileLines, type LineTooLongError, namedLines } from "../../../shared/lines.ts";
 import { isChainKind, PROJECTS_DIR, SESSION_SUFFIX } from "../harness/records.ts";
@@ -32,6 +32,9 @@ export function sessionPath(home: string, workspace: string, sessionId: string):
   return join(home, PROJECTS_DIR, projectPathToHash(workspace), `${sessionId}${SESSION_SUFFIX}`);
 }
 
+// Two listings, project folders then their files, not a walk (pathsUnder): the session files sit at this one depth,
+// and a walk's order by whole path puts `-repo-a/<id>` before `-repo/<id>`, where this puts `-repo` first, the file
+// locate returns for an id under both.
 function sessionFiles(home: string): string[] {
   const projects = join(home, PROJECTS_DIR);
   if (!isPresent(projects)) return [];
@@ -107,10 +110,7 @@ export function pick(home: string): string {
 function filesUnder(dir: string): string[] {
   if (!isDirectorySync(dir)) return [];
 
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort();
+  return pathsUnder(dir, (entry) => entry.isFile()).map((path) => join(dir, path));
 }
 
 /**
