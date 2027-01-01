@@ -57,7 +57,7 @@ import { endedDocument } from "../../harnesses/opencode/harness/refusals.ts";
 import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/store.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
-import { CLI_CAP } from "../../helpers/host/constants.ts";
+import { CLI_CAP, SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { spelledDirectory } from "../../helpers/host/fs.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
@@ -274,6 +274,11 @@ const FIRST_ERRORS: readonly [name: string, args: string[], stderr: RegExp][] = 
 // the CLI cap.
 setDefaultTimeout(CLI_CAP);
 
+/** The cap of a test that runs `turns` fenced live turns of the example, each --check counted as one. */
+function liveTurnsCap(turns: number): number {
+  return CLI_CAP + turns * SANDBOX_CAP;
+}
+
 let fx: SuiteFixture;
 let exact: Profile;
 
@@ -320,6 +325,7 @@ test.each(SUITE_TRAJECTORIES.map((entry) => [entry.name, entry.trajectory] as co
       refused,
     ]);
   },
+  liveTurnsCap(3),
 );
 
 // The map branch lists what the write dropped as the request branches do: both map modes on the member the
@@ -797,59 +803,67 @@ test("--check on a profile forced inexact still runs both paths and prints the r
   expect(derived.stderr).toContain("open gaps system (system: ");
 });
 
-test("a turn the harness answers with no model call: --live and --check refuse by name, and the derive refuses by name too, so the two agree", async () => {
-  const turn = ["--atif", fx.atif("fresh"), "--turn", "/help"];
-  const live = await verbatim("request", "example", ...turn, "--live");
-  const check = await verbatim("request", "example", ...turn, "--check");
-  const derived = await verbatim("request", "example", ...turn);
+test(
+  "a turn the harness answers with no model call: --live and --check refuse by name, and the derive refuses by name too, so the two agree",
+  async () => {
+    const turn = ["--atif", fx.atif("fresh"), "--turn", "/help"];
+    const live = await verbatim("request", "example", ...turn, "--live");
+    const check = await verbatim("request", "example", ...turn, "--check");
+    const derived = await verbatim("request", "example", ...turn);
 
-  expect(live).toMatchObject({ code: 2, stdout: "" });
-  expect(live.stderr).toEndWith(
-    "verbatim request: the harness made no model call for this user turn\n",
-  );
-  expect(check).toMatchObject({ code: 2, stdout: "" });
-  expect(check.stderr).toEndWith(
-    "verbatim request: the harness made no model call for this user turn\n",
-  );
-  expect(derived.code).toBe(2);
-  expect(derived.stderr).toContain('the example answers "/help" itself and makes no model call');
-});
+    expect(live).toMatchObject({ code: 2, stdout: "" });
+    expect(live.stderr).toEndWith(
+      "verbatim request: the harness made no model call for this user turn\n",
+    );
+    expect(check).toMatchObject({ code: 2, stdout: "" });
+    expect(check.stderr).toEndWith(
+      "verbatim request: the harness made no model call for this user turn\n",
+    );
+    expect(derived.code).toBe(2);
+    expect(derived.stderr).toContain('the example answers "/help" itself and makes no model call');
+  },
+  liveTurnsCap(2),
+);
 
 // The hooks file under --home names a command the script starts outside the process: the derive refuses by the
 // file with the one way out, --check refuses the same after its live run with the flag to leave behind, --live
 // runs the command inside the fence, the wire body's prompt ending with what it printed, and a command that fails
 // stops the live turn with the file and the exit reason behind the turn's exit.
-test("a hooks file under --home: the derive and --check refuse naming the file and SessionStart, --check's hint names the flag to leave behind, --live carries the hook's output, and a failing command's reason reaches --live's error", async () => {
-  const home = join(fx.work, "hooked-home");
-  writeHooksFile(home, hooksText(HOOK_COMMAND));
-  const file = join(await realpath(home), HOOKS_FILE);
-  const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--home", home];
-  const refusal = `verbatim request: ${file} sets SessionStart, whose command's output the script folds into its prompt; the derive starts no hook outside the process (GAPS external-runs); run with --live`;
+test(
+  "a hooks file under --home: the derive and --check refuse naming the file and SessionStart, --check's hint names the flag to leave behind, --live carries the hook's output, and a failing command's reason reaches --live's error",
+  async () => {
+    const home = join(fx.work, "hooked-home");
+    writeHooksFile(home, hooksText(HOOK_COMMAND));
+    const file = join(await realpath(home), HOOKS_FILE);
+    const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--home", home];
+    const refusal = `verbatim request: ${file} sets SessionStart, whose command's output the script folds into its prompt; the derive starts no hook outside the process (GAPS external-runs); run with --live`;
 
-  const derived = await verbatim("request", "example", ...turn);
-  const check = await verbatim("request", "example", ...turn, "--check");
-  const live = await verbatim("request", "example", ...turn, "--as", "wire", "--live");
+    const derived = await verbatim("request", "example", ...turn);
+    const check = await verbatim("request", "example", ...turn, "--check");
+    const live = await verbatim("request", "example", ...turn, "--as", "wire", "--live");
 
-  expect([derived.code, derived.stdout]).toEqual([2, ""]);
-  expect(derived.stderr).toEndWith(`${refusal}, which leaves it to the harness\n`);
-  expect([check.code, check.stdout]).toEqual([2, ""]);
-  expect(ownLines(check.stderr)).toEndWith(
-    `${refusal}, without --check, which leaves it to the harness\n`,
-  );
-  expect(live.code).toBe(0);
-  expect(JSON.parse(live.stdout).system).toEndWith(`\n\n${HOOK_OUTPUT}`);
+    expect([derived.code, derived.stdout]).toEqual([2, ""]);
+    expect(derived.stderr).toEndWith(`${refusal}, which leaves it to the harness\n`);
+    expect([check.code, check.stdout]).toEqual([2, ""]);
+    expect(ownLines(check.stderr)).toEndWith(
+      `${refusal}, without --check, which leaves it to the harness\n`,
+    );
+    expect(live.code).toBe(0);
+    expect(JSON.parse(live.stdout).system).toEndWith(`\n\n${HOOK_OUTPUT}`);
 
-  writeHooksFile(home, hooksText(FAILING_COMMAND));
-  const failed = await verbatim("request", "example", ...turn, "--live");
+    writeHooksFile(home, hooksText(FAILING_COMMAND));
+    const failed = await verbatim("request", "example", ...turn, "--live");
 
-  expect([failed.code, failed.stdout]).toEqual([2, ""]);
-  expect(failed.stderr).toMatch(
-    new RegExp(
-      `^verbatim request: request --live: the user turn exited 1: the example script exited 1: .*${escapeRegExp(HOOKS_FILE)}${escapeRegExp(FAILING_TAIL)}$`,
-      "m",
-    ),
-  );
-});
+    expect([failed.code, failed.stdout]).toEqual([2, ""]);
+    expect(failed.stderr).toMatch(
+      new RegExp(
+        `^verbatim request: request --live: the user turn exited 1: the example script exited 1: .*${escapeRegExp(HOOKS_FILE)}${escapeRegExp(FAILING_TAIL)}$`,
+        "m",
+      ),
+    );
+  },
+  liveTurnsCap(3),
+);
 
 test("--check with a derive that disagrees prints the wire diff, the prompt named beside it, and exits 1", async () => {
   using cache = cacheScope();
@@ -1149,39 +1163,48 @@ test("request claude-code --as openai-chat refuses the harness's own keys by pat
 // carries the chat keys alone (its system prompt a system turn, its token limit max_completion_tokens, its tools
 // under function); its head carries the API version header of its own provider, which the chat shape has no place
 // for, so that one header is refused by path and, with the flag, dropped and listed, the rest of the head kept.
-test("request --live --as openai-chat prints the example's live request in the chat shape alone, its provider's one header refused by path and dropped under the flag", async () => {
-  const line = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next.", "--live"];
-  const refused = await verbatim(...line, "--as", "openai-chat");
-  const outcome = await verbatim(...line, "--as", "openai-chat", "--drop-unsupported");
-  const printed = JSON.parse(outcome.stdout);
-  const { body } = printed;
+test(
+  "request --live --as openai-chat prints the example's live request in the chat shape alone, its provider's one header refused by path and dropped under the flag",
+  async () => {
+    const line = ["request", "example", "--atif", fx.atif("fresh"), "--turn", "Next.", "--live"];
+    const refused = await verbatim(...line, "--as", "openai-chat");
+    const outcome = await verbatim(...line, "--as", "openai-chat", "--drop-unsupported");
+    const printed = JSON.parse(outcome.stdout);
+    const { body } = printed;
 
-  expect([refused.code, refused.stdout]).toEqual([1, ""]);
-  expect(refusedPaths(refused.stderr)).toEqual(['headers["anthropic-version"]']);
-  expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([
-    0,
-    ['headers["anthropic-version"]'],
-  ]);
-  expect(printed).toMatchObject({
-    path: "/v1/chat/completions",
-    query: "",
-    headers: { "content-type": "application/json" },
-  });
-  expect(Object.keys(body).sort()).toEqual(["max_completion_tokens", "messages", "model", "tools"]);
-  expect(body.max_completion_tokens).toBe(EXAMPLE_MAX_TOKENS);
-  expect(body.messages[0]).toEqual({ role: "system", content: expect.any(String) });
-  expect(body.messages.at(-1)).toEqual({ role: "user", content: "Next." });
-  expect(body.tools).toEqual([
-    {
-      type: "function",
-      function: {
-        name: READ_FILE_TOOL.name,
-        description: READ_FILE_TOOL.description,
-        parameters: READ_FILE_TOOL.parameters,
+    expect([refused.code, refused.stdout]).toEqual([1, ""]);
+    expect(refusedPaths(refused.stderr)).toEqual(['headers["anthropic-version"]']);
+    expect([outcome.code, droppedPaths(outcome.stderr)]).toEqual([
+      0,
+      ['headers["anthropic-version"]'],
+    ]);
+    expect(printed).toMatchObject({
+      path: "/v1/chat/completions",
+      query: "",
+      headers: { "content-type": "application/json" },
+    });
+    expect(Object.keys(body).sort()).toEqual([
+      "max_completion_tokens",
+      "messages",
+      "model",
+      "tools",
+    ]);
+    expect(body.max_completion_tokens).toBe(EXAMPLE_MAX_TOKENS);
+    expect(body.messages[0]).toEqual({ role: "system", content: expect.any(String) });
+    expect(body.messages.at(-1)).toEqual({ role: "user", content: "Next." });
+    expect(body.tools).toEqual([
+      {
+        type: "function",
+        function: {
+          name: READ_FILE_TOOL.name,
+          description: READ_FILE_TOOL.description,
+          parameters: READ_FILE_TOOL.parameters,
+        },
       },
-    },
-  ]);
-});
+    ]);
+  },
+  liveTurnsCap(2),
+);
 
 // The store's drops and the shape's are two lists under one flag: the with-image member's image is the store's
 // (claude-code keeps an image by its blob alone), and the chat shape has its own; the store's path prints once,
@@ -1416,31 +1439,35 @@ test("a workspace inside a repository is refused by name in every mode, before a
 // store's own listing finds the session there, `from` reads it back with the turn and the reply appended, and its
 // home note names the sandbox home, which is gone. The run without the flag is the control for what the flag
 // changes on the wire: nothing.
-test("request --live --keep-session keeps the session as the harness left it, a home the store lists and `from` reads with the turn and the reply appended, the sandbox gone, and prints what --live prints", async () => {
-  const kept = join(fx.work, "kept-cli");
-  const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--as", "wire", "--live"];
-  const plain = await verbatim("request", "example", ...turn);
-  const keeping = await verbatim("request", "example", ...turn, "--keep-session", kept);
-  const read = await verbatim("from", "example", "--home", kept);
+test(
+  "request --live --keep-session keeps the session as the harness left it, a home the store lists and `from` reads with the turn and the reply appended, the sandbox gone, and prints what --live prints",
+  async () => {
+    const kept = join(fx.work, "kept-cli");
+    const turn = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--as", "wire", "--live"];
+    const plain = await verbatim("request", "example", ...turn);
+    const keeping = await verbatim("request", "example", ...turn, "--keep-session", kept);
+    const read = await verbatim("from", "example", "--home", kept);
 
-  expect(plain.code).toBe(0);
-  expect([keeping.code, keeping.stdout]).toEqual([0, plain.stdout]);
-  expect(read.code).toBe(0);
-  const fresh = rootTrajectory((await readAtifFile(fx.atif("fresh"))).document).steps;
-  const steps = rootTrajectory(parseAtifV2(read.stdout).document).steps;
-  expect(steps.slice(0, fresh.length).map((step) => step.content)).toEqual(
-    fresh.map((step) => step.content),
-  );
-  expect(steps.slice(fresh.length).map((step) => [step.source, step.content?.[0]])).toEqual([
-    ["user", { type: "text", text: "Next." }],
-    ["agent", { type: "text", text: SUMMARY_TURN.text }],
-  ]);
-  const [file, ...more] = exampleHarness.session.files(kept, "probe-fresh");
-  if (file === undefined) throw new Error("the store lists no session under the kept directory");
-  expect(more).toEqual([]);
-  const note = splitSessionFile(await readFile(file, "utf8"), file);
-  expect(isPresent(note.home)).toBe(false);
-});
+    expect(plain.code).toBe(0);
+    expect([keeping.code, keeping.stdout]).toEqual([0, plain.stdout]);
+    expect(read.code).toBe(0);
+    const fresh = rootTrajectory((await readAtifFile(fx.atif("fresh"))).document).steps;
+    const steps = rootTrajectory(parseAtifV2(read.stdout).document).steps;
+    expect(steps.slice(0, fresh.length).map((step) => step.content)).toEqual(
+      fresh.map((step) => step.content),
+    );
+    expect(steps.slice(fresh.length).map((step) => [step.source, step.content?.[0]])).toEqual([
+      ["user", { type: "text", text: "Next." }],
+      ["agent", { type: "text", text: SUMMARY_TURN.text }],
+    ]);
+    const [file, ...more] = exampleHarness.session.files(kept, "probe-fresh");
+    if (file === undefined) throw new Error("the store lists no session under the kept directory");
+    expect(more).toEqual([]);
+    const note = splitSessionFile(await readFile(file, "utf8"), file);
+    expect(isPresent(note.home)).toBe(false);
+  },
+  liveTurnsCap(2),
+);
 
 // The derived request's two histories (README, `request --history`): the real binary opens the written session at
 // the turn, so a live run and a check give the resumed history alone and refuse the other by name; the example
