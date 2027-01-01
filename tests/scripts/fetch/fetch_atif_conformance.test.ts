@@ -9,7 +9,6 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import {
   ATIF_SPEC_CACHE,
@@ -23,7 +22,7 @@ import { CHILD_CAP } from "../../helpers/host/constants.ts";
 setDefaultTimeout(CHILD_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
-const SCRIPT = fileURLToPath(import.meta.resolve("../../../scripts/fetch_atif_conformance.ts"));
+const SCRIPT = join(REPO_ROOT, "scripts", "fetch_atif_conformance.ts");
 const CHECKS_WORKFLOW = join(".github", "workflows", "checks.yml");
 const PREFIX = "verbatim-conformance-test-";
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";

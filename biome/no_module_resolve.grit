@@ -1,0 +1,23 @@
+// knip takes the module import.meta.resolve or require.resolve names for an entry file and reports none of its
+// exports, so a dead export there passes the gate unseen. A test that spawns node on a module builds its path from
+// the repository root (pathToFileURL for a URL), which knip reads as no reference. createRequire's resolve stays:
+// src/sandbox/process/run.ts resolves a package by it, no module of the project.
+// tests/lint/calls/no_module_resolve.test.ts plants each form.
+language js(typescript)
+
+predicate report($span) {
+  register_diagnostic(span=$span, message="A module import.meta.resolve or require.resolve names is an entry file to knip, whose exports it never reports: build its path from the repository root, pathToFileURL for a URL", severity="error")
+}
+
+pattern resolve_member() {
+  or {
+    JsStaticMemberExpression(object=$object, member=$member) where {
+      $object <: r"^(?:import\.meta|require)$",
+      $member <: r"^resolve$"
+    },
+    JsParenthesizedExpression(expression=resolve_member()),
+    TsNonNullAssertionExpression(expression=resolve_member())
+  }
+}
+
+JsCallExpression(callee=resolve_member()) as $call where { report($call) }

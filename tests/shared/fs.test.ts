@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 import {
   ancestorDirectories,
   claimedDirectory,
@@ -52,11 +53,12 @@ setDefaultTimeout(CHILD_CAP);
 
 const BYTE_NAMES = byteNamesTaken();
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
-const FS_MODULE = import.meta.resolve("../../src/shared/fs.ts");
+const FS_PATH = join(REPO_ROOT, "src", "shared", "fs.ts");
+const FS_MODULE = pathToFileURL(FS_PATH).href;
 // What node may read to load the module: the module, the manifest that types it, and its one package. A temp
 // directory inside the checkout would gain nothing from these.
 const MODULE_GRANTS = [
-  join(REPO_ROOT, "src", "shared", "fs.ts"),
+  FS_PATH,
   join(REPO_ROOT, "package.json"),
   join(REPO_ROOT, "node_modules", "empathic"),
 ].map((path) => `--allow-fs-read=${path}`);

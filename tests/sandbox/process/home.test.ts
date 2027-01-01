@@ -15,7 +15,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Placement } from "../../../src/harnesses/contract/records/records.ts";
 import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
@@ -26,7 +27,8 @@ import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
-const HOME_MODULE = import.meta.resolve("../../../src/sandbox/process/home.ts");
+const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
+const HOME_MODULE = pathToFileURL(join(REPO_ROOT, "src", "sandbox", "process", "home.ts")).href;
 // Run under node: the module at argv[1] lays one copy of the file at argv[2] into a scratch tree under TMPDIR and
 // writes the laid bytes to stdout, then removes the tree.
 const COPY_UNDER_NODE = `

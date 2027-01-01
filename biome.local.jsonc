@@ -49,6 +49,10 @@
       "includes": ["tests/**"],
       "resolutionKind": "config"
     },
+    {
+      "path": "./biome/no_module_resolve.grit",
+      "resolutionKind": "config"
+    },
     // A harness version belongs in a `range:` of a behavior file or in harness/lines.ts, so a line is dropped by the
     // floor and the dead-rules list alone. The `!` files hold the literals the plug-ins wrote before their behavior
     // files; each plug-in's migration empties its own entries, and tests/harnesses/census/version-literals.test.ts refuses an
