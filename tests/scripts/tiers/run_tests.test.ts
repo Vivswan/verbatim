@@ -1550,6 +1550,29 @@ test.skipIf(process.getuid?.() === 0).each(LEFT_UNDER_PARENT)(
   },
 );
 
+// A dead launcher's runtime directory stands under the runtime root while its home is gone and the homes root is
+// one this process may not write. The home's lock could not be made beside the home that was not there, and the
+// sweep read the two as nothing to clean, leaving the runtime directory with no line on stderr. It goes under its
+// own lock.
+test.skipIf(process.getuid?.() === 0)(
+  "a dead launcher's runtime directory whose home is gone goes under a homes root without the owner's write bit",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
+    const homes = join(scratch.path, "homes");
+    const runtime = join(scratch.path, "runtime");
+    const runDir = runDirOf(runtime, join(homes, `verbatim-test-home-${deadPid()}-abcdef`));
+    mkdirSync(homes);
+    mkdirSync(runDir, { recursive: true });
+    using _homes = modeSet(homes, 0o500);
+    using write = spyOn(process.stderr, "write").mockReturnValue(true);
+
+    sweepStaleHomes(homes, runtime);
+
+    expect(readdirSync(runtime)).toEqual([]);
+    expect(write.mock.calls).toEqual([]);
+  },
+);
+
 // Two launchers started together sweep the same dead home: the lock one takes keeps the other off it, and neither
 // names the home, which went.
 test.skipIf(process.getuid?.() === 0)(

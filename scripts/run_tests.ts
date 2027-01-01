@@ -475,6 +475,8 @@ function removeStaleRuntime(runDir: string): SweepOutcome {
 // While the runtime directory stays, the home is named on stderr and left untouched with its record, since its
 // repair would run with the pause process standing; one that is another sweeper's waits for that sweeper.
 // A lock with no home beside it is a launcher killed between the two; the release takes it.
+// A lock that cannot be made beside a home that is not there (a homes root this process may not write) leaves
+// the runtime directory listed without its home to its own lock.
 function removeStaleRun(home: string, runtimeRoot: string): void {
   try {
     using _held = held(home);
@@ -489,16 +491,23 @@ function removeStaleRun(home: string, runtimeRoot: string): void {
     makeRemovable(Buffer.from(home));
     removed("stale home", home);
   } catch (error) {
-    if (failureAt(error, home) !== "failed") return;
+    const outcome = failureAt(error, home);
+    if (outcome === "deferred") return;
+    if (outcome === "failed") {
+      process.stderr.write(leftBehind("stale home", home, error));
 
-    process.stderr.write(leftBehind("stale home", home, error));
+      return;
+    }
+
+    removeStaleRuntime(runDirOf(runtimeRoot, home));
   }
 }
 
 /**
  * Removes every home under `root` whose launcher is gone, and its runtime directory before it, each under the home's
  * lock; a home whose lock another sweeper holds is that sweeper's and is left unread, and whatever stays is named on
- * stderr with its error.
+ * stderr with its error. A runtime directory listed without its home, where no lock can be made beside the home
+ * that is not there, goes under its own lock.
  */
 export function sweepStaleHomes(root: string, runtimeRoot: string): void {
   for (const home of staleHomes(root, runtimeRoot)) removeStaleRun(home, runtimeRoot);
