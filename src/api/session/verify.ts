@@ -56,6 +56,7 @@ import {
   reducedForProvider,
   type SessionProvider,
   SILENT,
+  saidOnce,
   sessionProvider,
   underCaller,
 } from "../profile/harnesses.ts";
@@ -216,19 +217,6 @@ export interface VerifyResult {
   readonly launchRefusal: LaunchRefusal | undefined;
   readonly layout: VerifyLayout;
   readonly steps: VerifySteps;
-}
-
-// The run's notice: a line is said once, since the derived step and the check each prepare the placement and
-// `request` says what the plug-in says about it at each prepare. The Set closure is the standard library's own
-// once-filter; a transducer (distinct, sideEffect) was considered and would add a dependency's vocabulary to it.
-function saidOnce(notice: Notice): Notice {
-  const said = new Set<string>();
-
-  return (line) => {
-    if (said.has(line)) return;
-    said.add(line);
-    notice(line);
-  };
 }
 
 function layoutUnder(homeUnder: (userHome: string) => string, root: string): VerifyLayout {

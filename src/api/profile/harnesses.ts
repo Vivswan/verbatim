@@ -105,6 +105,17 @@ export class MismatchedHarnessError extends Error {
   }
 }
 
+/** A notice that says each distinct line to `notice` once and drops a line said before. */
+export function saidOnce(notice: Notice): Notice {
+  const said = new Set<string>();
+
+  return (line) => {
+    if (said.has(line)) return;
+    said.add(line);
+    notice(line);
+  };
+}
+
 /** The version a settled harness names, without the binary: what a result reports. */
 export function harnessId(resolved: ResolvedHarness): HarnessId {
   return { name: resolved.name, version: resolved.version };

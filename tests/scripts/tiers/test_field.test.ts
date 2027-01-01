@@ -56,7 +56,7 @@ interface Seen {
   readonly body: Record<string, unknown>;
 }
 
-/** A file's record under --json: the lines verify said, and the real step's verdicts beside the five. */
+/** A file's record under --json: the lines its steps said, verify's and the real ones', and the real step's verdicts beside the five. */
 type FieldRecord = VerifyResult & {
   readonly notices: readonly string[];
   readonly real?: {
@@ -759,33 +759,72 @@ test(
   BUILD_CAP,
 );
 
-// A project configuration the harness drops as malformed reaches the tester as verify says it: one stderr line as
-// it is said, and the record's `notices` for the ledger, each beside the fetch the check attempted. The opencode
-// plug-in carries the case under its planted profile, the registry unreachable so the check fails on its fetch
-// after its placement is prepared.
-test(
-  "a project configuration the harness drops is one notice line on stderr and one in the record's notices",
-  async () => {
+// What a file's steps say reaches the tester on stderr and in the record's `notices`, once per file, whichever step
+// says it: the opencode plug-in under its planted profile, the registry unreachable so every fetch fails. A project
+// configuration the derive refuses keeps verify from fetching, so the resume is the fetch line's one source.
+const DROPPED_STEPS = { derived: { outcome: "ok" }, check: { outcome: "failed" } };
+const REFUSED_STEPS = { derived: { outcome: "failed" }, check: { outcome: "failed" } };
+const FAILED_FETCH = {
+  outcome: "failed",
+  detail: expect.stringContaining("binary could not be fetched: "),
+};
+
+test.each([
+  [
+    "offline, a project configuration the harness drops",
+    MALFORMED_PROJECT_CONFIGURATION,
+    (): string[] => [],
+    (dropped: string, fetching: string): string[] => [dropped, fetching],
+    DROPPED_STEPS,
+    undefined,
+  ],
+  [
+    "with an endpoint, a project configuration the harness drops",
+    MALFORMED_PROJECT_CONFIGURATION,
+    endpointFlags,
+    (dropped: string, fetching: string): string[] => [dropped, fetching],
+    DROPPED_STEPS,
+    { resume: FAILED_FETCH, shape: { outcome: "ok", note: "HTTP 200" } },
+  ],
+  [
+    "with an endpoint, a project configuration the derive refuses",
+    '{ "model": "openai/example-model" }',
+    endpointFlags,
+    (_dropped: string, fetching: string): string[] => [fetching],
+    REFUSED_STEPS,
+    { resume: FAILED_FETCH, shape: { outcome: "skipped", after: "derived" } },
+  ],
+])(
+  "%s: what the steps say is on stderr and in the record's notices, once per file",
+  async (name, configuration, flags, linesOf, steps, real) => {
+    const slug = name.replaceAll(/[^a-z]+/g, "-");
     const planted = profileUnder(SESSION_MODEL);
     await writeProfile(cacheRoot(process.env), planted);
-    const store = fixtureStore(join(fx.work, "opencode-store"));
-    const workspace = join(fx.work, "opencode-workspace");
-    outputFileSync(join(workspace, "opencode.json"), MALFORMED_PROJECT_CONFIGURATION);
+    const store = fixtureStore(join(fx.work, `${slug}-store`));
+    const workspace = join(fx.work, `${slug}-workspace`);
+    outputFileSync(join(workspace, "opencode.json"), configuration);
 
     const outcome = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
-      run([printHarnessRef(planted.harness), store, "--workspace", workspace, "--json"]),
+      run([
+        printHarnessRef(planted.harness),
+        store,
+        "--workspace",
+        workspace,
+        ...flags(),
+        "--json",
+      ]),
     );
 
     const dropped = droppedConfigurationLine(join(RECORDED_WORKSPACE, "opencode.json"));
     const fetching = `fetching ${printHarnessRef(planted.harness)} into ${binaryDir(cacheRoot(process.env), planted.harness)}`;
+    const lines = linesOf(dropped, fetching);
     expect(outcome.code).toBe(1);
-    expect(outcome.stderr).toBe(`test_field: ${dropped}\ntest_field: ${fetching}\n`);
+    expect(outcome.stderr).toBe(lines.map((line) => `test_field: ${line}\n`).join(""));
     const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
-    expect(record?.notices).toEqual([dropped, fetching]);
-    expect(record?.steps).toMatchObject({
-      derived: { outcome: "ok" },
-      check: { outcome: "failed" },
-    });
+    expect(record?.notices).toEqual(lines);
+    expect(record?.steps).toMatchObject(steps);
+    if (real === undefined) expect(record?.real).toBeUndefined();
+    else expect(record?.real).toMatchObject(real);
   },
   BUILD_CAP,
 );

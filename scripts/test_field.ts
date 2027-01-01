@@ -30,7 +30,13 @@ import {
   type VerifyResult,
   verify,
 } from "../src/api/entry/index.ts";
-import { type BoundHarness, binaryFor, bindHarness, SILENT } from "../src/api/profile/harnesses.ts";
+import {
+  type BoundHarness,
+  binaryFor,
+  bindHarness,
+  type Notice,
+  saidOnce,
+} from "../src/api/profile/harnesses.ts";
 import { sessionOf } from "../src/api/session/atif.ts";
 import { failedVerdict, skippedVerdict, stepCount } from "../src/api/session/verify.ts";
 import { refuseFlagValues, reportLines } from "../src/cli/app/util.ts";
@@ -119,7 +125,7 @@ interface RealVerdicts {
   readonly shape: Verdict<"shape">;
 }
 
-/** One file's result with the lines verify said while it ran (a binary fetched, a label resolved, a project configuration the harness drops), in order. */
+/** One file's result with the lines verify and the real steps said while they ran (a binary fetched, a label resolved, a project configuration the harness drops), in order, each once. */
 interface Noticed extends VerifyResult {
   readonly notices: readonly string[];
 }
@@ -560,11 +566,13 @@ async function shapeVerdict(endpoint: Endpoint, made: Request): Promise<Verdict<
 
 // The two real-provider verdicts after the five: both wait on `to` (the session), the shape on `derived` too, a
 // `to` itself skipped naming the step it waited on; a failure in either is its own row, never the end of the batch.
+// What the resume's fetch and the shape's request say goes to `notice`.
 async function realVerdicts(
   harness: BoundHarness,
   endpoint: Endpoint,
   flags: Flags,
   result: VerifyResult,
+  notice: Notice,
 ): Promise<RealVerdicts> {
   const { plugin } = harness;
   const wiring = WIRINGS[plugin.name];
@@ -614,7 +622,7 @@ async function realVerdicts(
 
   let resume: Verdict<"resume">;
   try {
-    const binary = await binaryFor(harness, SILENT);
+    const binary = await binaryFor(harness, notice);
     const { target } = result.layout;
     const placement = {
       home: target.home,
@@ -660,6 +668,7 @@ async function realVerdicts(
       dropUnsupported: flags.dropUnsupported === true,
       fence: flags.fence,
       live: false,
+      notice,
     });
     shape = await shapeVerdict(endpoint, derived.request);
   } catch (error) {
@@ -689,9 +698,14 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
   const records: FileRecord[] = [];
   let failed = false;
   for (const [index, file] of files.entries()) {
-    // What verify says while it runs goes out as it is said, so a fetch or a dropped project configuration is read
-    // beside the step it concerns, and into the record, where the ledger reads it.
+    // What verify and the real steps say while they run goes out as it is said, so a fetch or a dropped project
+    // configuration is read beside the step it concerns, and into the record, where the ledger reads it; each line
+    // once per file, since the resume fetches and the shape's request prepares the placement as verify's steps did.
     const notices: string[] = [];
+    const notice = saidOnce((line) => {
+      notices.push(line);
+      write("stderr", `${LABEL}: ${line}\n`);
+    });
     const result = await verify({
       harness,
       file,
@@ -704,10 +718,7 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
       dropUnsupported: flags.dropUnsupported === true,
       outDir: join(scratch.path, `${index + 1}-${basename(file)}`),
       fence: flags.fence,
-      notice: (line) => {
-        notices.push(line);
-        write("stderr", `${LABEL}: ${line}\n`);
-      },
+      notice,
     });
     for (const line of reportLines(LABEL, "dropped", droppedOf(result)))
       write("stderr", `${line}\n`);
@@ -715,7 +726,7 @@ async function run(text: string, files: readonly string[], flags: Flags): Promis
     const rows: VerdictRow[] = rowsOf(result);
     let record: FileRecord = { ...result, notices };
     if (endpoint !== undefined) {
-      const real = await realVerdicts(bound, endpoint, flags, result);
+      const real = await realVerdicts(bound, endpoint, flags, result, notice);
       rows.push(rowOf(real.resume), rowOf(real.shape));
       record = { ...record, real };
     }
