@@ -2,8 +2,8 @@
 // with atif.jsonl as its first entry. An archive comes from anyone, so every entry is held to the spec's security
 // rules before its bytes are used, and every blob's bytes are checked against the digest that names them.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { outputFileSync } from "fs-extra/esm";
 import { create, entriesSync, WriteEntry } from "tar";
 import { messageOf } from "../../shared/error.ts";
 import { beside } from "../../shared/fs.ts";
@@ -124,8 +124,7 @@ export function writeBlobDirectory(path: string, blobs: Blobs): void {
 
   for (const [digest, bytes] of blobs) {
     const file = beside(path, blobPath(digest));
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, bytes);
+    outputFileSync(file, bytes);
   }
 }
 

@@ -24,9 +24,10 @@
 // passed the limit, so that turn's first model call is the compaction.
 
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { identity } from "es-toolkit";
+import { outputFile } from "fs-extra/esm";
 import { stringify as stringifyToml } from "smol-toml";
 import type { Rebind } from "../../../sandbox/fence/select/records.ts";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
@@ -362,11 +363,10 @@ export const launch: Launch = {
 
   async env(input: EnvInput): Promise<Record<string, string>> {
     const key = bearerKey(HARNESS_NAME, input.endpoint);
-    await mkdir(input.home, { recursive: true });
     // The home's config.toml as the placement laid it, read as the derivation reads it (`homeTable`), so a file
     // Codex could not load is refused by its path and position alone, no line of it quoted.
     const provider = await configuredProvider(input.home, input.sessionId, input.provider);
-    await writeFile(join(input.home, CONFIG_FILE), configText(input, provider, homeTable(input)));
+    await outputFile(join(input.home, CONFIG_FILE), configText(input, provider, homeTable(input)));
 
     const keyVariable = provider === OPENAI_PROVIDER ? BUILT_IN_KEY_VARIABLE : API_KEY_VARIABLE;
 

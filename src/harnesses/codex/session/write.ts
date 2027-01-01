@@ -11,11 +11,12 @@
 // by the rollout id in a file name, and the cwd it records is the target workspace.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { partitionWhen } from "@thi.ng/transducers";
 import { difference, omit, zip } from "es-toolkit";
+import { outputJson } from "fs-extra/esm";
 import { transform } from "neotraverse/safe";
 import { v7 } from "uuid";
 import { rootTrajectory, UnwritableDocumentError } from "../../../atif/document/model.ts";
@@ -1084,8 +1085,7 @@ export async function writeSeed(
     context_window: { window_id: v7() },
   };
   const path = rolloutPath(home, freshRolloutName(id, timestamp));
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(line(SESSION_META, timestamp, payload))}\n`);
+  await outputJson(path, line(SESSION_META, timestamp, payload));
 
   return path;
 }

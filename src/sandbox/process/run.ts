@@ -6,9 +6,10 @@
 // workspace at its own path under the temp root.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { outputFile } from "fs-extra/esm";
 import { callerUser } from "../../harnesses/contract/harness/launch.ts";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { processZone } from "../../profile/measure/slots.ts";
@@ -285,12 +286,11 @@ async function spawnInside<Result>(
 ): Promise<{ readonly collected: Collected; readonly result: Result }> {
   const { script, input, runDir, parse } = spawn;
   const mounts = mountsFor(paths.root, paths.runtimeDir, options.binary, options.configured);
-  await mkdir(runDir, { recursive: true });
   // The bundle's mount point is made here, under the temp root, so no fence makes one on this host.
   await mkdir(mounts.bundle.at, { recursive: true });
   const inputPath = join(runDir, INPUT_FILE);
   const resultPath = join(runDir, RESULT_FILE);
-  await writeFile(inputPath, input);
+  await outputFile(inputPath, input);
 
   // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim.
   const plan = planOf(paths, backend, mounts);

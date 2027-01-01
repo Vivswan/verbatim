@@ -4,9 +4,10 @@
 // go to the script in their `--flag=value` form, so a turn that starts with a dash stays a value.
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { identity } from "es-toolkit";
+import { outputFile } from "fs-extra/esm";
 import { KEY_HEADERS } from "../../../request/records.ts";
 import {
   driveLines,
@@ -110,10 +111,9 @@ async function latest(): Promise<string> {
 // The version is held to the reference grammar, since the launcher repeats it and the profile is named by it.
 async function fetch(version: string, into: string): Promise<Binary> {
   parseHarnessRef(`${EXAMPLE_NAME}@${version}`);
-  await mkdir(into, { recursive: true });
-  await writeFile(join(into, PROGRAM_COPY), await programBytes());
+  await outputFile(join(into, PROGRAM_COPY), await programBytes());
   const path = join(into, LAUNCHER);
-  await writeFile(path, launcherFor(version));
+  await outputFile(path, launcherFor(version));
 
   return { path, version };
 }

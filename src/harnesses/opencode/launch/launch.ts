@@ -25,10 +25,11 @@
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { execa, type Result } from "execa";
+import { outputJsonSync } from "fs-extra/esm";
 import { credentialHeader, KEY_HEADERS } from "../../../request/records.ts";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
 import { rootWriter } from "../../../shared/temp.ts";
@@ -315,8 +316,7 @@ export const launch: Launch = {
   async env(input: EnvInput): Promise<Record<string, string>> {
     const socket = socketDir(input.runtimeDir);
     const env = homeEnv(input);
-    mkdirSync(join(input.userHome, ...CONFIG_DIR), { recursive: true });
-    writeFileSync(env.OPENCODE_CONFIG, `${JSON.stringify(config(input), null, 2)}\n`);
+    outputJsonSync(env.OPENCODE_CONFIG, config(input), { spaces: 2 });
 
     return { ...env, [KEY_VARIABLE]: input.endpoint.key, [SOCKET_DIR_VARIABLE]: socket };
   },
