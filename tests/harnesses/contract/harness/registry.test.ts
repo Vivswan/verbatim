@@ -10,20 +10,22 @@
 //      version the plug-in is verified at, which the nightly's bump moves together
 //   6. each plug-in's wire paths sit inside the grammar and the live roots, a kind once, the launcher pattern
 //      global, and the page's owner rows name the declared classes
-//   7. env() takes each key-header form `keyHeaders` declares and refuses the rest; the page's key-header row
-//      names every variable it fills
-//   8. the versions a plug-in reads: its line and the behaviors declared on it (the block at the end)
-//   9. every plug-in's page carries one continuous-history row, under settled where its derive composes that
+//   7. every plug-in's page carries one continuous-history row, under settled where its derive composes that
 //      history and under unverified where it refuses
+//   8. env() takes each key-header form `keyHeaders` declares and refuses the rest; the page's key-header row
+//      names every variable it fills
+//   9. the versions a plug-in reads: its line and the behaviors declared on it (the block at the end)
 
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { sortBy, unionBy, uniqBy } from "es-toolkit";
+import { sortBy, unionBy, uniq, uniqBy } from "es-toolkit";
 import { compare, gt, inc, lt, Range, SemVer, satisfies, truncate } from "semver";
-import { type Node, SyntaxKind } from "typescript/ast";
+import { SKIP, visit } from "tree-visit";
+import type { Node } from "typescript/ast";
+import { isJSDocNodeKind } from "typescript/ast/is";
 import { getLeadingCommentRanges, getTrailingCommentRanges } from "typescript/ast/scanner";
 import { API } from "typescript/async";
 import {
@@ -93,13 +95,9 @@ const PINS_FILE = "tests/e2e/release/pins.json";
 const OWNERS: readonly Owned["owner"][] = ["home", "launcher"];
 // Where a wire leaf's path starts: the live request's own keys, which every declared path must open with.
 const WIRE_ROOTS: readonly (keyof LiveRequest)[] = ["body", "headers", "query"];
-// A registered plug-in's page cited by its path inside a comment is a citation, not a name (gaps/<name>.md; an alias
-// such as agy has no page); the same path in code, inside a longer path (notgaps/codex.md, old.gaps/codex.md,
-// gaps/codex.md-old, gaps/other-codex.md) or as the prefix of a longer name (gaps/codex.md.ts, gaps/codex.md._bak, in
-// either case: the scan reads the source as written) counts. TypeScript's parser tells a comment from a string,
-// template or regular expression holding the same characters.
+// The page path a comment may cite, a registered plug-in's and whole; inside a longer path or name it is the name.
 const PAGE_CITATION = new RegExp(
-  `(?<![a-zA-Z0-9_./-])gaps/(?:${HARNESSES.map(({ name }) => name).join("|")})\\.md(?![a-zA-Z0-9_/-]|\\.[a-zA-Z0-9_~])`,
+  `(?<![a-zA-Z0-9_./-])gaps/(?:${HARNESSES.map(({ name }) => name).join("|")})\\.md(?![a-zA-Z0-9_/~-]|\\.[a-zA-Z0-9_~])`,
   "g",
 );
 
@@ -126,17 +124,19 @@ function patternFor(words: readonly string[]): RegExp {
 async function withoutCitations(api: API, path: string, source: string): Promise<string> {
   await using retained = await api.createSourceFile(path, source);
   const found: [start: number, end: number][] = [];
-  const visit = (node: Node): void => {
-    // A JSDoc block is one comment; its inner tags are nodes whose boundaries sit inside it, where a `//` in the
-    // text would read as a comment of its own.
-    if (node.kind >= SyntaxKind.FirstJSDocNode && node.kind <= SyntaxKind.LastJSDocNode) return;
-    for (const range of getLeadingCommentRanges(source, node.pos) ?? [])
-      found.push([range.pos, range.end]);
-    for (const range of getTrailingCommentRanges(source, node.end) ?? [])
-      found.push([range.pos, range.end]);
-    for (const child of node.getChildren()) visit(child);
-  };
-  visit(retained.sourceFile);
+  visit<Node>(retained.sourceFile, {
+    // tree-visit types a node's children mutable, and the parser hands them read-only; the walk writes none.
+    getChildren: (node) => [...node.getChildren()],
+    onEnter: (node) => {
+      // A JSDoc block is one comment; its inner tags are nodes whose boundaries sit inside it, where a `//` in the
+      // text would read as a comment of its own.
+      if (isJSDocNodeKind(node.kind)) return SKIP;
+      for (const range of getLeadingCommentRanges(source, node.pos) ?? [])
+        found.push([range.pos, range.end]);
+      for (const range of getTrailingCommentRanges(source, node.end) ?? [])
+        found.push([range.pos, range.end]);
+    },
+  });
 
   // Two found ranges may overlap (one comment reached from two boundaries, or a range running into the next); a
   // range starting behind the cursor is dropped, so every byte is kept once.
@@ -397,17 +397,9 @@ test("no harness name appears under src/ outside its own folder and the registry
 
 test("every spelling is seen, a page path in code or inside a longer path too; unrelated names, data files, allowed places and a page cited in a comment pass", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-guard-"));
-  // The planted files and the shape each pins. Counted: home.ts and run.ts, a name in code, bare and in camel
-  // case; harnesses/codex/launch.ts, a cross-harness mention; pages.ts, the page path in a string; url.ts, in a URL
-  // string; block.ts, a string holding a block comment; string.ts, a string holding a line comment; jsdoc.ts, a
-  // string after a JSDoc tag line holding `//`; template.ts, a
-  // template holding the path; regexstring.ts, the path in a template's text after a substitution holding a brace
-  // in a regex; near-left.ts, near-right.ts, near-inner.ts, dotted.ts, prefix.ts, upper.ts and suffix.ts, longer
-  // paths and names around the page path; alias.ts, an alias's page, which is none. Passing: fence.ts, spellings
-  // that are no name; notes.ts, a page cited in a line and a block comment; regexbrace.ts, a citation after that
-  // template; punct.ts, citations beside braces and brackets, which the parser exposes as tokens; decorator.ts, one
-  // between a decorator and its class, reached through the class keyword; descriptor.json, a data file; the planted
-  // registry at harnesses/contract/harness/registry.ts, which the scan exempts by path.
+  // Each planted file says in its own text what it pins. The expectation lists the counted ones; the rest pass: a
+  // spelling that is no name, a page cited in a comment, a data file, and the planted registry, which the scan
+  // exempts by path.
 
   mkdirSync(join(root.path, "sandbox"));
   mkdirSync(join(root.path, "harnesses", "codex"), { recursive: true });
@@ -490,6 +482,8 @@ test("every spelling is seen, a page path in code or inside a longer path too; u
     join(root.path, "sandbox", "decorator.ts"),
     "function dec(target: unknown): void {}\n@dec\n// gaps/codex.md\nclass C {}\nexport const c = C;\n",
   );
+  // A brace in a regex inside a substitution would end the template for a scanner counting braces; the parser
+  // reads on, so the comment after the template and the text inside it land where they are.
   // `@` stands for the dollar sign, which biome lets no string literal spell before a brace.
   writeFileSync(
     join(root.path, "sandbox", "regexbrace.ts"),
@@ -507,6 +501,10 @@ test("every spelling is seen, a page path in code or inside a longer path too; u
     "// gaps/codex.md._bak and gaps/claude-code.md.~1~ are copies, not the page.\nexport const suffix = 1;\n",
   );
   writeFileSync(
+    join(root.path, "sandbox", "backup.ts"),
+    "// gaps/codex.md~ is an editor's backup of the page, not the page.\nexport const backup = 1;\n",
+  );
+  writeFileSync(
     join(root.path, "sandbox", "alias.ts"),
     "// gaps/agy.md is no page: the alias has none of its own.\nexport const alias = 1;\n",
   );
@@ -522,6 +520,7 @@ test("every spelling is seen, a page path in code or inside a longer path too; u
   expect(await mentionsOutsideOwnFolder(root.path)).toEqual([
     "harnesses/codex/launch.ts names claude-code",
     "sandbox/alias.ts names agy",
+    "sandbox/backup.ts names codex",
     "sandbox/block.ts names codex",
     "sandbox/dotted.ts names codex",
     "sandbox/home.ts names codex",
@@ -1029,14 +1028,18 @@ test("the control: a key-header row that forgets the bearer variable while namin
   ]);
 });
 
-// The eighth concern is the versions a plug-in reads: its line and the behaviors declared on it. A behavior's rules
-// are semver ranges, so a gap or an overlap between two rules shows at a version no author tried, and a rule left
-// behind a raised floor is read by no store yet maintained forever. The coverage census asks every behavior through
-// its own `for` at the floor, the current, the release of every comparator version a rule names, and the patch
-// after each, which stands for the open interval after it (`<=v` closes at v, so the piece after v is a sample of
-// its own; `for` reads a prerelease as its release, so no release lies between a boundary and its next patch); the
-// dead-rules census lists each rule no sample selects, by behavior and rule name with its range, the list a floor
-// raise deletes. Both take any line, so the controls plant each fault beside a line that passes.
+// The versions a plug-in reads: its line and the behaviors declared on it. A behavior's rules are semver ranges, so
+// a gap or an overlap between two rules shows at a version no author tried, and a rule left behind a raised floor
+// is read by no store yet maintained forever.
+//
+// The coverage census asks every behavior through its own `for` at the floor, the current, the release of every
+// comparator version a rule names, and the patch after each, which stands for the open interval after it.
+//
+// `<=v` closes at v, so the piece after v is a sample of its own. `for` reads a prerelease as its release, so no
+// release lies between a boundary and its next patch.
+//
+// The dead-rules census lists each rule no sample selects, by behavior and rule name with its range: the list a
+// floor raise deletes. Both take any line, so the controls plant each fault beside a line that passes.
 
 // The release of every comparator version a behavior's ranges name (`>=0.172.0 <0.179.0 || 0.180.x` names
 // 0.172.0, 0.179.0, 0.180.0, and 0.181.0, the last from the x-range's `<0.181.0-0`); a bare `*` names none.
@@ -1062,7 +1065,7 @@ function samples(behavior: Behavior<unknown>): string[] {
     inc(boundary, "patch") ?? boundary,
   ]);
 
-  return [...new Set([floor, current, ...past].filter(inside))].sort(compare);
+  return uniq([floor, current, ...past].filter(inside)).sort(compare);
 }
 
 /** Where a plug-in's behaviors fail to resolve to one rule inside its line, one line each: the sampled version with the behavior's own refusal. */
