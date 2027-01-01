@@ -9,6 +9,7 @@ import { exemplars } from "../../../../src/harnesses/claude-code/session/exempla
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import type { Exemplars } from "../../../../src/profile/store/records.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   FULL_SESSION,
@@ -17,10 +18,10 @@ import {
   profile,
   rowsOf,
   SESSION_ID,
+  WORKSPACE,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { placed } from "../harness/lines.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -152,7 +153,11 @@ test("the extracted exemplars are enough to write a document from another harnes
     const sets = [await exemplars(files), await exemplarsOf(home, syntheticFirst)];
     for (const [index, got] of sets.entries()) {
       const under = join(home, `written-${index}`);
-      const written = await writeChecked(document, { ...profile(), exemplars: got }, placed(under));
+      const written = await writeChecked(
+        document,
+        { ...profile(), exemplars: got },
+        placedAt(under, WORKSPACE),
+      );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
       expect(back.trajectories[0]?.steps.map((step) => step.source)).toEqual(
         document.trajectory.trajectories[0]?.steps.map((step) => step.source),

@@ -29,6 +29,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Part, Request, SystemOrigin } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited, keysTo, planted } from "../../census/record-contract.ts";
@@ -903,7 +904,7 @@ test("a derived ToolSearch result keeps the references to the profile's inline a
   ];
   const document = suiteDocument("search-derive-doc", steps);
   await withScratch((scratch) => {
-    const placement = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const placement = placedAt(scratch, scratch);
     const request = derive(document, { type: "user", text: "Next." }, placement, {});
     const results = request.messages?.find((message) => message.parts[0]?.type === "tool_result");
     const [result, text] = results?.parts ?? [];
@@ -1492,7 +1493,7 @@ test("ToolSearch-loaded tools join in the stored results' first-reference order,
     // A workspace path carrying the listing's heading: the pieces are cut from the probe's body, so the listing stays whole.
     const heading = join(scratch, "The following deferred tools are now available via ToolSearch");
     mkdirSync(heading);
-    const there = { home: scratch, userHome: scratch, workspace: heading, tree: heading };
+    const there = placedAt(scratch, heading);
     expect(sent(loaded([search("s1", [MODEL], 1)], [MODEL]), there)).toEqual(cronPlaced);
 
     // A loaded MCP tool's place follows the config file (fenced resumes at 2.1.358 under fable, GAPS

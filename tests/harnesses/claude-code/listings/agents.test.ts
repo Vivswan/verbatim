@@ -10,6 +10,7 @@ import {
   agentOfText,
   placementAgents,
 } from "../../../../src/harnesses/claude-code/listings/agents.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withScratch } from "../harness/fixtures.ts";
 
@@ -84,7 +85,7 @@ test("the placement's agents come workspace first, then config directory, a name
       "name: linked\ndescription: Reached through a link",
     );
     symlinkSync(join(scratch, "elsewhere", "linked.md"), join(home, "agents", "linked.md"));
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
 
     expect(placementAgents(placement).map((entry) => entry.name)).toEqual([
       "both",
@@ -165,7 +166,7 @@ test("a name defined twice under one root keeps its last definition in path orde
       }
     }
     agent(join(home, "agents"), "z.md", "name: z\ndescription: home-z");
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
 
     expect(
       Object.fromEntries(placementAgents(placement).map((entry) => [entry.name, entry.line])),
@@ -189,7 +190,7 @@ test("an agent whose description holds a blank line keeps every type after it in
       "alpha.md",
       "name: alpha\ndescription: |\n  First line.\n\n  Second line.",
     );
-    const placement = { home, userHome: home, workspace: home, tree: home };
+    const placement = placedAt(home, home);
 
     const listing = agentListingOf(CLONED, placement);
     expect(listing.types).toEqual(["alpha", "claude", "Explore", "general-purpose"]);
@@ -206,6 +207,6 @@ test("a regular file at an agents folder's path lists no agents", async () => {
     writeFileSync(join(workspace, ".claude", "agents"), "not a folder\n");
     writeFileSync(join(home, "agents"), "not a folder\n");
 
-    expect(placementAgents({ home, userHome: home, workspace, tree: workspace })).toEqual([]);
+    expect(placementAgents(placedAt(home, workspace))).toEqual([]);
   });
 });

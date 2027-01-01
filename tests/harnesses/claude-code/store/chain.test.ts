@@ -46,6 +46,7 @@ import { refusalOf } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { metaPathOf, plantLines } from "../../../helpers/sessions/claude_code.ts";
 import {
@@ -70,7 +71,6 @@ import {
   callBlock,
   notice,
   OTHER_ID,
-  placed,
   response,
   responseMessage,
   row,
@@ -399,7 +399,7 @@ test.each([
       );
       expect(walkPaths(document)).toEqual([]);
       await withScratch(async (home) => {
-        const files = await writeChecked(document, profile(), placed(home));
+        const files = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
         const expected = [...lines.slice(0, -1), writtenLast ?? lines.at(-1)].join("\n");
         expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(`${expected}\n`);
       });
@@ -565,7 +565,7 @@ test.each([
       ).toEqual(carried.map((at) => Arr.getUnsafe(parsed, at)));
       expect(walkPaths(document)).toEqual([]);
       await withScratch(async (home) => {
-        const files = await writeChecked(document, profile(), placed(home));
+        const files = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
         expect(readFileSync(files.paths[0] ?? "", "utf8")).toBe(`${lines.join("\n")}\n`);
         const back = await readSession(files.paths[0] ?? "");
         expect(stepsOf(back).map((step) => step.actions?.map((action) => action.output))).toEqual(
@@ -609,7 +609,7 @@ test.each([
       const document = await readSession(path);
       expect(sourcesOf(document)).toEqual([...sources]);
       await withScratch(async (home) => {
-        const written = await writeChecked(document, profile(), placed(home));
+        const written = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
         expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(`${lines.join("\n")}\n`);
         expect(sourcesOf(await readSession(written.paths[0] ?? ""))).toEqual([...sources]);
       });
@@ -750,7 +750,7 @@ test("a carried branch whose anchor a prefix cut took stays off the chain on wri
       steps: trajectory.steps.slice(2),
     }));
     await withScratch(async (home) => {
-      const files = await writeChecked(cut, profile(), placed(home));
+      const files = await writeChecked(cut, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.map((kept) => [kept.uuid, kept.parentUuid])).toEqual([
         [UUIDS[2], UUIDS[1]],
@@ -779,7 +779,7 @@ test("a trailing branch whose anchor a prefix cut took stays off the chain the f
       steps: trajectory.steps.slice(2),
     }));
     await withScratch(async (home) => {
-      const files = await writeChecked(cut, profile(), placed(home));
+      const files = await writeChecked(cut, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.map((kept) => [kept.type, kept.uuid, kept.parentUuid])).toEqual([
         ["user", UUIDS[2], null],
@@ -863,7 +863,7 @@ test("a carried row keeps the link it was read with when the row it names is wri
       return { ...trajectory, steps: [hello, animal, blue, otter] as Step[] };
     });
     await withScratch(async (home) => {
-      const files = await writeChecked(moved, profile(), placed(home));
+      const files = await writeChecked(moved, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.map((kept) => [kept.uuid, kept.parentUuid])).toEqual([
         [UUIDS[0], null],
@@ -967,7 +967,7 @@ test("a step whose record the edit dropped keeps the conversation selected: the 
     const fresh = withStep(document, 3, (step) => omit(step, ["extensions"]));
     expect(walkPaths(fresh)).toEqual([]);
     await withScratch(async (home) => {
-      const files = await writeChecked(fresh, profile(), placed(home));
+      const files = await writeChecked(fresh, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       const pear = rows.find((kept) => kept.type === "assistant" && kept.parentUuid === UUIDS[2]);
       expect(typeof pear?.uuid).toBe("string");
@@ -1029,7 +1029,9 @@ test.each([
       const edited = edit(document);
       expect(walkPaths(edited)).toEqual([]);
       await withScratch(async (home) => {
-        await expect(writeUnder(edited, profile(), placed(home))).rejects.toThrow(refused);
+        await expect(writeUnder(edited, profile(), placedAt(home, WORKSPACE))).rejects.toThrow(
+          refused,
+        );
         expect(readdirSync(home)).toEqual([]);
         await expectWrittenByteEqual(document, path, home);
       });
@@ -1066,7 +1068,7 @@ test("a carried result row answering a call the edit left unanswered, the only r
       trajectory: withoutFields(unanswered.trajectory, refusal?.paths ?? []),
     };
     await withScratch(async (home) => {
-      const files = await writeChecked(reduced, profile(), placed(home));
+      const files = await writeChecked(reduced, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.flatMap(resultIdsOf)).toEqual(["toolu_pb"]);
       const back = await readSession(files.paths[0] ?? "");
@@ -1138,7 +1140,7 @@ test("a carried answer riding on a record whose entries the document lists in an
       trajectory: withoutFields(unanswered.trajectory, refusal?.paths ?? []),
     };
     await withScratch(async (home) => {
-      const files = await writeChecked(reduced, profile(), placed(home));
+      const files = await writeChecked(reduced, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.flatMap(resultIdsOf)).toEqual([]);
       const back = stepsOf(await readSession(files.paths[0] ?? ""));
@@ -1179,7 +1181,7 @@ test("a record out of shape under an actions list refused whole is read by no ru
       ),
     };
     await withScratch(async (home) => {
-      const files = await writeChecked(reduced, profile(), placed(home));
+      const files = await writeChecked(reduced, profile(), placedAt(home, WORKSPACE));
       expect(firstTexts(await readSession(files.paths[0] ?? ""))).toEqual(HEAD_TEXTS);
     });
   });
@@ -1558,7 +1560,11 @@ test("a lone carried answer trailing the file takes the trajectory's record with
     );
     expect(paths).toEqual([recordAt]);
     await withScratch(async (home) => {
-      const files = await writeChecked({ ...edited, trajectory: reduced }, profile(), placed(home));
+      const files = await writeChecked(
+        { ...edited, trajectory: reduced },
+        profile(),
+        placedAt(home, WORKSPACE),
+      );
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.map((kept) => kept.type)).toEqual([
         "user",
@@ -1596,7 +1602,7 @@ test("a carried result row's source link is written as read: kept where it names
     await withSession(linesWith(strayOf(source)), async (path) => {
       const document = await readSession(path);
       await withScratch(async (home) => {
-        const files = await writeChecked(document, profile(), placed(home));
+        const files = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
         expect(sourceOf(await rowsOf<StoreRow>(files.paths[0] ?? ""))).toBe(source);
       });
     });
@@ -1608,7 +1614,7 @@ test("a carried result row's source link is written as read: kept where it names
       content: [...(step.content ?? []), APPENDED],
     }));
     await withScratch(async (home) => {
-      const files = await writeChecked(edited, profile(), placed(home));
+      const files = await writeChecked(edited, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       const holder = rows.find((kept) => callIdsOf(kept).includes("toolu_pa"));
       expect(typeof holder?.uuid).toBe("string");
@@ -1638,7 +1644,7 @@ test("a carried boundary's logical parent follows the row it names when that row
       content: [...(step.content ?? []), APPENDED],
     }));
     await withScratch(async (home) => {
-      const files = await writeChecked(edited, profile(), placed(home));
+      const files = await writeChecked(edited, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       const blue = rows.find((kept) => kept.type === "assistant" && kept.parentUuid === UUIDS[0]);
       const boundary = rows.find((kept) => kept.type === "system");
@@ -1688,7 +1694,7 @@ test("a carried row among a response's rows keeps its time: the response's end n
       end_time: step.start_time,
     }));
     await withScratch(async (home) => {
-      const files = await writeChecked(shortened, profile(), placed(home));
+      const files = await writeChecked(shortened, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       expect(rows.map((kept) => [kept.type, kept.timestamp])).toEqual([
         ["user", timeAt(0)],
@@ -1746,7 +1752,7 @@ test("a carried row among a response's rows keeps its time: the response's end n
       content: [...(step.content ?? []), APPENDED],
     }));
     await withScratch(async (home) => {
-      const files = await writeChecked(edited, profile(), placed(home));
+      const files = await writeChecked(edited, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(files.paths[0] ?? "");
       const noticeAt = rows.findIndex((kept) => kept.type === "system");
       const liveBefore = rows
@@ -1845,7 +1851,7 @@ async function expectEditHeld(
   label: string,
 ): Promise<void> {
   const edited = withStep(document, index, () => changed);
-  const target = placed(home);
+  const target = placedAt(home, WORKSPACE);
   const refusal = refusalOf(harness.name, edited.trajectory, (trajectory) =>
     unsupportedFields(trajectory, WORKSPACE, edited.blobs),
   );
@@ -2015,7 +2021,11 @@ test("an edited response keeps the request shapes around a notice in their order
     }));
     await withScratch(async (home) => {
       await expectWrittenByteEqual(document, path, join(home, "control"));
-      const written = await writeChecked(edited, profile(), placed(join(home, "edited")));
+      const written = await writeChecked(
+        edited,
+        profile(),
+        placedAt(join(home, "edited"), WORKSPACE),
+      );
       const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
       expect(
         rows.map((kept) => (kept.type === "api-request-shape" ? kept.shapeHash : kept.type)),
@@ -2084,7 +2094,11 @@ test("an untimed notice placed back after a rendered response takes the time of 
     }));
     await withScratch(async (home) => {
       const times = async (document: typeof untimed, name: string) => {
-        const written = await writeChecked(document, profile(), placed(join(home, name)));
+        const written = await writeChecked(
+          document,
+          profile(),
+          placedAt(join(home, name), WORKSPACE),
+        );
         const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
         const index = rows.findIndex((kept) => kept.type === "system");
 
@@ -2179,7 +2193,7 @@ test("a notice between a call and its result keeps its place and its links on wr
       },
     };
     await withScratch(async (home) => {
-      const written = await writeChecked(appended, profile(), placed(home));
+      const written = await writeChecked(appended, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
       expect(rows.map((kept) => kept.timestamp)).toEqual([
         timeAt(0),
@@ -2259,7 +2273,7 @@ test("a skipped notice left first by a prefix cut keeps its link and stays off t
       steps: trajectory.steps.slice(1),
     }));
     await withScratch(async (home) => {
-      const written = await writeChecked(trimmed, profile(), placed(home));
+      const written = await writeChecked(trimmed, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
       expect(rows.map((kept) => [kept.type, kept.parentUuid])).toEqual([
         ["system", first],
@@ -2280,7 +2294,7 @@ test("a skipped notice left first by a prefix cut keeps its link and stays off t
       steps: [...trajectory.steps, asked],
     }));
     await withScratch(async (home) => {
-      const written = await writeChecked(appended, profile(), placed(home));
+      const written = await writeChecked(appended, profile(), placedAt(home, WORKSPACE));
       const rows = await rowsOf<StoreRow>(written.paths[0] ?? "");
       expect(rows.map((kept) => [kept.type, kept.parentUuid])).toEqual([
         ["system", null],

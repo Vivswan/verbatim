@@ -20,6 +20,7 @@ import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { recorderEndpointOf } from "../../../helpers/launch/endpoints.ts";
 import { ownProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
@@ -34,7 +35,6 @@ import {
   WORKSPACE,
   withScratch,
 } from "./fixtures.ts";
-import { placed } from "./lines.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -107,7 +107,7 @@ function profileWithAgent(edit: (agent: string) => string): Profile {
 // launcher's, stands.
 test("cli prints at all three sites with the user-agent's tail kept; a headless sdk-cli is the launcher's own alone; a moved device id or user type, an added or changed later clause, or an entrypoint clause after a one-field clause is drift", async () => {
   await withScratch(async (scratch) => {
-    const placement = placed(scratch);
+    const placement = placedAt(scratch, WORKSPACE);
     const turn = { type: "user", text: "And now?" } as const;
     const session = await readSession(FULL_SESSION);
     const derived = deriveRequest(
@@ -124,7 +124,7 @@ test("cli prints at all three sites with the user-agent's tail kept; a headless 
       placement,
       fixtureValues(placement),
     );
-    const own = { home: scratch, userHome: scratch, workspace: scratch, tree: scratch };
+    const own = placedAt(scratch, scratch);
     const foreign = deriveRequest(
       foreignDocument(),
       ownProfile(profile()),
@@ -320,7 +320,7 @@ test.each([
   "$case: the derive's three sites, the written file's first chain row, and the variable env hands the binary all carry $entrypoint",
   async ({ edit, entrypoint }) => {
     await withScratch(async (scratch) => {
-      const placement = placed(scratch);
+      const placement = placedAt(scratch, WORKSPACE);
       const given = edit(await readSession(FULL_SESSION));
       const turn = { type: "user", text: "And now?" } as const;
 

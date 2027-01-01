@@ -2,12 +2,11 @@
 // scratch home. The store's boundary and chain tests and the session's locate test build their files from these.
 //
 // The rows: a chain row, a response row and its message, a notice, a request shape row, the uuids the rows link by,
-// the fixture clock's times, the result and call blocks a message carries, the text part an edit appends, and the
-// placement such a file is read under. hand-built.ts beside this file builds rows as records for the shared-row cases.
+// the fixture clock's times, the result and call blocks a message carries, and the text part an edit appends.
+// hand-built.ts beside this file builds rows as records for the shared-row cases.
 
 import type { ContentPart } from "../../../../src/atif/document/records.ts";
 import { STORE_VERSION } from "../../../../src/harnesses/claude-code/harness/records.ts";
-import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { plantSession } from "../../../helpers/sessions/claude_code.ts";
 import { SESSION_MODEL, textBlock, WORKSPACE, withScratch } from "./fixtures.ts";
@@ -29,11 +28,6 @@ export const UUIDS = [
 
 /** A text part an edit appends to a response. */
 export const APPENDED: ContentPart = { type: "text", text: "Appended." };
-
-/** The placement a session is written under here: `home` as the harness home and the user home, WORKSPACE as the claimed workspace and the tree. */
-export function placed(home: string): Placement {
-  return { home, userHome: home, workspace: WORKSPACE, tree: WORKSPACE };
-}
 
 /** The uuid of a hand-built session's chain row `n`, counted from one. */
 export function uuid(n: number): string {

@@ -26,6 +26,7 @@ import {
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { covered, objectEntries, RECORD_MUTATIONS } from "../../census/record-census.ts";
 import { planted } from "../../census/record-contract.ts";
@@ -41,7 +42,6 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { placed } from "../harness/lines.ts";
 
 // Each census writes a session home for every mutation the walk lets stand and reads it back, so the file runs under
 // the store cap.
@@ -199,7 +199,7 @@ async function silentAt(holder: Holder, read: SessionDocument, home: string): Pr
       const written = await writeChecked(
         { ...document, trajectory: reduced },
         profile(),
-        placed(scratch),
+        placedAt(scratch, WORKSPACE),
       );
       const back = (await readSession(written.paths[0] ?? "")).trajectory;
 

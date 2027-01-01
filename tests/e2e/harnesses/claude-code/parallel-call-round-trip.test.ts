@@ -17,6 +17,7 @@ import {
   withScratch,
   writeUnder,
 } from "../../../harnesses/claude-code/harness/fixtures.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { openingSuite } from "../../helpers/cross.ts";
 import { tierProof } from "../../helpers/tier.ts";
@@ -45,12 +46,7 @@ await tierProof(harness, NAME, TIMEOUT_MS, async ({ fence, binary }) => {
   const read = await readSession(capture.files.paths[0] ?? "");
 
   await withScratch(async (home) => {
-    const written = await writeUnder(read, profile(), {
-      home,
-      userHome: home,
-      workspace: capture.workspace,
-      tree: capture.workspace,
-    });
+    const written = await writeUnder(read, profile(), placedAt(home, capture.workspace));
     const files = capture.files.paths.map((path) => relative(capture.home, path));
     expect(written.paths.map((path) => relative(home, path))).toEqual(files);
     for (const file of files) {

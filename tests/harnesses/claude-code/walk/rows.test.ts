@@ -25,6 +25,7 @@ import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/wa
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
@@ -54,7 +55,6 @@ import {
   uuidAt,
   withBlocks,
 } from "../harness/hand-built.ts";
-import { placed } from "../harness/lines.ts";
 import {
   AUDIO,
   BYTES,
@@ -105,7 +105,7 @@ function onePass(document: SessionDocument, label: string): void {
 }
 
 async function writtenBack(document: SessionDocument, home: string): Promise<SessionDocument> {
-  const written = await writeChecked(document, profile(), placed(home));
+  const written = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
 
   return readSession(written.paths[0] ?? "");
 }
@@ -1153,7 +1153,7 @@ test("a tail with the harness's own step between it and its row is refused as a 
 test("a lone surrogate in a call's arguments is written and read back as given", async () => {
   const given = withArguments(fixture(), { text: "half \ud83d of a pair" });
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 6])?.actions?.[0]?.arguments).toEqual(
       stepOf(given.trajectory, [0, 6])?.actions?.[0]?.arguments,
@@ -1164,7 +1164,7 @@ test("a lone surrogate in a call's arguments is written and read back as given",
 test("a zero and the largest exact integer are written as given", async () => {
   const given = withArguments(fixture(), { offset: 0, limit: 2 ** 53 - 1 });
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 6])?.actions?.[0]?.arguments).toEqual(
       stepOf(given.trajectory, [0, 6])?.actions?.[0]?.arguments,
@@ -1195,7 +1195,7 @@ test("a system step whose injected kind rides on an image part is refused there 
     await expectRefusal(
       "a kind on an image part",
       given,
-      () => writeUnder(given, profile(), placed(join(home, "given"))),
+      () => writeUnder(given, profile(), placedAt(join(home, "given"), WORKSPACE)),
       {
         refused: ["steps[15].content[0].extensions"],
         walked: [`steps[15].content[0].extensions["${NS}"].injected`],
@@ -1205,7 +1205,7 @@ test("a system step whose injected kind rides on an image part is refused there 
     const written = await writeChecked(
       { ...given, trajectory: reduced },
       profile(),
-      placed(join(home, "reduced")),
+      placedAt(join(home, "reduced"), WORKSPACE),
     );
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 15]) as Step))[0]?.row as JsonObject;
@@ -1227,7 +1227,7 @@ test("a compact summary step of two text parts after a summaryless compaction is
     content: [...(step.content ?? []), { type: "text", text: "and more" }],
   }));
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect([
       back.trajectories[0]?.steps.length,
@@ -1264,7 +1264,7 @@ test("a compact summary step whose text carries extras of an empty list is writt
     ],
   }));
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     expectOwnRow("compact_summary")(
       given.trajectory,
       (await readSession(written.paths[0] ?? "")).trajectory,
@@ -1289,7 +1289,7 @@ test("a media source's extras with a key come back beside the digest", async () 
     blobs: new Map([...fixture().blobs, [DIGEST, BYTES]]),
   };
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [0, 8])?.content?.[1]?.extensions).toEqual({
       [NS]: { extras: { source: { label: "ok" } } },
@@ -1322,7 +1322,7 @@ test.each([
       await expectRefusal(
         "a malformed result content",
         given,
-        () => writeUnder(given, profile(), placed(home)),
+        () => writeUnder(given, profile(), placedAt(home, WORKSPACE)),
         {
           refused: ["steps[8].content[1].data.content"],
           walked: ["steps[8].content[1].data.content"],
@@ -1374,7 +1374,7 @@ test("a response whose first result lost its record keeps its end, which the rec
     1,
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     expect(stepOf(back, [1, 3])?.end_time).toBe(stepOf(given.trajectory, [1, 3])?.end_time);
   });

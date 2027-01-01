@@ -29,6 +29,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { type FieldKey, fieldPath } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
@@ -54,7 +55,6 @@ import {
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { placed } from "../harness/lines.ts";
 import { entriesOf, fixture, NS, walkPaths, withStep } from "../harness/refusal-cases.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -179,7 +179,7 @@ async function roundTrip(
   document: SessionDocument,
   home: string,
 ): Promise<{ readonly back: SessionDocument; readonly rows: StoreRow[]; readonly path: string }> {
-  const written = await writeChecked(document, profile(), placed(home));
+  const written = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
   const path = written.paths[0] ?? "";
 
   return { back: await readSession(path), rows: await rowsOf<StoreRow>(path), path };
@@ -350,7 +350,7 @@ test("an agent under the workspace's .claude/agents is listed in the derived sys
       join(workspace, ".claude", "agents", "example-agent.md"),
       "---\nname: example-agent\ndescription: Counts the notes.\n---\n\nCount them.\n",
     );
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
     const request = deriveRequest(
       foreign,
       ownProfile(profile()),
@@ -530,7 +530,7 @@ test("pruned-requests: a request naming the system turn as sent once, the batchi
     const written = await writeChecked(
       await readSession(source),
       profile(),
-      placed(join(scratch, "written")),
+      placedAt(join(scratch, "written"), WORKSPACE),
     );
     const back = await rowsOf<StoreRow>(written.paths[0] ?? "");
 
@@ -620,7 +620,7 @@ test("compaction-tail: the derived compaction request keeps the last response af
     steps.slice(0, LAST_RESPONSE + 1),
   );
   await withScratch((home) => {
-    const placement = placed(home);
+    const placement = placedAt(home, WORKSPACE);
     const request = deriveRequest(
       before,
       ownProfile(profile()),

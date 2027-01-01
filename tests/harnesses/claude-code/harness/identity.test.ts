@@ -16,9 +16,9 @@ import {
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { FULL_SESSION, profile, WORKSPACE, withScratch, writeUnder } from "./fixtures.ts";
-import { placed } from "./lines.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -33,7 +33,11 @@ test("mint gives a session id in the file name's grammar", () => {
 
 test("an unwritten session beside the written one reads as none yet with no files; the written session reads by id and names its file and the subagent files beside it", async () => {
   await withScratch(async (home) => {
-    const written = await writeUnder(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeUnder(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
 
     expect(await readById(home, OTHER)).toBeUndefined();
     expect(files(home, OTHER)).toEqual([]);
@@ -53,7 +57,11 @@ test("a .jsonl under a project folder whose name is no UUID is no session: alone
 
     expect(() => pick(home)).toThrow(`no session under ${home}`);
 
-    const written = await writeUnder(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeUnder(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
 
     expect(pick(home)).toBe(written.sessionId);
     expect(files(home, written.sessionId)).toEqual([...written.paths].sort());
@@ -83,7 +91,11 @@ test.each(["../other", "a/b", "", "not-a-uuid", "11111111-1111-4111-8111-1111111
 // The task store's place taken by a regular file is no store: the session's files are its own, and nothing is raised.
 test("a regular file where the task store directory would be leaves files() with the session's own, not a raised lookup", async () => {
   await withScratch(async (home) => {
-    const written = await writeUnder(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeUnder(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
     expect(existsSync(join(home, "tasks"))).toBe(false);
     writeFileSync(join(home, "tasks"), "not a folder");
 

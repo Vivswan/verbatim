@@ -21,8 +21,9 @@ import type {
   SessionFiles,
 } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { profile, textBlock, WORKSPACE, writeChecked } from "./fixtures.ts";
-import { placed, responseMessage, resultBlock, rowObject, timeAt, uuid } from "./lines.ts";
+import { responseMessage, resultBlock, rowObject, timeAt, uuid } from "./lines.ts";
 import { recordOf, withAction, withRecord, withRow } from "./refusal-cases.ts";
 
 const SHARED_ROW_ID = "55555555-5555-4555-8555-555555555555";
@@ -268,7 +269,7 @@ export async function expectWrittenByteEqual(
   original: string,
   home: string,
 ): Promise<SessionFiles> {
-  const written = await writeChecked(document, profile(), placed(home));
+  const written = await writeChecked(document, profile(), placedAt(home, WORKSPACE));
   expect(readFileSync(written.paths[0] ?? "", "utf8")).toBe(readFileSync(original, "utf8"));
 
   return written;

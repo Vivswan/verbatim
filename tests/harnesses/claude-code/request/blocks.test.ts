@@ -67,6 +67,7 @@ import { makeHome } from "../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../../src/shared/json.ts";
 import { tempRoot } from "../../../../src/shared/temp.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { git, initRepository, scratchRepositories } from "../../../helpers/host/git.ts";
@@ -1431,7 +1432,7 @@ test("a block-level HTML comment leaves the instruction reminder with the blank 
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, userHome: home, workspace, tree: workspace },
+      placedAt(home, workspace),
     );
     const instructions = turnTexts(request).find((text) =>
       text.includes("Codebase and user instructions"),
@@ -1464,7 +1465,7 @@ test("a code fence closes only on its own character, at least its length, with n
     const request = derive(
       foreignDocument(),
       { type: "user", text: "Next." },
-      { home, userHome: home, workspace, tree: workspace },
+      placedAt(home, workspace),
     );
     const instructions = turnTexts(request).find((text) =>
       text.includes("Codebase and user instructions"),
@@ -1840,12 +1841,7 @@ test(
       for (let index = 1; index <= 250; index += 1) {
         writeFileSync(join(many, `f${String(index).padStart(3, "0")}.txt`), `${index}\n`);
       }
-      const wide = derive(
-        foreign,
-        { type: "user", text: "Next." },
-        { home: scratch, userHome: scratch, workspace: many, tree: many },
-        {},
-      );
+      const wide = derive(foreign, { type: "user", text: "Next." }, placedAt(scratch, many), {});
       const [status] = turnTexts(wide);
       expect(status).toContain("\nCurrent branch: main\n");
       expect(status).toContain("\nStatus:\n?? f001.txt\n?? f002.txt\n");

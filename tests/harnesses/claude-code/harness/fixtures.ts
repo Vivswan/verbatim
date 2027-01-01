@@ -65,6 +65,7 @@ import {
   type JsonValue,
   mapStrings,
 } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { result as toolResult } from "../../../helpers/profile/batch.ts";
 import { fixtureProfile, ownProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import { metaPathOf } from "../../../helpers/sessions/claude_code.ts";
@@ -1101,7 +1102,7 @@ export function placementsUnder(scratch: string): {
   readonly fixturePlacement: Placement;
 } {
   return {
-    placement: { home: scratch, userHome: scratch, workspace: scratch, tree: scratch },
+    placement: placedAt(scratch, scratch),
     fixturePlacement: { home: scratch, userHome: scratch, workspace: WORKSPACE, tree: FULL_TREE },
   };
 }

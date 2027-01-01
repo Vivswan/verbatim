@@ -10,6 +10,7 @@ import {
   skillOfText,
   withSkillListing,
 } from "../../../../src/harnesses/claude-code/listings/skills.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withScratch } from "../harness/fixtures.ts";
 
@@ -35,7 +36,7 @@ test("a regular file at a skills folder's path lists no skills, and the bundled 
     mkdirSync(join(workspace, ".claude"), { recursive: true });
     writeFileSync(join(workspace, ".claude", "skills"), "not a folder\n");
     writeFileSync(join(home, "skills"), "not a folder\n");
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
 
     expect(placementSkills(placement)).toEqual([]);
     expect(withSkillListing(CLONED, placement)).toBe(
@@ -105,7 +106,7 @@ test("the placement's skills come config directory first, then workspace, each b
     skill(join(workspace, ".claude", "skills"), "Beta", "name: Beta\ndescription: Second by name");
     skill(join(workspace, ".claude", "skills"), "nod", "name: nod\ndescription: The workspace nod");
     skill(join(home, "skills"), "nod", "name: nod\ndescription: Nods");
-    expect(placementSkills({ home, userHome: home, workspace, tree: workspace })).toEqual([
+    expect(placementSkills(placedAt(home, workspace))).toEqual([
       { name: "nod", description: "Nods", listed: true },
       { name: "alpha", description: "First by name", listed: true },
       { name: "Beta", description: "Second by name", listed: true },
@@ -123,7 +124,7 @@ test("the cloned listing keeps the bundled entries, drops the probe's skill, and
       "tally",
       "name: tally\ndescription: Counts the notes",
     );
-    expect(withSkillListing(CLONED, { home, userHome: home, workspace, tree: workspace })).toBe(
+    expect(withSkillListing(CLONED, placedAt(home, workspace))).toBe(
       [
         "# Environment",
         "You are powered by the model m.",
@@ -131,9 +132,9 @@ test("the cloned listing keeps the bundled entries, drops the probe's skill, and
         "Today's date is 2026-03-04.",
       ].join("\n\n"),
     );
-    expect(
-      withSkillListing("No listing here.", { home, userHome: home, workspace, tree: workspace }),
-    ).toBe("No listing here.");
+    expect(withSkillListing("No listing here.", placedAt(home, workspace))).toBe(
+      "No listing here.",
+    );
   });
 });
 
@@ -143,23 +144,21 @@ test("a listing left with no skill drops its section; a description over two lin
     const workspace = join(scratch, "work");
     const inside =
       "# Environment\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(inside, { home, userHome: home, workspace, tree: workspace })).toBe(
+    expect(withSkillListing(inside, placedAt(home, workspace))).toBe(
       "# Environment\n\nToday's date is 2026-03-04.",
     );
     const atStart =
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(atStart, { home, userHome: home, workspace, tree: workspace })).toBe(
+    expect(withSkillListing(atStart, placedAt(home, workspace))).toBe(
       "Today's date is 2026-03-04.",
     );
     const atEnd =
       "# Environment\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe";
-    expect(withSkillListing(atEnd, { home, userHome: home, workspace, tree: workspace })).toBe(
-      "# Environment",
-    );
+    expect(withSkillListing(atEnd, placedAt(home, workspace))).toBe("# Environment");
 
     const twoLines =
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n- long: First line\n  second line\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(twoLines, { home, userHome: home, workspace, tree: workspace })).toBe(
+    expect(withSkillListing(twoLines, placedAt(home, workspace))).toBe(
       "The following skills are available for use with the Skill tool:\n\n- long: First line\n  second line\n\nToday's date is 2026-03-04.",
     );
   });
@@ -201,11 +200,10 @@ test("a skill the model may not invoke, one with a paths glob, and folders the s
       "anthropic-skills:extra",
       "name: reserved-too\ndescription: Reserved",
     );
-    expect(
-      placementSkills({ home, userHome: home, workspace, tree: workspace }).map(
-        (item) => item.name,
-      ),
-    ).toEqual(["everywhere", "listed"]);
+    expect(placementSkills(placedAt(home, workspace)).map((item) => item.name)).toEqual([
+      "everywhere",
+      "listed",
+    ]);
   });
 });
 
@@ -230,7 +228,7 @@ test("the listing shows angle brackets as entities, then cuts the text at 1,536 
     );
     const listing = withSkillListing(
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe",
-      { home, userHome: home, workspace, tree: workspace },
+      placedAt(home, workspace),
     );
     const lines = listing.split("\n");
     const long = lines.find((line) => line.startsWith("- long:")) ?? "";

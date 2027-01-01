@@ -46,6 +46,7 @@ import {
 import { anthropic } from "../../../../src/request/anthropic.ts";
 import type { Message, Request } from "../../../../src/request/records.ts";
 import { type JsonObject, mapStrings } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { censusNotes } from "../../../helpers/profile/census.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
@@ -281,12 +282,7 @@ test("every message and system block names what it renders: a written session's 
     const workspace = join(scratch, "work");
     const home = join(scratch, "home");
     await plantLines(join(workspace, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
-    const request = derive(
-      foreign,
-      { type: "compact" },
-      { home, userHome: home, workspace, tree: workspace },
-      {},
-    );
+    const request = derive(foreign, { type: "compact" }, placedAt(home, workspace), {});
     const [first, response, waiting, date] = request.messages ?? [];
     // The foreign document compacts at its fifth step, so the history opens with that summary and the response
     // after it; the user step after that takes the instructions reminder before it and the compaction prompt as the
@@ -681,12 +677,7 @@ test("a document from elsewhere opens on the new turn: the reminders regenerated
     const memory = join(home, memoryPath(workspace));
     await plantLines(memory, ["# Memory\n\n- likes tests\n"]);
 
-    const request = derive(
-      foreign,
-      { type: "user", text: "Next." },
-      { home, userHome: home, workspace, tree: workspace },
-      {},
-    );
+    const request = derive(foreign, { type: "user", text: "Next." }, placedAt(home, workspace), {});
     const messages = request.messages ?? [];
     const first = messages.at(-2);
     const systemTurn = messages.at(-1);
@@ -850,19 +841,9 @@ test("a document written here and read back still opens with the reminders and t
         })),
       },
     };
-    const written = await writeChecked(here, profile(), {
-      home,
-      userHome: home,
-      workspace,
-      tree: workspace,
-    });
+    const written = await writeChecked(here, profile(), placedAt(home, workspace));
     const back = await readSession(written.paths[0] ?? "");
-    const request = derive(
-      back,
-      { type: "user", text: "Next." },
-      { home, userHome: home, workspace, tree: workspace },
-      {},
-    );
+    const request = derive(back, { type: "user", text: "Next." }, placedAt(home, workspace), {});
     const [first, second] = (request.messages ?? []).slice(-2);
     expect(texts(first)[0]).toStartWith("<system-reminder>\nCodebase and user instructions");
     expect(second).toMatchObject({ extras: { role: "system" } });
@@ -894,7 +875,7 @@ test("a system step from elsewhere is the meta row the writer gives it, which th
       },
     };
     const turn: Turn = { type: "user", text: "Next." };
-    const placement = { home, userHome: home, workspace, tree: workspace };
+    const placement = placedAt(home, workspace);
 
     const before = derive(noticed, turn, placement, {});
     const written = await writeChecked(noticed, profile(), placement);
@@ -1003,12 +984,7 @@ test("a compact turn on a session the harness never opened carries the instructi
     const home = join(scratch, "home");
     const workspace = join(scratch, "work");
     await plantLines(join(workspace, "CLAUDE.md"), ["# Mine\n\nBe brief.\n"]);
-    const request = derive(
-      foreign,
-      { type: "compact" },
-      { home, userHome: home, workspace, tree: workspace },
-      {},
-    );
+    const request = derive(foreign, { type: "compact" }, placedAt(home, workspace), {});
     const [prompt, date] = (request.messages ?? []).slice(-2);
     expect(texts(prompt).at(-1)).toBe(COMPACTION_PROMPT_AFTER_SUMMARY_BARE);
     expect(date).toMatchObject({ extras: { role: "system" } });

@@ -16,6 +16,7 @@ import { readSession } from "../../../../src/harnesses/claude-code/session/read.
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withoutNamespace } from "../../census/record-contract.ts";
 import {
@@ -30,7 +31,6 @@ import {
   writeChecked,
   writeUnder,
 } from "../harness/fixtures.ts";
-import { placed } from "../harness/lines.ts";
 import {
   type Case,
   type Edit,
@@ -651,7 +651,7 @@ test("a record whose rows carry another session id is written under the session'
     ),
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const row = entriesOf(recordOf(stepOf(back, [0, 8]) as Step))[0]?.row as JsonObject;
     expect([back.trajectories[0]?.trajectory_id, row.sessionId]).toEqual([SESSION_ID, SESSION_ID]);
@@ -665,7 +665,7 @@ test("a sidechain whose retained rows lack its id is written with it on every ro
     withRows(side, (row) => omit(row, ["agentId"])),
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(given, profile(), placed(home));
+    const written = await writeChecked(given, profile(), placedAt(home, WORKSPACE));
     const back = (await readSession(written.paths[0] ?? "")).trajectory;
     const ids = (await rowsOf<JsonObject>(sidechainPathOf(written.paths)))
       .filter((row) => (CHAIN_KINDS as readonly string[]).includes(String(row.type)))
@@ -704,12 +704,12 @@ test("a lone surrogate in the root's id is refused before anything is written, i
   expect(refusal).toBeInstanceOf(UnwritableDocumentError);
   expect(refusal).toMatchObject({ harness: "claude-code", path: "trajectory_id" });
   await withScratch(async (home) => {
-    const refused = writeUnder(rootLone, profile(), placed(home));
+    const refused = writeUnder(rootLone, profile(), placedAt(home, WORKSPACE));
     await expect(refused).rejects.toBeInstanceOf(UnwritableDocumentError);
     expect(readdirSync(home)).toEqual([]);
 
     const paired = renamedRoot("\u{1F600}");
-    const written = await writeChecked(paired, profile(), placed(home));
+    const written = await writeChecked(paired, profile(), placedAt(home, WORKSPACE));
     const hashed = sessionIdOf(`${SESSION_ID}\u{1F600}`);
     expect([validate(hashed), version(hashed)]).toEqual([true, 5]);
     expect(basename(written.paths[0] ?? "")).toBe(`${hashed}.jsonl`);
@@ -721,7 +721,11 @@ test("a lone surrogate in the root's id is refused before anything is written, i
     const recorded = withTrajectories(fixture(), [
       recordedSidechain(fixture(), lone, "agent-recorded.jsonl"),
     ]);
-    const kept = await writeChecked(recorded, profile(), placed(join(home, "recorded")));
+    const kept = await writeChecked(
+      recorded,
+      profile(),
+      placedAt(join(home, "recorded"), WORKSPACE),
+    );
     const keptBack = (await readSession(kept.paths[0] ?? "")).trajectory;
     expect(keptBack.trajectories.map((entry) => entry.trajectory_id).toSorted()).toEqual(
       [SESSION_ID, AGENT_ID, lone].toSorted(),

@@ -10,6 +10,7 @@ import type { Step } from "../../../../src/atif/document/records.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { callIdsOf, resultBlocksOf } from "../../../../src/harnesses/claude-code/store/retained.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { result as toolResult } from "../../../helpers/profile/batch.ts";
 import {
@@ -18,10 +19,10 @@ import {
   rowsOf,
   SESSION_ID,
   textBlock,
+  WORKSPACE,
   withScratch,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { placed } from "../harness/lines.ts";
 import { stepOf, withStep } from "../harness/refusal-cases.ts";
 import { contentViolationsOf, violationsOf } from "./invariants.ts";
 
@@ -226,7 +227,11 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
   "the checker names %s",
   async (_name, control) => {
     await withScratch(async (home) => {
-      const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
+      const written = await writeChecked(
+        await readSession(FULL_SESSION),
+        profile(),
+        placedAt(home, WORKSPACE),
+      );
       const path = written.paths[0] ?? "";
       await writeRows(path, control.corrupt(await rowsOf<Row>(path)));
       expect(violationsOf(path).join("\n")).toMatch(control.names);
@@ -238,7 +243,11 @@ test.each(CONTROLS.map((control) => [control.name, control] as const))(
 // writer that emitted one.
 test("the checker names a blank line between two rows", async () => {
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeChecked(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
     const path = written.paths[0] ?? "";
     const lines = readFileSync(path, "utf8").split("\n");
     writeFileSync(path, [...lines.slice(0, 3), "", ...lines.slice(3)].join("\n"));
@@ -256,7 +265,11 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
   });
   const resultBlock = (id: string) => toolResult(id, "x");
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeChecked(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, isResult);
@@ -282,7 +295,11 @@ test("the checker leaves the blocks of a wire message inside a blob row alone", 
 // The writer's own past bugs, re-introduced on a written file: the guards that own them fail.
 test("a response regenerated without relinking the next row is named by the checker", async () => {
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeChecked(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
@@ -303,7 +320,7 @@ test("a usage count written from the record while the step speaks is named again
     (step) => setInUnsafe(step, ["metrics", "output_tokens"], 777) as Step,
   );
   await withScratch(async (home) => {
-    const written = await writeChecked(edited, profile(), placed(home));
+    const written = await writeChecked(edited, profile(), placedAt(home, WORKSPACE));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     // The checker reads a response's counts from its highest-indexed row, as the reader does.
@@ -335,7 +352,7 @@ test("a usage count written from the record while the step speaks is named again
 test("a text block written from its block's old text instead of the part is named against the document", async () => {
   const read = await readSession(FULL_SESSION);
   await withScratch(async (home) => {
-    const written = await writeChecked(read, profile(), placed(home));
+    const written = await writeChecked(read, profile(), placedAt(home, WORKSPACE));
     const path = written.paths[0] ?? "";
     const rows = await rowsOf<Row>(path);
     const index = at(rows, (row) => row.type === "assistant");
@@ -367,7 +384,7 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
     actions: (step.actions ?? []).map((action) => ({ ...action, arguments: input })),
   }));
   await withScratch(async (home) => {
-    const written = await writeChecked(edited, profile(), placed(home));
+    const written = await writeChecked(edited, profile(), placedAt(home, WORKSPACE));
     const back = stepOf((await readSession(written.paths[0] ?? "")).trajectory, [0, 6]);
     expect(back?.actions?.[0]?.arguments).toEqual(input);
   });
@@ -375,7 +392,11 @@ test("a tool input carrying reference-shaped keys and uuid-shaped values is writ
 
 test("the checker names a sidechain meta whose call the main session does not make", async () => {
   await withScratch(async (home) => {
-    const written = await writeChecked(await readSession(FULL_SESSION), profile(), placed(home));
+    const written = await writeChecked(
+      await readSession(FULL_SESSION),
+      profile(),
+      placedAt(home, WORKSPACE),
+    );
     const [main, sidechain, meta] = written.paths;
     if (main === undefined || sidechain === undefined || meta === undefined) {
       throw new Error("the fixture's sidechain was not written");

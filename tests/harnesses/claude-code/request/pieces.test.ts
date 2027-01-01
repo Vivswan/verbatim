@@ -29,6 +29,7 @@ import type {
 import { agentStep, toolAction, userStep } from "../../../../src/profile/probe/suite/util.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import { edited } from "../../census/record-contract.ts";
@@ -79,7 +80,7 @@ import {
   wrapped,
   writeChecked,
 } from "../harness/fixtures.ts";
-import { placed, responseMessage, rowObject, uuid } from "../harness/lines.ts";
+import { responseMessage, rowObject, uuid } from "../harness/lines.ts";
 import { entriesOf, recordOf as recordAsGiven, withRecord } from "../harness/refusal-cases.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -498,7 +499,7 @@ async function writtenEffort(
   profile: Profile,
   home: string,
 ): Promise<string | undefined> {
-  const written = await writeChecked(document, profile, placed(home));
+  const written = await writeChecked(document, profile, placedAt(home, WORKSPACE));
 
   return lastRowEffort(await rowsOf<StoreRow>(written.paths[0] ?? ""));
 }

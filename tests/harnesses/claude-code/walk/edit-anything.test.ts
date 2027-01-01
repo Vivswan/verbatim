@@ -17,6 +17,7 @@ import {
 } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { type AtifField, type AtifShape, atifFields, shaped } from "../../census/atif-schema.ts";
 import {
@@ -28,7 +29,6 @@ import {
 } from "../../census/namespace-census.ts";
 import { covered } from "../../census/record-census.ts";
 import { profile, WORKSPACE, withScratch, writeChecked } from "../harness/fixtures.ts";
-import { placed } from "../harness/lines.ts";
 import {
   carriedHeaderOf,
   carriedHeaderWithOwn,
@@ -59,7 +59,7 @@ async function attempt(document: SessionDocument, home: string): Promise<Outcome
   try {
     return {
       kind: "written",
-      paths: (await writeChecked(document, profile(), placed(home))).paths,
+      paths: (await writeChecked(document, profile(), placedAt(home, WORKSPACE))).paths,
     };
   } catch (error) {
     if (error instanceof UnsupportedFieldsError) return { kind: "unsupported", error };

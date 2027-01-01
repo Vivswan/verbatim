@@ -23,17 +23,13 @@ import { materializeRepository } from "../../../../src/profile/probe/runner/repo
 import { laidText } from "../../../../src/profile/probe/runner/run.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { profile } from "../harness/fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
-const PLACEMENT = {
-  home: "/tmp/example-home",
-  userHome: "/tmp/example-home",
-  workspace: "/tmp/example-work",
-  tree: "/tmp/example-work",
-};
+const PLACEMENT = placedAt("/tmp/example-home", "/tmp/example-work");
 
 function modelSteps(steps: readonly ProbeStep[]): ModelStep[] {
   return steps.filter((step): step is ModelStep => step.type === "model");

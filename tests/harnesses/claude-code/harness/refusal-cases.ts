@@ -34,6 +34,7 @@ import {
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
 import { mainSteps } from "../store/invariants.ts";
 import {
@@ -44,7 +45,6 @@ import {
   writeChecked,
   writeUnder,
 } from "./fixtures.ts";
-import { placed } from "./lines.ts";
 
 export const NS = VERBATIM_EXTENSION_NAMESPACE;
 /** The version the fixture session's chain rows are stamped with, the rows the reader consults for the version it hands back as the harness's. */
@@ -338,7 +338,7 @@ export async function expectRefused({
     await expectRefusal(
       name,
       given,
-      () => writeUnder(given, profile(), placed(join(home, "given"))),
+      () => writeUnder(given, profile(), placedAt(join(home, "given"), WORKSPACE)),
       // A table's case holds its refused paths as a set: the rule names them, not their order.
       { refused: new Set(refused), walked, within },
     );
@@ -347,7 +347,7 @@ export async function expectRefused({
     const written = await writeChecked(
       { ...given, trajectory: reduced },
       profile(),
-      placed(join(home, "reduced")),
+      placedAt(join(home, "reduced"), WORKSPACE),
     );
     const read = (await readSession(written.paths[0] ?? "")).trajectory;
     if (same !== undefined) {
