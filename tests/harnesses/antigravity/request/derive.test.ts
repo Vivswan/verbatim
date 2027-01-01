@@ -157,48 +157,51 @@ test("the fixture conversation plus one user turn derives the expected request, 
   const authored = (await Bun.file(join(FIXTURES, "request.json")).json()) as Request;
   const expected = { ...authored, harness: fixture.harness };
   const gateway = { model: "probe-model" };
-  await withScratch(async (dir) => {
-    const placement = placementIn(dir, true);
-    const document = await readTrajectory(fixtureDb(dir));
-    const { profile, values } = filledFor(fixture, document, placement, gateway);
+  // The authored request's stamp spans are the zero-offset spelling's (`Z`), so the zone is pinned.
+  await withVariable("TZ", "UTC", () =>
+    withScratch(async (dir) => {
+      const placement = placementIn(dir, true);
+      const document = await readTrajectory(fixtureDb(dir));
+      const { profile, values } = filledFor(fixture, document, placement, gateway);
 
-    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
-    const { tools, ...rest } = normalized(request, placement);
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+      const { tools, ...rest } = normalized(request, placement);
 
-    expect(tools).toEqual(profile.tools);
-    expect(rest).toEqual(expected);
-    expect(request.model).toBe("probe-model");
-    const unslotted = filledFor(fixture, document, placement);
-    expect(unslotted.values.model).toBe("probe-model");
-    expect(
-      deriveRequest(
-        document,
-        ownProfile(unslotted.profile),
-        SAY_HELLO,
-        placement,
-        unslotted.values,
-      ),
-    ).toEqual(request);
+      expect(tools).toEqual(profile.tools);
+      expect(rest).toEqual(expected);
+      expect(request.model).toBe("probe-model");
+      const unslotted = filledFor(fixture, document, placement);
+      expect(unslotted.values.model).toBe("probe-model");
+      expect(
+        deriveRequest(
+          document,
+          ownProfile(unslotted.profile),
+          SAY_HELLO,
+          placement,
+          unslotted.values,
+        ),
+      ).toEqual(request);
 
-    // agy's cwd and home never end in a separator, so a placement spelled with them, filled and derived as the
-    // CLI would, derives the same request.
-    const slashed = {
-      home: `${placement.home}/`,
-      userHome: `${placement.userHome}/`,
-      workspace: `${placement.workspace}/`,
-      tree: `${placement.workspace}/`,
-    };
-    const slashedFill = filledFor(fixture, document, slashed, gateway);
-    expect(
-      deriveRequest(
-        document,
-        ownProfile(slashedFill.profile),
-        SAY_HELLO,
-        slashed,
-        slashedFill.values,
-      ),
-    ).toEqual(request);
-  });
+      // agy's cwd and home never end in a separator, so a placement spelled with them, filled and derived as the
+      // CLI would, derives the same request.
+      const slashed = {
+        home: `${placement.home}/`,
+        userHome: `${placement.userHome}/`,
+        workspace: `${placement.workspace}/`,
+        tree: `${placement.workspace}/`,
+      };
+      const slashedFill = filledFor(fixture, document, slashed, gateway);
+      expect(
+        deriveRequest(
+          document,
+          ownProfile(slashedFill.profile),
+          SAY_HELLO,
+          slashed,
+          slashedFill.values,
+        ),
+      ).toEqual(request);
+    }),
+  );
 });
 
 // At the filesystem root a filled skill path opens with a double slash; the skills rebuild must still tell the
@@ -240,18 +243,29 @@ test("the skills rebuild at the filesystem root drops the placement's own line a
   }
 });
 
-test("the time slots are the local wall clock with offset and UTC seconds, as agy prints them", async () => {
+test("the time slots are the local wall clock with the offset as RFC 3339 spells it, Z at a zero offset, and UTC seconds, as agy prints them", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(profileFixture(), document, placement);
-    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
-    const texts = JSON.stringify(request.messages);
+    const texts = (): string => {
+      const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
 
-    expect(texts).toMatch(
-      /The current local time is: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}\./,
-    );
-    expect(texts).toMatch(/timestamp=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z sender=system/);
+      return JSON.stringify(request.messages);
+    };
+
+    // Go's `Z07:00` spells a zero offset as `Z` (RFC 3339 allows `+00:00` too; agy prints `Z`) and a nonzero one
+    // with its sign.
+    await withVariable("TZ", "Asia/Tokyo", async () => {
+      expect(texts()).toMatch(
+        /The current local time is: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00\./,
+      );
+    });
+    await withVariable("TZ", "UTC", async () => {
+      expect(texts()).toMatch(/The current local time is: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\./);
+      expect(texts()).not.toContain("+00:00");
+      expect(texts()).toMatch(/timestamp=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z sender=system/);
+    });
   });
 });
 
@@ -2919,7 +2933,7 @@ test("a start finer than a millisecond prints the local time of the second its d
     };
 
     const control = lineFor("2026-03-04T14:00:02.999Z");
-    expect(control).toMatch(/:02[+-]\d{2}:\d{2}$/);
+    expect(control).toMatch(/:02(?:Z|[+-]\d{2}:\d{2})$/);
     expect(lineFor("2026-03-04T14:00:02.999999999Z")).toBe(control);
   });
 });
@@ -3025,7 +3039,8 @@ test("a compaction step's summary carries no stamp when the step has a start tim
       afterCompaction(document, placement, step).derive({ type: "user", text: "Go on." })
         .messages?.[0]?.parts[0];
     const stored = summaryOf({ ...compaction, start_time: "2026-01-01T00:02:00Z" });
-    const clocked = summaryOf(compaction);
+    // The clock's span is the zero-offset spelling's (`Z`), so the zone is pinned for it.
+    const clocked = await withVariable("TZ", "UTC", async () => summaryOf(compaction));
 
     expect(stored).toMatchObject({
       type: "text",
@@ -3034,7 +3049,7 @@ test("a compaction step's summary carries no stamp when the step has a start tim
     expect(stored).not.toHaveProperty("stamps");
     expect(clocked).toMatchObject({
       type: "text",
-      stamps: [{ start: 162, end: 187, kind: "timestamp" }],
+      stamps: [{ start: 162, end: 182, kind: "timestamp" }],
     });
   });
 });

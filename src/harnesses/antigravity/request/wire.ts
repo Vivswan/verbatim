@@ -270,10 +270,11 @@ export interface HistoryWalk {
   readonly written: readonly WrittenStep[];
 }
 
-// agy prints the local wall-clock time with the machine's offset and no fraction, the year in four digits
-// (`fourDigitYears` holds the range `uuuu` pads to).
+// agy prints the local wall-clock time with the machine's offset as Go's `Z07:00` spells it (`Z` at a zero offset,
+// the signed offset otherwise) and no fraction, the year in four digits (`fourDigitYears` holds the range `uuuu`
+// pads to).
 function localTime(date: Date): string {
-  return format(date, "uuuu-MM-dd'T'HH:mm:ssxxx");
+  return format(date, "uuuu-MM-dd'T'HH:mm:ssXXX");
 }
 
 function utcSeconds(date: Date): string {

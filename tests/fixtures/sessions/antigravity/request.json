@@ -261,7 +261,7 @@
         {
           "type": "text",
           "text": "<USER_REQUEST>\nSay hello.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: {time}.\n</ADDITIONAL_METADATA>",
-          "stamps": [{ "start": 91, "end": 116, "kind": "timestamp" }]
+          "stamps": [{ "start": 91, "end": 111, "kind": "timestamp" }]
         }
       ],
       "origin": {
