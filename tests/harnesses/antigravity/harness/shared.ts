@@ -44,6 +44,9 @@ export const CONVERSATION = join(FIXTURES, "conversation.json");
 export const TRANSCRIPT = join(FIXTURES, "transcript_full.jsonl");
 export const EXPECTED_ATIF = join(FIXTURES, "expected.atif.json");
 
+/** The turn most request tests take. */
+export const SAY_HELLO = { type: "user", text: "Say hello." } as const;
+
 /** Run `body` with a scratch directory, removed afterwards whatever happens. */
 export async function withScratch<T>(body: (dir: string) => Promise<T> | T): Promise<T> {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-antigravity-"));

@@ -756,7 +756,10 @@ function mediaLine(record: StoredStep, path: readonly FieldKey[]): string | unde
     );
   }
 
-  const size = entry.intrinsic_metadata?.size_bytes;
+  // proto3 drops a zero int64 from the wire (MediaIntrinsicMetadata.size_bytes, store/descriptor.json), so a
+  // zero-byte image comes back from the store with its metadata and no size: the store's own spelling of zero.
+  const metadata = entry.intrinsic_metadata;
+  const size = metadata === undefined ? undefined : (metadata.size_bytes ?? "0");
   const bytes = size === undefined ? Number.NaN : Number(size);
   if (!BYTE_COUNT.test(size ?? "") || !Number.isSafeInteger(bytes)) {
     throw new UnwritableDocumentError(
