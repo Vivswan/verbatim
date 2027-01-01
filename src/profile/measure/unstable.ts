@@ -32,9 +32,11 @@ const ANY_INDEX = "[*]";
 // The index wildcard as a pattern's component, its own value, so that a key named `*` stays a key.
 const ANY = Symbol(ANY_INDEX);
 
-// A leaf pattern as a plug-in declares one: separator-free keys, an index in brackets its number or `*`.
+// A leaf pattern as a plug-in declares one: separator-free keys, an index in brackets its number or `*`, opening
+// with a key, as a request body is a record.
 const LEAF_PATTERN = pathReader<typeof ANY>({
   key: "[^\\s.[\\]]+",
+  bracketOpening: false,
   quoted: false,
   any: ANY,
   called: "leaf pattern",

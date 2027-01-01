@@ -200,6 +200,7 @@ const PATH_ROUND_TRIPS: readonly (readonly [string, readonly FieldKey[]])[] = [
   ['steps[0].extensions["a\\u0001b"]', ["steps", 0, "extensions", "a\u0001b"]],
   ["trajectories[1].steps[0].citations", ["trajectories", 1, "steps", 0, "citations"]],
   ['["not an identifier"].x', ["not an identifier", "x"]],
+  ["[1].x", [1, "x"]],
 ];
 
 const MALFORMED_PATHS = [

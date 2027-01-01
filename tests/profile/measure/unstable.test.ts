@@ -236,7 +236,7 @@ test("a pair is trimmed to its differing characters, so an id whose first group 
 // Each of these would class drift as the home's: a pattern taking a longer key by prefix (`tools` taking `tools2`);
 // a match over the printed path, where a literal key spelling a dot or an index (`tools.extra`, `tools[0]`) prints
 // like a nested one; a key named `*` read as the index wildcard, which only `[*]` is. A declaration outside the
-// grammar would cover nothing in silence.
+// grammar would cover nothing in silence: a request body is a record, so a pattern opens with a key, never an index.
 test.each([
   ["tools", ["tools"], true],
   ["tools", ["tools", 2, "description"], true],
@@ -258,6 +258,7 @@ test.each([
   ["metadata.user_id", ["metadata"], false],
   ["client_metadata.x-codex-turn-metadata", ["client_metadata", "x-codex-turn-metadata"], true],
   ["input[*].content[*].text", ["input", 3, "content", 0, "text"], true],
+  ["body.tools[*]", ["body", "tools", 0], true],
 ] as const)("the pattern %s covers the keys %j: %p", (pattern, keys, covered) => {
   expect(leafCoverage([pattern])(keys)).toBe(covered);
 });
@@ -273,6 +274,10 @@ test("no pattern covers nothing, and a pattern outside the grammar is refused by
     "tools..name",
     "tools[*]x",
     "system[0].text ",
+    "[0]",
+    "[*]",
+    "[0].tools",
+    "[*].tools",
   ]) {
     expect(() => leafCoverage([bad])).toThrow(`malformed leaf pattern ${JSON.stringify(bad)}`);
   }

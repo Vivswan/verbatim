@@ -109,8 +109,11 @@ export interface PairWalk {
 
 /** How a key path is spelled; an index is `[n]` in every grammar. */
 export interface PathGrammar<Any = never> {
-  /** The bare key's grammar, a regex source with no capture group: what opens a path and follows each dot. */
+  /** The bare key's grammar, a regex source with no capture group: what follows each dot, and opens a path. */
   readonly key: string;
+
+  /** Whether a bracket token may open a path too, `[1].x` or `["a.b"].x`; otherwise only a bare key opens one. */
+  readonly bracketOpening: boolean;
 
   /** Whether a key may be spelled as a JSON string in brackets, `["a.b"]`. */
   readonly quoted: boolean;
@@ -389,17 +392,19 @@ function bracketForms(grammar: PathGrammar<unknown>, named: boolean): string {
   return forms.join("|");
 }
 
-// The key one token spells. A bare key opens a path and nowhere else, and after the first token a key needs its
-// dot; a quoted token the JSON grammar refuses (a bad escape, a raw control character) is no key.
+// The key one token spells. A bare key opens a path and nowhere else, after the first token a key needs its dot,
+// and a bracket opens a path only where the grammar says so; a quoted token the JSON grammar refuses (a bad
+// escape, a raw control character) is no key.
 function keyOfToken<Any>(
   groups: Record<string, string | undefined>,
   opening: boolean,
-  any: Any | undefined,
+  grammar: PathGrammar<Any>,
 ): string | number | Any | undefined {
   if (groups.first !== undefined) return opening ? groups.first : undefined;
   if (groups.key !== undefined) return opening ? undefined : groups.key;
+  if (opening && !grammar.bracketOpening) return undefined;
   if (groups.index !== undefined) return Number(groups.index);
-  if (groups.any !== undefined) return any;
+  if (groups.any !== undefined) return grammar.any;
   if (groups.quoted === undefined) return undefined;
 
   try {
@@ -416,7 +421,8 @@ function keyOfToken<Any>(
 // on dots alone, a bracket index left inside its key.
 export function pathReader<Any = never>(grammar: PathGrammar<Any>): PathReader<Any> {
   const forms = bracketForms(grammar, false);
-  const pattern = new RegExp(`(?:${grammar.key}|${forms})(?:\\.(?:${grammar.key})|${forms})*`);
+  const opening = grammar.bracketOpening ? `(?:${grammar.key}|${forms})` : `(?:${grammar.key})`;
+  const pattern = new RegExp(`${opening}(?:\\.(?:${grammar.key})|${forms})*`);
   const token = new RegExp(
     `(?<first>${grammar.key})|\\.(?<key>${grammar.key})|${bracketForms(grammar, true)}`,
     "y",
@@ -431,7 +437,7 @@ export function pathReader<Any = never>(grammar: PathGrammar<Any>): PathReader<A
     while (token.lastIndex < text.length) {
       const opening = token.lastIndex === 0;
       const groups = token.exec(text)?.groups;
-      const key = groups === undefined ? undefined : keyOfToken(groups, opening, grammar.any);
+      const key = groups === undefined ? undefined : keyOfToken(groups, opening, grammar);
       if (key === undefined) throw malformed(text);
 
       keys.push(key);
@@ -444,7 +450,12 @@ export function pathReader<Any = never>(grammar: PathGrammar<Any>): PathReader<A
 }
 
 // The field-path grammar compiled once: the reader every refusal's path goes through, and the shape a finder matches.
-const FIELD_PATH = pathReader({ key: NAME, quoted: true, called: "field path" });
+const FIELD_PATH = pathReader({
+  key: NAME,
+  bracketOpening: true,
+  quoted: true,
+  called: "field path",
+});
 
 /** A path's shape in a text, the candidate a reader finds; `isFieldPath` decides it, the quoted keys read as JSON. */
 export const PATH_PATTERN = FIELD_PATH.pattern;
