@@ -31,11 +31,13 @@ import { validateHeaderValue } from "node:http";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import asciiJson from "ascii-json";
-import { difference, mapValues, omit, partition, sortBy, trim } from "es-toolkit";
+import { difference, mapValues, omit, trim } from "es-toolkit";
 import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
+import { userGitPaths } from "../../../git/config.ts";
+import { repositoryAt } from "../../../git/repository.ts";
 import { type FilledProfile, fillProfile, rulesOf } from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
@@ -64,6 +66,7 @@ import {
 } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
+import { strictText } from "../harness/files.ts";
 import {
   type BaseInstructionsProvenance,
   type ContextLine,
@@ -132,7 +135,15 @@ import {
   textParts,
   USER_SKILLS,
 } from "./customizations.ts";
-import { strictText } from "./files.ts";
+import {
+  boundedPayload,
+  metadataText,
+  TURN_METADATA,
+  WORKSPACES_KEY,
+  withField,
+  withMarkedRemoteMaps,
+  workspacesOf,
+} from "./metadata.ts";
 import {
   askedTurn,
   CONFIG_FILE,
@@ -228,9 +239,6 @@ const XML_FORM = "xml";
 // some metadata values as headers.
 export const INSTALLATION_FILE = "installation_id";
 
-/** The client metadata key whose string carries the turn's own ids, model, and start; the model slot's site inside it is declared by that key. */
-export const TURN_METADATA = "x-codex-turn-metadata";
-
 /**
  * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
  * the shell, the date, and the zone after their environment context tags; the workspace path XML-escaped inside
@@ -274,43 +282,6 @@ const RULES = rulesOf({ slots: DECLARED_SLOTS, slotSite, slotRules: OWN_SLOT_RUL
 const ORIGINATOR_KEY = "originator";
 
 const REASONING_EFFORT_KEY = "reasoning_effort";
-
-// The turn metadata payload's own fields, in the order Codex serializes them (`CodexTurnMetadataPayload`,
-// `responses_metadata.rs`); every other key is one of its `extra` map, sorted after them.
-const TURN_METADATA_FIELDS: readonly string[] = [
-  "guardian_recorded_items",
-  "installation_id",
-  "session_id",
-  "thread_id",
-  "agent_name",
-  "turn_id",
-  "window_id",
-  "window_number",
-  "context_window_id",
-  "request_kind",
-  "history_initialization",
-  "forked_from_thread_id",
-  "forked_from_ordinal_exclusive",
-  "parent_thread_id",
-  "parent_turn_id",
-  "root_turn_id",
-  "sampling_request_id",
-  "predecessor_response_ids",
-  "subagent_kind",
-  "thread_source",
-  "turn_trigger",
-  "sandbox",
-  "sandbox_mode",
-  "auto_review_enabled",
-  "node_repl_auto_review_required",
-  "node_repl_disabled",
-  "workspaces",
-  "tool_namespaces_info",
-  "turn_started_at_unix_ms",
-  "history_ingest_requested",
-  "analytics_enabled",
-  "compaction",
-];
 
 const WINDOW_KEY = "x-codex-window-id";
 
@@ -390,7 +361,8 @@ export interface ThreadIdentity {
 /**
  * What the turn's metadata is minted from: its ids, the identity the thread resumes under, the home whose
  * installation id it carries, the model, whether the request is a compaction (no execution metadata), the settled
- * effort (none where the live one stands), and the home's extra entries.
+ * effort (none where the live one stands), the home's extra entries, and the workspaces object (`workspacesOf`;
+ * none outside a repository).
  */
 export interface TurnMetadata {
   readonly ids: TurnIds;
@@ -400,6 +372,7 @@ export interface TurnMetadata {
   readonly compaction: boolean;
   readonly effort: string | undefined;
   readonly extras: readonly (readonly [string, string])[];
+  readonly workspaces: JsonObject | undefined;
 }
 
 // The object with each key it has that `values` names set to that value; a key it lacks is not added, and a key
@@ -412,24 +385,6 @@ function replacing(
   return mapValues(object, (value, key) =>
     Object.hasOwn(values, key) ? (values[key] ?? value) : value,
   );
-}
-
-// The turn metadata string with `key` set, inserted where the live string lacks it, or removed where the thread has
-// no value: Codex serializes the payload's own fields in their order and its `extra` map after them in key order
-// (`CodexTurnMetadataPayload` with a flattened BTreeMap, an absent option skipped), so an inserted key lands in its
-// run's order, a replaced one keeps its place.
-function withField(object: JsonObject, key: string, value: JsonValue | undefined): JsonObject {
-  if (value === undefined) return omit(object, [key]);
-  if (Object.hasOwn(object, key)) return { ...object, [key]: value };
-
-  const [own, extras] = partition([...Object.entries(object), [key, value] as const], ([name]) =>
-    TURN_METADATA_FIELDS.includes(name),
-  );
-
-  return Object.fromEntries([
-    ...sortBy(own, [([name]) => TURN_METADATA_FIELDS.indexOf(name)]),
-    ...sortBy(extras, [([name]) => name]),
-  ]);
 }
 
 /**
@@ -533,9 +488,9 @@ export function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject
   const replaced = replacing(configured, compaction ? omit(inner, ["model"]) : inner);
   const written = compaction ? replaced : executed(replaced, turnMetadata, effort);
 
-  // Codex writes the string through its ASCII serializer (`to_ascii_json_string`, `utils/string/src/json.rs`), so
-  // every character outside ASCII travels as its UTF-16 code units escaped.
-  return { ...metadata, [TURN_METADATA]: asciiJson.stringify(written) };
+  const payload = boundedPayload(withField(written, WORKSPACES_KEY, turn.workspaces));
+
+  return { ...metadata, [TURN_METADATA]: metadataText(payload) };
 }
 
 // An ordinary turn's execution metadata over the configured extras (`ExecutionMetadata::apply_to`): the effort in
@@ -562,7 +517,11 @@ function projectTurnMetadata(header: string, body: JsonValue | undefined, derive
   // A string no JSON object decodes (a fixture's placeholder) keeps the body's, as before this rule.
   if (had === undefined || carried === undefined || minted === undefined) return derived;
 
-  return asciiJson.stringify(omit(minted, difference(Object.keys(carried), Object.keys(had))));
+  return metadataText(
+    boundedPayload(
+      withMarkedRemoteMaps(omit(minted, difference(Object.keys(carried), Object.keys(had)))),
+    ),
+  );
 }
 
 // A header value as node:http validates one, which agrees byte for byte with `HeaderValue::from_str` of http 1.4.0
@@ -1373,6 +1332,17 @@ function configuredPlacement(placement: Placement): ConfiguredPlacement {
   return { config, configured, trust };
 }
 
+// A compaction's string takes no execution metadata (`compaction_responses_metadata_for_window`), so it settles no
+// effort; an ordinary turn settles the thread's.
+function executionOf(
+  asked: ReturnType<typeof askedTurn>,
+  settled: SettledRequest,
+): Pick<TurnMetadata, "compaction" | "effort"> {
+  const compaction = asked.type === "compact";
+
+  return { compaction, effort: compaction ? undefined : settled.effort };
+}
+
 /**
  * The request Codex would send for `turn` on the document's root trajectory, parsed into the neutral form; the
  * placement's files decide the skills listing and the AGENTS.md text, the profile's filled blocks the rest, and
@@ -1474,9 +1444,9 @@ export function deriveRequest(
     identity: threadIdentity(header),
     home: placement.home,
     model,
-    compaction: asked.type === "compact",
-    effort: asked.type === "compact" ? undefined : settled.effort,
+    ...executionOf(asked, settled),
     extras: configured.metadata,
+    workspaces: workspacesOf(placement, slots),
   });
 
   const head = headOf(live, settled.wire.client_metadata, body.client_metadata, threadId);
@@ -1500,10 +1470,12 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
 /**
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
  * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the user home,
- * and the files that config.toml names under either home (`configuredHomePaths`).
- * The home's hooks.json, which the hooks page places beside config.toml, is laid too.
+ * git's user-level files under the user home, which its git reads for the workspaces object (`userGitPaths`), and
+ * the files that config.toml names under either home (`configuredHomePaths`). The home's hooks.json, which the
+ * hooks page places beside config.toml, is laid too.
  *
- * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a directory
+ * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a
+ *   directory; a user-level git configuration names a path outside the user home
  */
 export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
@@ -1513,6 +1485,9 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
     { root: "home", path: CONFIG_FILE },
     { root: "home", path: hooksFileBeside("") },
     { root: "userHome", path: AGENTS_SKILLS },
+    ...userGitPaths(placement.userHome, repositoryAt(placement.tree)).map(
+      (path) => ({ root: "userHome", path }) as const,
+    ),
     ...configuredHomePaths(homeConfig(placement)),
   ];
 }

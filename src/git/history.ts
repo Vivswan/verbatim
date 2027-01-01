@@ -9,10 +9,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import git, { Errors } from "isomorphic-git";
 import {
-  binarySpelled,
   type ConfigEntry,
+  coreAbbrev,
   type GitConfiguration,
-  integerOf,
   isKey,
   maybeBoolean,
 } from "./config.ts";
@@ -33,8 +32,6 @@ const ALTERNATES_FILE = join("objects", "info", "alternates");
 const MULTI_PACK_INDEX = "multi-pack-index";
 const REPLACE_REFS = "refs/replace";
 const GRAFTS_FILE = join("info", "grafts");
-// The largest value git_config_int accepts.
-const LARGEST_INTEGER = 2 ** 31 - 1;
 const PACK_INDEX_SUFFIX = ".idx";
 // A pack index's second version opens with this signature and keeps its fan-out table after an eight-byte header;
 // the first version keeps the table first. The table's last entry counts the pack's objects.
@@ -42,14 +39,9 @@ const PACK_INDEX_SIGNATURE = 0xff744f63;
 const FANOUT_ENTRIES = 256;
 const FANOUT_LAST_V1 = (FANOUT_ENTRIES - 1) * 4;
 const FANOUT_LAST_V2 = 8 + FANOUT_LAST_V1;
-// git's fallback abbreviation, the least it accepts as a setting, and the hash length a larger setting means.
+// git's fallback abbreviation, and the hash length a larger setting means.
 const FALLBACK_ABBREV = 7;
-const MINIMUM_ABBREV = 4;
 const HASH_LENGTH = 40;
-const AUTO_ABBREV = "auto";
-// The words git_parse_maybe_bool_text reads as false, under which core.abbrev means the whole hash (`0` is an
-// integer to it, out of range).
-const FALSE_WORDS = new Set(["", "false", "no", "off"]);
 // The decoration values under which `git log` prints no decoration into a pipe.
 const UNDECORATED = new Set(["auto", "no", "false", "off", "0"]);
 const REPLACEMENT_CHARACTER = "\uFFFD";
@@ -128,25 +120,18 @@ function startingLength(repository: Repository): number {
   return Math.max(FALLBACK_ABBREV, Math.floor((bits + 1) / 2));
 }
 
-// One core.abbrev entry as git reads it: the automatic length under `auto`, the whole hash under a false word,
-// else the setting's integer; refused where git refuses it (no value, no integer, below four, past git's int, a
-// binary spelling the platform decides).
+// One core.abbrev entry as git reads it (`coreAbbrev`, the shared reader's rule): the automatic length under
+// `auto`, the whole hash under a false word, else the setting's length within the hash's; refused where git
+// refuses the setting.
 function abbreviationOf(entry: ConfigEntry, repository: Repository): number {
-  if (entry.value.toLowerCase() === AUTO_ABBREV) return startingLength(repository);
   if (entry.bare) throw new HistoryRefusal("core.abbrev has no value, which git refuses");
-  if (FALSE_WORDS.has(entry.value.toLowerCase())) return HASH_LENGTH;
-  if (binarySpelled(entry.value)) {
-    throw new HistoryRefusal(
-      `core.abbrev is ${JSON.stringify(entry.value)}, a binary spelling the platform's C library decides`,
-    );
-  }
 
-  const length = integerOf(entry.value, LARGEST_INTEGER);
-  if (length === undefined || length < MINIMUM_ABBREV) {
-    throw new HistoryRefusal(`core.abbrev is ${JSON.stringify(entry.value)}, which git refuses`);
-  }
+  const setting = coreAbbrev(entry);
+  if (setting === undefined) throw new HistoryRefusal("core.abbrev is one git refuses");
+  if (setting === "auto") return startingLength(repository);
+  if (setting === "whole") return HASH_LENGTH;
 
-  return Math.min(length, HASH_LENGTH);
+  return Math.min(setting, HASH_LENGTH);
 }
 
 // The length git abbreviates to (git_default_core_config, measured at 2.56.1): every core.abbrev entry is read on

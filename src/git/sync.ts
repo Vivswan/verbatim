@@ -17,7 +17,7 @@ import { shippedScript } from "../sandbox/process/util.ts";
 import type { GitConfiguration } from "./config.ts";
 import type { HistoryOutcome } from "./history.ts";
 import type { Repository } from "./repository.ts";
-import type { StatusOutcome } from "./status.ts";
+import type { StatusCommand, StatusOutcome } from "./status.ts";
 
 /** The worker's script, named by its path under src/ without the extension, as the bundle ships it. */
 export const GIT_WORKER_SCRIPT = "git/worker";
@@ -36,6 +36,7 @@ export interface Readings {
       readonly configuration: GitConfiguration;
       readonly userHome: string;
       readonly workspace: string;
+      readonly command: StatusCommand;
     };
     readonly outcome: StatusOutcome;
   };
@@ -114,8 +115,16 @@ export function shortStatusSync(
   configuration: GitConfiguration,
   userHome: string,
   workspace: string,
+  command: StatusCommand,
 ): StatusOutcome {
-  return read<"status">({ kind: "status", repository, configuration, userHome, workspace });
+  return read<"status">({
+    kind: "status",
+    repository,
+    configuration,
+    userHome,
+    workspace,
+    command,
+  });
 }
 
 /** `recentCommits` (history.ts), read on the worker and waited for. */

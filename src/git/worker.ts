@@ -27,7 +27,13 @@ const READERS: {
   ) => Promise<Readings[K]["outcome"]>;
 } = {
   status: (request) =>
-    shortStatus(request.repository, request.configuration, request.userHome, request.workspace),
+    shortStatus(
+      request.repository,
+      request.configuration,
+      request.userHome,
+      request.workspace,
+      request.command,
+    ),
   history: (request) => recentCommits(request.repository, request.configuration, request.count),
 };
 

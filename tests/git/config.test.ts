@@ -7,6 +7,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   mkdirSync,
   mkdtempDisposableSync,
@@ -20,6 +21,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   booleanOf,
+  type ConfigEntry,
   ConfigError,
   configuredUserPaths,
   gitConfiguration,
@@ -27,11 +29,23 @@ import {
   isKey,
   LARGEST_INT,
   lastValue,
+  leadingRewrites,
   localIncludes,
+  remoteUrls,
+  rewritesOf,
+  unenumeratedKeys,
+  userGitPaths,
 } from "../../src/git/config.ts";
-import { repositoryAt } from "../../src/git/repository.ts";
+import { configuredRepository, repositoryAt } from "../../src/git/repository.ts";
 import { CHILD_CAP } from "../helpers/host/constants.ts";
-import { gitEnv, scratchRepositories } from "../helpers/host/git.ts";
+import {
+  committedRepository,
+  git,
+  gitEnv,
+  initRepository,
+  rewrittenRepository,
+  scratchRepositories,
+} from "../helpers/host/git.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
@@ -672,4 +686,157 @@ test("the files a user-level configuration names beside itself are listed under 
       `names ${spelling}, which no placement lays under the user home`,
     );
   }
+});
+
+// The remotes' fetch urls and the rewrites leading them, under a user home whose configuration rewrites two
+// prefixes of unequal length, one to another host: both are listed for the url they lead (git applies the longest,
+// which the layer composes no answer to), a rewrite the repository's own file declares applies as `git ls-remote
+// --get-url` prints it, a remote no prefix leads lists none; the gate takes the plain fetch refspec and names a
+// push refspec, which git reads (the oracle: `ls-remote --get-url` prints the url under both).
+test("the remotes' fetch urls and the rewrites leading them read as git does: one leading rewrite prints as ls-remote --get-url does, two are both listed, a plain fetch refspec passes the gate and a push refspec is named", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-remotes-"));
+  const home = join(scratch.path, "home");
+  const tree = join(scratch.path, "tree");
+  mkdirSync(home);
+  writeFileSync(
+    join(home, ".gitconfig"),
+    [
+      '[url "https://example.com/"]',
+      "\tinsteadOf = example:",
+      '[url "https://octocat.example.com/"]',
+      "\tinsteadOf = example:octocat/",
+      "",
+    ].join("\n"),
+  );
+  initRepository(tree, home);
+  git(tree, home, ["remote", "add", "origin", "example:octocat/Example.git"]);
+  git(tree, home, ["remote", "add", "upstream", "git@example.com:octocat/Upstream.git"]);
+  git(tree, home, ["config", "--add", "remote.upstream.url", "example:octocat/Second.git"]);
+  git(tree, home, ["remote", "add", "mirror", "mirror:Example.git"]);
+  git(tree, home, ["config", "url.https://mirror.example.com/.insteadOf", "mirror:"]);
+  const repository = repositoryAt(tree);
+  if (repository === undefined) throw new Error(`no repository at ${tree}`);
+  const entriesOf = (): ConfigEntry[] => [
+    ...gitConfiguration(repository, home, undefined, []).entries,
+  ];
+  const rewrites = rewritesOf(entriesOf());
+  const remotes = remoteUrls(entriesOf());
+
+  expect([...remotes.keys()].sort()).toEqual(["mirror", "origin", "upstream"]);
+  expect(remotes.get("upstream")).toEqual([
+    "git@example.com:octocat/Upstream.git",
+    "example:octocat/Second.git",
+  ]);
+  expect(leadingRewrites("example:octocat/Example.git", rewrites)).toEqual([
+    { base: "https://example.com/", prefix: "example:" },
+    { base: "https://octocat.example.com/", prefix: "example:octocat/" },
+  ]);
+  expect(leadingRewrites("git@example.com:octocat/Upstream.git", rewrites)).toEqual([]);
+  const [lead] = leadingRewrites("mirror:Example.git", rewrites);
+  if (lead === undefined) throw new Error("no rewrite leads the mirror remote");
+  expect(`${lead.base}${"mirror:Example.git".slice(lead.prefix.length)}`).toBe(
+    git(tree, home, ["ls-remote", "--get-url", "--", "mirror"]),
+  );
+  expect(unenumeratedKeys(entriesOf())).toEqual([]);
+
+  // The oracle: whether git's remote reading prints the url.
+  const remoteRead = (): boolean => {
+    try {
+      git(tree, home, ["ls-remote", "--get-url", "--", "origin"]);
+    } catch {
+      return false;
+    }
+
+    return true;
+  };
+  git(tree, home, ["config", "remote.origin.fetch", "refs/heads/main:refs/remotes/origin/main"]);
+  expect([unenumeratedKeys(entriesOf()), remoteRead()]).toEqual([[], true]);
+  git(tree, home, ["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]);
+  git(tree, home, ["config", "remote.origin.push", "HEAD"]);
+  expect([unenumeratedKeys(entriesOf()), remoteRead()]).toEqual([["remote.origin.push"], true]);
+  git(tree, home, ["config", "--unset", "remote.origin.push"]);
+});
+
+// A live placement lays the files `userGitPaths` names and nothing else of the home, so a fenced git reads its
+// configuration only where the list carries the file (measured: a rewrite in a user home the placement left out
+// never reached the fenced origin). git itself names the files it read (`config --show-origin`), so every one
+// under the home must be on the list, the excludes file a configuration names once.
+test("the git files a placement lays under the user home cover every file git reads its configuration from there, an included one too, and name each once", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-user-paths-"));
+  const home = join(scratch.path, "home");
+  const tree = join(scratch.path, "tree");
+  mkdirSync(tree, { recursive: true });
+  writeFileSync(join(tree, "notes.txt"), "the note\n");
+  rewrittenRepository(home, tree, { commit: true });
+  appendFileSync(
+    join(home, ".gitconfig"),
+    "[core]\n\texcludesFile = ~/.config/git/ignore\n[include]\n\tpath = extra\n",
+  );
+  writeFileSync(join(home, "extra"), "[user]\n\tname = Extra\n");
+  mkdirSync(join(home, ".config", "git"), { recursive: true });
+  writeFileSync(join(home, ".config", "git", "ignore"), "*.bak\n");
+  const paths = userGitPaths(home, repositoryAt(tree));
+  const prefix = `file:${home}/`;
+  const read = git(tree, home, ["config", "--show-origin", "--list"])
+    .split("\n")
+    .map((line) => line.split("\t")[0] as string)
+    .filter((origin) => origin.startsWith(prefix))
+    .map((origin) => origin.slice(prefix.length));
+
+  expect(new Set(read)).toEqual(new Set([".gitconfig", "extra"]));
+  expect(paths).toEqual(expect.arrayContaining([...new Set(read)]));
+  expect(new Set(paths).size).toBe(paths.length);
+  expect(paths.filter((path) => path === ".config/git/ignore")).toHaveLength(1);
+});
+
+// A fence shows the tree at the claimed workspace, where the harness's git judges a conditional include; the
+// reader reads the include where the claim says, not where the tree stands on this host (a fenced status once
+// printed an untracked file the live one, under an include on the claimed `.git`, left out).
+test("the shared reader judges an includeIf gitdir condition at the claimed workspace, reads the host's place where the workspace is the tree, and refuses a git directory outside a tree a fence shows elsewhere", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-claim-"));
+  const home = join(scratch.path, "home");
+  mkdirSync(home);
+  const tree = committedRepository(home);
+  writeFileSync(
+    join(home, ".gitconfig"),
+    '[includeIf "gitdir:/claimed/project/.git"]\n\tpath = quiet\n',
+  );
+  writeFileSync(join(home, "quiet"), "[status]\n\tshowUntrackedFiles = no\n");
+  const untracked = (placement: Parameters<typeof configuredRepository>[0]): string | undefined => {
+    const read = configuredRepository(placement);
+    if (read.kind !== "read") throw new Error(JSON.stringify(read));
+
+    return lastValue(read.configuration.entries, "status.showUntrackedFiles");
+  };
+
+  expect(untracked({ tree, workspace: "/claimed/project", userHome: home })).toBe("no");
+  expect(untracked({ tree, workspace: tree, userHome: home })).toBeUndefined();
+  const linked = join(scratch.path, "linked");
+  git(tree, home, ["worktree", "add", "-q", linked]);
+  expect(untracked({ tree: linked, workspace: linked, userHome: home })).toBeUndefined();
+  expect(
+    configuredRepository({ tree: linked, workspace: "/claimed/linked", userHome: home }),
+  ).toMatchObject({
+    kind: "refused",
+    state: expect.stringContaining("git directory outside the tree"),
+  });
+  // An include or an excludes file named under the claim is a file the fenced git finds in the laid tree and this
+  // reader would read on the host: refused by name; the host's own reading stands.
+  appendFileSync(join(home, ".gitconfig"), "[include]\n\tpath = /claimed/project/extra\n");
+  expect(
+    configuredRepository({ tree, workspace: "/claimed/project", userHome: home }),
+  ).toMatchObject({
+    kind: "refused",
+    state: expect.stringContaining("under the claimed workspace"),
+  });
+  writeFileSync(join(home, ".gitconfig"), "[core]\n\texcludesFile = /claimed/project/.ignore\n");
+  expect(
+    configuredRepository({ tree, workspace: "/claimed/project", userHome: home }),
+  ).toMatchObject({
+    kind: "refused",
+    state: expect.stringContaining("core.excludesfile names a file under the claimed workspace"),
+  });
+  expect(configuredRepository({ tree, workspace: tree, userHome: home })).toMatchObject({
+    kind: "read",
+  });
 });

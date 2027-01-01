@@ -10,8 +10,13 @@ import { platform, release, type, version } from "node:os";
 import { basename, dirname, relative } from "node:path";
 import { mapValues, sortBy, uniq, uniqBy } from "es-toolkit";
 import { memoize } from "es-toolkit/compat";
-import { ConfigError, gitConfiguration, lastValue } from "../../git/config.ts";
-import { gitOnPath, headBranch, type Repository, repositoryAt } from "../../git/repository.ts";
+import { lastValue } from "../../git/config.ts";
+import {
+  configuredRepository,
+  gitOnPath,
+  type Repository,
+  repositoryAt,
+} from "../../git/repository.ts";
 import type { Harness as Plugin, SlotProse } from "../../harnesses/contract/harness/harness.ts";
 import {
   claimedPath,
@@ -108,18 +113,14 @@ export const SLOT_RULES: SlotRules = {
     // home (which the fence lays from the caller's), then the repository's own, the last word winning; trimmed on
     // both sides, an empty name being none (its GAPS git-status row).
     value: (inputs) => {
-      const repository = repositoryOf(inputs);
-      if (repository === undefined) return undefined;
+      if (!gitOnPath(inputs.env.PATH)) return undefined;
 
-      // A configuration git refuses leaves the name unread here; the status reading refuses by it.
-      let name: string;
-      try {
-        const entries = gitConfiguration(repository, inputs.userHome, branchOf(repository)).entries;
-        name = (lastValue(entries, "user.name") ?? "").trim();
-      } catch (error) {
-        if (error instanceof ConfigError) return undefined;
-        throw error;
-      }
+      // The shared reader judges a conditional include where the harness's git sees the tree, as the status
+      // reading does; a configuration it refuses leaves the name unread here, and the status refuses by it.
+      const read = configuredRepository(inputs);
+      if (read.kind !== "read") return undefined;
+
+      const name = (lastValue(read.configuration.entries, "user.name") ?? "").trim();
 
       return name === "" ? undefined : name;
     },
@@ -169,8 +170,9 @@ const SAMPLE_VALUES: readonly (readonly [SlotName, string])[] = [
 ];
 // The common directory's name beside a main checkout, which a linked worktree's project root is the parent of.
 const GIT_DIRECTORY = ".git";
-// One reading of the tree's repository per inputs record, which slotValues hands every rule, so the git, worktree,
-// project, and git-user rules share it; the record's identity is the key, held weakly.
+// One reading of the tree's repository per inputs record, which slotValues hands every rule, so the git, worktree
+// and project rules share it (the git-user rule reads through the shared placement reader, which discovers anew);
+// the record's identity is the key, held weakly.
 const repositoryOf = memoize(readRepository);
 repositoryOf.cache = new WeakMap();
 const WORD = /[A-Za-z0-9_]/;
@@ -574,15 +576,6 @@ function readRepository(inputs: ProjectInputs): Repository | undefined {
   if (!gitOnPath(inputs.env.PATH)) return undefined;
 
   return repositoryAt(inputs.tree);
-}
-
-// HEAD's branch for a conditional include, none where HEAD is detached or names no branch git would name.
-function branchOf(repository: Repository): string | undefined {
-  try {
-    return headBranch(repository);
-  } catch {
-    return undefined;
-  }
 }
 
 // The root of the repository a tree sits in, as the harness keying its memory directory by it reads it (measured

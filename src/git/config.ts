@@ -15,8 +15,59 @@ import type { Repository } from "./repository.ts";
 
 // git's system file where its build puts it on a host laid out by the filesystem hierarchy standard, what the
 // fence shows the harness; a git built under another prefix keeps its own beside it, unread here.
-const SYSTEM_FILES = ["/etc/gitconfig"] as const;
+export const SYSTEM_FILES = ["/etc/gitconfig"] as const;
 const USER_FILES = [join(".config", "git", "config"), ".gitconfig"] as const;
+const REMOTE_SECTION = "remote";
+const URL_SECTION = "url";
+const URL_NAME = "url";
+const INSTEAD_OF = "insteadof";
+// A branch name as a plain fetch refspec spells it: segments of letters, digits, `_` and `-` with single inner dots,
+// joined by `/`, none ending in `.lock` (check_refname_format's rules, in the positive).
+const PLAIN_SEGMENT = String.raw`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`;
+const PLAIN_BRANCH = String.raw`(?!.*\.lock(?:[/:]|$))${PLAIN_SEGMENT}(?:/${PLAIN_SEGMENT})*`;
+const AUTO_ABBREV = "auto";
+const LEAST_ABBREV = 4;
+// A value in its plain spelling: decimal digits, no sign, no unit; the one-digit range of a compression level.
+const PLAIN_DIGITS = /^[0-9]+$/;
+const PLAIN_DIGIT = /^[0-9]$/;
+// A color setting's words (color.c): a mode word for the section's own key, else up to two colors (a name, a
+// bright name, a number to 255, a hex triplet) and any attributes, each perhaps negated, or `reset` alone.
+const COLOR_MODES = new Set(["always", "never", "auto"]);
+const COLOR_NAMES = new Set([
+  "normal",
+  "default",
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+]);
+const UNBRIGHT_NAMES = new Set(["normal", "default"]);
+const BRIGHT_PREFIX = "bright";
+const COLOR_ATTRIBUTES = new Set(["bold", "dim", "ul", "blink", "reverse", "italic", "strike"]);
+// A color number as strtol reads it (a sign allowed), -1 the terminal's default, 255 the last.
+const COLOR_NUMBER = /^[+-]?[0-9]+$/;
+const SMALLEST_COLOR_NUMBER = -1;
+const COLOR_HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
+const LARGEST_COLOR_NUMBER = 255;
+const MOST_COLORS = 2;
+const RESET_WORD = "reset";
+/** The color slots `git status` parses (wt-status.c), under `color.status`; any other name there is passed over. */
+export const STATUS_COLOR_SLOTS: ReadonlySet<string> = new Set([
+  "header",
+  "added",
+  "updated",
+  "changed",
+  "untracked",
+  "branch",
+  "nobranch",
+  "localbranch",
+  "remotebranch",
+  "unmerged",
+]);
 const LOCAL_FILE = "config";
 const WORKTREE_FILE = "config.worktree";
 const INCLUDE_SECTION = "include";
@@ -63,6 +114,12 @@ const INTEGER = /^[ \t\n\v\f\r]*([+-]?)(0x[0-9a-f]+|0[0-7]*|[1-9][0-9]*)([kmg]?)
 const BINARY_INTEGER = /^[ \t\n\v\f\r]*[+-]?0b[01]+[kmg]?$/i;
 /** The largest value git reads into an int (git_parse_int), which a boolean's integer form and most settings take. */
 export const LARGEST_INT = 2 ** 31 - 1;
+
+/** The global excludes file at git's default place under the user home (XDG_CONFIG_HOME stands there). */
+export const USER_EXCLUDES_FILE = join(".config", "git", "ignore");
+
+/** The global attributes file at git's default place under the user home. */
+export const USER_ATTRIBUTES_FILE = join(".config", "git", "attributes");
 const UNITS: Readonly<Record<string, number>> = { "": 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
 
 /** One setting as its file spells it: the section and variable names in lower case, the subsection as written, the value, and whether the name stood bare (which git prints as empty and reads as true). */
@@ -81,6 +138,18 @@ export interface GitConfiguration {
 
   /** The repository's own file's entries as written, an include's unfollowed: what the harness's own reading of that file sees. */
   readonly local: readonly ConfigEntry[];
+}
+
+/** One `url.<base>` section's rewrites: the base, and the prefixes it stands in for (insteadOf), in reading order. */
+export interface Rewrite {
+  readonly base: string;
+  readonly insteadOf: readonly string[];
+}
+
+/** Where the harness's own git sees a repository: its work tree and its git directory, as a conditional include is judged against them. */
+export interface ClaimedRepository {
+  readonly workTree: string;
+  readonly gitDirectory: string;
 }
 
 /** What a conditional include is judged against: the repository's own directory in its real and its spelled form, its work tree's top, and HEAD's branch, none outside one. */
@@ -195,6 +264,70 @@ export function binarySpelled(value: string): boolean {
   return BINARY_INTEGER.test(value);
 }
 
+// Whether one word of a color value names a color (color_parse): a name, `bright` before one of the eight, a
+// number from -1 to 255 as strtol reads it, a hex triplet.
+function colorWord(word: string): boolean {
+  // A color's name is read in any letter case (strncasecmp), an attribute's exactly (memcmp).
+  const lowered = word.toLowerCase();
+  if (COLOR_NAMES.has(lowered)) return true;
+  if (lowered.startsWith(BRIGHT_PREFIX)) {
+    const name = lowered.slice(BRIGHT_PREFIX.length);
+
+    return COLOR_NAMES.has(name) && !UNBRIGHT_NAMES.has(name);
+  }
+  if (COLOR_NUMBER.test(word)) {
+    const number = Number(word);
+
+    return number >= SMALLEST_COLOR_NUMBER && number <= LARGEST_COLOR_NUMBER;
+  }
+
+  return COLOR_HEX.test(word);
+}
+
+/**
+ * Whether a color value is one color_parse reads: words apart by whitespace, `reset` in any letter case anywhere,
+ * up to two colors (their names in any letter case), and any attributes (lower case), each attribute perhaps
+ * under `no` or `no-`.
+ */
+export function colorRead(value: string): boolean {
+  const words = value
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  let colors = 0;
+  for (const word of words) {
+    if (word.toLowerCase() === RESET_WORD) continue;
+    if (COLOR_ATTRIBUTES.has(word.replace(/^no-?/, ""))) continue;
+    if (!colorWord(word)) return false;
+    colors += 1;
+  }
+
+  return colors <= MOST_COLORS;
+}
+
+/** Whether a color mode entry (color.ui, color.status) is one git reads: a boolean, or one of the three mode words. */
+export function colorModeRead(entry: ConfigEntry): boolean {
+  return maybeBoolean(entry) !== undefined || COLOR_MODES.has(entry.value.toLowerCase());
+}
+
+/**
+ * What a core.abbrev entry means as git reads it (git_default_core_config): the automatic length, the whole hash
+ * under a false word, or the length set, at least four; none where git refuses it (no value, no integer, below
+ * four, past git's int, a binary spelling the platform decides).
+ */
+export function coreAbbrev(entry: ConfigEntry): "auto" | "whole" | number | undefined {
+  if (entry.bare) return undefined;
+
+  const word = entry.value.toLowerCase();
+  if (word === AUTO_ABBREV) return "auto";
+  if (FALSE_WORDS.has(word)) return "whole";
+  if (binarySpelled(entry.value)) return undefined;
+
+  const length = integerOf(entry.value, LARGEST_INT);
+
+  return length === undefined || length < LEAST_ABBREV ? undefined : length;
+}
+
 /**
  * Whether the last entry under `key` is a boolean git reads as true (git_parse_maybe_bool); `fallback` where none
  * stands. Every entry under the key is read on the way, as git reads each on its way to the last.
@@ -234,6 +367,458 @@ export function localFilters(configuration: GitConfiguration): string[] {
   );
 
   return [...new Set(names)];
+}
+
+// Whether an entry is a remote's `url` key (`remote.<name>.url`).
+function isRemoteUrl(entry: ConfigEntry): boolean {
+  return (
+    entry.section === REMOTE_SECTION && entry.subsection !== undefined && entry.name === URL_NAME
+  );
+}
+
+// Whether an entry is a rewrite's prefix key (`url.<base>.insteadOf`).
+function isInsteadOf(entry: ConfigEntry): boolean {
+  return (
+    entry.section === URL_SECTION && entry.subsection !== undefined && entry.name === INSTEAD_OF
+  );
+}
+
+/**
+ * Whether `value` is a plain fetch refspec into `remote`: every branch (`+?refs/heads/*:refs/remotes/<remote>/*`)
+ * or one literal branch (`PLAIN_BRANCH`) under the same name on both sides; every other spelling of refspec.c's
+ * grammar, valid or not, is outside the forms the layer composes.
+ */
+export function plainFetchRefspec(remote: string, value: string): boolean {
+  const plain = new RegExp(
+    `^\\+?refs/heads/(\\*|${PLAIN_BRANCH}):refs/remotes/${RegExp.escape(remote)}/\\1$`,
+  );
+
+  return plain.test(value);
+}
+
+/** Whether an entry's value is canonical for its key; the entry's subsection is given where the key has one. */
+type Canonical = (entry: ConfigEntry, subsection?: string) => boolean;
+
+/** The keys a section enumerates: its plain keys, and for a subsection the keys under it, none where the subsection is not one git consults. */
+interface GatedSection {
+  readonly plain: Readonly<Record<string, Canonical>>;
+  readonly under: (subsection: string) => Readonly<Record<string, Canonical>> | undefined;
+}
+
+const boolean: Canonical = (entry) => maybeBoolean(entry) !== undefined;
+const digits: Canonical = (entry) => PLAIN_DIGITS.test(entry.value);
+const digit: Canonical = (entry) => PLAIN_DIGIT.test(entry.value);
+const text: Canonical = () => true;
+const refused: Canonical = () => false;
+const color: Canonical = (entry) => entry.bare || colorRead(entry.value);
+const colorMode: Canonical = (entry) => colorModeRead(entry);
+const abbrev: Canonical = (entry) => coreAbbrev(entry) !== undefined;
+const plainFetch: Canonical = (entry, remote) =>
+  remote !== undefined && plainFetchRefspec(remote, entry.value);
+
+function choice(...words: readonly string[]): Canonical {
+  return (entry) => entry.bare || words.includes(entry.value.toLowerCase());
+}
+
+function booleanOr(...words: readonly string[]): Canonical {
+  return (entry) => boolean(entry) || words.includes(entry.value.toLowerCase());
+}
+
+function keys(names: readonly string[], rule: Canonical): Record<string, Canonical> {
+  return Object.fromEntries(names.map((name) => [name, rule]));
+}
+
+const NO_SUBSECTIONS = (): undefined => undefined;
+
+// The color slots each color section parses (color.c and each command's config), by the section's name.
+const COLOR_SLOTS: Readonly<Record<string, Readonly<Record<string, Canonical>>>> = {
+  advice: keys(["hint"], color),
+  branch: keys(["current", "local", "remote", "upstream", "plain", "reset"], color),
+  decorate: keys(["branch", "remotebranch", "tag", "stash", "head", "grafted", "symbol"], color),
+  diff: keys(
+    [
+      "context",
+      "plain",
+      "meta",
+      "frag",
+      "func",
+      "old",
+      "new",
+      "commit",
+      "whitespace",
+      "oldmoved",
+      "newmoved",
+      "oldmoveddimmed",
+      "oldmovedalternative",
+      "oldmovedalternativedimmed",
+      "newmoveddimmed",
+      "newmovedalternative",
+      "newmovedalternativedimmed",
+      "contextdimmed",
+      "olddimmed",
+      "newdimmed",
+      "contextbold",
+      "oldbold",
+      "newbold",
+    ],
+    color,
+  ),
+  grep: keys(
+    [
+      "context",
+      "filename",
+      "function",
+      "linenumber",
+      "column",
+      "match",
+      "matchcontext",
+      "matchselected",
+      "selected",
+      "separator",
+    ],
+    color,
+  ),
+  interactive: keys(["prompt", "header", "help", "error"], color),
+  push: keys(["error"], color),
+  remote: keys(["hint", "warning", "success", "error"], color),
+  status: keys([...STATUS_COLOR_SLOTS], color),
+  transport: keys(["rejected"], color),
+  blame: { highlightrecent: text, repeatedlines: color },
+};
+
+// The sections git consults for discovery, the status and the remotes, each key with its canonical spelling
+// (git_default_core_config, git_status_config, git_diff_basic_config, color.c, remote.c's handle_config, the
+// include and extension readers, safe.c): a key outside the table, or a value outside its spelling, stops git or
+// changes what it composes, so the readers refuse it by key.
+const GATED_SECTIONS: Readonly<Record<string, GatedSection>> = {
+  core: {
+    plain: {
+      repositoryformatversion: choice("0", "1"),
+      ...keys(
+        [
+          "filemode",
+          "symlinks",
+          "ignorecase",
+          "ignorestat",
+          "trustctime",
+          "quotepath",
+          "sparsecheckout",
+          "sparsecheckoutcone",
+          "precomposeunicode",
+          "protecthfs",
+          "protectntfs",
+          "preloadindex",
+          "bare",
+          "warnambiguousrefs",
+          "commitgraph",
+          "multipackindex",
+          "usereplacerefs",
+          "splitindex",
+          "fscache",
+          "longpaths",
+          "fsyncobjectfiles",
+        ],
+        boolean,
+      ),
+      logallrefupdates: booleanOr("always"),
+      autocrlf: booleanOr("input"),
+      safecrlf: booleanOr("warn"),
+      untrackedcache: booleanOr("keep"),
+      hidedotfiles: booleanOr("dotgitonly"),
+      restrictinheritedhandles: booleanOr("auto"),
+      eol: choice("lf", "crlf", "native"),
+      checkstat: choice("default", "minimal"),
+      createobject: choice("link", "rename"),
+      fsyncmethod: choice("fsync", "writeout-only", "batch"),
+      compression: digit,
+      loosecompression: digit,
+      ...keys(
+        [
+          "packedgitwindowsize",
+          "packedgitlimit",
+          "deltabasecachelimit",
+          "bigfilethreshold",
+          "maxtreedepth",
+          "packedrefstimeout",
+          "filesreflocktimeout",
+        ],
+        digits,
+      ),
+      abbrev,
+      ...keys(
+        [
+          "checkroundtripencoding",
+          "fsmonitor",
+          "fsync",
+          "editor",
+          "pager",
+          "askpass",
+          "sshcommand",
+          "gitproxy",
+          "alternaterefscommand",
+          "alternaterefsprefixes",
+          "notesref",
+          "whitespace",
+          "commentchar",
+          "commentstring",
+          "sharedrepository",
+          "unsetenvvars",
+          "hookspath",
+          "excludesfile",
+          "attributesfile",
+        ],
+        text,
+      ),
+      worktree: text,
+    },
+    under: NO_SUBSECTIONS,
+  },
+  status: {
+    plain: {
+      showuntrackedfiles: choice("no", "normal", "all"),
+      ...keys(
+        ["branch", "short", "aheadbehind", "displaycommentprefix", "relativepaths", "showstash"],
+        boolean,
+      ),
+      renames: booleanOr("copies", "copy"),
+      renamelimit: digits,
+      submodulesummary: (entry) => boolean(entry) || digits(entry),
+      color: colorMode,
+    },
+    under: (subsection) => (subsection === "color" ? COLOR_SLOTS.status : undefined),
+  },
+  diff: {
+    plain: {
+      renames: booleanOr("copies", "copy"),
+      renamelimit: digits,
+      algorithm: choice("default", "myers", "minimal", "patience", "histogram"),
+      ...keys(["context", "interhunkcontext", "statgraphwidth", "statnamewidth"], digits),
+      ...keys(
+        [
+          "mnemonicprefix",
+          "noprefix",
+          "indentheuristic",
+          "relative",
+          "autorefreshindex",
+          "suppressblankempty",
+          "trustexitcode",
+        ],
+        boolean,
+      ),
+      ...keys(
+        [
+          "srcprefix",
+          "dstprefix",
+          "orderfile",
+          "wordregex",
+          "tool",
+          "guitool",
+          "colormovedws",
+          "wserrorhighlight",
+          "dirstat",
+          "external",
+        ],
+        text,
+      ),
+      colormoved: booleanOr(
+        "no",
+        "default",
+        "plain",
+        "blocks",
+        "zebra",
+        "dimmed-zebra",
+        "dimmed_zebra",
+      ),
+      ignoresubmodules: choice("none", "untracked", "dirty", "all"),
+      submodule: choice("short", "log", "diff"),
+    },
+    under: () => ({
+      ...keys(["command", "xfuncname", "funcname", "textconv", "wordregex"], text),
+      binary: booleanOr("auto"),
+      cachetextconv: boolean,
+    }),
+  },
+  color: {
+    plain: {
+      pager: boolean,
+      ...keys(
+        [
+          "ui",
+          "advice",
+          "branch",
+          "decorate",
+          "diff",
+          "grep",
+          "interactive",
+          "push",
+          "remote",
+          "showbranch",
+          "status",
+          "transport",
+          "blame",
+        ],
+        colorMode,
+      ),
+    },
+    under: (subsection) => COLOR_SLOTS[subsection],
+  },
+  branch: {
+    plain: {
+      autosetupmerge: booleanOr("always", "inherit", "simple"),
+      autosetuprebase: choice("never", "local", "remote", "always"),
+      sort: text,
+    },
+    under: () => ({
+      ...keys(["remote", "pushremote", "merge", "description", "mergeoptions"], text),
+      rebase: booleanOr("merges", "interactive"),
+      // The keys the tools an ordinary clone meets write under a branch: VS Code's merge base, and its GitHub Pull
+      // Requests extension's pull request and base branch.
+      ...keys(["vscode-merge-base", "github-pr-owner-number", "github-pr-base-branch"], text),
+    }),
+  },
+  remote: {
+    plain: { pushdefault: text },
+    under: () => ({
+      ...keys(
+        ["url", "pushurl", "proxy", "receivepack", "uploadpack", "vcs", "partialclonefilter"],
+        text,
+      ),
+      // The keys the tools an ordinary clone meets write under a remote: the GitHub CLI's resolved base, git-lfs's
+      // endpoints.
+      ...keys(["gh-resolved", "lfsurl", "lfspushurl"], text),
+      proxyauthmethod: choice("anyauth", "basic", "digest", "negotiate", "ntlm"),
+      fetch: plainFetch,
+      push: refused,
+      ...keys(
+        ["mirror", "skipdefaultupdate", "skipfetchall", "prune", "prunetags", "promisor"],
+        boolean,
+      ),
+      tagopt: choice("--tags", "--no-tags"),
+      followremotehead: text,
+    }),
+  },
+  url: { plain: {}, under: () => keys(["insteadof", "pushinsteadof"], text) },
+  transfer: {
+    plain: {
+      credentialsinurl: refused,
+      ...keys(["fsckobjects", "advertisesid", "bundleuri", "advertiseobjectinfo"], boolean),
+      hiderefs: text,
+      unpacklimit: digits,
+    },
+    under: NO_SUBSECTIONS,
+  },
+  include: { plain: { path: text }, under: NO_SUBSECTIONS },
+  includeif: { plain: {}, under: () => ({ path: text }) },
+  extensions: {
+    plain: {
+      ...keys(["worktreeconfig", "preciousobjects", "relativeworktrees"], boolean),
+      objectformat: choice("sha1", "sha256"),
+      compatobjectformat: choice("sha1", "sha256"),
+      refstorage: choice("files", "reftable"),
+      ...keys(["partialclone", "noop", "noop-v1"], text),
+    },
+    under: NO_SUBSECTIONS,
+  },
+  safe: {
+    plain: { directory: text, barerepository: choice("all", "explicit") },
+    under: NO_SUBSECTIONS,
+  },
+};
+
+// How a refusal names an entry: its key as `git config --list` spells it, a url section's and an includeIf
+// condition's by kind alone, since their subsections spell a url whose bytes no message carries.
+function keyOf(entry: ConfigEntry): string {
+  if (entry.section === URL_SECTION) return `a url section's ${entry.name}`;
+  if (entry.section === INCLUDE_IF_SECTION) return `an includeIf condition's ${entry.name}`;
+
+  return [entry.section, entry.subsection, entry.name]
+    .filter((part) => part !== undefined)
+    .join(".");
+}
+
+// Whether one entry is canonical: an enumerated key of its section with a value in its spelling; none under a
+// subsection the section does not consult; any entry under a section the gate does not list.
+function canonicalEntry(entry: ConfigEntry): boolean {
+  const section = GATED_SECTIONS[entry.section];
+  if (section === undefined) return true;
+
+  const rules = entry.subsection === undefined ? section.plain : section.under(entry.subsection);
+  if (rules === undefined || !Object.hasOwn(rules, entry.name)) return false;
+
+  return (rules[entry.name] as Canonical)(entry, entry.subsection);
+}
+
+/**
+ * The keys of `entries` outside the canonical configuration the layer composes under, each as `keyOf` spells it:
+ * under the sections git consults for discovery, the status and the remotes (`GATED_SECTIONS`), every entry is an
+ * enumerated key with a value in its plain spelling, any other refusing by key and never by value.
+ */
+export function unenumeratedKeys(entries: readonly ConfigEntry[]): string[] {
+  return entries.filter((entry) => !canonicalEntry(entry)).map(keyOf);
+}
+
+/**
+ * Refuses `entries` by key where one stands outside the canonical configuration (`unenumeratedKeys`).
+ *
+ * @throws {ConfigError} the keys, never their values
+ */
+export function refuseUnenumerated(entries: readonly ConfigEntry[]): void {
+  const outside = unenumeratedKeys(entries);
+  if (outside.length === 0) return;
+
+  throw new ConfigError(
+    `${outside.join(", ")} ${outside.length === 1 ? "stands" : "stand"} outside git's canonical configuration: a key the readers do not enumerate under a section git consults, or a value outside its plain spelling`,
+  );
+}
+
+/**
+ * Every remote's fetch urls by name, from the `remote.<name>.url` entries of `entries` in reading order, as git's
+ * remote reading keeps them (add_url in remote.c): the values, the first the one git fetches from; an empty value
+ * clears the values before it (git 2.46 and later).
+ */
+export function remoteUrls(
+  entries: readonly ConfigEntry[],
+): ReadonlyMap<string, readonly string[]> {
+  const remotes = new Map<string, string[]>();
+  for (const entry of entries) {
+    if (!isRemoteUrl(entry) || entry.bare) continue;
+
+    const name = entry.subsection as string;
+    const urls = remotes.get(name) ?? [];
+    remotes.set(name, entry.value === "" ? [] : [...urls, entry.value]);
+  }
+
+  return remotes;
+}
+
+/** The rewrites `entries` declare (`url.<base>.insteadOf`), each base once in the order first met, its prefixes in reading order. */
+export function rewritesOf(entries: readonly ConfigEntry[]): Rewrite[] {
+  const byBase = new Map<string, { base: string; insteadOf: string[] }>();
+  for (const entry of entries) {
+    if (!isInsteadOf(entry) || entry.bare) continue;
+
+    const base = entry.subsection as string;
+    const rewrite = byBase.get(base) ?? { base, insteadOf: [] };
+    rewrite.insteadOf.push(entry.value);
+    byBase.set(base, rewrite);
+  }
+
+  return [...byBase.values()];
+}
+
+/** A rewrite leading a url: its base and the insteadOf prefix the url starts with. */
+export interface LeadingRewrite {
+  readonly base: string;
+  readonly prefix: string;
+}
+
+/** The rewrites whose insteadOf prefixes lead `url`, one per prefix, grouped by base in the order first met with each base's prefixes in reading order; git applies the longest, and a caller composing one canonical rewrite refuses where several lead. */
+export function leadingRewrites(url: string, rewrites: readonly Rewrite[]): LeadingRewrite[] {
+  return rewrites.flatMap((rewrite) =>
+    rewrite.insteadOf
+      .filter((prefix) => url.startsWith(prefix))
+      .map((prefix) => ({ base: rewrite.base, prefix })),
+  );
 }
 
 // A quoted subsection's text from `line` at `from` (after the opening quote): a backslash yields the character
@@ -497,7 +1082,7 @@ function realHome(userHome: string): string {
 // (git's `/**`); a glob character in the rest is refused, since this reader matches it literally where git's
 // matcher would read it.
 function conditionPattern(
-  condition: string,
+  kind: string,
   pattern: string,
   file: string,
   userHome: string,
@@ -508,7 +1093,9 @@ function conditionPattern(
   if (text.startsWith(HOME_PREFIX)) {
     text = `${realHome(userHome)}${text.slice(1)}`;
   } else if (text.startsWith("~")) {
-    throw new ConfigError(`${text} names another user's home, which this reader does not expand`);
+    throw new ConfigError(
+      `an includeIf ${kind}: condition names another user's home, which this reader does not expand`,
+    );
   }
   if (text.startsWith(RELATIVE_PREFIX)) {
     lead = `${dirname(realpathSync.native(file))}/`;
@@ -522,7 +1109,7 @@ function conditionPattern(
   const rest = under && text !== "" ? text.slice(0, -1) : text;
   if (GLOB_CHARACTER.test(rest)) {
     throw new ConfigError(
-      `includeIf "${condition}" carries a glob character, which this reader does not match`,
+      `an includeIf ${kind}: condition carries a glob character, which this reader does not match`,
     );
   }
 
@@ -598,14 +1185,15 @@ function conditionHolds(
   const colon = condition.indexOf(":");
   const kind = colon === -1 ? condition : condition.slice(0, colon);
   const pattern = colon === -1 ? "" : condition.slice(colon + 1);
+  // A refusal names the condition's kind alone: its pattern may spell a url, whose bytes no message carries.
   if (REFUSED_CONDITIONS.has(kind)) {
-    throw new ConfigError(`includeIf "${condition}" is a condition this reader does not judge`);
+    throw new ConfigError(`an includeIf ${kind}: condition is one this reader does not judge`);
   }
   if (kind === BRANCH_CONDITION) {
     if (context.branch === undefined) return false;
     if (GLOB_CHARACTER.test(pattern)) {
       throw new ConfigError(
-        `includeIf "${condition}" carries a glob character, which this reader does not match`,
+        `an includeIf ${kind}: condition carries a glob character, which this reader does not match`,
       );
     }
 
@@ -616,7 +1204,7 @@ function conditionHolds(
   if (subjects.length === 0) return false;
 
   return directoryMatches(
-    conditionPattern(condition, pattern, file, userHome),
+    conditionPattern(kind, pattern, file, userHome),
     subjects,
     kind.endsWith(CASELESS_SUFFIX),
   );
@@ -662,7 +1250,9 @@ function followed(
  * The configuration git reads for `repository` under `userHome`: the system file, then `.config/git/config` and
  * `.gitconfig` under the user home (the fence points `XDG_CONFIG_HOME` there), the repository's own, and its
  * worktree's under the format's extension, each include followed in place. `branch` is HEAD's, for an `onbranch:` condition; `systemFiles`
- * names the system scope's files, git's own place by default, for a test that lays one elsewhere.
+ * names the system scope's files, git's own place by default, for a test that lays one elsewhere; `claim` the
+ * work tree and git directory as the harness's own git sees them where a fence shows the tree elsewhere, which a
+ * conditional include is then judged against.
  *
  * @throws {ConfigError} a file git's grammar refuses, or an include this reader cannot follow as git would
  */
@@ -671,11 +1261,18 @@ export function gitConfiguration(
   userHome: string,
   branch?: string,
   systemFiles: readonly string[] = SYSTEM_FILES,
+  claim?: ClaimedRepository,
 ): GitConfiguration {
   const context: IncludeContext = {
     gitDirectory:
-      repository === undefined ? undefined : [...new Set([repository.own, repository.spelled])],
-    workTree: repository === undefined ? undefined : [repository.top],
+      repository === undefined
+        ? undefined
+        : [
+            ...new Set(
+              claim === undefined ? [repository.own, repository.spelled] : [claim.gitDirectory],
+            ),
+          ],
+    workTree: repository === undefined ? undefined : [claim?.workTree ?? repository.top],
     branch,
   };
   const user = [
@@ -712,10 +1309,12 @@ function namesInclude(entry: ConfigEntry): boolean {
   );
 }
 
-// Whether an entry names a file under the user home a placement lays: an include's path, or the excludes or
-// attributes file where it is spelled under the home or absolute (a relative one is relative to git's working
-// directory, the tree, which the placement lays whole).
-function namesHomeFile(entry: ConfigEntry): boolean {
+/**
+ * Whether an entry names a file by a path a placement lays and a claim is judged against: an include's path, or the
+ * excludes or attributes file where it is spelled under the home or absolute (a relative one is relative to git's
+ * working directory, the tree, which the placement lays whole).
+ */
+export function namesHomeFile(entry: ConfigEntry): boolean {
   if (namesInclude(entry)) return true;
   if (entry.bare || entry.section !== CORE_SECTION || !USER_FILE_NAMES.has(entry.name))
     return false;
@@ -798,4 +1397,22 @@ export function configuredUserPaths(userHome: string, repository?: Repository): 
   }
 
   return [...named].map((target) => relative(userHome, target)).sort();
+}
+
+/**
+ * The files git reads under `userHome` that a live placement lays for the harness's git, each relative to the home
+ * and once: the two configuration files, the global excludes and attributes files at their default places, then
+ * what the configuration names beside itself (`configuredUserPaths`).
+ *
+ * @throws {ConfigError} a user-level file names a path outside the user home, which no placement can lay
+ */
+export function userGitPaths(userHome: string, repository?: Repository): string[] {
+  return [
+    ...new Set([
+      ...USER_FILES,
+      USER_EXCLUDES_FILE,
+      USER_ATTRIBUTES_FILE,
+      ...configuredUserPaths(userHome, repository),
+    ]),
+  ];
 }

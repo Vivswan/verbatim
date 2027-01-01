@@ -16,22 +16,15 @@ import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import stripBom from "strip-bom";
 import { visit } from "tree-visit";
+import { type GitConfiguration, localFilters, localIncludes } from "../../../git/config.ts";
 import {
-  ConfigError,
-  type GitConfiguration,
-  gitConfiguration,
-  localFilters,
-  localIncludes,
-} from "../../../git/config.ts";
-import {
+  configuredRepository,
   currentBranch,
-  headBranch,
-  keepsReftable,
   RefError,
   type Repository,
   remoteHeadBranch,
-  repositoryAt,
 } from "../../../git/repository.ts";
+import type { StatusCommand } from "../../../git/status.ts";
 import { recentCommitsSync, shortStatusSync } from "../../../git/sync.ts";
 import { projectOf, type Splice } from "../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../profile/store/records.ts";
@@ -203,6 +196,9 @@ const STATUS_TRUNCATED =
 const UNTRACKED_ENTRY = "?? ";
 const BRANCH_HEADER = "## ";
 const COMMIT_COUNT = 5;
+// The harness runs `git status --short` with the repository's own filter drivers switched off (`-c
+// filter.<name>.clean=`) and prints the branch header where status.branch asks for one.
+const STATUS_COMMAND: StatusCommand = { disabledFilters: "repository", branchHeader: "printed" };
 // The character in a filter's name at which the harness's own override splits, leaving its status unavailable
 // (measured; GAPS `git-status`).
 const UNAVAILABLE_FILTER_NAME = "=";
@@ -736,7 +732,7 @@ function statusText(
   )
     return UNAVAILABLE_STATUS;
 
-  const outcome = shortStatusSync(repository, configuration, userHome, workspace);
+  const outcome = shortStatusSync(repository, configuration, userHome, workspace, STATUS_COMMAND);
   if (outcome.kind === "refused") throw unmeasured(outcome.state);
   if (outcome.kind === "unavailable") return UNAVAILABLE_STATUS;
 
@@ -782,24 +778,19 @@ export function gitStatusText(
 ): string | undefined {
   if (slots.git !== "true") return undefined;
 
-  const repository = repositoryAt(placement.tree);
-  if (repository === undefined) {
+  // The configuration's branch is the one HEAD stands on, a branch named `HEAD` included, where the printed line
+  // says `HEAD` for a detached head and that branch alike.
+  const read = configuredRepository(placement);
+  if (read.kind === "none") {
     throw unmeasured(`the git slot reads true and no repository holds ${placement.tree}`);
   }
-  if (keepsReftable(repository)) {
-    throw unmeasured(
-      "the repository keeps its refs in reftable files, which the readers do not read",
-    );
-  }
+  if (read.kind === "refused") throw unmeasured(read.state);
+  const { repository, configuration } = read;
   let branch: string;
-  let configuration: GitConfiguration;
   try {
     branch = currentBranch(repository);
-    // The configuration's branch is the one HEAD stands on, a branch named `HEAD` included, where the printed
-    // line says `HEAD` for a detached head and that branch alike.
-    configuration = gitConfiguration(repository, placement.userHome, headBranch(repository));
   } catch (error) {
-    if (error instanceof ConfigError || error instanceof RefError) throw unmeasured(error.message);
+    if (error instanceof RefError) throw unmeasured(error.message);
     throw error;
   }
 

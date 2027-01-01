@@ -251,12 +251,25 @@ test("the git-user slot is the configured name under the user home, the reposito
   using scratch = tempRoot("verbatim-slots-user-");
   const { repository, plain, withoutGit, env, git } = scratchRepositories(scratch.path);
   const user = (tree: string, environment: SlotInputs["env"] = env): string | undefined =>
-    slotValues({ ...INPUTS, tree, userHome: scratch.path, env: environment })["git-user"];
+    slotValues({ ...INPUTS, tree, workspace: tree, userHome: scratch.path, env: environment })[
+      "git-user"
+    ];
 
   expect(user(repository)).toBeUndefined();
   writeFileSync(join(scratch.path, ".gitconfig"), "[user]\n\tname =   Home User  \n");
   expect(user(repository)).toBe("Home User");
   expect(user(join(repository, "sub"))).toBe("Home User");
+  // A tree below its top shown at a claimed workspace is one the fenced git finds no repository above, so the
+  // shared reader refuses it and the slot reads nothing.
+  expect(
+    slotValues({
+      ...INPUTS,
+      tree: join(repository, "sub"),
+      workspace: "/claimed/sub",
+      userHome: scratch.path,
+      env,
+    })["git-user"],
+  ).toBeUndefined();
   expect(user(plain)).toBeUndefined();
   expect(user(repository, { PATH: withoutGit })).toBeUndefined();
 

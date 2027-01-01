@@ -17,19 +17,24 @@ import {
   type Stats,
   statSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import which from "which";
-import { isDirectorySync, isFileSync, isUnderFile } from "../shared/fs.ts";
+import { isDirectorySync, isFileSync, isUnderFile, within } from "../shared/fs.ts";
 import {
   booleanOf,
+  type ClaimedRepository,
   type ConfigEntry,
   ConfigError,
   entriesOrNone,
+  type GitConfiguration,
+  gitConfiguration,
   integerOf,
   isKey,
   LARGEST_INT,
   lastValue,
   maybeBoolean,
+  namesHomeFile,
+  SYSTEM_FILES,
 } from "./config.ts";
 
 const GIT_PROGRAM = "git";
@@ -724,4 +729,108 @@ export function remoteHeadBranch(repository: Repository): string {
   }
 
   return target.slice(REMOTE_REFS_PREFIX.length);
+}
+
+/** Where a derive reads a workspace: the tree holding its files on this host, the workspace the harness claims as its cwd (the tree itself, or the place a fence shows it at), and the user home. */
+export interface RepositoryPlacement {
+  readonly tree: string;
+  readonly workspace: string;
+  readonly userHome: string;
+}
+
+/** What a derive read of a tree's repository: the repository git finds at it with HEAD's branch and the configuration it runs under; none where no repository holds the tree; or the state the readers refuse by name. */
+export type RepositoryReading =
+  | {
+      readonly kind: "read";
+      readonly repository: Repository;
+      readonly branch: string | undefined;
+      readonly configuration: GitConfiguration;
+    }
+  | { readonly kind: "none" }
+  | { readonly kind: "refused"; readonly state: string };
+
+// Where the harness's own git sees the tree's repository: under a fence showing the tree at the claimed workspace,
+// the claim and its `.git`; on the host itself (the workspace the tree), the real places the reader found. A tree
+// below its repository's top, or a repository whose git directory stands elsewhere (a linked worktree's, a
+// gitfile's), the fence does not carry.
+function claimOf(
+  placement: RepositoryPlacement,
+  repository: Repository,
+): ClaimedRepository | undefined {
+  if (placement.workspace === placement.tree) return undefined;
+  if (realpathSync.native(placement.tree) !== repository.top) {
+    throw new ConfigError(
+      `${placement.tree} sits below its repository's top ${repository.top}, which a fence showing the tree at ${placement.workspace} does not carry`,
+    );
+  }
+  if (repository.own !== join(repository.top, GIT_ENTRY)) {
+    throw new ConfigError(
+      `${placement.tree} keeps its git directory outside the tree, which a fence showing the tree at ${placement.workspace} does not carry`,
+    );
+  }
+
+  const workTree = resolve(placement.workspace);
+
+  return { workTree, gitDirectory: join(workTree, GIT_ENTRY) };
+}
+
+// A path setting naming a file under the claimed workspace (an include, the excludes or attributes file) is a file
+// the harness's git finds in the laid tree where this reader looks on the host: refused by name, since the two may
+// differ; an absolute path is compared resolved, as the claim is.
+function refusePathsUnderClaim(
+  configuration: GitConfiguration,
+  claim: ClaimedRepository | undefined,
+): void {
+  if (claim === undefined) return;
+
+  const inside = configuration.entries.find(
+    (entry) =>
+      namesHomeFile(entry) &&
+      entry.value.startsWith("/") &&
+      within(claim.workTree, resolve(entry.value)),
+  );
+  if (inside !== undefined) {
+    const key = inside.section === "core" ? `core.${inside.name}` : "an include";
+    throw new ConfigError(
+      `${key} names a file under the claimed workspace ${claim.workTree}, which this reader reads on the host`,
+    );
+  }
+}
+
+/**
+ * The repository holding `placement`'s tree with the configuration its git runs under, read as one step by every
+ * derive, a conditional include judged where the harness's git sees the tree (the claimed workspace under a
+ * fence): none where no repository holds the tree; refused by name where the refs are reftable files, HEAD's
+ * chain is one the reader cannot follow, the configuration is one git's grammar refuses, names a file under the
+ * claim, or holds an include the reader cannot judge, or the git directory stands outside a tree a fence shows
+ * elsewhere.
+ */
+export function configuredRepository(placement: RepositoryPlacement): RepositoryReading {
+  const repository = repositoryAt(placement.tree);
+  if (repository === undefined) return { kind: "none" };
+  if (keepsReftable(repository)) {
+    return {
+      kind: "refused",
+      state: "the repository keeps its refs in reftable files, which the readers do not read",
+    };
+  }
+  try {
+    const claim = claimOf(placement, repository);
+    const branch = headBranch(repository);
+    const configuration = gitConfiguration(
+      repository,
+      placement.userHome,
+      branch,
+      SYSTEM_FILES,
+      claim,
+    );
+    refusePathsUnderClaim(configuration, claim);
+
+    return { kind: "read", repository, branch, configuration };
+  } catch (error) {
+    if (error instanceof ConfigError || error instanceof RefError) {
+      return { kind: "refused", state: error.message };
+    }
+    throw error;
+  }
 }

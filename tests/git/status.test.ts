@@ -24,11 +24,15 @@ import { join } from "node:path";
 import { gitConfiguration } from "../../src/git/config.ts";
 import { recentCommits } from "../../src/git/history.ts";
 import { type Repository, repositoryAt } from "../../src/git/repository.ts";
-import { type StatusOutcome, shortStatus } from "../../src/git/status.ts";
+import { type StatusCommand, type StatusOutcome, shortStatus } from "../../src/git/status.ts";
 import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { committedRepository, git, gitEnv } from "../helpers/host/git.ts";
 
 setDefaultTimeout(CHILD_CAP);
+
+// The short form as Claude Code runs it, the repository's own filters switched off and the branch header printed:
+// what the reader's lines are held to git's output under; the command a porcelain reader asks for is tested apart.
+const SHORT_COMMAND: StatusCommand = { disabledFilters: "repository", branchHeader: "printed" };
 
 const REPOSITORY_CAP = scaled(60_000);
 
@@ -51,12 +55,22 @@ function found(tree: string): Repository {
   return repository;
 }
 
-// The reader's outcome at `tree` under `home`, the system scope empty.
-async function read(tree: string, home: string): Promise<StatusOutcome> {
+// The reader's outcome at `tree` under `home`, the system scope empty, under the short form's command unless said.
+async function read(
+  tree: string,
+  home: string,
+  command: StatusCommand = SHORT_COMMAND,
+): Promise<StatusOutcome> {
   const repository = repositoryAt(tree);
   if (repository === undefined) throw new Error(`no repository at ${tree}`);
 
-  return shortStatus(repository, gitConfiguration(repository, home, undefined, []), home);
+  return shortStatus(
+    repository,
+    gitConfiguration(repository, home, undefined, []),
+    home,
+    repository.top,
+    command,
+  );
 }
 
 async function lines(tree: string, home: string): Promise<readonly string[]> {
@@ -1466,7 +1480,7 @@ test(
     if (repository === undefined) throw new Error("no repository");
     expect(repository.top).toBe(parent);
     const configuration = gitConfiguration(repository, home, undefined, []);
-    const below = await shortStatus(repository, configuration, home, inner);
+    const below = await shortStatus(repository, configuration, home, inner, SHORT_COMMAND);
     expect(below.kind).toBe("refused");
     if (below.kind === "refused") expect(below.state).toMatch(/relative to the workspace/);
     git(inner, home, ["config", "status.relativePaths", "false"]);
@@ -1475,6 +1489,7 @@ test(
       gitConfiguration(repository, home, undefined, []),
       home,
       inner,
+      SHORT_COMMAND,
     );
     expect(fromTop).toEqual({ kind: "lines", lines: [" M inner/file", "?? other"] });
     expect(gitShort(inner, home)).toEqual([" M inner/file", "?? other"]);
@@ -1764,3 +1779,39 @@ test(
   },
   REPOSITORY_CAP,
 );
+
+// A reader for a status that switches no filter off (Codex's porcelain) cannot follow git, which runs the driver
+// on a file it compares, so a filter attribute naming even the repository's own driver refuses there, where the
+// short form's reader (the driver switched off by `-c filter.<name>.clean=`) compares raw bytes as git does; and a
+// porcelain that passes the branch header over reads a branch with an upstream, which the printed header refuses
+// for its ahead and behind counts, while an invalid status.branch fails either command.
+test("the command decides the filter and branch-header policy: a local filter attribute refuses under none and reads raw under repository; an upstream refuses the printed header and passes the passed one; an invalid status.branch fails both", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-status-command-"));
+  const home = scratch.path;
+  const tree = committedRepository(home);
+  const passed: StatusCommand = { disabledFilters: "none", branchHeader: "passed" };
+
+  git(tree, home, ["config", "filter.rot.clean", "tr a-z A-Z"]);
+  writeFileSync(join(tree, ".gitattributes"), "*.txt filter=rot\n");
+  git(tree, home, ["add", ".gitattributes"]);
+  git(tree, home, ["commit", "-q", "-m", "attributes"]);
+  expect(await read(tree, home)).toEqual({ kind: "lines", lines: [] });
+  const refused = await read(tree, home, passed);
+  expect(refused.kind).toBe("refused");
+  if (refused.kind === "refused") expect(refused.state).toMatch(/filter attribute names rot/);
+
+  git(tree, home, ["config", "--unset", "filter.rot.clean"]);
+  rmSync(join(tree, ".gitattributes"));
+  git(tree, home, ["commit", "-q", "-a", "-m", "no attributes"]);
+  git(tree, home, ["config", "status.branch", "true"]);
+  git(tree, home, ["config", "branch.main.remote", "origin"]);
+  git(tree, home, ["config", "branch.main.merge", "refs/heads/main"]);
+  const upstream = await read(tree, home);
+  expect(upstream.kind).toBe("refused");
+  if (upstream.kind === "refused") expect(upstream.state).toMatch(/upstream/);
+  expect(await read(tree, home, passed)).toEqual({ kind: "lines", lines: [] });
+
+  git(tree, home, ["config", "status.branch", "maybe"]);
+  expect(await read(tree, home)).toEqual({ kind: "unavailable" });
+  expect(await read(tree, home, passed)).toEqual({ kind: "unavailable" });
+});

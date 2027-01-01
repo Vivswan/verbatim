@@ -35,10 +35,10 @@ import {
   SKILLS_INSTRUCTIONS_CLOSE,
   SKILLS_INSTRUCTIONS_OPEN,
 } from "../harness/blocks.ts";
+import { fileBytes, fileText, isAbsent } from "../harness/files.ts";
 import type { InjectedKind } from "../harness/records.ts";
 import { isUserInstructionsText } from "../resumed/replay.ts";
 import { retainsFragment } from "../resumed/updates.ts";
-import { fileBytes, fileText, isAbsent } from "./files.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
 import { instructionDirectories, resolvedPath, skillProjectDirectories } from "./trust.ts";
 import type { OriginatedItem } from "./wire.ts";

@@ -29,12 +29,12 @@
 // session whose rows record auto mode is refused by name, since its requests carry the server review's `safeguards`
 // context while that review is on, which the derive cannot reproduce.
 
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { projectPathToHash } from "cc-session-io";
 import { difference, partition, union, uniqBy } from "es-toolkit";
 import { rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { configuredUserPaths } from "../../../git/config.ts";
+import { userGitPaths } from "../../../git/config.ts";
 import { repositoryAt } from "../../../git/repository.ts";
 import { fillProfile, fillSpliced, fillText, rulesOf } from "../../../profile/measure/slots.ts";
 import type {
@@ -2112,27 +2112,6 @@ function headOf(live: LiveRequest, values: Values, sessionId: string, toolSearch
   return { query: live.query, headers: toolSearch ? headers : withoutAdvancedToolUse(headers) };
 }
 
-// The files git reads under the user home, which the harness's git status reminder and its git line follow: the
-// two user-level configuration files, the global excludes file, and the global attributes file, each at git's
-// default place (the launch points XDG_CONFIG_HOME under the user home), and the files those configuration files
-// name beside themselves (an include, an excludes or attributes file elsewhere under the home); a live placement
-// lays them, so the fenced harness's git reads what the derive's reading did.
-const GIT_USER_PATHS: readonly HomePath[] = [
-  { root: "userHome", path: ".gitconfig" },
-  { root: "userHome", path: join(".config", "git", "config") },
-  { root: "userHome", path: join(".config", "git", "ignore") },
-  { root: "userHome", path: join(".config", "git", "attributes") },
-];
-
-// The paths the git configuration names under the user home, the user-level files' and the workspace repository's
-// own, as placement entries.
-function gitConfiguredPaths(placement: Placement): HomePath[] {
-  return configuredUserPaths(placement.userHome, repositoryAt(placement.tree)).map((path) => ({
-    root: "userHome",
-    path,
-  }));
-}
-
 /**
  * What the harness reads under the homes for a request: the config directory's skills, agents, rules, memory file
  * for the project root (laid under the slug of the project root of the placement it is laid for, the `project`
@@ -2148,8 +2127,11 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
     { root: "home", path: USER_FILE },
     { root: "home", path: SETTINGS_FILE },
     configFileOf(placement),
-    ...GIT_USER_PATHS,
-    ...gitConfiguredPaths(placement),
+    // The files git reads under the user home, which the reminder and the git line follow; a live placement lays
+    // them, so the fenced harness's git reads what the derive's reading did.
+    ...userGitPaths(placement.userHome, repositoryAt(placement.tree)).map(
+      (path) => ({ root: "userHome", path }) as const,
+    ),
   ];
 }
 

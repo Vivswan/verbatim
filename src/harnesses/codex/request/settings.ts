@@ -13,6 +13,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/j
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import type { HomePath, HomeRoot, Placement, Roots, Turn } from "../../contract/records/records.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
+import { fileText, strictText } from "../harness/files.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   CODEX_VERSION,
@@ -30,7 +31,6 @@ import {
   usageOf,
   uuidSpelled,
 } from "../store/util.ts";
-import { fileText, strictText } from "./files.ts";
 import { approximateTokens, type ListingBudget, textTokens } from "./listing.ts";
 import type { ItemMetadata, WireShape } from "./wire.ts";
 

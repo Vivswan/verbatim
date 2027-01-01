@@ -22,11 +22,14 @@ import {
 import { join } from "node:path";
 import git, { Errors } from "isomorphic-git";
 import { asciiFolded, errorCode } from "../shared/fs.ts";
+import { byUtf8Bytes } from "../shared/json.ts";
 import {
   binarySpelled,
   booleanOf,
   type ConfigEntry,
   ConfigError,
+  colorModeRead,
+  colorRead,
   expandedPath,
   type GitConfiguration,
   integerOf,
@@ -35,6 +38,9 @@ import {
   lastValue,
   localFilters,
   maybeBoolean,
+  STATUS_COLOR_SLOTS,
+  USER_ATTRIBUTES_FILE,
+  USER_EXCLUDES_FILE,
 } from "./config.ts";
 import { directoriesAbove, ExcludeRefusal, ExcludeRules, PatternList } from "./exclude.ts";
 import { hasAlternates } from "./history.ts";
@@ -68,9 +74,6 @@ const BRANCH_HEADER = "## ";
 const NO_COMMITS_HEADER = "## No commits yet on ";
 const DETACHED_HEADER = "## HEAD (no branch)";
 const HEADS_PREFIX = "refs/heads/";
-// git's default global excludes and attributes files, under the configuration home the fence points at the user home.
-const DEFAULT_EXCLUDES_FILE = join(".config", "git", "ignore");
-const DEFAULT_ATTRIBUTES_FILE = join(".config", "git", "attributes");
 const ATTRIBUTES_FILE = ".gitattributes";
 const INFO_ATTRIBUTES = join("info", "attributes");
 const INFO_EXCLUDE = join("info", "exclude");
@@ -105,44 +108,6 @@ const STATUS_INTEGERS = ["status.renameLimit"];
 const STATUS_BOOLEAN_OR_INTEGER = "status.submoduleSummary";
 const COLOR_SECTION = "color";
 const STATUS_COLOR_SUBSECTION = "status";
-// A color setting's words (color.c): a mode word for the section's own key, else up to two colors (a name, a
-// bright name, a number to 255, a hex triplet) and any attributes, each perhaps negated, or `reset` alone.
-const COLOR_MODES = new Set(["always", "never", "auto"]);
-const COLOR_NAMES = new Set([
-  "normal",
-  "default",
-  "black",
-  "red",
-  "green",
-  "yellow",
-  "blue",
-  "magenta",
-  "cyan",
-  "white",
-]);
-const UNBRIGHT_NAMES = new Set(["normal", "default"]);
-const BRIGHT_PREFIX = "bright";
-const COLOR_ATTRIBUTES = new Set(["bold", "dim", "ul", "blink", "reverse", "italic", "strike"]);
-// A color number as strtol reads it (a sign allowed), -1 the terminal's default, 255 the last.
-const COLOR_NUMBER = /^[+-]?[0-9]+$/;
-const SMALLEST_COLOR_NUMBER = -1;
-const COLOR_HEX = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i;
-const LARGEST_COLOR_NUMBER = 255;
-const MOST_COLORS = 2;
-const RESET_WORD = "reset";
-// The color slots `git status` parses (wt-status.c); any other name under color.status is passed over.
-const STATUS_COLOR_SLOTS = new Set([
-  "header",
-  "added",
-  "updated",
-  "changed",
-  "untracked",
-  "branch",
-  "nobranch",
-  "localbranch",
-  "remotebranch",
-  "unmerged",
-]);
 // A pattern file past this many bytes (with a line end added) git warns of and reads no rules from.
 const LARGEST_RULE_FILE = 100 * 1024 * 1024;
 // The failures of an lstat other than absence that git reports on its error stream and passes the path over
@@ -179,6 +144,17 @@ const COMMENT = "#";
 const REPLACEMENT_CHARACTER = "\uFFFD";
 // diffcore-rename's exact pass weighs this many identical candidates for one path and no more.
 const IDENTICAL_CANDIDATES_WEIGHED = 100;
+
+/**
+ * How the harness's own `git status` runs: the filter drivers its command line switches off (the repository's own,
+ * through `-c filter.<name>.clean=`, or none, so any filter attribute makes git run a driver this reader never
+ * does), and whether it reads the branch header (the short form prints one under status.branch; a porcelain that
+ * asks for one and passes its lines over reads none, an upstream's counts with it).
+ */
+export interface StatusCommand {
+  readonly disabledFilters: "repository" | "none";
+  readonly branchHeader: "printed" | "passed";
+}
 
 /** What the reading came to: the lines git would print (none for a clean tree), a status git refuses outright, or a state this reader cannot render as git would. */
 export type StatusOutcome =
@@ -279,11 +255,6 @@ function typeOf(mode: number): number {
 // Whether a mode has the owner's executable bit, the one git keeps of a regular file.
 function executable(mode: number): boolean {
   return (mode & OWNER_EXECUTABLE) !== 0;
-}
-
-// Paths in the order git's string lists keep them: by their bytes.
-function byBytes(left: string, right: string): number {
-  return Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
 }
 
 // Whether a failure's system code is one of `codes`.
@@ -506,55 +477,11 @@ function refuseAutocrlf(configuration: GitConfiguration): void {
   }
 }
 
-// Whether one word of a color value names a color (color_parse): a name, `bright` before one of the eight, a
-// number from -1 to 255 as strtol reads it, a hex triplet; the names in lower case alone.
-function colorWord(word: string): boolean {
-  // A color's name is read in any letter case (strncasecmp), an attribute's exactly (memcmp).
-  const lowered = word.toLowerCase();
-  if (COLOR_NAMES.has(lowered)) return true;
-  if (lowered.startsWith(BRIGHT_PREFIX)) {
-    const name = lowered.slice(BRIGHT_PREFIX.length);
-
-    return COLOR_NAMES.has(name) && !UNBRIGHT_NAMES.has(name);
-  }
-  if (COLOR_NUMBER.test(word)) {
-    const number = Number(word);
-
-    return number >= SMALLEST_COLOR_NUMBER && number <= LARGEST_COLOR_NUMBER;
-  }
-
-  return COLOR_HEX.test(word);
-}
-
-// A color value as color_parse reads it: words apart by whitespace, `reset` in any letter case anywhere, up to two
-// colors (their names in any letter case), and any attributes (lower case), each attribute perhaps under `no` or
-// `no-`.
-function colorRead(value: string): boolean {
-  const words = value
-    .trim()
-    .split(/\s+/)
-    .filter((word) => word !== "");
-  let colors = 0;
-  for (const word of words) {
-    if (word.toLowerCase() === RESET_WORD) continue;
-    if (COLOR_ATTRIBUTES.has(word.replace(/^no-?/, ""))) continue;
-    if (!colorWord(word)) return false;
-    colors += 1;
-  }
-
-  return colors <= MOST_COLORS;
-}
-
 // Whether an integer entry is one git reads (git_config_int): an integer in git's grammar within its int range.
 function integerRead(entry: ConfigEntry): boolean {
   return (
     !entry.bare && !binarySpelled(entry.value) && integerOf(entry.value, LARGEST_INT) !== undefined
   );
-}
-
-// Whether a color mode key (color.ui, color.status) reads: a boolean, or one of the three mode words.
-function colorModeRead(entry: ConfigEntry): boolean {
-  return maybeBoolean(entry) !== undefined || COLOR_MODES.has(entry.value.toLowerCase());
 }
 
 // Whether one entry of the settings `git status` alone reads is one git refuses (git_status_config); a binary
@@ -702,7 +629,7 @@ function excludeRules(
   // one with no value at all fails every command (`missing value`).
   const named = valuedPath(configuration.entries, "core.excludesFile");
   const files = [join(repository.common, INFO_EXCLUDE)];
-  if (named === undefined) files.push(join(userHome, DEFAULT_EXCLUDES_FILE));
+  if (named === undefined) files.push(join(userHome, USER_EXCLUDES_FILE));
   else if (named !== "") {
     const placed = namedPath(named, repository, userHome);
     if (placed !== undefined) files.push(placed);
@@ -763,7 +690,7 @@ function listed(
       return { name: entry.name, isDirectory: entry.isDirectory() };
     })
     .filter((entry) => (ignoreCase ? asciiFolded(entry.name) : entry.name) !== GIT_ENTRY)
-    .sort((left, right) => byBytes(left.name, right.name));
+    .sort((left, right) => byUtf8Bytes(left.name, right.name));
 }
 
 // What git shows of a directory no index entry sits under (dir.c treat_directory): nothing where it is excluded;
@@ -844,7 +771,7 @@ function untrackedEntries(
   const walk: Walk = { repository, tracked, rules, all, ignoreCase, into: [] };
   for (const entry of listed(repository.top, "", ignoreCase)) untrackedAt(walk, "", entry);
 
-  return walk.into.sort(byBytes);
+  return walk.into.sort(byUtf8Bytes);
 }
 
 // Whether the work tree's mode of `path` differs from the index entry's as git tells it: the owner's executable bit
@@ -1349,7 +1276,9 @@ function sameBasename(left: string, right: string): boolean {
 function exactPairs(sides: RenameSides): Map<string, string> {
   const used = new Set<string>();
   const pairs = new Map<string, string>();
-  for (const [target, blob] of [...sides.added].sort(([left], [right]) => byBytes(left, right))) {
+  for (const [target, blob] of [...sides.added].sort(([left], [right]) =>
+    byUtf8Bytes(left, right),
+  )) {
     const candidates = [...sides.deleted].filter(
       ([source, candidate]) => !used.has(source) && identical(candidate, blob),
     );
@@ -1450,7 +1379,7 @@ function attributesFileOf(
   if (named === "") return [];
   const path =
     named === undefined
-      ? join(userHome, DEFAULT_ATTRIBUTES_FILE)
+      ? join(userHome, USER_ATTRIBUTES_FILE)
       : namedPath(named, repository, userHome);
 
   return path === undefined ? [] : [[path, false, undefined, "none"]];
@@ -1503,15 +1432,15 @@ function ruleLines(text: Uint8Array): string[] {
     .map((line) => line.replace(/\r$/, "").split("\0", 1)[0] ?? "");
 }
 
-// A filter attribute naming no driver of the repository's own configuration (one it names the harness switches
-// off, comparing raw bytes as this reader does), or a work tree encoding: each makes git compare other bytes than
-// the tree holds, so either is refused.
+// A filter attribute naming a driver the status command leaves on (one it switches off leaves the raw compare this
+// reader makes), or a work tree encoding: each makes git compare other bytes than the tree holds, so either is
+// refused.
 function refuseFilters(attributes: readonly string[], drivers: ReadonlySet<string>): void {
   for (const attribute of attributes) {
     const filter = FILTER_ATTRIBUTE.exec(attribute)?.[1];
     if (filter !== undefined && !drivers.has(filter)) {
       throw new StatusRefusal(
-        `a filter attribute names ${filter}, a driver the repository's own configuration does not name, so git may compare other bytes than the tree holds`,
+        `a filter attribute names ${filter}, a driver the status command leaves on, so git may compare other bytes than the tree holds`,
       );
     }
     if (attribute.startsWith(ENCODING_ATTRIBUTE)) {
@@ -1567,13 +1496,15 @@ function refuseNormalizedChanges(
   }
 }
 
-// The attributes that would make git compare other bytes than the tree holds, refused where they would speak.
+// The attributes that would make git compare other bytes than the tree holds, refused where they would speak;
+// `drivers` names the filter drivers the command switches off, which leave the raw compare git then makes.
 function refuseNormalization(
   repository: Repository,
   configuration: GitConfiguration,
   userHome: string,
   indexed: IndexedRules,
   tracked: TrackedState,
+  drivers: ReadonlySet<string>,
 ): void {
   const attributes = attributesOf(
     repository,
@@ -1582,7 +1513,7 @@ function refuseNormalization(
     tracked.index.keys(),
     indexed,
   );
-  refuseFilters(attributes, new Set(localFilters(configuration)));
+  refuseFilters(attributes, drivers);
   if (normalizes(attributes)) {
     refuseNormalizedChanges(repository, tracked, attributes.includes("ident"));
   }
@@ -1641,6 +1572,7 @@ async function statusLines(
   configuration: GitConfiguration,
   userHome: string,
   workspace: string,
+  command: StatusCommand,
 ): Promise<string[]> {
   refuseUnreadObjectFormat(repository);
 
@@ -1693,7 +1625,17 @@ async function statusLines(
       changes = pairedColumn(changes, side, settings.renames);
     }
   }
-  refuseNormalization(repository, configuration, userHome, indexed, { index, changes, settings });
+  const drivers = new Set(
+    command.disabledFilters === "repository" ? localFilters(configuration) : [],
+  );
+  refuseNormalization(
+    repository,
+    configuration,
+    userHome,
+    indexed,
+    { index, changes, settings },
+    drivers,
+  );
 
   const rules = excludeRules(repository, configuration, userHome, settings.ignoreCase, indexed);
   const untracked =
@@ -1708,9 +1650,11 @@ async function statusLines(
         );
 
   return [
-    ...(settings.branchHeader ? [branchHeader(repository, head, configuration.entries)] : []),
+    ...(settings.branchHeader && command.branchHeader === "printed"
+      ? [branchHeader(repository, head, configuration.entries)]
+      : []),
     ...changes
-      .sort((left, right) => byBytes(left.path, right.path))
+      .sort((left, right) => byUtf8Bytes(left.path, right.path))
       .map((change) => `${change.code} ${renderedPath(change, settings.quotePath)}`),
     ...untracked.map((entry) => `${UNTRACKED} ${quoted(entry, settings.quotePath)}`),
   ];
@@ -1741,19 +1685,20 @@ function refuseWorkspaceBelowTop(
 
 /**
  * The short status of `repository` as git would print it under `configuration` for a user at `userHome`, read
- * from `workspace` (the top itself where unsaid): the lines, none for a clean tree; unavailable where git refuses
+ * from `workspace` under the harness's `command`: the lines, none for a clean tree; unavailable where git refuses
  * the status; or the state the reader cannot render. The index is read and never written.
  */
 export async function shortStatus(
   repository: Repository,
   configuration: GitConfiguration,
   userHome: string,
-  workspace: string = repository.top,
+  workspace: string,
+  command: StatusCommand,
 ): Promise<StatusOutcome> {
   try {
     return {
       kind: "lines",
-      lines: await statusLines(repository, configuration, userHome, workspace),
+      lines: await statusLines(repository, configuration, userHome, workspace, command),
     };
   } catch (error) {
     if (error instanceof StatusUnavailable) return { kind: "unavailable" };

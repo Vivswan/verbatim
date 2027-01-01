@@ -21,7 +21,7 @@ import { isJsonObject } from "../../../shared/json.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
 import { fieldPath } from "../../contract/walk/paths.ts";
-import { strictText } from "./files.ts";
+import { strictText } from "../harness/files.ts";
 import {
   CONFIG_FILE,
   type ConfiguredSettings,
@@ -120,10 +120,13 @@ function gitDirOf(placement: Placement, dotGit: string): string | undefined {
   return target === "" ? undefined : namedBeside(placement, dotGit, target);
 }
 
-// The nearest ancestor of the tree holding a `.git` that is not a directory, or a directory with a `HEAD`, as the
-// walk settles on one (a `.git` directory without `HEAD` is passed over); a laid tree's ancestors on this host are
-// not the fence's, so above the tree the walk goes on only where the tree is the workspace itself.
-function checkoutOf(placement: Placement): string | undefined {
+/**
+ * The nearest ancestor of the tree holding a `.git` that is not a directory, or a directory with a `HEAD`, as the
+ * walk settles on one (a `.git` directory without `HEAD` is passed over), where Codex finds its project root and
+ * the repository it keys its workspaces object by; a laid tree's ancestors on this host are not the fence's, so
+ * above the tree the walk goes on only where the tree is the workspace itself.
+ */
+export function checkoutOf(placement: Placement): string | undefined {
   const { tree, workspace } = placement;
   const start = directoryStandsAt(tree) ? tree : dirname(tree);
   for (let base = start; ; ) {
