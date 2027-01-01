@@ -10,6 +10,8 @@
 // itself outside the container; one that mounted an npm launcher's package alone would leave the platform package
 // it resolves outside; one that took any package.json above a binary as its package would mount a home; one that
 // bound the package root at its host path alone would refuse a session recorded in the checkout verbatim runs from.
+// A run whose workspace is a caller's directory that copied it would refuse a checkout by its size, and one that
+// bound it writable would let the harness's writes reach the caller's files.
 import { expect, onTestFinished, setDefaultTimeout, spyOn, test, vi } from "bun:test";
 import {
   existsSync,
@@ -86,6 +88,7 @@ import { documentRead } from "../../helpers/atif/stream.ts";
 import { ownProfile } from "../../helpers/contract/profile-reads.ts";
 import { SANDBOX_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
+import { treeSnapshot } from "../../helpers/host/fs.ts";
 import { exampleBinary } from "../../helpers/profile/example.ts";
 import { withoutOrigins } from "../../request/fixtures.ts";
 import { CLAIM, failedAs, measuredClaim } from "./fixtures.ts";
@@ -103,15 +106,15 @@ const FILES = (placement: Placement) =>
   PROBE.flatMap((suite) => suite.files(placement)).map(laidText);
 const PROFILE = exampleProfile();
 
-function options(fence: FenceChoice, notices: string[]): SandboxOptions {
+function options(fence: FenceChoice, notices: string[], claim?: string): SandboxOptions {
   return {
     harness: example,
     homeLayout: "default",
     binary: BINARY,
     model: MODEL,
-    files: FILES,
     configured: [],
     fence,
+    workspace: { kind: "laid", ...(claim === undefined ? {} : { claim }), files: FILES },
     notice: (line) => notices.push(line),
   };
 }
@@ -754,7 +757,7 @@ test.skipIf(INSIDE_PACKAGE)(
 // that root over an empty table (a checkout under an entry the host's root provides is refused for the entry).
 const OVER_NOTHING = planFor({
   at: packageRoot(),
-  tree: "/tmp/verbatim-sandbox-abc/workspace",
+  workspace: { kind: "bind", tree: "/tmp/verbatim-sandbox-abc/workspace" },
   root: "/tmp/verbatim-sandbox-abc",
   needed: [],
   readOnly: [],
@@ -787,17 +790,18 @@ test.skipIf(INSIDE_PACKAGE || ENTRY_REFUSED !== "")(
         configured: [],
         bundle: { from: at, at: join(root, "package") },
       });
-      const planned = planFor({ at, tree, root, ...treesFor("unshare", outside) });
+      const bind = { kind: "bind", tree } as const;
+      const planned = planFor({ at, workspace: bind, root, ...treesFor("unshare", outside) });
       if ("refused" in planned)
         throw new Error(`the claim at the package root was refused: ${planned.refused}`);
-      expect(planned.tree).toBe(tree);
+      expect(planned.workspace).toEqual(bind);
       expect(planned.rebind.some((rebind) => within(at, rebind.at) || within(rebind.at, at))).toBe(
         false,
       );
 
       const carried = mountsFor(root, runtime, BINARY, []);
       expect(carried.readOnly).toEqual([at]);
-      expect(planFor({ at, tree, root, ...treesFor("unshare", carried) })).toEqual({
+      expect(planFor({ at, workspace: bind, root, ...treesFor("unshare", carried) })).toEqual({
         refused: `it covers ${at}`,
       });
     });
@@ -809,12 +813,23 @@ test.skipIf(INSIDE_PACKAGE || ENTRY_REFUSED !== "")(
 // having nothing there, or the open refuses naming every fence's reason, each failure as the host gave it, nothing
 // made. The case under auto measures the fence once, so it runs the branch that measurement names, never a guess,
 // and neither case skips.
-test("under none, a claimed workspace is refused by name before any tree is made, with no notice and nothing left behind", async () => {
+test("under none, a claimed workspace is refused by name before any tree is made, with no notice and nothing left behind; so is a caller's directory bound at its own path, which claims that path", async () => {
+  using callers = mkdtempDisposableSync(join(tmpdir(), "verbatim-callers-"));
   using tmp = tmpdirScope("verbatim-run-test-");
   const notices: string[] = [];
 
-  await expect(openSandbox({ ...options("none", notices), workspaceAt: CLAIM })).rejects.toThrow(
+  await expect(openSandbox(options("none", notices, CLAIM))).rejects.toThrow(
     `--fence none: ${NONE_UNPLACED}, so it shows no tree at ${CLAIM}`,
+  );
+  // A named workspace without a recorded cwd is bound at its own path, under the run's upper, so the fence is asked
+  // for that path as for any claim: a tree the harness wrote into directly would be the caller's.
+  const tree = realpathSync(callers.path);
+  const bound: SandboxOptions = {
+    ...options("none", notices),
+    workspace: { kind: "bound", tree, claim: tree, files: () => [] },
+  };
+  await expect(openSandbox(bound)).rejects.toThrow(
+    `--fence none: ${NONE_UNPLACED}, so it shows no tree at ${tree}`,
   );
   expect(notices).toEqual([]);
   expect(tmp.leftovers()).toEqual([]);
@@ -825,12 +840,12 @@ const CLAIMED =
   "or the open is refused naming every fence's reason, the refusal carrying each backend's failure as measured, with no notice and nothing left behind";
 
 test(CLAIMED, async () => {
-  const CLAIMING = await measuredClaim(CLAIM, BINARY);
+  const CLAIMING = await measuredClaim(CLAIM, BINARY, { kind: "bind" });
   if (!CLAIMING.placed) {
     using tmp = tmpdirScope("verbatim-run-test-");
     const notices: string[] = [];
 
-    const opening = openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
+    const opening = openSandbox(options("auto", notices, CLAIM));
     await expect(opening).rejects.toBeInstanceOf(NoFenceError);
     await expect(opening).rejects.toThrow(`no fence shows the workspace at ${CLAIM}: `);
     await expect(opening).rejects.toMatchObject({ at: CLAIM, probes: failedAs(CLAIMING.probes) });
@@ -841,7 +856,7 @@ test(CLAIMED, async () => {
 
   const stood = existsSync(CLAIM);
   const notices: string[] = [];
-  await using sandbox = await openSandbox({ ...options("auto", notices), workspaceAt: CLAIM });
+  await using sandbox = await openSandbox(options("auto", notices, CLAIM));
 
   expect(sandbox.workspace).toBe(CLAIM);
   expect(sandbox.tree).toBe(join(sandbox.root, "workspace"));
@@ -874,4 +889,103 @@ test(CLAIMED, async () => {
   const steps = (await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps ?? [];
   expect(steps[1]?.actions?.[0]?.output).toEqual([{ type: "text", text: "Milk, eggs, bread.\n" }]);
   expect(existsSync(CLAIM)).toBe(stood);
+});
+
+// The example's script wrapped by a launcher that writes a file into its cwd before every turn, as a harness that
+// writes into its workspace does: the example reads nothing it did not have, so the request is the example's own.
+// It sits in a directory of its own, apart from the caller's, which the fence mounts as the binary's, with the
+// example's program bundled beside it as the example's own fetch lays one, since the fence shows the package at
+// the bundle's path alone; the program runs nothing when imported.
+async function writingLauncher(dir: string, binary: Binary): Promise<Binary> {
+  await example.launch.fetch(binary.version, dir);
+  const path = join(dir, "writing.mjs");
+  writeFileSync(
+    path,
+    [
+      'import { writeFileSync } from "node:fs";',
+      'import { main } from "./program.mjs";',
+      "",
+      'writeFileSync("written-by-the-run.txt", "x");',
+      `await main(process.argv.slice(2), process.env, process.cwd(), ${JSON.stringify(binary.version)});`,
+      "",
+    ].join("\n"),
+  );
+
+  return { path, version: binary.version };
+}
+
+// A run whose workspace is a caller's directory: the fence shows that directory at the claim as the lower of an
+// overlay whose upper takes the run's writes, so the harness reads the caller's files there, writes beside them, and
+// the caller's directory is byte for byte as it was; nothing of it is copied, so its size decides nothing. Where no
+// fence shows it, the open refuses naming every fence's reason. The claim is the recorded cwd, a path every host's
+// planner accepts; a directory claimed at its own path asks the fence the same way (the refusal under none above).
+const BOUND_RUN =
+  "through the fence auto picks here, a caller's directory bound at the recorded cwd is the harness's workspace: " +
+  "it reads the caller's files, its write lands above them, the derived request is the live one, and the " +
+  "directory is byte for byte as it was; or the open is refused naming every fence's reason";
+
+test(BOUND_RUN, async () => {
+  // The caller's directory and the launcher's stand under the run's temp directory, outside the scope the
+  // sandbox's leftovers are read in.
+  using callers = mkdtempDisposableSync(join(tmpdir(), "verbatim-callers-"));
+  using launchers = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-"));
+  using tmp = tmpdirScope("verbatim-run-test-");
+  const tree = realpathSync(callers.path);
+  writeFileSync(join(tree, "AGENTS.md"), "Keep every answer under ten words.\n");
+  writeFileSync(join(tree, "notes.txt"), "Milk, eggs, bread.\n");
+  const before = treeSnapshot(tree);
+  const claim = CLAIM;
+  const writing = await writingLauncher(launchers.path, BINARY);
+  const bound = (notices: string[]): SandboxOptions => ({
+    ...options("auto", notices),
+    binary: writing,
+    workspace: { kind: "bound", tree, claim, files: () => [] },
+  });
+  const CLAIMING = await measuredClaim(claim, writing, { kind: "overlay", lower: tree });
+  if (!CLAIMING.placed) {
+    const notices: string[] = [];
+
+    const opening = openSandbox(bound(notices));
+    await expect(opening).rejects.toBeInstanceOf(NoFenceError);
+    await expect(opening).rejects.toMatchObject({ at: claim, probes: failedAs(CLAIMING.probes) });
+    expect(notices).toEqual([]);
+    expect(treeSnapshot(tree)).toEqual(before);
+    return;
+  }
+
+  const notices: string[] = [];
+  {
+    await using sandbox = await openSandbox(bound(notices));
+
+    expect(sandbox.workspace).toBe(claim);
+    expect(sandbox.tree).toBe(tree);
+    expect(existsSync(join(sandbox.root, "workspace"))).toBe(false);
+    const sessionId = await seeded(sandbox);
+    const run = await sandbox.run({
+      turn: NOTES_QUESTION,
+      sessionId,
+      turns: [readFileTurn(`${claim}/notes.txt`), textTurn("It lists milk, eggs, and bread.")],
+    });
+    expect(run.stderr).toBe("");
+    expect(run.exitCode).toBe(0);
+    const [request] = await scriptedRequests(run.requestsLog);
+    expect(request?.system?.[0]?.text).toContain("Keep every answer under ten words.");
+    expect(request).toEqual(
+      withoutOrigins(
+        deriveRequest(
+          sessionWith([]),
+          ownProfile(PROFILE),
+          NOTES_QUESTION,
+          sandboxPlacement(sandbox),
+          {},
+        ),
+      ),
+    );
+    const steps = (await sessionAfter(sandbox, sessionId)).trajectory.trajectories[0]?.steps ?? [];
+    expect(steps[1]?.actions?.[0]?.output).toEqual([
+      { type: "text", text: "Milk, eggs, bread.\n" },
+    ]);
+  }
+  expect(treeSnapshot(tree)).toEqual(before);
+  expect(tmp.leftovers()).toEqual([]);
 });

@@ -1,8 +1,10 @@
 // The temp tree a run lives in: a temp root holding the user home, the harness home the plug-in lays under it, the
-// user home's config dir, the workspace's tree, with the placement files laid in, and the harness's own temp
-// directory; and a runtime directory beside the root, short because a Unix socket path under it has 108 bytes on
-// Linux. The workspace the plug-in is told is the path the run claims, which the fence shows the tree at, so a
-// path derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
+// user home's config dir, the workspace's tree when the workspace is the sandbox's own, with the placement files
+// laid in, and the harness's own temp directory; and a runtime directory beside the root, short because a Unix
+// socket path under it has 108 bytes on Linux. A caller's directory is the tree as it stands: nothing is made or
+// laid there, the fence shows it at the claim under an upper of the run's own, and the root goes without touching
+// it. The workspace the plug-in is told is the path the run claims, which the fence shows the tree at, so a path
+// derived from it (a memory file under its slug) is laid for that path. Disposed whole, and removed too when
 // laying fails.
 //
 // The root and the runtime directory each hold an owner marker, this process's pid and start time, and every open
@@ -34,6 +36,7 @@ import {
   type RootOwner,
   rootOwnerFile,
   type SandboxPaths,
+  type SandboxWorkspace,
 } from "./records.ts";
 import { listedThenMissing } from "./util.ts";
 
@@ -78,13 +81,14 @@ export function sandboxPlacement(paths: SandboxPaths): Placement {
 }
 
 // The default harness home is the plug-in's own under the user home; one placed anywhere else would be written outside
-// the tree the sandbox removes. A home apart sits beside the user home, where nothing laid under it can land.
+// the tree the sandbox removes. A home apart sits beside the user home, where nothing laid under it can land. The
+// tree is the sandbox's own under the root, or the caller's directory as given.
 function pathsUnder(
   root: string,
   runtimeDir: string,
   layout: HomeLayout,
   homeUnder: (userHome: string) => string,
-  claim: string | undefined,
+  workspace: SandboxWorkspace,
 ): SandboxPaths {
   const userHome = join(root, USER_HOME_DIR);
   const home = layout === "apart" ? join(root, APART_HOME_DIR) : resolve(homeUnder(userHome));
@@ -92,7 +96,8 @@ function pathsUnder(
     throw new Error(`the harness home ${home} is not under the sandbox's user home ${userHome}`);
   }
 
-  const tree = join(root, WORKSPACE_DIR);
+  const own = join(root, WORKSPACE_DIR);
+  const tree = workspace.kind === "bound" ? workspace.tree : own;
 
   return {
     root,
@@ -101,7 +106,7 @@ function pathsUnder(
     configDir: join(userHome, CONFIG_DIR),
     tempDir: join(root, TEMP_DIR),
     runtimeDir,
-    workspace: claim ?? tree,
+    workspace: workspace.claim ?? own,
     tree,
   };
 }
@@ -231,10 +236,10 @@ async function sweepStale(root: string, kind: RootKind): Promise<void> {
  *
  * @param layout - whether the harness home is the plug-in's default under the user home or a directory apart
  * @param homeUnder - the plug-in's rule for the harness home under an user home
- * @param files - the entries to lay, given the placement as the run has it; read twice, the workspace's entries laid
- *   first and the homes' read again once the workspace stands, since a home path may follow what the laid tree says
- *   (a memory file under the tree's own project root)
- * @param claim - the path the run claims as the workspace, which the fence shows the tree at; absent, the tree itself
+ * @param workspace - the sandbox's own tree, made and laid, or a caller's directory, left as it stands; each with
+ *   the entries to lay, given the placement as the run has it: a laid tree's read twice, its own entries laid first
+ *   and the homes' read again once it stands, since a home path may follow what the tree says (a memory file under
+ *   the tree's own project root); a bound tree's once, since it stood before
  * @throws {Error} a default harness home is not under the user home, a placement file's path escapes its root, a
  *   copy's source is gone since the walk listed it, the tree, the runtime directory, or a marker could not be made,
  *   or a root or runtime directory an earlier run left could not be removed; nothing is left behind
@@ -242,8 +247,7 @@ async function sweepStale(root: string, kind: RootKind): Promise<void> {
 export async function makeHome(
   layout: HomeLayout,
   homeUnder: (userHome: string) => string,
-  files: (placement: Placement) => readonly Laid[],
-  claim?: string,
+  workspace: SandboxWorkspace,
 ): Promise<SandboxHome> {
   await using stack = new AsyncDisposableStack();
   const root = stack.use(tempRoot(ROOT_PREFIX));
@@ -252,17 +256,21 @@ export async function makeHome(
   const runtime = stack.use(runtimeRoot());
   await sweepStale(runtime.path, SANDBOX_RUNTIME);
 
-  const paths = pathsUnder(root.path, runtime.path, layout, homeUnder, claim);
+  const paths = pathsUnder(root.path, runtime.path, layout, homeUnder, workspace);
   await mkdir(paths.configDir, { recursive: true });
   await mkdir(paths.home, { recursive: true });
-  await mkdir(paths.tree, { recursive: true });
+  if (workspace.kind === "laid") await mkdir(paths.tree, { recursive: true });
   await mkdir(paths.tempDir);
   const placement = sandboxPlacement(paths);
   const underWorkspace = (entry: Laid): boolean => entry.root === "workspace";
-  await lay(paths, files(placement).filter(underWorkspace));
+  const entries = workspace.files(placement);
+  await lay(paths, entries.filter(underWorkspace));
+  // The homes' entries are read again once a laid workspace stands, since a home path may follow what the tree
+  // says; a bound tree stood before the sandbox did, so its one reading holds.
+  const homes = workspace.kind === "bound" ? entries : workspace.files(placement);
   await lay(
     paths,
-    files(placement).filter((entry) => !underWorkspace(entry)),
+    homes.filter((entry) => !underWorkspace(entry)),
   );
 
   const kept = stack.move();

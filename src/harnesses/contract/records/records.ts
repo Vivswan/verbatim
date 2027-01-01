@@ -68,7 +68,7 @@ export type Roots = SessionTarget;
 
 /**
  * The roots, and `tree`, the directory on this host holding the workspace's files: the workspace itself, or the
- * laid tree a fenced run shows at the workspace, which the harness then has as its cwd. A derive reads the files
+ * caller's directory a fenced run binds at the workspace, which the harness then has as its cwd. A derive reads the files
  * under `tree` and names them under `workspace`, as the harness does; a launcher, inside the fence, has them at
  * the workspace and takes the roots alone.
  */
@@ -92,7 +92,7 @@ interface HostMounts {
   readonly binds: readonly Rebind[];
 }
 
-/** A fence's filesystem over an image of its own: a blank root showing the binds alone, the fence's own and the laid tree at the claimed workspace. */
+/** A fence's filesystem over an image of its own: a blank root showing the binds alone, the fence's own and the workspace's tree at the claimed workspace. */
 interface ImageMounts {
   readonly base: "image";
   readonly binds: readonly Rebind[];
@@ -164,7 +164,7 @@ export function laidPath(placement: Placement, named: string): string {
   return under === "" ? tree : join(tree, under);
 }
 
-/** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which is laid whole. */
+/** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which the fence shows as it stands. */
 export type HomeRoot = "home" | "userHome";
 
 /**

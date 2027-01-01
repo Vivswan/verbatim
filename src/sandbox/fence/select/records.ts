@@ -28,22 +28,35 @@ export interface PlanMount extends Rebind {
 }
 
 /**
- * How a fence shows the laid tree at the path a run claims, decided from the paths and the links on this host and
+ * What a plan shows at the claim: the sandbox's own tree, bound writable (`bind`); or a caller's directory as the
+ * read-only lower of an overlay whose upper is the run's own (`overlay`), so the run's writes land above the lower
+ * and never in it. `upper` is the directory under the temp root where a fence keeps the overlay's written files and
+ * the kernel's work directory when its runtime mounts the overlay from this host (the container), or mounts its own
+ * tmpfs holding them at that path (the `unshare` prelude); bwrap, whose upper is a tmpfs of its own, ignores it.
+ * The lower's own path, where the fence shows it, is among the plan's rebinds, read-only.
+ */
+export type PlanWorkspace =
+  | { readonly kind: "bind"; readonly tree: string }
+  | { readonly kind: "overlay"; readonly lower: string; readonly upper: string };
+
+/**
+ * How a fence shows a workspace at the path a run claims, decided from the paths and the links on this host and
  * rendered by each backend: the claim's top-level entry made fresh inside the fence, so no mount point is ever made
  * on this host; the trees the run needs under that entry bound back, in mount order, each at its own path (a PATH
  * entry that is a link at the link's path, from its target, read-only; a configured path's source at its spelling,
- * read-only, or at its real place where a bound tree shows the spelling as a link); the tree bound at the claim,
- * which is the program's cwd; and a path under the temp root a backend may stage a mount at. The bundle is the
- * mounts', bound after the rebinds and before the tree.
+ * read-only, or at its real place where a bound tree shows the spelling as a link), and a layered lower read-only
+ * over its own path, wherever that stands; the workspace shown at the claim, which
+ * is the program's cwd; and a path under the temp root a backend may stage a mount at. The bundle is the mounts',
+ * bound after the rebinds and before the workspace.
  */
 export interface RootPlan {
-  readonly tree: string;
+  readonly workspace: PlanWorkspace;
   readonly entry: string;
   readonly rebind: readonly PlanMount[];
   readonly scratch: string;
 }
 
-/** A program to run inside a fence: a shipped script by its path on this host, its arguments, where it runs, the plan that shows the laid tree there when the run claims another path, and the mounts a backend that mounts binds. */
+/** A program to run inside a fence: a shipped script by its path on this host, its arguments, where it runs, the plan that shows a workspace there when the run claims a path, and the mounts a backend that mounts binds. */
 export interface FencedProgram {
   readonly script: string;
   readonly args: readonly string[];
@@ -77,13 +90,21 @@ export const CONTROL_FAILED = 70;
  */
 export type FailureKind = "absent" | "refused" | "no-plan" | "broken";
 
-/** One backend: the tool it is made with, the reason it cannot be tried here, the argv that runs a program inside it, and how a control's non-zero exit reads under it. */
+/**
+ * One backend: the tool it is made with, the reason it cannot be tried here, the argv that runs a program inside
+ * it, how a control's non-zero exit reads under it, and what a run under a plan needs made on this host before it
+ * and leaves there after it that the fence's own user cannot remove (a runtime's daemon mounts an overlay as root
+ * from directories under the plan's upper, and the kernel makes its work directory root's; a fence whose upper is
+ * its own tmpfs needs and leaves nothing). Both are synchronous, since a release runs on a signal too.
+ */
 export interface FenceBackend {
   readonly name: Fence;
   readonly tool: string;
   absent(): string | undefined;
   wrap(program: FencedProgram): readonly string[];
   exited(code: number): FailureKind;
+  prepare(plan: RootPlan): void;
+  release(plan: RootPlan): void;
 }
 
 /** What the outbound connection showed: no route, an answering host, or nothing conclusive. */
@@ -120,22 +141,33 @@ export interface FailedFence {
 /** How one backend's probe ended. */
 export type FenceProbe = WorkingFence | FailedFence;
 
-/** What a pick is asked to show at a path, when a run claims one: the path, and the mounts a run over a temp root needs. */
+/** How a pick is asked to show the workspace at the claim: the sandbox's own tree bound, or a caller's directory layered, its lower named so the pick judges the run's own plan first (the control's writes go to a scratch tree either way). */
+export type PlacedWorkspace =
+  { readonly kind: "bind" } | { readonly kind: "overlay"; readonly lower: string };
+
+/** What a pick is asked to show at a path, when a run claims one: the path, how the workspace is shown there, and the mounts a run over a temp root needs. */
 export interface Placing {
   readonly at: string;
+  readonly workspace: PlacedWorkspace;
   mounts(root: string): FenceMounts;
 }
 
 /**
  * What a pick is asked for a run: a claim with its placing, whose mounts carry the configured paths; or no claim,
  * with the mounts a run over a temp root needs, which the network control's program carries so a backend that
- * refuses them (a path under an entry it remakes) is passed over by `auto` rather than thrown at the run.
+ * refuses them (a path under an entry it remakes) is passed over by `auto` rather than thrown at the run. The
+ * claimless asking never has an `at`, so a `Placing` handed bare, which has one and mounts, is refused by the type
+ * instead of read as a claimless asking.
  */
 export type Asking =
   | { readonly placing: Placing; readonly mounts?: undefined }
-  | { readonly placing?: undefined; readonly mounts: (root: string) => FenceMounts };
+  | {
+      readonly placing?: undefined;
+      readonly at?: undefined;
+      readonly mounts: (root: string) => FenceMounts;
+    };
 
-/** What a pick settled on: the backend to run through, which shows the laid tree at the claim when a run made one, and every probe that led there. */
+/** What a pick settled on: the backend to run through, which shows the workspace at the claim when a run made one, and every probe that led there. */
 export interface PickedFence {
   readonly backend: FenceBackend;
   readonly probes: readonly FenceProbe[];

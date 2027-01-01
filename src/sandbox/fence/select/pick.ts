@@ -1,16 +1,17 @@
 // Which fence a run goes through. A named backend is probed and refused when its network control fails; `auto`
 // takes the first of bwrap, unshare, the container runtimes whose control passes, else none with a notice naming
 // each failure. The controls are the shipped scripts run inside the backend, never the backend's own word. A run
-// that claims a path asks a second control of each backend, that it shows a tree at that path, and a backend
-// failing it fails its probe: `auto` takes the first passing both, and with none left the run is refused naming
-// every backend's reason, never run in another tree; none shows no tree at a claim, so a claim under it is refused.
+// that claims a path asks a second control of each backend, that it shows a tree at that path as the plan says,
+// and a backend failing it fails its probe: `auto` takes the first passing both, and with none left the run is
+// refused naming every backend's reason, never run in another tree; none shows no tree at a claim, so a claim
+// under it is refused.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { parsedObject } from "../../../shared/json.ts";
-import { tempRoot } from "../../../shared/temp.ts";
+import { rootRelease, tempRoot } from "../../../shared/temp.ts";
 import {
   firstLine,
   packageRoot,
@@ -23,8 +24,15 @@ import { containers } from "../backends/container.ts";
 import { NONE_NOTICE, NONE_UNPLACED, none } from "../backends/none.ts";
 import { unshare } from "../backends/unshare.ts";
 import { describeCheck, fenceHolds, parseNetworkCheck } from "../control/network.ts";
-import { parsePlacementReading, placementMismatch } from "../control/placement.ts";
-import { onOneLine, planFor, treesFor } from "./plan.ts";
+import {
+  parsePlacementReading,
+  placementMismatch,
+  REMOVED_TEXT,
+  SHOWN_TEXT,
+  TREE_FILES,
+  treeMismatch,
+} from "../control/placement.ts";
+import { onOneLine, planFor, shownAs, treesFor } from "./plan.ts";
 import {
   type Asking,
   BINDINGS,
@@ -32,11 +40,13 @@ import {
   type FailureKind,
   type FenceBackend,
   type FenceChoice,
+  type FenceMounts,
   type FenceProbe,
   type FirstWorking,
   NoFenceError,
   type PickedFence,
   type Placing,
+  type RootPlan,
 } from "./records.ts";
 
 /** The backends `auto` tries, in order: bwrap, unshare, then the container runtimes. */
@@ -65,52 +75,17 @@ function controlEnv(): Readonly<Record<string, string | undefined>> {
   return { ...process.env, LC_ALL: "C" };
 }
 
-// Why a backend shows no tree at the claim, in kind and in words, or nothing when its placement control passed. A
-// fence that binds nothing has no plan; one binding over the host's tree needs the claim's entry to stand there; the
-// rest is the control's word, run over a scratch root laid like a run's, since the plan binds the root back under
-// the entry and the run reads its input under it, the bundle's mount point made where the run makes its own. A
-// control that cannot start is a failure with the reason, never a throw.
-async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Failure | undefined> {
-  const binding = BINDINGS[backend.name];
-  if (binding === "none") return { kind: "no-plan", reason: NONE_UNPLACED };
-
-  using scratch = tempRoot(PLACEMENT_PREFIX);
-  const tree = join(scratch.path, TREE_DIR);
-  const marker = join(scratch.path, MARKER_FILE);
-  mkdirSync(tree);
-  writeFileSync(marker, MARKER_TEXT);
-  const mounts = placing.mounts(scratch.path);
-  mkdirSync(mounts.bundle.at, { recursive: true });
-  let planned: ReturnType<typeof planFor>;
-  try {
-    planned = planFor({
-      at: placing.at,
-      tree,
-      root: scratch.path,
-      ...treesFor(backend.name, mounts),
-    });
-  } catch (error) {
-    return { kind: "no-plan", reason: `the plan could not read this host: ${messageOf(error)}` };
-  }
-  if ("refused" in planned) return { kind: "no-plan", reason: planned.refused };
-  if (binding === "host") {
-    const entry = planned.entry;
-    try {
-      if (!isPresent(entry)) {
-        return {
-          kind: "no-plan",
-          reason: `its top-level entry ${entry} does not exist on this host`,
-        };
-      }
-    } catch (error) {
-      const detail = messageOf(error);
-      return {
-        kind: "broken",
-        reason: `its top-level entry ${entry} cannot be looked up on this host: ${detail}`,
-      };
-    }
-  }
-
+// The control run inside the backend under the plan, and what it says: the reading's mismatch, the host tree's
+// after it, or nothing when both hold. A control that cannot start, its command included, is a failure with the
+// reason, never a throw.
+async function controlled(
+  backend: FenceBackend,
+  placing: Placing,
+  planned: RootPlan,
+  tree: string,
+  marker: string,
+  mounts: FenceMounts,
+): Promise<Failure | undefined> {
   let argv: readonly string[];
   try {
     argv = backend.wrap({
@@ -150,11 +125,110 @@ async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Fail
     };
   }
 
-  const mismatch = placementMismatch(reading, { at: placing.at, tree, marker: MARKER_TEXT });
+  const mismatch =
+    placementMismatch(reading, { at: placing.at, marker: MARKER_TEXT }) ??
+    treeMismatch(tree, placing.workspace.kind);
 
   return mismatch === undefined
     ? undefined
     : { kind: "broken", reason: `under ${backend.tool}, ${mismatch}` };
+}
+
+// The plan for `input`, or its refusal; a plan that could not read this host (its view's walk refused) is a
+// refusal by that reason, never a throw out of the pick.
+function plannedOrRefused(input: Parameters<typeof planFor>[0]): ReturnType<typeof planFor> {
+  try {
+    return planFor(input);
+  } catch (error) {
+    return { refused: `the plan could not read this host: ${messageOf(error)}` };
+  }
+}
+
+// What disposing `held` throws, in one line, or nothing.
+function disposalFailure(held: Disposable): string | undefined {
+  try {
+    held[Symbol.dispose]();
+
+    return undefined;
+  } catch (error) {
+    return firstLine(messageOf(error));
+  }
+}
+
+// Why a backend shows no tree at the claim, in kind and in words, or nothing when its placement control passed. A
+// fence that binds nothing has no plan; one binding over the host's tree needs the claim's entry to stand there; the
+// rest is the control's word, run over a scratch root laid like a run's, since the plan binds the root back under
+// the entry and the run reads its input under it, the bundle's mount point made where the run makes its own, the
+// two planted files in the tree the control reads and writes. What the backend leaves under the plan's upper is
+// released before the scratch goes, on a signal too, a failure there the probe's beside the control's own.
+async function unplacedBy(backend: FenceBackend, placing: Placing): Promise<Failure | undefined> {
+  const binding = BINDINGS[backend.name];
+  if (binding === "none") return { kind: "no-plan", reason: NONE_UNPLACED };
+
+  // The scratch root and, later, the release in one stack: disposed once on the control's path, inside its
+  // diagnostic, and at the scope's end on every other path; a stack already disposed does nothing the second time,
+  // whatever its first disposal threw (a work directory the release left root's), so nothing throws twice.
+  using scratch = new DisposableStack();
+  const root = scratch.use(tempRoot(PLACEMENT_PREFIX)).path;
+  const tree = join(root, TREE_DIR);
+  const marker = join(root, MARKER_FILE);
+  mkdirSync(tree);
+  writeFileSync(join(tree, TREE_FILES.shown), SHOWN_TEXT);
+  writeFileSync(join(tree, TREE_FILES.removed), REMOVED_TEXT);
+  writeFileSync(marker, MARKER_TEXT);
+  const mounts = placing.mounts(root);
+  mkdirSync(mounts.bundle.at, { recursive: true });
+  const trees = treesFor(backend.name, mounts);
+  // The control writes into its scratch tree, but the run shows the caller's own directory, or a tree laid under
+  // its temp root, and mounts its own plan: that plan is judged first, configured paths included, and a plan that
+  // refuses it refuses here, so the pick moves on, never the run. The control reads the tree and the marker alone,
+  // and a configured path inside the caller's directory is carried by that directory's read-only bind, which the
+  // scratch tree has no counterpart of, so a layered scratch plan is made with no configured path at all.
+  const layered = placing.workspace.kind === "overlay";
+  if (layered) {
+    const own = plannedOrRefused({ at: placing.at, workspace: placing.workspace, root, ...trees });
+    if ("refused" in own) return { kind: "no-plan", reason: own.refused };
+  }
+  const planned = plannedOrRefused({
+    at: placing.at,
+    workspace: shownAs(placing.workspace.kind, tree),
+    root,
+    ...(layered ? { ...trees, configured: [] } : trees),
+  });
+  if ("refused" in planned) return { kind: "no-plan", reason: planned.refused };
+  if (binding === "host") {
+    const entry = planned.entry;
+    try {
+      if (!isPresent(entry)) {
+        return {
+          kind: "no-plan",
+          reason: `its top-level entry ${entry} does not exist on this host`,
+        };
+      }
+    } catch (error) {
+      const detail = messageOf(error);
+      return {
+        kind: "broken",
+        reason: `its top-level entry ${entry} cannot be looked up on this host: ${detail}`,
+      };
+    }
+  }
+
+  try {
+    backend.prepare(planned);
+  } catch (error) {
+    return { kind: "broken", reason: `under ${backend.tool}, ${firstLine(messageOf(error))}` };
+  }
+  const released = scratch.use(rootRelease(() => backend.release(planned)));
+  const failure = await controlled(backend, placing, planned, tree, marker, mounts);
+  // The release, then the scratch: a failure of either is the probe's, named after the control's own, since a
+  // scratch the release left root's would throw out of its disposal and take the diagnostic with it.
+  const after = [disposalFailure(released), disposalFailure(scratch)]
+    .filter((reason) => reason !== undefined)
+    .map((reason) => `under ${backend.tool}, ${reason}`);
+  if (after.length === 0) return failure;
+
+  return { kind: "broken", reason: [failure?.reason, ...after].filter(Boolean).join("; ") };
 }
 
 /** Run the controls inside one backend; the result says whether the backend can be trusted here, and with a claim, whether it shows a tree there. */
@@ -241,7 +315,7 @@ export async function firstWorking(
 }
 
 /**
- * Settle the fence a run goes through, one that shows the laid tree at the claim when the run made one.
+ * Settle the fence a run goes through, one that shows the workspace at the claim when the run made one.
  *
  * @throws {Error} a backend named outright is absent or failed a control here, or none shows a tree at a claim
  * @throws {NoFenceError} no backend `auto` tries shows a tree at the claim; it carries every probe

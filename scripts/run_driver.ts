@@ -88,7 +88,10 @@ async function failureOf(
 
 /** Run the turn in a sandbox tree of its own, removed however the run ends; why it is no proof, or nothing. */
 async function turn(dist: string): Promise<string | undefined> {
-  await using home = await makeHome("default", example.launch.homeUnder, () => []);
+  await using home = await makeHome("default", example.launch.homeUnder, {
+    kind: "laid",
+    files: () => [],
+  });
   const input = inputFor(home.paths, dist);
   const inputPath = join(home.paths.root, INPUT_FILE);
   const resultPath = join(home.paths.root, RESULT_FILE);

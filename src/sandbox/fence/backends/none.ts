@@ -24,4 +24,6 @@ export const none: FenceBackend = {
   absent: () => undefined,
   wrap,
   exited: () => "broken",
+  prepare: () => {},
+  release: () => {},
 };

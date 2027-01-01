@@ -3,10 +3,14 @@
 // bound back, so a harness spelling /tmp itself leaves nothing on the host. bwrap raises loopback inside the
 // namespace itself. A container runtime that forbids the mount namespace bwrap needs fails the control with
 // bwrap's own message, which the probe reports. A plan is rendered as flags in mount order: the tmpfs over the
-// claim's entry, the trees bound back into it (a configured path read-only), the bundle read-only at its own path
-// under the temp root, the tree at the claim; every mount point is made in a tmpfs or under the temp root, never
-// elsewhere on this host, and the program is started from the bundle. `--cap-drop ALL` takes every capability from
-// the program, a UID 0 caller's included, which bwrap would otherwise let it keep, so the cover stays.
+// claim's entry, the trees bound back into it (a configured path read-only; a layered lower read-only over its own
+// path, where the plan puts it), the bundle read-only at its own path under the temp root, the workspace at the
+// claim; every mount point is made in a tmpfs, under the temp root, or over a directory that stands, never
+// elsewhere on this host, and the program is started from the bundle. A caller's directory is the lower of an
+// overlay whose upper is a tmpfs of bwrap's own, reachable by no path inside and gone when the run ends; bwrap
+// opens the lower and names it to the kernel by its descriptor's /proc/self/fd path, so the caller's spelling never
+// enters the overlay's options and needs no escaping. `--cap-drop ALL` takes every capability from the program, a
+// UID 0 caller's included, which bwrap would otherwise let it keep, so the mounts stay.
 
 import { uniq } from "es-toolkit";
 import { rebased } from "../../../shared/fs.ts";
@@ -16,6 +20,7 @@ import type {
   FenceBackend,
   FencedProgram,
   PlanMount,
+  PlanWorkspace,
   RootPlan,
 } from "../select/records.ts";
 import { hostCommand, toolAbsent } from "../select/util.ts";
@@ -26,6 +31,12 @@ function bound(mounts: readonly PlanMount[]): readonly string[] {
   return mounts.flatMap((mount) => [mount.readOnly ? "--ro-bind" : "--bind", mount.from, mount.at]);
 }
 
+function shown(workspace: PlanWorkspace, cwd: string): readonly string[] {
+  if (workspace.kind === "bind") return ["--bind", workspace.tree, cwd];
+
+  return ["--overlay-src", workspace.lower, "--tmp-overlay", cwd];
+}
+
 function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
   const { bundle } = program.mounts;
 
@@ -34,9 +45,7 @@ function placing(plan: RootPlan, program: FencedProgram): readonly string[] {
     "--ro-bind",
     bundle.from,
     bundle.at,
-    "--bind",
-    plan.tree,
-    program.cwd,
+    ...shown(plan.workspace, program.cwd),
   ];
 }
 
@@ -86,4 +95,6 @@ export const bwrap: FenceBackend = {
   absent: () => toolAbsent(TOOL),
   wrap,
   exited,
+  prepare: () => {},
+  release: () => {},
 };

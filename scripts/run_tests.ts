@@ -69,8 +69,8 @@ const TIER_MARK = "VERBATIM_TEST_TIER";
 const CONCURRENCY_FLAG = "--max-concurrency";
 const UNIT_COMMAND = ["bun", "test"];
 const E2E_COMMAND = ["bun", "--config=bunfig.e2e.toml", "test"];
-// The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, mountpoint, umount, and
-// rmdir through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
+// The fences' own tools among them: unshare's placement prelude runs mkdir, mount, dirname, umount, and rmdir
+// through the same PATH, so a host that can mount shows it in the unit tier. mkfifo makes the FIFO destination
 // the staged write's tests hand to a reader. taskset pins the CLI to one host thread for the one-permit build.
 const UNIT_TOOLS = [
   "node",
@@ -84,7 +84,6 @@ const UNIT_TOOLS = [
   "mkdir",
   "mount",
   "dirname",
-  "mountpoint",
   "umount",
   "rmdir",
   "mkfifo",

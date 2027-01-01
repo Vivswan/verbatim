@@ -9,6 +9,7 @@ The template plug-in, a script in the package that the unit tier builds in place
 ### unverified
 
 - `wrapping` the build reads fewer than two distinct tool results to take a framing from, as every build of the script reports
+- `bound-workspace` a workspace AGENTS.md that is a link to a target outside the tree: the derive follows it as the user's machine does; bwrap and `unshare` carry a target outside the entries they make fresh (the claim's top-level entry and the covered `/tmp`, GAPS.md's fresh-entry rule), every fence one a configured bind carries, the container nothing else, so `--check` differs on such a workspace until the fence carries it
 
 ### settled
 

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execa } from "execa";
 import { runCollected } from "../../src/sandbox/process/util.ts";
-import { rootWriter, tempRoot } from "../../src/shared/temp.ts";
+import { rootRelease, rootWriter, tempRoot } from "../../src/shared/temp.ts";
 
 const IDLE = "idle";
 const SUBPROCESS = "subprocess";
@@ -21,6 +21,7 @@ const LIFETIME = "lifetime";
 const COLLECTED = "collected";
 const OUTLIVED = "outlived";
 const UNREMOVABLE = "unremovable";
+const RELEASED = "released";
 const SPAWNER = "spawner";
 const GRANDCHILD = "grandchild";
 const MODES = [
@@ -36,12 +37,14 @@ const MODES = [
   COLLECTED,
   OUTLIVED,
   UNREMOVABLE,
+  RELEASED,
   SPAWNER,
   GRANDCHILD,
 ];
 const STAY = "stay";
 const HELD_DIR = "held";
 const READ_ONLY = 0o555;
+const WRITABLE = 0o755;
 // Where the spawner leaves its grandchild's pid for the test: beside the roots, never under one.
 const PIDFILE = join(tmpdir(), "grandchild.pid");
 const PREFIX = "verbatim-temp-test-";
@@ -209,6 +212,16 @@ function withRoot(): void {
     const second = tempRoot(PREFIX);
     say(root.path);
     say(second.path);
+    idle();
+  } else if (mode === RELEASED) {
+    // The root holds a read-only directory with a file, which the registered release makes writable, as the
+    // sandbox's release frees what a daemon left root's: the root goes only when the release ran before it.
+    const held = join(root.path, HELD_DIR);
+    mkdirSync(held);
+    writeFileSync(join(held, "file"), "x");
+    chmodSync(held, READ_ONLY);
+    rootRelease(() => chmodSync(held, WRITABLE));
+    say(root.path);
     idle();
   } else if (mode === LIFETIME) {
     // The four listener counts: before the root, with it, once its teardown has settled, with a writer registered

@@ -1,7 +1,8 @@
 // The bwrap argv is the fence. A tmpfs missing or after the binds, a needed tree left under a fresh entry, the
 // host's /tmp left through (a harness spelling it itself would write on the host), the bundle bound anywhere but
-// where the program is started from, the tree bound anywhere but the claim, or the program started outside it
-// would run the harness in the wrong tree while the network control still passed.
+// where the program is started from, the tree bound anywhere but the claim, a caller's directory bound writable
+// where an overlay was due, or the program started outside it would run the harness in the wrong tree, or write
+// into a caller's, while the network control still passed.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { bwrap } from "../../../../src/sandbox/fence/backends/bwrap.ts";
 import type { RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
@@ -37,7 +38,7 @@ const THROUGH = [
 ];
 const COVERED = ["--tmpfs", "/tmp"];
 const PLAN: RootPlan = {
-  tree: "/tmp/s/workspace",
+  workspace: { kind: "bind", tree: "/tmp/s/workspace" },
   entry: "/home",
   rebind: [
     { from: "/tmp/s", at: "/tmp/s", readOnly: false },
@@ -160,4 +161,36 @@ test("with a plan whose entry is /tmp, one tmpfs covers it", () => {
     "/tmp/example/project",
     ...STARTED,
   ]);
+});
+
+// A caller's directory is the lower of an overlay whose upper is bwrap's own tmpfs (`--tmp-overlay`), so the run's
+// writes never reach it; the plan's upper directory is nothing to bwrap, and the directory's own path is the plan's
+// to bind read-only among the rebinds, so nothing else covers it and the entry's tmpfs and the temp cover stay the
+// ones made.
+test("with an overlay plan: the caller's directory is the overlay's source and the cwd its tmpfs-backed mount, after the entry, the rebinds and the bundle, the program started from the bundle", () => {
+  const argv = bwrap.wrap({
+    script: SCRIPT,
+    args: ARGS,
+    cwd: "/home/example/project",
+    plan: {
+      ...PLAN,
+      workspace: { kind: "overlay", lower: "/srv/checkouts/project", upper: "/tmp/s/overlay" },
+    },
+    mounts: MOUNTS,
+  });
+
+  expect(argv.slice(THROUGH.length + 2 + COVERED.length + PLAN.rebind.length * 3 + 3)).toEqual([
+    "--overlay-src",
+    "/srv/checkouts/project",
+    "--tmp-overlay",
+    "/home/example/project",
+    "--chdir",
+    "/home/example/project",
+    "--",
+    process.execPath,
+    "/tmp/s/package/src/sandbox/process/inside.ts",
+    ...ARGS,
+  ]);
+  expect(argv).not.toContain("/tmp/s/overlay");
+  expect(argv.filter((arg) => arg === "--tmpfs")).toEqual(["--tmpfs", "--tmpfs"]);
 });

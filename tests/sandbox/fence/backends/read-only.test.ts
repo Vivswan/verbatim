@@ -14,22 +14,23 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Rebind } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Fence } from "../../../../src/profile/store/records.ts";
 import { AUTO_ORDER, probeFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import { planFor, treesFor } from "../../../../src/sandbox/fence/select/plan.ts";
-import type { FenceMounts, FenceProbe } from "../../../../src/sandbox/fence/select/records.ts";
-import { packageRoot, runCollected } from "../../../../src/sandbox/process/util.ts";
+import { runCollected } from "../../../../src/sandbox/process/util.ts";
 import { SANDBOX_CAP } from "../../../helpers/host/constants.ts";
 import { HOST_REFUSALS, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
+import { BUNDLE_DIR, claimable, claimUnderTemp, mountsOf, refusalOf, TEMP } from "./fixtures.ts";
 
 setDefaultTimeout(SANDBOX_CAP);
 
-// The claim sits under the temp directory's entry, which the fence makes fresh, so the configured source under that
-// entry is bound there at its own place (a spelling apart from its source is a link the plan refuses).
-const CLAIM_UNDER_TEMP = join(tmpdir(), "verbatim-read-only-claim");
+// The claim stands under the temp directory's entry, so the configured source, the scratch's own directory under
+// that entry, is bound read-only at its own path there (a spelling apart from its source would need a bound tree to
+// carry it, which the planner refuses); where the planner refuses that entry the tests skip by name.
+const CLAIM = claimUnderTemp("verbatim-read-only-claim");
+const CLAIMABLE = claimable(CLAIM, { kind: "bind", tree: join(CLAIM, "..", "tree") });
 
 const MARKER = "the configured source\n";
 const OUTSIDE_MARKER = "the source under a remade entry\n";
@@ -41,8 +42,6 @@ const REMADE_WRITE: Readonly<Record<Fence, string>> = {
   container: "EROFS",
   none: "",
 };
-// The bundle's directory under the scratch root, where a run has verbatim's own package stand.
-const BUNDLE_DIR = "package";
 
 // The program run inside: the marker read through the configured spelling, a write under it, whose error code is
 // the reading, then one under the tree, which must land, and the file under the remade entry read and written
@@ -81,21 +80,6 @@ function scratchUnder(dir: string): Scratch {
   writeFileSync(script, PROBE);
 
   return { root, tree, other, script };
-}
-
-// The mounts over `root`: the pick's own scratch root during a control, the test's root during the probe; the bundle
-// at its own path under the root, as a run's mount table has it.
-function mountsOf(root: string, configured: readonly Rebind[]): FenceMounts {
-  return {
-    writable: [root],
-    readOnly: [],
-    configured,
-    bundle: { from: packageRoot(), at: join(root, BUNDLE_DIR) },
-  };
-}
-
-function refusalOf(probe: FenceProbe): string {
-  return probe.works ? "" : `${probe.kind}: ${probe.reason}`;
 }
 
 // One writable bind under each fence over the host's tree, on the flags the backend's own control is refused on
@@ -160,77 +144,85 @@ async function writableBind(
 }
 
 for (const backend of AUTO_ORDER) {
-  test(`${backend.name} under ${backend.tool}: the configured source reads through its spelling, a write under it fails with EROFS, one under the tree lands, or the host refuses the fence by a reason it gave`, async () => {
-    using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-read-only-test-"));
-    const scratch = scratchUnder(dir.path);
-    const other = realpathSync(scratch.other);
-    const configured: Rebind[] = [{ from: other, at: other }];
-    const placing = (binds: readonly Rebind[]) => ({
-      at: CLAIM_UNDER_TEMP,
-      mounts: (root: string) => mountsOf(root, binds),
-    });
+  test.skipIf(!CLAIMABLE)(
+    `${backend.name} under ${backend.tool}: the configured source reads at its own path, a write under it fails with EROFS, one under the tree lands, or the host refuses the fence by a reason it gave`,
+    async () => {
+      using dir = mkdtempDisposableSync(join(TEMP, "verbatim-read-only-test-"));
+      const scratch = scratchUnder(dir.path);
+      const configured: Rebind[] = [{ from: scratch.other, at: scratch.other }];
+      // The pick's control runs over a scratch root of its own, which the mounts take as the sandbox's would.
+      const placing = (binds: readonly Rebind[]) => ({
+        at: CLAIM,
+        workspace: { kind: "bind" } as const,
+        mounts: (root: string) => mountsOf(root, binds),
+      });
 
-    // The control: the backend's own probes without the configured mount decide whether the host lets it fence a
-    // claim at all; a host refusal there is the reading.
-    const alone = await probeFence(backend, { placing: placing([]) });
-    if (!alone.works && alone.kind === "absent") return;
-    if (!alone.works && HOST_REFUSALS.has(alone.kind)) {
-      expect(alone).toMatchObject({ fence: backend.name, tool: backend.tool, works: false });
-      const bindDst = join(dir.path, "bind");
-      const stage = join(dir.path, "stage");
-      mkdirSync(bindDst);
-      mkdirSync(stage);
-      expect(await writableBind(backend.name, scratch.tree, bindDst, stage)).toBe(false);
-      return;
-    }
-    if (!alone.works) throw new Error(`a control broke under ${backend.tool}: ${refusalOf(alone)}`);
+      // The control: the backend's own probes without the configured mount decide whether the host lets it fence a
+      // claim at all; a host refusal there is the reading.
+      const alone = await probeFence(backend, { placing: placing([]) });
+      if (!alone.works && HOST_REFUSALS.has(alone.kind)) {
+        expect(alone).toMatchObject({ fence: backend.name, tool: backend.tool, works: false });
+        // A tool the host has whose control the kernel refused must refuse one writable bind in the same shape,
+        // else the refusal is the fence's own; an absent tool mounts nothing to measure against.
+        if (alone.kind === "refused") {
+          const bindDst = join(dir.path, "bind");
+          const stage = join(dir.path, "stage");
+          mkdirSync(bindDst);
+          mkdirSync(stage);
+          expect(await writableBind(backend.name, scratch.tree, bindDst, stage)).toBe(false);
+        }
+        return;
+      }
+      if (!alone.works)
+        throw new Error(`a control broke under ${backend.tool}: ${refusalOf(alone)}`);
 
-    const withMount = await probeFence(backend, { placing: placing(configured) });
-    if (!withMount.works) {
-      throw new Error(
-        `${backend.tool} fences the claim alone but not with a read-only mount: ${refusalOf(withMount)}`,
-      );
-    }
+      const withMount = await probeFence(backend, { placing: placing(configured) });
+      if (!withMount.works) {
+        throw new Error(
+          `${backend.tool} fences the claim alone but not with a read-only mount: ${refusalOf(withMount)}`,
+        );
+      }
 
-    // A file under the entry bwrap remakes is bound at its spelling there, the image's fence binds it, unshare
-    // leaves it the host's: each fence's own reading of a write to it is pinned.
-    using remade =
-      OUTSIDE_ENTRY === undefined
-        ? undefined
-        : mkdtempDisposableSync(join(OUTSIDE_ENTRY, "verbatim-read-only-test-"));
-    const outside = remade === undefined ? "" : join(realpathSync(remade.path), "marker");
-    if (outside !== "") writeFileSync(outside, OUTSIDE_MARKER);
-    const shown = outside === "" ? configured : [...configured, { from: outside, at: outside }];
-    const mounts = mountsOf(scratch.root, shown);
-    const plan = planFor({
-      at: CLAIM_UNDER_TEMP,
-      tree: scratch.tree,
-      root: scratch.root,
-      ...treesFor(backend.name, mounts),
-    });
-    if ("refused" in plan) throw new Error(`no plan for ${CLAIM_UNDER_TEMP}: ${plan.refused}`);
+      // A file under the entry bwrap remakes is bound at its spelling there, the image's fence binds it, unshare
+      // leaves it the host's: each fence's own reading of a write to it is pinned.
+      using remade =
+        OUTSIDE_ENTRY === undefined
+          ? undefined
+          : mkdtempDisposableSync(join(OUTSIDE_ENTRY, "verbatim-read-only-test-"));
+      const outside = remade === undefined ? "" : join(realpathSync(remade.path), "marker");
+      if (outside !== "") writeFileSync(outside, OUTSIDE_MARKER);
+      const shown = outside === "" ? configured : [...configured, { from: outside, at: outside }];
+      const mounts = mountsOf(scratch.root, shown);
+      const plan = planFor({
+        at: CLAIM,
+        workspace: { kind: "bind", tree: scratch.tree },
+        root: scratch.root,
+        ...treesFor(backend.name, mounts),
+      });
+      if ("refused" in plan) throw new Error(`no plan for ${CLAIM}: ${plan.refused}`);
 
-    const argv = backend.wrap({
-      script: scratch.script,
-      args: [`${other}/marker`, `${other}/written`, `${CLAIM_UNDER_TEMP}/written`, outside],
-      cwd: CLAIM_UNDER_TEMP,
-      plan,
-      mounts,
-    });
-    const result = await runCollected(argv, {
-      cwd: scratch.tree,
-      env: { ...process.env, LC_ALL: "C" },
-    });
+      const argv = backend.wrap({
+        script: scratch.script,
+        args: [`${scratch.other}/marker`, `${scratch.other}/written`, `${CLAIM}/written`, outside],
+        cwd: CLAIM,
+        plan,
+        mounts,
+      });
+      const result = await runCollected(argv, {
+        cwd: scratch.tree,
+        env: { ...process.env, LC_ALL: "C" },
+      });
 
-    expect(result.stderr).toBe("");
-    expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({
-      read: MARKER,
-      refused: "EROFS",
-      remade: outside === "" ? "" : OUTSIDE_MARKER,
-      remadeRefused: outside === "" ? "" : REMADE_WRITE[backend.name],
-    });
-    expect(existsSync(join(scratch.tree, "written"))).toBe(true);
-    expect(readdirSync(scratch.other)).toEqual(["marker"]);
-  });
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        read: MARKER,
+        refused: "EROFS",
+        remade: outside === "" ? "" : OUTSIDE_MARKER,
+        remadeRefused: outside === "" ? "" : REMADE_WRITE[backend.name],
+      });
+      expect(existsSync(join(scratch.tree, "written"))).toBe(true);
+      expect(readdirSync(scratch.other)).toEqual(["marker"]);
+    },
+  );
 }

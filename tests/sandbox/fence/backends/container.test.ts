@@ -2,7 +2,7 @@
 // through the wrong runtime, a pull that did not run the pull command, a failed pull passed over, or a missing
 // runtime reported vaguely would each leave the fenced run to fail later with the image absent.
 import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
-import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,7 +10,12 @@ import {
   containers,
   pullImage,
 } from "../../../../src/sandbox/fence/backends/container.ts";
-import type { RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+import {
+  type PlannedWorkspace,
+  planFor,
+  treesFor,
+} from "../../../../src/sandbox/fence/select/plan.ts";
+import type { FenceMounts, RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { stubRuntime } from "../select/fixtures.ts";
@@ -20,19 +25,16 @@ setDefaultTimeout(CHILD_CAP);
 const SCRIPT = "/opt/verbatim/src/sandbox/process/inside.ts";
 const ARGS = ["/tmp/s/runs/1/input.json", "/tmp/s/runs/1/result.json"];
 const BUNDLE = { from: "/opt/verbatim", at: "/tmp/s/package" };
-const MOUNTS = {
+const MOUNTS: FenceMounts = {
   writable: ["/tmp/s"],
   readOnly: ["/opt/harness"],
   configured: [{ from: "/home/example/other", at: "/home/example/other" }],
   bundle: BUNDLE,
 };
-const PLAN: RootPlan = {
-  tree: "/tmp/s/workspace",
-  entry: "/home",
-  rebind: [],
-  scratch: "/tmp/s/stage",
-};
+const CLAIM = "/home/example/project";
+const TREE: PlannedWorkspace = { kind: "bind", tree: "/tmp/s/workspace" };
 const DOCKER = containers.find((backend) => backend.tool === "docker");
+const PODMAN = containers.find((backend) => backend.tool === "podman");
 const USER =
   process.getuid === undefined || process.getgid === undefined
     ? []
@@ -41,11 +43,24 @@ const USER =
 const ANSWERS = { info: 0, pull: 0 };
 const PULLED = `info\npull ${CONTAINER_IMAGE}\n`;
 
-// The image is the container's root, so a plan needs no fresh entry and no rebinds there: the tree bound at the
-// claim and the program started in it are all that changes. A configured path is bound from its real place at its
-// spelling, read-only, claim or none, since nothing of the host shows in the image but what is bound; the bundle
-// stands at its own path with or without a plan, and the program is started from it. The caller's SHELL reaches the
-// harness as under every fence, that one alone: the image keeps its own PATH and temp directory.
+// The plan a run over `mounts` makes for the claim, as the sandbox makes it: its rebinds are the whole table an
+// image binds, so the wrapper is handed what the run hands it, never a table of the test's own.
+function planned(mounts: FenceMounts, workspace: PlannedWorkspace = TREE): RootPlan {
+  const plan = planFor({ at: CLAIM, workspace, root: "/tmp/s", ...treesFor("container", mounts) });
+  if ("refused" in plan) throw new Error(plan.refused);
+
+  return plan;
+}
+
+const PLAN = planned(MOUNTS);
+const OVERLAY = planned(MOUNTS, { kind: "overlay", lower: "/srv/checkouts/project" });
+
+// The image is the container's root, so a plan's rebinds are its whole table, bound as the mounts alone would be:
+// the workspace at the claim and the program started in it are what the plan adds. A configured path is bound at
+// its spelling, read-only, claim or none, since nothing of the host shows in the image but what is bound (one
+// spelled through a link no bound tree carries is the planner's refusal, pinned in plan.test.ts); the bundle stands
+// at its own path with or without a plan, and the program is started from it. The caller's SHELL reaches the
+// harness as under every fence, that variable alone: the image keeps its own PATH and temp directory.
 test("docker runs the program in the image with every mount at its own path, each configured path and the bundle read-only, the caller's SHELL passed, the program started from the bundle; with a plan, the tree is bound at the cwd too", () => {
   if (DOCKER === undefined) throw new Error("no docker backend");
   vi.stubEnv("SHELL", "/bin/example-shell");
@@ -107,26 +122,27 @@ test("docker runs the program in the image with every mount at its own path, eac
 });
 
 // The runtimes refuse two binds at one target and would overlay the laid tree with the host's under the claim, so
-// the container's binds go through the plan's mount table: a configured path that is the claim or under it is left
-// out, and one equal to a mount at its own place is that mount, read-only.
-test("the container binds through the mount table: a configured path at the claim or under it is left out, one equal to a mount at its own place is one read-only bind", () => {
+// the container's binds are the plan's table: a configured path that is the claim or under it is left out, and one
+// equal to a mount at its own place is that mount, read-only.
+test("the container binds the plan's table: a configured path at the claim or under it is left out, one equal to a mount at its own place is one read-only bind", () => {
   if (DOCKER === undefined) throw new Error("no docker backend");
+  const mounts: FenceMounts = {
+    writable: ["/tmp/s"],
+    readOnly: ["/opt/harness"],
+    configured: [
+      { from: "/home/example/project", at: "/home/example/project" },
+      { from: "/srv/sub", at: "/home/example/project/sub" },
+      { from: "/opt/harness", at: "/opt/harness" },
+      { from: "/home/example/other", at: "/home/example/other" },
+    ],
+    bundle: BUNDLE,
+  };
   const argv = DOCKER.wrap({
     script: SCRIPT,
     args: ARGS,
-    cwd: "/home/example/project",
-    plan: PLAN,
-    mounts: {
-      writable: ["/tmp/s"],
-      readOnly: ["/opt/harness"],
-      configured: [
-        { from: "/home/example/project", at: "/home/example/project" },
-        { from: "/home/example/project/sub", at: "/home/example/project/sub" },
-        { from: "/opt/harness", at: "/opt/harness" },
-        { from: "/home/example/other", at: "/home/example/other" },
-      ],
-      bundle: BUNDLE,
-    },
+    cwd: CLAIM,
+    plan: planned(mounts),
+    mounts,
   });
 
   expect(argv.filter((_value, index) => argv[index - 1] === "--mount")).toEqual([
@@ -136,6 +152,99 @@ test("the container binds through the mount table: a configured path at the clai
     "type=bind,source=/opt/verbatim,target=/tmp/s/package,readonly",
     "type=bind,source=/tmp/s/workspace,target=/home/example/project",
   ]);
+});
+
+// A caller's directory is shown through an overlay the daemon mounts as an anonymous local volume, since the
+// runtime's seccomp and capability set refuse every mount inside the container: the lower, the written files and
+// the kernel's work directory under the plan's upper on this host, the index off (its directory would be root's
+// too), nothing of the image copied in above the lower, the whole option string one CSV field. In the kernel's
+// option grammar a colon separates lower directories and a comma the options, and a backslash escapes either, so a
+// path holding one of the three is escaped.
+const VOLUME_RENDERED =
+  "docker shows a caller's directory as the daemon's overlay volume at the cwd, the upper and the work directory " +
+  "under the plan's upper, a colon, a comma, or a backslash in a path escaped; podman renders the same volume with " +
+  "its driver's copy option";
+
+test(VOLUME_RENDERED, () => {
+  if (DOCKER === undefined) throw new Error("no docker backend");
+  const overlay = (plan: RootPlan, backend = DOCKER) =>
+    backend.wrap({
+      script: SCRIPT,
+      args: ARGS,
+      cwd: "/home/example/project",
+      plan,
+      mounts: MOUNTS,
+    });
+
+  expect(overlay(OVERLAY)).toContain(
+    'type=volume,target=/home/example/project,volume-driver=local,volume-nocopy,volume-opt=type=overlay,volume-opt=device=overlay,"volume-opt=o=lowerdir=/srv/checkouts/project,upperdir=/tmp/s/overlay/upper,workdir=/tmp/s/overlay/work,index=off"',
+  );
+  const spelled = {
+    ...OVERLAY,
+    workspace: { ...OVERLAY.workspace, lower: "/srv/co:lon,com ma/back\\slash" },
+  } as const;
+  expect(overlay(spelled)).toContain(
+    "type=volume,target=/home/example/project,volume-driver=local,volume-nocopy,volume-opt=type=overlay," +
+      'volume-opt=device=overlay,"volume-opt=o=lowerdir=/srv/co\\:lon\\,com ma/back\\\\slash,' +
+      'upperdir=/tmp/s/overlay/upper,workdir=/tmp/s/overlay/work,index=off"',
+  );
+  // A comma in a path is escaped for the kernel whatever follows it, and a quote is doubled inside the quoted CSV
+  // field the runtime reads.
+  const lowerAt = (lower: string) => ({ ...OVERLAY, workspace: { ...OVERLAY.workspace, lower } });
+  expect(overlay(lowerAt("/srv/project,ro,archive")).join(" ")).toContain(
+    "lowerdir=/srv/project\\,ro\\,archive,",
+  );
+  expect(overlay(lowerAt('/srv/pro"ject')).join(" ")).toContain('lowerdir=/srv/pro""ject,');
+  if (PODMAN === undefined) throw new Error("no podman backend");
+  expect(overlay(OVERLAY, PODMAN)).toContain(
+    'type=volume,target=/home/example/project,volume-driver=local,volume-opt=nocopy=true,volume-opt=type=overlay,volume-opt=device=overlay,"volume-opt=o=lowerdir=/srv/checkouts/project,upperdir=/tmp/s/overlay/upper,workdir=/tmp/s/overlay/work,index=off"',
+  );
+});
+
+// The daemon mounts the overlay from the upper and work directories, so both must stand before the run; the kernel
+// makes the work directory root's, so the release removes both as root inside the image, bound at their own path,
+// and a failed release names the runtime's words. A bound plan needs and leaves nothing.
+test("the container prepares the overlay's two directories under the plan's upper, releases them through a root container, names a failed release by the runtime's stderr, and does neither for a bound plan", async () => {
+  if (DOCKER === undefined) throw new Error("no docker backend");
+  const docker = DOCKER;
+  using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-release-test-"));
+  const upper = join(root.path, "overlay");
+  const plan: RootPlan = {
+    ...OVERLAY,
+    workspace: { kind: "overlay", lower: "/srv/checkouts/project", upper },
+  };
+  stubRuntime(bin.path, "docker", { run: 0 });
+
+  await onPath(bin.path, async () => {
+    docker.prepare(plan);
+    expect(readdirSync(upper).sort()).toEqual(["upper", "work"]);
+    docker.release(plan);
+    expect(readFileSync(join(bin.path, "docker.log"), "utf8")).toBe(
+      `run --rm --pull=never --network none --mount type=bind,source=${upper},target=${upper} ${CONTAINER_IMAGE} rm -rf ${upper}/upper ${upper}/work\n`,
+    );
+
+    const logged = readFileSync(join(bin.path, "docker.log"), "utf8");
+    docker.prepare(PLAN);
+    docker.release(PLAN);
+    expect(readdirSync(root.path)).toEqual(["overlay"]);
+    expect(readFileSync(join(bin.path, "docker.log"), "utf8")).toBe(logged);
+
+    writeFileSync(
+      join(bin.path, "docker"),
+      `#!/bin/sh\necho "rm: cannot remove: Permission denied" >&2\nexit 1\n`,
+    );
+    expect(() => docker.release(plan)).toThrow(
+      `docker could not remove the overlay's upper under ${upper} (exit 1): rm: cannot remove: Permission denied`,
+    );
+  });
+
+  // A runtime that cannot start has no exit and no stderr: the spawn's own failure is named.
+  await onPath(join(bin.path, "nowhere"), async () => {
+    expect(() => docker.release(plan)).toThrow(
+      new RegExp(`^docker could not remove the overlay's upper under ${upper}: .*ENOENT`),
+    );
+  });
 });
 
 // A --mount value is one CSV record to the runtimes, so a claim spelled with a comma or a quote is one field only
@@ -214,4 +323,23 @@ test("no runtime present is refused naming each runtime's reason", async () => {
   await expect(onPath(bin.path, () => pullImage(() => {}))).rejects.toThrow(
     `no container runtime to pull ${CONTAINER_IMAGE} with: docker is not on PATH; podman info exited 1`,
   );
+});
+
+// The image's table is the plan's own: a layered lower's read-only bind over its own path, which the plan adds
+// where a writable mount of the table holds it, reaches the runtime as a mount, where a table made from the
+// mounts alone would leave the lower writable through that mount.
+test("with a plan, docker binds the plan's rebinds and nothing the mounts alone would give: the lower's read-only bind over its own path included", () => {
+  if (DOCKER === undefined) throw new Error("no docker backend");
+  const lower = "/tmp/s/cache/verbatim/app";
+  const plan = planned(MOUNTS, { kind: "overlay", lower });
+
+  const argv = DOCKER.wrap({ script: SCRIPT, args: ARGS, cwd: CLAIM, plan, mounts: MOUNTS });
+
+  expect(argv.filter((arg) => arg.startsWith("type=bind"))).toEqual([
+    "type=bind,source=/tmp/s,target=/tmp/s",
+    "type=bind,source=/opt/harness,target=/opt/harness,readonly",
+    "type=bind,source=/home/example/other,target=/home/example/other,readonly",
+    `type=bind,source=${lower},target=${lower},readonly`,
+    `type=bind,source=${BUNDLE.from},target=${BUNDLE.at},readonly`,
+  ]);
 });

@@ -30,7 +30,10 @@ await using sandbox = await openSandbox({
   homeLayout: "default",
   binary: { path, version },
   model: MODEL,
-  files: () => [{ kind: "file", root: "home", path: HOOKS_FILE, bytes: hooks, mode: 0o644 }],
+  workspace: {
+    kind: "laid",
+    files: () => [{ kind: "file", root: "home", path: HOOKS_FILE, bytes: hooks, mode: 0o644 }],
+  },
   configured: [],
   fence: "none",
   notice: () => {},

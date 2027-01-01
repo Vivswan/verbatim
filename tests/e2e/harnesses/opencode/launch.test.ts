@@ -104,7 +104,7 @@ await tierProof(harness, NAME, scaled(300_000), async ({ fence, binary }) => {
     binary,
     configured: [],
     model: "example-model",
-    files: () => [],
+    workspace: { kind: "laid", files: () => [] },
     fence,
     notice: () => {},
   });

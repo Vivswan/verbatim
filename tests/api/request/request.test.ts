@@ -1451,7 +1451,7 @@ test(
   AT_THE_RECORDED_CWD,
   async () => {
     const atif = await claimingAtif(fx.atif("fresh"), fx.work);
-    const CLAIMING = await measuredClaim(CLAIM, await exampleBinary());
+    const CLAIMING = await measuredClaim(CLAIM, await exampleBinary(), { kind: "bind" });
     using write = spyOn(exampleHarness.session, "write");
     const notices: string[] = [];
 

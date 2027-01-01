@@ -138,7 +138,9 @@ A real one carries the whole system prompt, every tool, and every header as the 
 
 The binary is the installed one, or a named version whose current profile the cache holds, from the cache's `binaries/` folder; a stored profile built under other probe suites, slot rules, declared leaves, or derive rules, or a file of another build's shape, is rebuilt on first use with the binary installed, and refused without it, naming what changed and the rebuilding `profile build`.
 
-A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; `auto` then takes the first fence passing that placement control too.
+A live run whose trajectory records a cwd, or whose caller names a directory, has the fence show the workspace at that path, so the session claims it and the harness runs there; a directory the caller names is bound as it stands under an upper that takes the run's writes, whatever its size, and is left as it was.
+
+`auto` then takes the first fence passing that placement control too.
 
 Where no fence can, the run refuses and names each fence's reason, never running in another tree; `--fence none` refuses a claim outright, since it runs in the host's tree. What a fence needs from the host to show a tree is in [GAPS.md](GAPS.md).
 

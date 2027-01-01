@@ -64,15 +64,32 @@ export function viewOf(named: string, laid: readonly Laid[]): LaidView {
   return { named, volume, sources };
 }
 
-function kindOf(info: {
+/** An entry as a listing or a stat describes it: its name where listed, and what it is by its own stat. */
+interface Described {
   isDirectory(): boolean;
   isFile(): boolean;
   isSymbolicLink(): boolean;
-}): ViewKind | undefined {
+}
+
+/** The kind of an entry by its own stat, as a walk reads it; nothing for what is never on a walk's way (a socket, a fifo). */
+function kindOf(info: Described): ViewKind | undefined {
   if (info.isDirectory()) return "directory";
   if (info.isFile()) return "file";
 
   return info.isSymbolicLink() ? "link" : undefined;
+}
+
+/** A directory's listed entries as a walk reads them, each by its own kind, in byte order of their names; one of no kind left out. */
+export function listedKinds(
+  listed: readonly (Described & { readonly name: string | Buffer })[],
+): [string, ViewKind][] {
+  return listed
+    .flatMap((entry): [string, ViewKind][] => {
+      const kind = kindOf(entry);
+
+      return kind === undefined ? [] : [[String(entry.name), kind]];
+    })
+    .toSorted(([a], [b]) => byUtf8Bytes(a, b));
 }
 
 /** What stands at a tree-relative path of the view: the entry itself, or what its links reach where `follow`; nothing where it reaches nothing (a missing path, a file on the way, a loop of links). */
@@ -154,13 +171,7 @@ export function viewEntries(view: LaidView, path: string): [string, ViewKind][] 
   }
 
   // memfs types the listing as names or entries whatever the options say; with file types asked, each is an entry.
-  return listed
-    .flatMap((entry): [string, ViewKind][] => {
-      if (typeof entry === "string" || Buffer.isBuffer(entry)) return [];
-
-      const kind = kindOf(entry);
-
-      return kind === undefined ? [] : [[String(entry.name), kind]];
-    })
-    .toSorted(([a], [b]) => byUtf8Bytes(a, b));
+  return listedKinds(
+    listed.flatMap((entry) => (typeof entry === "string" || Buffer.isBuffer(entry) ? [] : [entry])),
+  );
 }

@@ -5,7 +5,7 @@
 // under CODEX_HOME's `.agents/skills` is never listed; the one-home placement scanned exactly that directory.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
@@ -362,15 +362,22 @@ test("a repository skill root and the project document are read under the tree a
   );
 });
 
-// The skills listing through the derive, as the fence lays the roots and the skills: a root read at its target
-// and named as the harness sees it inside the fence, a link out of a laid tree reaching a copy, the exemplar's
-// lines cut marked and read filled, and a root the walk cannot read listing nothing.
+// The skills listing through the derive, as the fence shows the roots and the skills: a root read at its target
+// and named as the harness sees it inside the fence, a link out of a home's laid tree reaching a copy and one out
+// of the bound workspace followed where the host has it, the exemplar's lines cut marked and read filled, and a
+// root the walk cannot read listing nothing.
 
-// The fence lays what a link out of a root's laid tree reaches as a copy at the link's place: a nameless skill
-// reached so is named by the link's own directory and listed under each root that reaches it, and a SKILL.md
-// that is a file link out of the tree is a regular file there, so a skill; a file link kept inside the tree is no
-// skill, as Codex follows no file link.
-test("a skill reached from two roots through links out of their trees is listed under each by the link's name; a SKILL.md linked from outside the tree is a skill, one linked inside it none", async () => {
+// The fence lays what a link out of a home root's laid tree reaches as a copy at the link's place: a nameless
+// skill reached so is named by the link's own directory. The workspace is bound as it stands, so a link out of it
+// is followed where the host has its target: the same nameless skill reached through an absolute link is named by
+// its canonical directory there, listed under each root by its own canonical path, and a SKILL.md that is a file
+// link, out of the tree or inside it, is no skill, as Codex follows no file link.
+const LINKED_OUT =
+  "a skill reached from a home root and the workspace through links out of them is listed under each, by the " +
+  "link's name under the laid home and by its canonical directory under the bound workspace; a SKILL.md that is " +
+  "a file link is no skill";
+
+test(LINKED_OUT, async () => {
   await withPlacement(
     {
       "shared/deploy/SKILL.md": "---\ndescription: Shared.\n---\n",
@@ -404,11 +411,206 @@ test("a skill reached from two roots through links out of their trees is listed 
       ]);
       expect(lines.filter((line) => line.startsWith("- ") && line.includes("(file: "))).toEqual([
         "- skill-creator: (file: r1/skill-creator/SKILL.md)",
-        "- filelink: (file: r2/filelink/SKILL.md)",
+        "- deploy: (file: r2/twin/SKILL.md)",
         "- own: (file: r2/own/SKILL.md)",
-        "- twin: (file: r2/twin/SKILL.md)",
         "- shortcut: (file: r0/shortcut/SKILL.md)",
       ]);
+    },
+  );
+});
+
+// The caller's directory stands read-only at its own path inside the fence beside the overlay at the claim, so
+// Codex canonicalizes a `.agents/skills` that is an absolute link into the directory to the host path, where the
+// bind shows it, and a relative one under the claim; the derive names each root as Codex does (the old copy
+// rewrote the absolute link relative, so both read under the claim then).
+test("a repository skill root that is an absolute link into the bound directory is named at the host path, a relative one under the claim", async () => {
+  for (const [spelling, target] of [
+    ["absolute", (tree: string) => join(tree, "skills")],
+    ["relative", () => join("..", "skills")],
+  ] as const) {
+    await withPlacement(
+      { "workspace/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n" },
+      async (placement) => {
+        mkdirSync(join(placement.tree, ".agents"));
+        symlinkSync(target(placement.tree), join(placement.tree, ".agents", "skills"));
+        const claimed = { ...placement, workspace: "/home/example/project" };
+
+        const [, developer] = inputOf(
+          await requestFor(fresh(), PROFILE, { type: "user", text: "Hi." }, claimed, {}),
+        );
+        const lines = texts(developer)[0]?.split("\n") ?? [];
+        const named =
+          spelling === "absolute" ? join(placement.tree, "skills") : "/home/example/project/skills";
+
+        expect(lines).toContain(`- \`r1\` = \`${named}\``);
+        expect(lines).toContain("- greet: (file: r1/greet/SKILL.md)");
+      },
+    );
+  }
+});
+
+// The claim shows the caller's directory, so an absolute link whose target lies under the claim's own path lands
+// in the directory inside the fence (path_resolution(7): the claim's mount covers the host path): with the claim
+// under the directory's host path, a `.agents/skills` pointing at `<claim>/skills` is the directory's `skills`,
+// not the host's `app/skills` the same spelling names outside; Codex canonicalizes and reads it there, and so
+// does the derive (the old copy's relative rewrite did this by construction).
+test("a repository skill root that is an absolute link under the claim is read where the claim shows the directory, never at the host's same-spelled path", async () => {
+  await withPlacement(
+    {
+      "workspace/skills/top/SKILL.md": "---\nname: top\ndescription: Top.\n---\n",
+      "workspace/app/skills/nested/SKILL.md": "---\nname: nested\ndescription: Nested.\n---\n",
+    },
+    async (placement) => {
+      const claim = join(placement.tree, "app");
+      mkdirSync(join(placement.tree, ".agents"));
+      symlinkSync(join(claim, "skills"), join(placement.tree, ".agents", "skills"));
+
+      const [, developer] = inputOf(
+        await requestFor(
+          fresh(),
+          PROFILE,
+          { type: "user", text: "Hi." },
+          { ...placement, workspace: claim },
+          {},
+        ),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines).toContain(`- \`r1\` = \`${join(claim, "skills")}\``);
+      expect(lines).toContain("- top: (file: r1/top/SKILL.md)");
+      expect(lines.some((line) => line.includes("nested"))).toBe(false);
+    },
+  );
+});
+
+// The fence binds the directory the workspace's spelling reaches, so a checkout spelled through a link is no link
+// inside the fence: the walk reads the tree's real root once and takes the claim's ancestors as they stand, never
+// following a host link above the tree; the root lists under the claim as for a plainly spelled checkout.
+test("a workspace spelled through a link is read at its real root: the repository root and its skill list under the claim", async () => {
+  await withPlacement(
+    { "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n" },
+    async (placement) => {
+      const link = join(dirname(placement.tree), "link");
+      symlinkSync(placement.tree, link);
+
+      const [, developer] = inputOf(
+        await requestFor(
+          fresh(),
+          PROFILE,
+          { type: "user", text: "Hi." },
+          { ...placement, tree: link, workspace: "/home/example/project" },
+          {},
+        ),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines).toContain("- `r1` = `/home/example/project/.agents/skills`");
+      expect(lines).toContain("- greet: (file: r1/greet/SKILL.md)");
+      expect(lines.some((line) => line.includes(placement.tree))).toBe(false);
+    },
+  );
+});
+
+// The repository root is walked as the kernel walks a path inside the fence, the repository's one walker over the
+// view's lookup: a name that is missing or a file on the way ends the walk (ENOENT, ENOTDIR), and Codex keeps the
+// original path and lists nothing; links inside the root resolve and deduplicate by their canonical place (`self`
+// back to the root is the root, seen once; `alias` to a skill is that skill, listed once); the interface file is
+// read where the view has it, so one behind a link into the claim hides its skill; a recorded cwd with a trailing
+// separator is the same claim.
+const KERNEL_WALK =
+  "the bound workspace's skill root is walked as the kernel walks it: a missing name on the way lists nothing, " +
+  "inner links resolve and deduplicate, the interface file reads through the view, and a trailing separator on " +
+  "the claim changes nothing";
+
+test(KERNEL_WALK, async () => {
+  await withPlacement(
+    {
+      "workspace/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
+      "workspace/skills/tool/SKILL.md":
+        "---\nname: tool\ndescription: Hidden by its interface.\n---\n",
+      "workspace/shared-agents/openai.yaml": "policy:\n  allow_implicit_invocation: false\n",
+    },
+    async (placement) => {
+      const claim = "/home/example/project";
+      const skills = join(placement.tree, "skills");
+      symlinkSync(".", join(skills, "self"));
+      symlinkSync("greet", join(skills, "alias"));
+      symlinkSync(join(claim, "shared-agents"), join(skills, "tool", "agents"));
+      mkdirSync(join(placement.tree, ".agents"));
+      const root = join(placement.tree, ".agents", "skills");
+
+      // The target spelled as written: node's join would collapse `missing/..`, which the kernel does not.
+      symlinkSync("../missing/../skills", root);
+      const broken = texts(
+        inputOf(
+          await requestFor(
+            fresh(),
+            PROFILE,
+            { type: "user", text: "Hi." },
+            { ...placement, workspace: claim },
+            {},
+          ),
+        )[1],
+      )[0]?.split("\n");
+      expect(broken?.some((line) => line.includes(".agents/skills"))).toBe(false);
+      expect(broken?.some((line) => line.includes("greet"))).toBe(false);
+
+      rmSync(root);
+      symlinkSync(join("..", "skills"), root);
+      for (const workspace of [claim, `${claim}/`]) {
+        const lines = texts(
+          inputOf(
+            await requestFor(
+              fresh(),
+              PROFILE,
+              { type: "user", text: "Hi." },
+              { ...placement, workspace },
+              {},
+            ),
+          )[1],
+        )[0]?.split("\n");
+
+        expect(lines).toContain(`- \`r1\` = \`${claim}/skills\``);
+        expect(lines?.filter((line) => line.includes("greet"))).toHaveLength(1);
+        expect(lines?.some((line) => line.includes("tool"))).toBe(false);
+        expect(lines?.some((line) => line.includes("self"))).toBe(false);
+      }
+    },
+  );
+});
+
+// A repository root above the workspace stands as the host has it inside the fence (bwrap and `unshare` bind the
+// host's tree through), so its `.agents/skills` that is a link is followed, a link inside it resolves against the
+// target, and the root is named by its canonical place, as Codex names it; nothing of it is remapped to the claim.
+test("a repository skill root above the workspace that is a link is followed and named canonically, its inner links resolved against the target", async () => {
+  await withPlacement(
+    {
+      "repo/.git/HEAD": "ref: refs/heads/main\n",
+      "repo/actual-skills/direct/SKILL.md": "---\nname: direct\ndescription: Direct.\n---\n",
+      "repo/shared-skill/SKILL.md": "---\nname: up\ndescription: Reached through a link up.\n---\n",
+      "repo/pkg/README.md": "# pkg\n",
+    },
+    async (placement) => {
+      const repo = join(dirname(placement.tree), "repo");
+      mkdirSync(join(repo, ".agents"));
+      symlinkSync(join("..", "actual-skills"), join(repo, ".agents", "skills"));
+      symlinkSync(join("..", "shared-skill"), join(repo, "actual-skills", "up"));
+
+      const [, developer] = inputOf(
+        await requestFor(
+          fresh(),
+          PROFILE,
+          { type: "user", text: "Hi." },
+          { ...placement, tree: join(repo, "pkg"), workspace: "/home/example/project" },
+          {},
+        ),
+      );
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+
+      expect(lines).toContain(`- \`r1\` = \`${join(repo, "actual-skills")}\``);
+      expect(lines).toContain("- direct: (file: r1/direct/SKILL.md)");
+      expect(lines).toContain("- up: (file: r1/up/SKILL.md)");
+      expect(lines.filter((line) => line.startsWith("- `r"))).toHaveLength(2);
     },
   );
 });
@@ -1091,9 +1293,10 @@ test.each(SYSTEM_VIEW)(
   },
 );
 
-// A workspace root is the corner of the laid tree its walk reaches: a link up to an ancestor or to the workspace root
-// lays what it reaches once (the fence lays the tree once), and Codex enters a directory once by its canonical path.
-test("a workspace skills link to its own ancestor and one to the workspace root lay the tree once and list the skill under the root the harness names", async () => {
+// The workspace is bound at the claim as it stands: a link up to an ancestor or to the workspace root is walked as
+// the kernel walks it inside the fence, and Codex enters a directory once by its canonical path, so the root's own
+// skill is listed once under the root the harness names and nothing is listed twice through the links.
+test("a workspace skills link to its own ancestor and one to the workspace root list the skill once under the root the harness names", async () => {
   await withPlacement(
     {
       "workspace/.agents/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",
@@ -1153,9 +1356,9 @@ test.each(EMPTY_INTERFACE_VALUES)(
   },
 );
 
-// The fence lays a link on the way to the configured root as the link it is, so the harness canonicalizes the root
-// through it (`canonicalize_for_skill_identity`, `loader/host.rs`) and names it by the link's target.
-test("a workspace whose .agents is a link inside the tree names its skill root by the link's target, as the fence lays the link", async () => {
+// The fence shows a link on the way to the configured root as the link it is, so the harness canonicalizes the root
+// through it (`canonicalize_for_skill_identity`, `loader/host.rs`) and names it by the link's target under the claim.
+test("a workspace whose .agents is a link inside the tree names its skill root by the link's target under the claim", async () => {
   await withPlacement(
     {
       "workspace/tools/skills/greet/SKILL.md": "---\nname: greet\ndescription: Greets.\n---\n",

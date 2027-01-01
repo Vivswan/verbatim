@@ -4212,11 +4212,12 @@ test("a workspace claimed apart from the tree keys the object by the claim and j
 // lays from this plug-in's placement paths gives git the rewritten origin.
 test("the sandbox home laid from placementPaths carries the origin's rewrite", async () => {
   await withRepository(async (laid) => {
-    await using home = await makeHome(
-      layoutOf(harness, laid),
-      harness.launch.homeUnder,
-      await placementLayout(harness, laid),
-    );
+    await using home = await makeHome(layoutOf(harness, laid), harness.launch.homeUnder, {
+      kind: "bound",
+      tree: laid.tree,
+      claim: laid.workspace,
+      files: await placementLayout(harness, laid),
+    });
 
     expect(originUnder(home.paths.userHome, home.paths.tree)).toBe(REWRITTEN_ORIGIN);
   });

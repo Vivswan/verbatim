@@ -36,8 +36,6 @@ import {
 } from "../../../../src/harnesses/codex/request/settings.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
-import { makeHome } from "../../../../src/sandbox/process/home.ts";
-import { placementLayout } from "../../../../src/sandbox/process/placement.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
@@ -283,10 +281,10 @@ test("configuredPaths binds an absolute compaction prompt file from where it sta
   expect(() => launch.configuredPaths(laid)).toThrow(`${config}:1:1 is not TOML`);
 });
 
-// A link inside the workspace's source tree that reaches outside it: the placement lays the copy of what it
-// reaches at the link's place, so the derive reads that copy before the tree is laid and after, never the host's
-// file beside the claim that the link's text would name spelled under the claim.
-test("the compaction prompt behind a link out of the workspace's source is the copy the placement lays, before and after the tree is laid", async () => {
+// A link inside the workspace that reaches outside it: the fence shows the workspace at the claim as it stands, so
+// the link's text is walked from the claim, and the derive reads what it lands on there (this host's file beside
+// the claim), never the file beside the workspace's own path, which the link reaches outside the fence.
+test("the compaction prompt behind a link out of the workspace reads where the link lands from the claim, never beside the workspace's own path", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const real = realpathSync(scratch.path);
   const source = join(real, "source", "work");
@@ -302,16 +300,9 @@ test("the compaction prompt behind a link out of the workspace's source is the c
     join(home, "config.toml"),
     `experimental_compact_prompt_file = ${JSON.stringify(join(claimed, "link.md"))}\n`,
   );
-  const before = { home, userHome: real, workspace: claimed, tree: source };
+  const placement = { home, userHome: real, workspace: claimed, tree: source };
 
-  expect(configuredSettings(homeConfig(before)).compactPrompt).toBe("SOURCE");
-
-  const lay = await placementLayout(harness, before);
-  await using laid = await makeHome("apart", harness.launch.homeUnder, lay, claimed);
-  expect(readFileSync(join(laid.paths.tree, "link.md"), "utf8")).toBe("SOURCE\n");
-  expect(configuredSettings(homeConfig({ ...before, tree: laid.paths.tree })).compactPrompt).toBe(
-    "SOURCE",
-  );
+  expect(configuredSettings(homeConfig(placement)).compactPrompt).toBe("CLAIM");
 });
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, the recorder's key in the variable env_key names, and names both homes", async () => {

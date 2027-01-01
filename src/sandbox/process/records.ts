@@ -6,6 +6,7 @@ import { Option, Schema } from "effect";
 import type { CommandOutput, Harness } from "../../harnesses/contract/harness/harness.ts";
 import type {
   Binary,
+  HomeRoot,
   Placement,
   PlacementPath,
   Rebind,
@@ -208,8 +209,29 @@ interface LaidDirectory extends PlacementPath {
 /** One path the sandbox lays before the harness starts: a file's bytes, a copy of a caller's file, a symlink, or an empty directory. */
 export type Laid = LaidFile | LaidCopy | LaidLink | LaidDirectory;
 
-/** What a sandbox runs under a fence already picked. */
-export interface PickedSandboxOptions {
+/** A path laid under one of the homes: the workspace is never laid from a caller's placement, the fence shows it as it stands. */
+export type HomeLaid = Laid & { readonly root: HomeRoot };
+
+/** The sandbox's own workspace, a tree under the temp root, shown at `claim` when one is named, else at its own path; `files` lays the homes and the tree. */
+interface LaidWorkspace {
+  readonly kind: "laid";
+  readonly claim?: string;
+  files(placement: Placement): readonly Laid[];
+}
+
+/** A caller's directory, `tree`, shown at `claim` under an upper that takes the run's writes, so nothing of it is copied and nothing reaches it; `files` lays the homes alone. */
+export interface BoundWorkspace {
+  readonly kind: "bound";
+  readonly tree: string;
+  readonly claim: string;
+  files(placement: Placement): readonly HomeLaid[];
+}
+
+/** The workspace a sandbox's runs have, and what is laid under the placement's roots before the plug-in's seed. */
+export type SandboxWorkspace = LaidWorkspace | BoundWorkspace;
+
+/** What every sandbox runs: the plug-in, where its home sits, the binary, the model, the provider, and the paths its configuration names. */
+export interface SandboxSetup {
   /** The plug-in to run. */
   readonly harness: Harness;
 
@@ -225,20 +247,23 @@ export interface PickedSandboxOptions {
   /** The harness's provider identity the plug-in's environment runs under; absent, the launcher's own. */
   readonly provider?: string;
 
-  /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
-  files(placement: Placement): readonly Laid[];
-
   /** The paths the launch's configuration names outside the placement, each from its real place at its configured spelling, shown read-only where a fence's fresh tree would hide it. */
   readonly configured: readonly Rebind[];
 }
 
-/** What a sandbox runs with when it picks its own fence: the fence to run through, the path the session claims, and where the pick's notice goes. */
-export interface SandboxOptions extends PickedSandboxOptions {
+/** What a sandbox runs under a fence already picked with no path claimed: its own workspace, laid with the entries given. */
+export interface PickedSandboxOptions extends SandboxSetup {
+  /** The entries laid under the placement's roots before the plug-in's seed, given the directories made: files, links, and empty directories. */
+  files(placement: Placement): readonly Laid[];
+}
+
+/** What a sandbox runs with when it picks its own fence: the fence to run through, the workspace its runs have, and where the pick's notice goes. */
+export interface SandboxOptions extends SandboxSetup {
   /** The fence to run through, or the first that works here. */
   readonly fence: FenceChoice;
 
-  /** The path the session claims as its cwd, which the fence shows the laid workspace at, the open refusing where none can; absent, the workspace sits at its own path under the temp root. */
-  readonly workspaceAt?: string;
+  /** The workspace: the sandbox's own, shown at the claim when one is named, or a caller's directory bound at the claim; the open refuses a claim no fence shows a tree at. */
+  readonly workspace: SandboxWorkspace;
 
   /** Where a notice goes: the fence picked when none was named, or the real network left reachable. */
   readonly notice: (line: string) => void;
@@ -246,14 +271,14 @@ export interface SandboxOptions extends PickedSandboxOptions {
 
 /**
  * The temp tree a sandbox owns: one root, removed whole when the sandbox is disposed, holding the placement's
- * three roots and the harness's temp directory, and a short runtime directory beside it, removed with it; the root
- * and the runtime directory each hold the owner marker the next open's sweep reads.
+ * homes, for a laid workspace its tree, and the harness's temp directory, and a short runtime directory beside it,
+ * removed with it; the root and the runtime directory each hold the owner marker the next open's sweep reads.
  *
- * The workspace's files are laid at `tree`, under the root; `workspace` is the path the harness has them at, the
- * claim when the run made one, else the tree itself.
+ * `tree` is the directory on this host holding the workspace's files, under the root when laid, the caller's own
+ * when bound; `workspace` is the path the harness has them at, the claim when the run made one, else the tree itself.
  */
 export interface SandboxPaths extends Placement {
-  /** The canonical mkdtemp root the homes, the tree, and the temp directory are under. */
+  /** The canonical mkdtemp root the homes, a laid workspace's tree, and the temp directory are under; a bound workspace's tree is the caller's own directory, outside it. */
   readonly root: string;
 
   /** The user home's `.config`, which `XDG_CONFIG_HOME` names inside the fence. */

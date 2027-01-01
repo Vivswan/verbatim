@@ -1,7 +1,7 @@
 // The temp tree is what keeps a probe off the developer's own home. A placement file landing under the wrong root,
-// a harness home the plug-in puts outside the user home, a path that climbs out of its root being written, or a root
-// or the runtime directory left behind after a failure or a dispose would each pass unnoticed by a probe that
-// still ran.
+// a harness home the plug-in puts outside the user home, a path that climbs out of its root being written, a root
+// or the runtime directory left behind after a failure or a dispose, or anything made or written in a caller's
+// directory a run binds would each pass unnoticed by a probe that still ran.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
@@ -22,6 +22,7 @@ import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
 import { makeHome, OWNER_FILE, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 
@@ -36,9 +37,10 @@ const COPY_UNDER_NODE = `
   import { join } from "node:path";
   const { makeHome } = await import(process.argv[1]);
   const from = process.argv[2];
-  const home = await makeHome("default", (userHome) => join(userHome, ".harness"), () => [
-    { kind: "copy", root: "workspace", path: "platform.txt", from, mode: 0o644 },
-  ]);
+  const home = await makeHome("default", (userHome) => join(userHome, ".harness"), {
+    kind: "laid",
+    files: () => [{ kind: "copy", root: "workspace", path: "platform.txt", from, mode: 0o644 }],
+  });
   process.stdout.write(readFileSync(join(home.paths.workspace, "platform.txt")));
   await home[Symbol.asyncDispose]();
 `;
@@ -60,7 +62,7 @@ function configDirUnder(userHome: string): string {
 test("placement files land under the root each names, the harness home under the user home, the temp directory empty beside them, the runtime directory under the user's holding its marker alone, inside trees that dispose removes whole", async () => {
   using tmp = tmpdirScope("verbatim-home-test-");
   const home = await withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
-    makeHome("default", configDirUnder, () => FILES),
+    makeHome("default", configDirUnder, { kind: "laid", files: () => FILES }),
   );
 
   expect(home.paths.root.startsWith(realpathSync(tmp.path) + sep)).toBe(true);
@@ -103,7 +105,7 @@ test("the homes' entries are read once the workspace stands, so a home path that
       text: "memo\n",
     }),
   ];
-  const home = await makeHome("default", configDirUnder, files);
+  const home = await makeHome("default", configDirUnder, { kind: "laid", files: files });
 
   expect(existsSync(join(home.paths.home, "after-the-tree"))).toBe(true);
   expect(existsSync(join(home.paths.home, "before-the-tree"))).toBe(false);
@@ -148,7 +150,7 @@ test("a laid file is written as its bytes with its mode, a laid copy as its sour
     laidText({ root: "workspace", path: "AGENTS.md", text: "rules\n" }),
   ];
 
-  const home = await makeHome("default", configDirUnder, () => laid);
+  const home = await makeHome("default", configDirUnder, { kind: "laid", files: () => laid });
 
   expect(statSync(join(home.paths.workspace, "bin", "run")).mode & 0o777).toBe(0o755);
   expect(readFileSync(join(home.paths.workspace, "blob.bin"))).toEqual(blob);
@@ -176,7 +178,7 @@ test("a laid copy whose source is gone is refused by its path and nothing is lef
 
   await expect(
     withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
-      makeHome("default", configDirUnder, () => laid),
+      makeHome("default", configDirUnder, { kind: "laid", files: () => laid }),
     ),
   ).rejects.toThrow(`${gone} is gone: the tree changed since the walk listed it`);
   expect(tmp.leftovers()).toEqual([]);
@@ -212,7 +214,7 @@ test("a placement path that climbs out of its root is refused and nothing is lef
 
   await expect(
     withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
-      makeHome("default", configDirUnder, () => [...FILES, escaping]),
+      makeHome("default", configDirUnder, { kind: "laid", files: () => [...FILES, escaping] }),
     ),
   ).rejects.toThrow("escapes its workspace");
 
@@ -224,20 +226,12 @@ test("a harness home the plug-in puts outside the user home is refused and nothi
   using tmp = tmpdirScope("verbatim-home-test-");
 
   await expect(
-    makeHome(
-      "default",
-      () => join(tmp.path, "elsewhere"),
-      () => [],
-    ),
+    makeHome("default", () => join(tmp.path, "elsewhere"), { kind: "laid", files: () => [] }),
   ).rejects.toThrow("is not under the sandbox's user home");
   expect(tmp.leftovers()).toEqual([]);
 
   const same = await withVariable("XDG_RUNTIME_DIR", undefined, () =>
-    makeHome(
-      "default",
-      (userHome) => userHome,
-      () => [],
-    ),
+    makeHome("default", (userHome) => userHome, { kind: "laid", files: () => [] }),
   );
   expect(same.paths.home).toBe(same.paths.userHome);
   expect(dirname(same.paths.runtimeDir)).toBe(realpathSync("/tmp"));
@@ -262,7 +256,7 @@ test("a harness home laid apart keeps its own files when the user home's default
     { kind: "link", root: "userHome", path: ".harness/NOTES.md", link: "AGENTS.md" },
   ];
 
-  const apart = await makeHome("apart", configDirUnder, () => files);
+  const apart = await makeHome("apart", configDirUnder, { kind: "laid", files: () => files });
   expect(apart.paths.home).not.toBe(configDirUnder(apart.paths.userHome));
   expect(apart.paths.home.startsWith(apart.paths.root + sep)).toBe(true);
   expect(readFileSync(join(apart.paths.home, "AGENTS.md"), "utf8")).toBe("custom\n");
@@ -274,7 +268,7 @@ test("a harness home laid apart keeps its own files when the user home's default
   );
   await apart[Symbol.asyncDispose]();
 
-  const shared = await makeHome("default", configDirUnder, () => files);
+  const shared = await makeHome("default", configDirUnder, { kind: "laid", files: () => files });
   expect(readFileSync(join(shared.paths.home, "AGENTS.md"), "utf8")).toBe("default\n");
   expect(existsSync(join(shared.paths.home, "skills", "extra", "SKILL.md"))).toBe(true);
   expect(lstatSync(join(shared.paths.home, "CLAUDE.md")).isSymbolicLink()).toBe(false);
@@ -292,15 +286,14 @@ test("a claimed workspace: the plug-in is told the claim, the files land in the 
   const claim = join(tmp.path, "claimed", "project");
   const told: string[] = [];
   {
-    await using home = await makeHome(
-      "default",
-      configDirUnder,
-      (placement) => {
+    await using home = await makeHome("default", configDirUnder, {
+      kind: "laid",
+      claim: claim,
+      files: (placement) => {
         told.push(placement.workspace, placement.tree);
         return FILES;
       },
-      claim,
-    );
+    });
 
     expect(home.paths.workspace).toBe(claim);
     expect(home.paths.tree).toBe(join(home.paths.root, "workspace"));
@@ -310,4 +303,49 @@ test("a claimed workspace: the plug-in is told the claim, the files land in the 
     expect(existsSync(claim)).toBe(false);
   }
   expect(tmp.leftovers()).toEqual([]);
+});
+
+// A caller's directory is the tree as it stands: the sandbox makes no tree of its own, lays the home paths alone,
+// tells the plug-in the claim and the caller's directory, and leaves the directory as it was, at the make and at
+// the dispose; a copy of it, or a file laid into it, would be the size and the writes the fence exists to avoid.
+test("a bound workspace: the tree is the caller's directory as it stands, the plug-in is told the claim and that directory, the home paths alone are laid, and the directory is untouched by the make and the dispose", async () => {
+  using tmp = tmpdirScope("verbatim-home-test-");
+  const callers = join(tmp.path, "callers-project");
+  mkdirSync(join(callers, "src"), { recursive: true });
+  writeFileSync(join(callers, "src", "a.ts"), "a");
+  const before = pathsUnder(callers, () => true);
+  const claim = join(tmp.path, "claimed", "project");
+  const told: string[] = [];
+  {
+    await using home = await withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
+      makeHome("default", configDirUnder, {
+        kind: "bound",
+        tree: callers,
+        claim,
+        files: (placement) => {
+          told.push(placement.workspace, placement.tree);
+          return [
+            {
+              kind: "file",
+              root: "home",
+              path: "config.toml",
+              bytes: Buffer.from('model = "probe"\n'),
+              mode: 0o644,
+            },
+          ];
+        },
+      }),
+    );
+
+    expect(home.paths.workspace).toBe(claim);
+    expect(home.paths.tree).toBe(callers);
+    // Told once: the tree stood before the sandbox did, so the homes' entries need no second reading.
+    expect(told).toEqual([claim, callers]);
+    expect(existsSync(join(home.paths.root, "workspace"))).toBe(false);
+    expect(readFileSync(join(home.paths.home, "config.toml"), "utf8")).toBe('model = "probe"\n');
+    expect(pathsUnder(callers, () => true)).toEqual(before);
+    expect(existsSync(claim)).toBe(false);
+  }
+  expect(tmp.leftovers()).toEqual(["callers-project"]);
+  expect(pathsUnder(callers, () => true)).toEqual(before);
 });

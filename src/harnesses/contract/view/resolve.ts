@@ -1,7 +1,7 @@
 // Where the kernel would place a path in a view, path_resolution(7) over a mount table: @zenfs/core's resolver walks
 // the names, one lookup at a time, over backends this module mounts for the view (this host read through lstat; the
-// laid tree at the claim, as the placement lays it; an in-memory directory at each claim ancestor the fence makes
-// fresh). The backends answer zenfs and record every lookup and link text; what zenfs's walk cannot say by itself
+// tree the fence shows at the claim, bound as it stands; an in-memory directory at each claim ancestor the fence
+// makes fresh). The backends answer zenfs and record every lookup and link text; what zenfs's walk cannot say by itself
 // (the frames of open links, the directories entered and left, the halt, the layer and host path behind a name, a
 // trailing separator or `.` over a file, the search permission a dot name needs) is read back from that record,
 // never from a second walk of the file system. Each rule added over zenfs names its input beside it. zenfs's two
@@ -42,7 +42,7 @@ const RECORDED_ENDS: ReadonlySet<string> = new Set([
   "ENOTDIR",
   "EUNREAD",
 ]);
-// zenfs's mode bits for the synthetic directories of the fresh region and the laid root: a directory searched by all.
+// zenfs's mode bits for the synthetic directories of the fresh region and the tree's root: a directory searched by all.
 const DIRECTORY_MODE = constants.S_IFDIR | 0o755;
 
 // zenfs's walk settings for this module, set once: every name looked up on its way (no first try of the whole
@@ -53,30 +53,28 @@ _setVFSConfig({ checkAccess: false, resolveFullWalk: true });
 
 /**
  * A place in a view: its path as the view spells it, the layer holding it (this host's, a directory the fence makes
- * fresh, or the laid tree the fence shows at the workspace), and the host path backing it (the path itself on the
- * host, its place under the laid tree); a directory the fence makes fresh has no host path, nothing on this host
- * standing for it.
+ * fresh, or the tree the fence shows at the workspace), and the host path backing it (the path itself on the host,
+ * its place under the tree); a directory the fence makes fresh has no host path, nothing on this host standing for
+ * it.
  */
 type Place = {
   readonly path: string;
 } & (
-  | { readonly layer: "host" | "laid"; readonly hostPath: string }
+  | { readonly layer: "host" | "tree"; readonly hostPath: string }
   | { readonly layer: "fresh"; readonly hostPath?: undefined }
 );
 
-/** A link a walk read: its place, and the text the walk followed (as written on this host; as the placement lays a link in the tree). */
+/** A link a walk read: its place, and the text the walk followed, as written on this host. */
 type Link = Place & { readonly target: string };
 
 /** What no walk opens: a loop of links, an empty path, a NUL byte. */
 type UnopenableCode = "ELOOP" | "ENOENT" | "EINVAL";
 
-// What one name holds in a view, as a backend answered zenfs and recorded it: a directory, a file, a link, nothing,
-// or a halt met inside the laid tree's own host walk of a link (its input: a link in the tree whose text leads under
-// the refused path).
+// What one name holds in a view, as a backend answered zenfs and recorded it: a directory, a file, a link, or
+// nothing.
 type Entry =
   | (Place & { readonly kind: "directory" | "file" | "missing" })
-  | (Link & { readonly kind: "symlink" })
-  | (Place & { readonly kind: "halted"; readonly at: string; readonly after: readonly string[] });
+  | (Link & { readonly kind: "symlink" });
 
 /** Whether a walk stops before reading the name at this view path, so a tree the caller refuses is never looked up. */
 export type Halt = (path: string) => boolean;
@@ -129,13 +127,11 @@ export interface View {
 }
 
 // One resolution in progress, which the backends record into: the caller's halt, what each looked-up view path
-// held (the latest answer), the directories whose lookup stood (the parents a lookup may have), and what the laid
-// tree's own host walk of a link found when it was halted.
+// held (the latest answer), and the directories whose lookup stood (the parents a lookup may have).
 interface Resolution {
   readonly halt: Halt;
   readonly entries: Map<string, Entry>;
   readonly confirmed: Set<string>;
-  readonly laidLinks: Map<string, [Entry, Stats | undefined]>;
   /** This host's own refusal of a lookup (EACCES, EIO), kept as the file system threw it, where zenfs rethrows by code alone. */
   refused?: Error;
 }
@@ -189,9 +185,8 @@ function placeOf(place: Place): Place {
 }
 
 // A backend's answer to zenfs for one lookup, recorded first: the entry's inode (a link's sized to the text zenfs
-// will read, which a laid link respells), or the throw zenfs's walk reads (ENOENT for nothing there; the carried-out
-// codes for the rest). A lookup outside a resolution (zenfs's own check of the root when a context is bound) is
-// answered and not recorded.
+// will read), or the throw zenfs's walk reads (ENOENT for nothing there). A lookup outside a resolution (zenfs's own
+// check of the root when a context is bound) is answered and not recorded.
 function answered(entry: Entry, stats: Stats | undefined): InodeLike {
   current?.entries.set(entry.path, entry);
   switch (entry.kind) {
@@ -201,12 +196,10 @@ function answered(entry: Entry, stats: Stats | undefined): InodeLike {
     case "file":
       return inodeOf(stats);
     case "symlink":
-      // The inode's size is what zenfs reads of the text: a host link's own, a laid link's respelled.
+      // The inode's size is what zenfs reads of the text.
       return { ...inodeOf(stats), size: Buffer.byteLength(entry.target) };
     case "missing":
       throw carriedOut("ENOENT", entry.path);
-    case "halted":
-      throw carriedOut("EHALT", entry.at);
   }
 }
 
@@ -241,7 +234,7 @@ function searchable(hostPath: string): boolean {
 // (its input: a prompt file under a directory this user cannot search, refused with the kernel's words).
 function hostLookup(
   path: string,
-  layer: "host" | "laid",
+  layer: "host" | "tree",
   hostPath: string,
 ): [Entry, Stats | undefined] {
   let stats: Stats | undefined;
@@ -277,13 +270,19 @@ function copied(text: Buffer, buffer: Uint8Array, start: number, end: number): n
   return slice.length;
 }
 
-// A backend over this host that zenfs walks for one view, mounted at `viewRoot`.
+// A backend over this host that zenfs walks for one view, mounted at `viewRoot` and backed by the host directory
+// `backing` (the root itself for this host; a laid-apart home's or the tree's real directory otherwise): a view
+// path under the mount is read at its place under the backing, and a link's text is the one the lookup recorded,
+// else read there.
 abstract class Backend extends PassthroughFS {
   readonly viewRoot: string;
+  /** The host directory behind the mount root. */
+  readonly backing: string;
 
-  protected constructor(viewRoot: string) {
+  protected constructor(viewRoot: string, backing: string) {
     super(nodeFs as never, sep);
     this.viewRoot = viewRoot;
+    this.backing = backing;
   }
 
   /** The view path of a path zenfs spells from this backend's root. */
@@ -293,8 +292,21 @@ abstract class Backend extends PassthroughFS {
     return path === sep ? this.viewRoot : `${this.viewRoot}${path}`;
   }
 
+  /** The host path behind the view path `at` under this mount. */
+  protected hostPath(at: string): string {
+    return rebased(at, this.viewRoot, this.backing);
+  }
+
   override path(path: string): string {
     return path;
+  }
+
+  override readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
+    const at = this.viewPath(path);
+    const entry = current?.entries.get(at);
+    const target = entry?.kind === "symlink" ? entry.target : readlinkSync(this.hostPath(at));
+
+    return copied(Buffer.from(target), buffer, start, end);
   }
 
   override async stat(path: string): Promise<InodeLike> {
@@ -312,20 +324,13 @@ abstract class Backend extends PassthroughFS {
 }
 
 // This host as the kernel walks it, mounted at `viewRoot` (the root, or a directory the fence shows as this host's
-// over another layer) and backed by the host directory `backing` (the root itself; a home laid apart's real
-// directory, so the mount root is that directory whatever link this host holds at its spelling, its input:
-// `work/home -> real` under a claim `work`, whose `real` the laid tree holds too): every name under it read where
-// it stands, a link as a link.
+// over another layer: a home laid apart, the tree at its own path) and backed by the host directory `backing` (the
+// root itself; the real directory otherwise, so the mount root is that directory whatever link this host holds at
+// its spelling, its input: `work/home -> real` under a claim `work`, whose `real` the tree holds too): every name
+// under it read where it stands, a link as a link.
 class HostBackend extends Backend {
-  private readonly backing: string;
-
   constructor(viewRoot: string = sep, backing: string = viewRoot) {
-    super(viewRoot);
-    this.backing = backing;
-  }
-
-  private hostPath(at: string): string {
-    return rebased(at, this.viewRoot, this.backing);
+    super(viewRoot, backing);
   }
 
   override statSync(path: string): InodeLike {
@@ -334,14 +339,6 @@ class HostBackend extends Backend {
     if (at === this.viewRoot) return answered(...hostLookup(at, "host", this.backing));
 
     return answered(...hostLookup(at, "host", this.hostPath(at)));
-  }
-
-  override readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
-    const at = this.viewPath(path);
-    const entry = current?.entries.get(at);
-    const target = entry?.kind === "symlink" ? entry.target : readlinkSync(this.hostPath(at));
-
-    return copied(Buffer.from(target), buffer, start, end);
   }
 }
 
@@ -475,84 +472,28 @@ export function realOrSpelled(path: string): string {
   }
 }
 
-// The laid tree the fence shows at the claim, read as the placement lays it: the claim itself a directory whatever
-// this host holds there (never this host's directory at the claim, which may be absent, a link, or closed to this
-// user); a link by `laidLink`.
-class LaidBackend extends Backend {
-  /** The tree at its real path, as the placement reads it, so a tree named through a link adds no hop of its own. */
-  readonly tree: string;
-
+// The tree the fence shows at the claim, bound as it stands (the caller's directory, or the sandbox's own): the
+// claim itself a directory whatever this host holds there (never this host's directory at the claim, which may be
+// absent, a link, or closed to this user); every name under it the tree's at the same place, a link as a link, its
+// text walked on from the claim's coordinates as the kernel walks it inside the fence (its input: `tree/up ->
+// ../beside`, which lands beside the claim, never beside the tree).
+class TreeBackend extends Backend {
+  /** `tree` is the tree at its real path, the directory the fence binds (`fencedView` reads it once), so a tree named through a link adds no hop of its own. */
   constructor(claim: string, tree: string) {
-    super(claim);
-    this.tree = realOrSpelled(tree);
-  }
-
-  private laid(path: string): Place {
-    return { path, layer: "laid", hostPath: rebased(path, this.viewRoot, this.tree) };
+    super(claim, tree);
   }
 
   override statSync(path: string): InodeLike {
     const at = this.viewPath(path);
     admitted(at);
-    if (at === this.viewRoot) return answered({ ...this.laid(at), kind: "directory" }, undefined);
-
-    const [entry, stats] = hostLookup(at, "laid", rebased(at, this.viewRoot, this.tree));
-    if (entry.kind === "symlink") return answered(...this.laidLink(entry, stats));
-    // The placement lays a directory, a regular file or a link alone (placement.ts's `laidEntry`): a socket, a
-    // fifo or a device in the tree stands nowhere in the fence.
-    if (entry.kind === "file" && stats?.isFile() === false) {
-      return answered({ ...this.laid(at), kind: "missing" }, undefined);
+    if (at === this.viewRoot) {
+      return answered(
+        { path: at, layer: "tree", hostPath: this.backing, kind: "directory" },
+        undefined,
+      );
     }
 
-    return answered(entry, stats);
-  }
-
-  // A link in the tree as the placement lays it (placement.ts's laidLink): the link's own host path walked whole
-  // with the resolution's halt. One reaching a directory or a regular file inside the tree is the same link, spelled
-  // to its target's place in the view; one reaching either outside is the copy of what it reaches, at the link's place
-  // (its input: `tree/up -> ../beside`, a directory laid at `work/up`, whose `..` is `work`); one whose walk meets
-  // the halt is the halt, with the names the walk left (its input: `tree/sub/halting -> ../../closed/x` under a halt
-  // at `closed`, never re-read from the claim's coordinates); one reaching nothing, a loop, or what is never laid (a
-  // socket, a fifo, a device; its input: `AGENTS.md -> /dev/null`) is nothing laid. Read once per link in a
-  // resolution.
-  private laidLink(
-    link: Entry & { readonly kind: "symlink" },
-    stats: Stats | undefined,
-  ): [Entry, Stats | undefined] {
-    const known = current?.laidLinks.get(link.path);
-    if (known !== undefined) return known;
-
-    const place = this.laid(link.path);
-    const backing = rebased(link.path, this.viewRoot, this.tree);
-    const reached = walkedApart(HOST_VIEW, backing, current?.halt ?? NEVER_HALTED);
-    const laid = ((): [Entry, Stats | undefined] => {
-      if (reached.kind === "halted") {
-        return [{ ...place, kind: "halted", at: reached.path, after: reached.rest }, undefined];
-      }
-      if (!isStanding(reached)) return [{ ...place, kind: "missing" }, undefined];
-      const info = lstatSync(reached.path);
-      if (!info.isDirectory() && !info.isFile()) return [{ ...place, kind: "missing" }, undefined];
-      if (within(this.tree, reached.path)) {
-        // Relative from the link's own directory, the one shape the placement lays (its `linkTo`).
-        const at = rebased(reached.path, this.tree, this.viewRoot);
-        const target = relative(dirname(link.path), at) || ".";
-
-        return [{ ...place, kind: "symlink", target }, stats];
-      }
-
-      return [{ path: link.path, layer: "laid", hostPath: reached.path, kind: reached.kind }, info];
-    })();
-    current?.laidLinks.set(link.path, laid);
-
-    return laid;
-  }
-
-  override readSync(path: string, buffer: Uint8Array, start: number, end: number): number {
-    const at = this.viewPath(path);
-    const entry = current?.entries.get(at);
-    if (entry?.kind !== "symlink") return 0;
-
-    return copied(Buffer.from(entry.target), buffer, start, end);
+    return answered(...hostLookup(at, "tree", this.hostPath(at)));
   }
 }
 
@@ -574,13 +515,16 @@ function searchableDirectoryAt(path: string): boolean {
 }
 
 /**
- * A fenced run's view of this host, the claim of `workspace` (read normalized, as the fence claims it) showing the
- * laid `tree` there: a path under the workspace is the tree's at the same place, the workspace itself the tree
- * (never this host's directory there, which may be absent, a link, or closed to this user), a link in the tree read
- * as the placement lays it; every path outside the claim's chain is this host's. `fresh`, where given, is the entry
- * the fence remakes whole for a claimed run (the claim's top-level entry, plan.ts): under it this host's directories
- * stand nowhere, the claim's chain, the claim and the directories of `apart` under it alone, so a link from
- * elsewhere into it dangles as it does inside the fence; without it, an ancestor of the workspace is this host's
+ * A fenced run's view of this host, the claim of `workspace` (read normalized, as the fence claims it) showing
+ * `tree` there as it stands: a path under the workspace is the tree's at the same place, the workspace itself the
+ * tree (never this host's directory there, which may be absent, a link, or closed to this user), a link in the tree
+ * read as written and walked on from the claim's coordinates; every path outside the claim's chain is this host's.
+ * A tree that stands on this host apart from the claim is this host's at its own real path too, so a link back into
+ * it by its host path resolves; one not yet laid, or one the claim holds or that holds the claim, adds no entry.
+ * `fresh`, where given, is the entry the fence remakes whole for a claimed run (the
+ * claim's top-level entry, plan.ts): under it this host's directories stand nowhere, the claim's chain, the claim,
+ * the directories of `apart` under it and the tree's own path alone, so a link from elsewhere into it dangles as it
+ * does inside the fence; without it, an ancestor of the workspace is this host's
  * where a directory this user may search stands under host-backed ancestors (its other entries the host's), else
  * one made fresh, holding the claim's next name alone: the plan's own reading of this host when it decides what to
  * bind. A directory of `apart` that stands on this host (a home the placement lays apart from the tree, records.ts's
@@ -601,8 +545,17 @@ export function fencedView(
     entry !== undefined && entry !== sep && entry !== claim && within(entry, claim)
       ? entry
       : undefined;
-  const homes = apartUnder(claim, realOrSpelled(tree), apart, remade);
-  if (claim === sep) return { mounts: { [sep]: new LaidBackend(sep, tree), ...homes } };
+  const shown = realOrSpelled(tree);
+  const homes = apartUnder(claim, shown, apart, remade);
+  // The tree stands at its own path inside the fence too (a layered lower's read-only bind, the rebound root
+  // holding the sandbox's own tree; plan.ts's `rebindsOf`), so a link back into it by its host path resolves there,
+  // under a fresh entry included; one the claim holds, or that holds the claim, has no place of its own, and one
+  // standing nowhere on this host (a plan's tree not yet laid) mounts nothing.
+  const own =
+    !within(claim, shown) && !within(shown, claim) && directoryStandsAt(shown)
+      ? { [shown]: new HostBackend(shown, shown) }
+      : {};
+  if (claim === sep) return { mounts: { [sep]: new TreeBackend(sep, shown), ...homes } };
 
   // The chain starts at the remade entry, or above it where an ancestor of the entry itself stands nowhere this
   // user may search (its input: a remade entry under a directory this host lacks).
@@ -612,22 +565,26 @@ export function fencedView(
     remade !== undefined && unsearchable !== undefined && within(unsearchable, remade)
       ? unsearchable
       : (remade ?? unsearchable);
+  // The fresh chain leads toward the claim, and toward each mount under the remade entry apart from the claim.
   const targets = [
     claim,
-    ...Object.keys(homes).filter((home) => remade !== undefined && !within(claim, home)),
+    ...Object.keys({ ...homes, ...own }).filter(
+      (mount) => remade !== undefined && within(remade, mount) && !within(claim, mount),
+    ),
   ];
 
   return {
     mounts: {
       [sep]: new HostBackend(),
       ...(chain === undefined ? {} : { [chain]: new FreshBackend(chain, targets) }),
-      [claim]: new LaidBackend(claim, tree),
+      [claim]: new TreeBackend(claim, shown),
       ...homes,
+      ...own,
     },
   };
 }
 
-// The mounts of the directories laid apart, over the tree at `laid`: this host at each that stands on this host,
+// The mounts of the directories laid apart, over the tree at `tree`: this host at each that stands on this host,
 // strictly under the claim or under the entry the fence remakes (`remade`), under no other of them and holding no
 // claim (one above the claim is no mount, the fence's fresh chain standing there, its input: a workspace claimed
 // under the user home); one fresh chain per first directory the tree lacks on the way to one under the claim (its
@@ -635,7 +592,7 @@ export function fencedView(
 // entry alone reaches through the entry's own chain.
 function apartUnder(
   claim: string,
-  laid: string,
+  tree: string,
   apart: readonly string[],
   remade: string | undefined,
 ): Record<string, FileSystem> {
@@ -655,7 +612,7 @@ function apartUnder(
       .slice(1)
       .find(
         (ancestor) =>
-          lstatSync(rebased(ancestor, claim, laid), { throwIfNoEntry: false })?.isDirectory() !==
+          lstatSync(rebased(ancestor, claim, tree), { throwIfNoEntry: false })?.isDirectory() !==
           true,
       );
     if (gap !== undefined) gaps.set(gap, [...(gaps.get(gap) ?? []), directory]);
@@ -671,13 +628,13 @@ function apartUnder(
 
 /**
  * The names the directory at the absolute `path` holds in `view`, as a listing inside the fence reads them: the
- * entries of the layer standing there (none for a directory the fence makes fresh; of the laid tree's, the
- * directories, regular files and links, the kinds the placement lays, a socket or a fifo no name there) and the
- * next name toward each mount below it (the claim under a fresh or host-backed ancestor, a directory of `apart`
- * under the claim), each once, unordered; nothing where no directory stands at `path`. A link is named by its own
- * name, unfollowed: what stands behind it is a lookup's to say, so nothing behind a name is asked before a caller
- * asks (its input: an excluded link into a directory closed to this user, which must refuse nothing), and a
- * dangling link or one to a device is a name here and nothing at its lookup.
+ * entries of the layer standing there (none for a directory the fence makes fresh; this host's or the tree's as
+ * the directory stands) and the next name toward each mount below it (the claim under a fresh or host-backed
+ * ancestor, a directory of `apart` under the claim, the tree at its own path), each once, unordered; nothing where
+ * no directory stands at `path`. A link is named by its own name, unfollowed: what stands behind it is a lookup's
+ * to say, so nothing behind a name is asked before a caller asks (its input: an excluded link into a directory
+ * closed to this user, which must refuse nothing); a dangling link is a name here and dangles at its lookup, one to
+ * a device reaches the device.
  *
  * @throws {Error} as `resolvePath`, or the file system refuses the listing
  */
@@ -685,18 +642,7 @@ export function namesIn(path: string, view: View): string[] | undefined {
   const placed = resolvePath(path, view);
   if (placed.kind !== "directory") return undefined;
 
-  const own =
-    placed.layer === "fresh"
-      ? []
-      : readdirSync(placed.hostPath, { withFileTypes: true })
-          .filter(
-            (entry) =>
-              placed.layer === "host" ||
-              entry.isDirectory() ||
-              entry.isFile() ||
-              entry.isSymbolicLink(),
-          )
-          .map((entry) => entry.name);
+  const own = placed.layer === "fresh" ? [] : readdirSync(placed.hostPath);
   const toward = Object.keys(view.mounts)
     .filter((mount) => mount !== placed.path && within(placed.path, mount))
     .map((mount) => relative(placed.path, mount).split(sep)[0] ?? "");
@@ -896,15 +842,6 @@ function step(reading: Reading): ResolvedPath | undefined {
       reading.names.shift();
 
       return stopped(reading, entry, "ENOENT");
-    case "halted":
-      reading.names.shift();
-
-      return {
-        path: entry.at,
-        kind: "halted",
-        ...carried(reading),
-        rest: [...entry.after, ...reading.names],
-      };
     case "symlink":
       return follow(reading, { ...placeOf(entry), target: entry.target });
     default: {
@@ -966,12 +903,12 @@ function refusedWhole(path: string): UnopenableCode | undefined {
   return path.includes("\0") ? "EINVAL" : undefined;
 }
 
-// The root place of a view: the laid tree's where the claim is the root, else this host's.
+// The root place of a view: the tree's where the claim is the root, else this host's.
 function rootOf(view: View): Place {
   const root = view.mounts[sep];
 
-  return root instanceof LaidBackend
-    ? { path: sep, layer: "laid", hostPath: root.tree }
+  return root instanceof TreeBackend
+    ? { path: sep, layer: "tree", hostPath: root.backing }
     : { path: sep, layer: "host", hostPath: sep };
 }
 
@@ -1021,7 +958,6 @@ function walkedApart(
     halt,
     entries: new Map(),
     confirmed: new Set([sep]),
-    laidLinks: new Map(),
   };
   current = resolution;
   let ended: string | undefined;

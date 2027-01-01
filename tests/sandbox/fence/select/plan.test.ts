@@ -22,11 +22,17 @@ import {
   mountTable,
   onOneLine,
   type PlanInput,
+  type PlannedWorkspace,
+  placementMounts,
   planFor,
   remadeTable,
   treesFor,
 } from "../../../../src/sandbox/fence/select/plan.ts";
-import type { FenceMounts, PlanMount } from "../../../../src/sandbox/fence/select/records.ts";
+import type {
+  FenceMounts,
+  PlanMount,
+  RootPlan,
+} from "../../../../src/sandbox/fence/select/records.ts";
 import { within } from "../../../../src/shared/fs.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
@@ -39,6 +45,7 @@ setDefaultTimeout(STORE_CAP);
 const ENTRY = `${sep}${realpathSync(tmpdir()).split(sep)[1]}`;
 const LINKED_ROOT = join(ENTRY, "verbatim-sandbox-abc");
 const LINKED_TREE = `${LINKED_ROOT}/workspace`;
+const LINKED_BIND = { kind: "bind", tree: LINKED_TREE } as const;
 const LINKED_CLAIM = join(ENTRY, "example", "project");
 // An entry other than the scratch's, which a fence making the scratch's entry fresh leaves to the host's tree: the
 // tests that contrast a made entry with the host's name a claim under it, and their fixtures beside it.
@@ -47,6 +54,7 @@ const OUTSIDE_CLAIM = join(OUTSIDE_HOME, "example", "project");
 // The hand-written fixtures of the plain tests stand under their own entries, apart from the scratch's.
 const ROOT = "/tmp/verbatim-sandbox-abc";
 const TREE = `${ROOT}/workspace`;
+const BIND = { kind: "bind", tree: TREE } as const;
 const NEEDED = [ROOT, "/opt/harness", "/home/user/.cache/verbatim", "/home/user/.bun/bin/bun"];
 // The bundle of the no-plan tables, outside every entry a fence makes fresh.
 const BUNDLE = { from: "/opt/verbatim", at: `${ROOT}/package` };
@@ -102,7 +110,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       planFor({
         at: claim,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         readOnly: [join(tools, "pkg")],
@@ -116,7 +124,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       planFor({
         at: claim,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT, join(tools, "up")],
         readOnly: [],
@@ -145,7 +153,12 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
     writeFileSync(file, "");
     symlinkSync(file, link);
     const configured: Rebind[] = [{ from: file, at: link }];
-    const input = { at: LINKED_CLAIM, tree: LINKED_TREE, root: LINKED_ROOT, needed: [LINKED_ROOT] };
+    const input = {
+      at: LINKED_CLAIM,
+      workspace: LINKED_BIND,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+    };
 
     expect(plan({ ...input, configured })).toMatchObject({
       rebind: [
@@ -177,7 +190,7 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
 // is nothing to refuse and nothing to bind.
 test("a configured path at the root of an entry the fence remakes is refused by name, in a plan and in the no-plan table alike", async () => {
   const dev: Rebind = { from: "/dev", at: "/dev" };
-  const input = { at: "/home/example/project", tree: TREE, root: ROOT, needed: [ROOT] };
+  const input = { at: "/home/example/project", workspace: BIND, root: ROOT, needed: [ROOT] };
   const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
 
   expect(plan({ ...input, configured: [dev], fresh: remade })).toEqual({
@@ -262,7 +275,7 @@ test.skipIf(!CLAIMABLE)(
     // wherever the fence makes the scratch's entry fresh.
     const input = {
       at: OUTSIDE_CLAIM,
-      tree: LINKED_TREE,
+      workspace: LINKED_BIND,
       root: LINKED_ROOT,
       needed: [LINKED_ROOT, real],
     };
@@ -295,7 +308,12 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
     writeFileSync(archive, "");
     symlinkSync(archive, middle);
     symlinkSync(middle, first);
-    const input = { at: LINKED_CLAIM, tree: LINKED_TREE, root: LINKED_ROOT, needed: [LINKED_ROOT] };
+    const input = {
+      at: LINKED_CLAIM,
+      workspace: LINKED_BIND,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+    };
 
     expect(plan({ ...input, configured: [{ from: archive, at: first }] })).toMatchObject({
       rebind: [
@@ -326,14 +344,15 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
 test("the image binding's mount table refuses a configured path at the runtime's own /dev, /proc or /sys by name", () => {
   for (const own of ["/dev", "/proc", "/sys"]) {
     expect(() =>
-      mountTable({ writable: [], readOnly: [], configured: [{ from: own, at: own }] }, undefined),
+      mountTable({ writable: [], readOnly: [], configured: [{ from: own, at: own }] }),
     ).toThrow(`${own} ${AT_FRESH_ROOT}`);
   }
   expect(
-    mountTable(
-      { writable: [], readOnly: [], configured: [{ from: "/dev/shm/x", at: "/dev/shm/x" }] },
-      undefined,
-    ),
+    mountTable({
+      writable: [],
+      readOnly: [],
+      configured: [{ from: "/dev/shm/x", at: "/dev/shm/x" }],
+    }),
   ).toEqual([{ from: "/dev/shm/x", at: "/dev/shm/x", readOnly: true }]);
 });
 
@@ -359,7 +378,13 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
     symlinkSync(join(claim, "docs", "prompt.md"), middle);
     symlinkSync(middle, first);
     const configured: Rebind[] = [{ from: join(tree, "docs", "prompt.md"), at: first }];
-    const input = { at: claim, tree, root: LINKED_ROOT, needed: [LINKED_ROOT], configured };
+    const input = {
+      at: claim,
+      workspace: { kind: "bind", tree } as const,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+      configured,
+    };
 
     expect(plan(input)).toEqual({ refused: `${middle} ${CROSSES_CLAIM}` });
     expect(plan({ ...input, readOnly: [dirname(middle)] })).toMatchObject({
@@ -397,7 +422,7 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
       expect(
         plan({
           at: claim,
-          tree: LINKED_TREE,
+          workspace: LINKED_BIND,
           root: LINKED_ROOT,
           needed: [LINKED_ROOT],
           readOnly: [carrier],
@@ -444,7 +469,12 @@ test.skipIf(!CLAIMABLE)(
       { from: join(tree, "docs"), at: link },
       { from: behind, at: behind },
     ];
-    const input = { at: claim, tree, root: LINKED_ROOT, needed: [LINKED_ROOT] };
+    const input = {
+      at: claim,
+      workspace: { kind: "bind", tree } as const,
+      root: LINKED_ROOT,
+      needed: [LINKED_ROOT],
+    };
     const expected = {
       rebind: [
         { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
@@ -483,7 +513,7 @@ test.skipIf(!CLAIMABLE)(
     symlinkSync("../session/work/docs", join(carrier, "direct"));
     const input = {
       at: claim,
-      tree,
+      workspace: { kind: "bind", tree } as const,
       root: LINKED_ROOT,
       needed: [LINKED_ROOT],
       readOnly: [carrier],
@@ -531,7 +561,7 @@ test.skipIf(!CLAIMABLE)(
     symlinkSync("../mid/inner", join(carrier, "descending"));
     const input = {
       at: claim,
-      tree,
+      workspace: { kind: "bind", tree } as const,
       root: LINKED_ROOT,
       needed: [LINKED_ROOT],
       readOnly: [carrier],
@@ -606,7 +636,7 @@ test.skipIf(!CLAIMABLE)(
     const remade = treesFor("bwrap", { writable: [], readOnly: [], configured: [] }).fresh;
     const input = {
       at: claim,
-      tree,
+      workspace: { kind: "bind", tree } as const,
       root: LINKED_ROOT,
       needed: [LINKED_ROOT],
       readOnly: [carrier],
@@ -654,7 +684,7 @@ test.skipIf(!CLAIMABLE)(
     symlinkSync("../mid/work/docs", join(carrier, "chain"));
     const configured: Rebind[] = [{ from: join(tree, "docs"), at: join(carrier, "chain") }];
     const input = {
-      tree,
+      workspace: { kind: "bind", tree } as const,
       root: LINKED_ROOT,
       needed: [LINKED_ROOT],
       readOnly: [carrier],
@@ -685,7 +715,7 @@ test.skipIf(!CLAIMABLE)(
     symlinkSync(session, alias);
     const input = {
       at: join(session, "work"),
-      tree: LINKED_TREE,
+      workspace: LINKED_BIND,
       root: LINKED_ROOT,
       needed: [LINKED_ROOT],
     };
@@ -726,7 +756,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: claim,
-        tree,
+        workspace: { kind: "bind", tree } as const,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: [
@@ -743,15 +773,35 @@ test.skipIf(!CLAIMABLE)(
   },
 );
 
+// The image's table for a run that claims `claim`, as its plan makes it over `mounts`: the plan's rebinds, its whole
+// table, judged with the claim as a run with one is.
+function imageTable(mounts: Omit<FenceMounts, "bundle">, claim: string): readonly PlanMount[] {
+  const made = planFor({
+    at: claim,
+    workspace: LINKED_BIND,
+    root: LINKED_ROOT,
+    needed: mounts.writable,
+    readOnly: mounts.readOnly,
+    searched: [],
+    configured: mounts.configured,
+    fresh: "root",
+  });
+  if ("refused" in made) throw new Error(made.refused);
+
+  return made.rebind;
+}
+
 // A plan over no read-only tree, no searched directory and no configured path, for a fence making the claim's
 // entry fresh: the case most of these pin.
-function plan(input: Partial<PlanInput> & Pick<PlanInput, "at" | "tree" | "root" | "needed">) {
+function plan(input: Partial<PlanInput> & Pick<PlanInput, "at" | "workspace" | "root" | "needed">) {
   return planFor({ readOnly: [], searched: [], configured: [], fresh: [], ...input });
 }
 
 test("a claim under an entry holding needed trees: the entry fresh, those trees rebound in order, the tree at the claim, a scratch under the root", () => {
-  expect(plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed: NEEDED })).toEqual({
-    tree: TREE,
+  expect(
+    plan({ at: "/home/example/project", workspace: BIND, root: ROOT, needed: NEEDED }),
+  ).toEqual({
+    workspace: BIND,
     entry: "/home",
     rebind: [
       { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
@@ -764,7 +814,7 @@ test("a claim under an entry holding needed trees: the entry fresh, those trees 
 test("a claim under the temp directory's entry rebinds the root itself, so the run's own files stay reachable", () => {
   const at = "/tmp/verbatim-sandbox-old/workspace";
 
-  expect(plan({ at, tree: TREE, root: ROOT, needed: NEEDED })).toMatchObject({
+  expect(plan({ at, workspace: BIND, root: ROOT, needed: NEEDED })).toMatchObject({
     entry: "/tmp",
     rebind: [{ from: ROOT, at: ROOT }],
   });
@@ -797,7 +847,7 @@ const REFUSED: readonly [name: string, at: string, reason: string][] = [
 ];
 
 test.each(REFUSED)("%s is refused with the reason", (_name, at, reason) => {
-  expect(plan({ at, tree: TREE, root: ROOT, needed: NEEDED })).toEqual({ refused: reason });
+  expect(plan({ at, workspace: BIND, root: ROOT, needed: NEEDED })).toEqual({ refused: reason });
 });
 
 // A needed tree another needed tree shows at its real place is bound with it: bound on its own after it, a file's
@@ -819,7 +869,9 @@ test.skipIf(!CLAIMABLE)(
       join(OUTSIDE_HOME, "user", ".cache", "verbatim"),
     ];
 
-    expect(plan({ at: LINKED_CLAIM, tree: LINKED_TREE, root: LINKED_ROOT, needed })).toMatchObject({
+    expect(
+      plan({ at: LINKED_CLAIM, workspace: LINKED_BIND, root: LINKED_ROOT, needed }),
+    ).toMatchObject({
       rebind: [
         { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
         { from: tools, at: tools, readOnly: false },
@@ -839,12 +891,17 @@ test("text is spelled on one line: a control character shows as its escape", () 
 // mkdir of the claim would write into the host directory bound back there.
 test("a needed tree spelled with a trailing separator still refuses a claim inside it, and is rebound once with its plain spelling", () => {
   expect(
-    plan({ at: "/home/user/bin/project", tree: TREE, root: ROOT, needed: ["/home/user/bin/"] }),
+    plan({
+      at: "/home/user/bin/project",
+      workspace: BIND,
+      root: ROOT,
+      needed: ["/home/user/bin/"],
+    }),
   ).toEqual({ refused: "it is inside /home/user/bin" });
   expect(
     plan({
       at: "/home/example/project",
-      tree: TREE,
+      workspace: BIND,
       root: ROOT,
       needed: ["/home/user/bin/", "/home/user/bin"],
     }),
@@ -855,8 +912,8 @@ test("a needed tree spelled with a trailing separator still refuses a claim insi
 // never rebound, so it is no needed tree whatever named it.
 test("the root named among the needed trees refuses no claim and is never rebound", () => {
   expect(
-    plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed: ["/", ROOT] }),
-  ).toEqual({ tree: TREE, entry: "/home", rebind: [], scratch: `${ROOT}/stage` });
+    plan({ at: "/home/example/project", workspace: BIND, root: ROOT, needed: ["/", ROOT] }),
+  ).toEqual({ workspace: BIND, entry: "/home", rebind: [], scratch: `${ROOT}/stage` });
 });
 
 // A fence binding over the host's tree needs what PATH finds, since a harness launcher looks its interpreter up
@@ -893,8 +950,8 @@ test.skipIf(!CLAIMABLE)(
       const mounts = { writable: [LINKED_ROOT], readOnly: ["/opt/harness"], configured, bundle };
 
       expect(treesFor("unshare", mounts)).toEqual({
-        needed: [LINKED_ROOT, realpathSync(process.execPath)],
-        readOnly: ["/opt/harness"],
+        needed: [LINKED_ROOT],
+        readOnly: ["/opt/harness", realpathSync(process.execPath)],
         // Each path once; the node's real path lies under the runtime directory a link passes through, and the plan
         // binds it with that directory.
         searched: [
@@ -933,8 +990,8 @@ test("a searched path inside the claim, or holding it, is left out rather than r
     { from: "/home/user/.local/bin", at: "/home/user/.local/bin" },
   ];
 
-  expect(plan({ at, tree: TREE, root: ROOT, needed: [ROOT], searched })).toEqual({
-    tree: TREE,
+  expect(plan({ at, workspace: BIND, root: ROOT, needed: [ROOT], searched })).toEqual({
+    workspace: BIND,
     entry: "/home",
     rebind: [
       { from: "/opt/node/bin", at: "/home/example/bin", readOnly: true },
@@ -942,7 +999,7 @@ test("a searched path inside the claim, or holding it, is left out rather than r
     ],
     scratch: `${ROOT}/stage`,
   });
-  expect(plan({ at, tree: TREE, root: ROOT, needed: [`${at}/node_modules/.bin`] })).toEqual({
+  expect(plan({ at, workspace: BIND, root: ROOT, needed: [`${at}/node_modules/.bin`] })).toEqual({
     refused: `it covers ${at}/node_modules/.bin`,
   });
 });
@@ -962,8 +1019,8 @@ test("a configured path under the entry is a read-only mount from its real place
     { from: "/opt/shared", at: "/opt/shared" },
   ];
 
-  expect(plan({ at, tree: TREE, root: ROOT, needed: [ROOT], configured })).toEqual({
-    tree: TREE,
+  expect(plan({ at, workspace: BIND, root: ROOT, needed: [ROOT], configured })).toEqual({
+    workspace: BIND,
     entry: "/home",
     rebind: [{ from: "/srv/data/other", at: "/home/example/other", readOnly: true }],
     scratch: `${ROOT}/stage`,
@@ -982,22 +1039,22 @@ test("a tree under one of the other mode keeps its mount after it; a path named 
     { from: "/srv/user", at: "/home/user" },
   ];
 
-  expect(plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed, configured })).toEqual(
-    {
-      tree: TREE,
-      entry: "/home",
-      rebind: [
-        { from: "/srv/user", at: "/home/user", readOnly: true },
-        { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
-        {
-          from: "/home/user/.cache/verbatim/prompts",
-          at: "/home/user/.cache/verbatim/prompts",
-          readOnly: true,
-        },
-      ],
-      scratch: `${ROOT}/stage`,
-    },
-  );
+  expect(
+    plan({ at: "/home/example/project", workspace: BIND, root: ROOT, needed, configured }),
+  ).toEqual({
+    workspace: BIND,
+    entry: "/home",
+    rebind: [
+      { from: "/srv/user", at: "/home/user", readOnly: true },
+      { from: "/home/user/.cache/verbatim", at: "/home/user/.cache/verbatim", readOnly: false },
+      {
+        from: "/home/user/.cache/verbatim/prompts",
+        at: "/home/user/.cache/verbatim/prompts",
+        readOnly: true,
+      },
+    ],
+    scratch: `${ROOT}/stage`,
+  });
 });
 
 // A directory on PATH and in the settings at once is one path, bound once; a PATH directory or a configured path
@@ -1013,7 +1070,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: OUTSIDE_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         searched: [bin],
@@ -1033,7 +1090,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         searched,
@@ -1069,7 +1126,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured,
@@ -1082,12 +1139,7 @@ test.skipIf(!CLAIMABLE)(
         { from: shared, at: shared, readOnly: true },
       ],
     });
-    expect(
-      mountTable(
-        { writable: [], readOnly: [], configured },
-        { at: LINKED_CLAIM, tree: LINKED_TREE },
-      ),
-    ).toEqual([
+    expect(imageTable({ writable: [], readOnly: [], configured }, LINKED_CLAIM)).toEqual([
       { from: docs, at: docs, readOnly: true },
       { from: archive, at: archive, readOnly: true },
       { from: shared, at: shared, readOnly: true },
@@ -1127,7 +1179,7 @@ test.skipIf(!CLAIMABLE).each(LINKED_SPELLINGS)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured,
@@ -1164,7 +1216,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: throughLinks,
@@ -1188,7 +1240,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: outOfTree,
@@ -1219,7 +1271,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT, cache],
         configured: [
@@ -1243,7 +1295,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT, top, inner],
         configured: [{ from: docs, at: docs }],
@@ -1283,7 +1335,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: join(example, "project"),
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: overTheClaim,
@@ -1303,7 +1355,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: overTheRoot,
@@ -1329,7 +1381,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         searched: [link],
@@ -1359,7 +1411,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT, cache],
         configured: [{ from: prompts, at: join(cache, "link", "prompts") }],
@@ -1374,7 +1426,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: [{ from: prompts, at: join(other, "link", "prompts") }],
@@ -1402,7 +1454,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured,
@@ -1410,16 +1462,13 @@ test.skipIf(!CLAIMABLE)(
     ).toEqual({
       refused,
     });
-    expect(() =>
-      mountTable(
-        { writable: [], readOnly: [], configured },
-        { at: LINKED_CLAIM, tree: LINKED_TREE },
-      ),
-    ).toThrow(refused);
+    expect(() => imageTable({ writable: [], readOnly: [], configured }, LINKED_CLAIM)).toThrow(
+      refused,
+    );
     expect(
       plan({
         at: OUTSIDE_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured,
@@ -1455,7 +1504,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: climbing,
@@ -1477,7 +1526,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         configured: symlinkedTree,
@@ -1493,7 +1542,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         searched,
@@ -1509,7 +1558,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         searched,
@@ -1533,7 +1582,7 @@ test.skipIf(!CLAIMABLE)(
     const cache = join(OUTSIDE_HOME, "user", ".cache", "verbatim");
 
     expect(
-      mountTable(
+      imageTable(
         {
           writable: [archive],
           readOnly: [],
@@ -1542,7 +1591,7 @@ test.skipIf(!CLAIMABLE)(
             { from: archive, at: join(docs, "current") },
           ],
         },
-        { at: LINKED_CLAIM, tree: LINKED_TREE },
+        LINKED_CLAIM,
       ),
     ).toEqual([
       { from: archive, at: archive, readOnly: false },
@@ -1551,7 +1600,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: OUTSIDE_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT, cache],
         configured: [{ from: cache, at: cache }],
@@ -1566,17 +1615,23 @@ test("a read-only tree under the entry is bound read-only, and a claim over or u
   const pkg = "/home/user/pkg";
 
   expect(
-    plan({ at: "/home/example/project", tree: TREE, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
+    plan({
+      at: "/home/example/project",
+      workspace: BIND,
+      root: ROOT,
+      needed: [ROOT],
+      readOnly: [pkg],
+    }),
   ).toMatchObject({
     rebind: [{ from: pkg, at: pkg, readOnly: true }],
   });
   expect(
-    plan({ at: "/home/user", tree: TREE, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
+    plan({ at: "/home/user", workspace: BIND, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
   ).toEqual({
     refused: `it covers ${pkg}`,
   });
   expect(
-    plan({ at: `${pkg}/sub`, tree: TREE, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
+    plan({ at: `${pkg}/sub`, workspace: BIND, root: ROOT, needed: [ROOT], readOnly: [pkg] }),
   ).toEqual({
     refused: `it is inside ${pkg}`,
   });
@@ -1608,7 +1663,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         readOnly: [modules, linked],
@@ -1618,7 +1673,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         readOnly: [modules, linked],
@@ -1650,7 +1705,7 @@ test.skipIf(!CLAIMABLE)(
     expect(
       plan({
         at: LINKED_CLAIM,
-        tree: LINKED_TREE,
+        workspace: LINKED_BIND,
         root: LINKED_ROOT,
         needed: [LINKED_ROOT],
         searched: [{ from: join(b, "docs"), at: join(a, "docs") }],
@@ -1682,7 +1737,7 @@ test("the image binding's mount table: the trees at their place, the configured 
     ],
   };
 
-  expect(mountTable(mounts, { at, tree: TREE })).toEqual([
+  expect(imageTable(mounts, at)).toEqual([
     { from: ROOT, at: ROOT, readOnly: false },
     { from: "/opt/verbatim", at: "/opt/verbatim", readOnly: true },
     { from: "/srv/docs", at: "/home/user/docs", readOnly: true },
@@ -1693,7 +1748,7 @@ test("the image binding's mount table: the trees at their place, the configured 
       readOnly: true,
     },
   ]);
-  expect(mountTable(mounts, undefined).map((mount) => mount.at)).toEqual([
+  expect(mountTable(mounts).map((mount) => mount.at)).toEqual([
     ROOT,
     "/opt/verbatim",
     at,
@@ -1703,3 +1758,273 @@ test("the image binding's mount table: the trees at their place, the configured 
     "/home/user/.cache/verbatim/prompts",
   ]);
 });
+
+// A caller's directory is the lower of the overlay at the claim, and the host fences bind the host's tree through,
+// so the directory stands at its own path inside the fence too, writable, unless the plan binds it read-only
+// there: outside the claim's entry, which the host's tree carries, and under the entry, where it is bound back as
+// any tree there is, beneath a rebound PATH entry above it or alone; a lower the claim holds, or that holds the
+// claim, is the workspace's own place and gets no bind of its own. The upper is the run's, under the root.
+test("an overlay plan binds the lower read-only over its own path, outside the entry and under it, in depth order with the rebinds, and leaves a lower at the claim's own place to the overlay", () => {
+  const layered = (at: string, lower: string) =>
+    plan({ at, workspace: { kind: "overlay", lower }, root: ROOT, needed: [ROOT] });
+  const checkout = "/srv/checkouts/project";
+
+  expect(layered("/home/example/project", checkout)).toEqual({
+    workspace: { kind: "overlay", lower: checkout, upper: `${ROOT}/overlay` },
+    entry: "/home",
+    rebind: [{ from: checkout, at: checkout, readOnly: true }],
+    scratch: `${ROOT}/stage`,
+  });
+  const app = "/home/user/projects/app";
+  expect(layered("/home/example/project", app)).toMatchObject({
+    rebind: [{ from: app, at: app, readOnly: true }],
+  });
+  expect(layered("/home/example/project", `${app}/`)).toMatchObject({
+    workspace: { kind: "overlay", lower: app },
+    rebind: [{ from: app, at: app, readOnly: true }],
+  });
+  expect(layered("/srv/repo/sub", "/srv/repo")).toMatchObject({ entry: "/srv", rebind: [] });
+  expect(layered("/srv/repo", "/srv/repo/sub")).toMatchObject({ rebind: [] });
+  expect(layered("/srv/repo", "/srv/repo")).toMatchObject({ rebind: [] });
+});
+
+// A lower that holds the claim is the workspace's own place, bound nowhere else, so it carries no link: a configured
+// link under it outside the claim is refused as under a bound tree, never rewritten to its target, which the fenced
+// harness would find missing at the link's place.
+test.skipIf(!CLAIMABLE)(
+  "a lower holding the claim carries no configured link under it: the link is refused as outside every tree, as under a bound tree",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const repo = join(real, "repo");
+    const claim = join(repo, "sub");
+    const target = join(real, "target", "prompt.md");
+    const link = join(repo, "link");
+    mkdirSync(claim, { recursive: true });
+    mkdirSync(dirname(target));
+    writeFileSync(target, "");
+    symlinkSync(join("..", "target", "prompt.md"), link);
+    const configured = [{ from: target, at: link }];
+
+    for (const workspace of [LINKED_BIND, { kind: "overlay", lower: repo }] as const) {
+      expect(
+        plan({ at: claim, workspace, root: LINKED_ROOT, needed: [LINKED_ROOT], configured }),
+      ).toEqual({ refused: `${link} ${LINK_OUTSIDE}` });
+    }
+  },
+);
+
+// The fence mounts the directory a lower's spelling reaches, so a lower given through a link is judged and bound
+// by its real place: a tree the run writes under the real directory refuses it, and its read-only bind stands at
+// the real path, never at the link's, which the mount would follow to the same directory anyway.
+test.skipIf(!CLAIMABLE)(
+  "a lower given through a link is refused and bound by the directory the link reaches",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const real = realpathSync(scratch.path);
+    const checkout = join(real, "checkout");
+    const link = join(real, "link");
+    mkdirSync(checkout);
+    symlinkSync("checkout", link);
+    const layered = (needed: readonly string[]) =>
+      plan({
+        at: "/home/example/project",
+        workspace: { kind: "overlay", lower: link },
+        root: ROOT,
+        needed,
+      });
+
+    expect(layered([ROOT, join(checkout, ".cache")])).toEqual({
+      refused: `the workspace ${checkout} holds ${join(checkout, ".cache")}, which the run writes`,
+    });
+    expect(layered([ROOT])).toMatchObject({
+      workspace: { kind: "overlay", lower: checkout },
+      rebind: [{ from: checkout, at: checkout, readOnly: true }],
+    });
+  },
+);
+
+// The lower is read on this host, never through the claim's view, which shows the lower itself at the claim: a
+// workspace two directories below the recorded cwd's path would read through that view as its parent (the claim
+// showing the project, `clones` missing inside it), and the fence would mount the parent, without the project's
+// own files.
+test.skipIf(!CLAIMABLE)(
+  "a lower below the claim's own path is the directory named, never its parent read through the claim's view",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-plan-test-"));
+    const claim = join(realpathSync(scratch.path), "recorded");
+    const lower = join(claim, "clones", "project");
+    mkdirSync(lower, { recursive: true });
+    const made = plan({
+      at: claim,
+      workspace: { kind: "overlay", lower },
+      root: ROOT,
+      needed: [ROOT],
+    });
+
+    expect(made).toMatchObject({ workspace: { kind: "overlay", lower } });
+    expect("rebind" in made ? made.rebind.map((mount) => mount.from) : []).not.toContain(
+      join(claim, "clones"),
+    );
+  },
+);
+
+// The run writes the lower through no path, so a tree it writes at or inside the lower (a cache root under the
+// checkout) has no plan, named; a read-only tree inside it (the program's own package installed there) and a
+// configured file inside it (a prompt file the harness requires) stay, read through the lower's own bind; the root
+// as a workspace would hold the claim's entry.
+test("an overlay plan refuses a lower holding the claim's entry or a tree the run writes, and keeps a read-only tree and a configured file inside it", () => {
+  const checkout = "/srv/checkouts/project";
+  const layered = (input: Partial<PlanInput>) =>
+    plan({
+      at: "/home/example/project",
+      workspace: { kind: "overlay", lower: checkout },
+      root: ROOT,
+      needed: [ROOT],
+      ...input,
+    });
+
+  expect(layered({ workspace: { kind: "overlay", lower: "/" } })).toEqual({
+    refused: "the workspace / holds the claim's entry /home",
+  });
+  expect(layered({ needed: [ROOT, `${checkout}/.cache`] })).toEqual({
+    refused: `the workspace ${checkout} holds ${checkout}/.cache, which the run writes`,
+  });
+  expect(
+    layered({
+      readOnly: [`${checkout}/node_modules/verbatim`],
+      configured: [{ from: `${checkout}/compact.md`, at: `${checkout}/compact.md` }],
+    }),
+  ).toMatchObject({
+    entry: "/home",
+    rebind: [{ from: checkout, at: checkout, readOnly: true }],
+  });
+});
+
+// The interpreter running verbatim is read, never written, so a checkout holding it (a runtime installed in the
+// project) is an acceptable lower; pinned through the trees a host fence needs, since a restack once moved the
+// interpreter among the written trees and only the shape case above noticed.
+test("an overlay plan accepts a lower holding the interpreter running verbatim and binds the lower read-only", () => {
+  const lower = dirname(realpathSync(process.execPath));
+  const made = planFor({
+    at: "/home/example/project",
+    workspace: { kind: "overlay", lower },
+    root: ROOT,
+    ...treesFor("bwrap", { writable: [ROOT], readOnly: [], configured: [] }),
+  });
+
+  expect("refused" in made).toBe(false);
+  expect("rebind" in made ? made.rebind : []).toContainEqual({
+    from: lower,
+    at: lower,
+    readOnly: true,
+  });
+});
+
+// The filesystem a fence shows a run, as a derive at the sandbox's placement reads it: over the host with the plan's
+// entry and the backend's remade entries fresh, the rebinds, the bundle and the workspace's directory at the claim
+// (the tree it binds, or the lower it layers, which a derive reads where the run's writes never land); over an
+// image with the table it binds, the bundle and the workspace (nothing fresh to spell); nothing under none.
+test("placementMounts gives a host table with the plan's entry fresh and the bound tree or the layered lower at the claim, an image table without fresh entries, and nothing under none", () => {
+  const skills = { from: "/w/team/.agents/skills", at: "/w/team/.agents/skills" };
+  const mounts = {
+    writable: ["/sandbox"],
+    readOnly: ["/pkg"],
+    configured: [skills],
+    bundle: { from: "/opt/verbatim", at: "/sandbox/package" },
+  };
+  // The plans as the planner makes them over these mounts, each fence's own fresh entries given as `treesFor` gives
+  // them, no PATH searched; the placement's fresh list is the fence's own with a claim shown, /tmp covered under a
+  // mount namespace.
+  const planned = (workspace: PlannedWorkspace, fresh: PlanInput["fresh"]): RootPlan => {
+    const plan = planFor({
+      at: "/w/team/app",
+      workspace,
+      root: "/sandbox",
+      needed: mounts.writable,
+      readOnly: mounts.readOnly,
+      searched: [],
+      configured: mounts.configured,
+      fresh,
+    });
+    if ("refused" in plan) throw new Error(plan.refused);
+
+    return plan;
+  };
+  const bound = planned({ kind: "bind", tree: "/sandbox/workspace" }, []);
+  const layered = planned({ kind: "overlay", lower: "/srv/checkouts/app" }, ["/dev"]);
+  const lower = { from: "/srv/checkouts/app", at: "/srv/checkouts/app" };
+
+  expect(placementMounts("bwrap", "/w/team/app", layered, mounts)).toEqual({
+    base: "host",
+    fresh: ["/w", "/dev", "/tmp"],
+    binds: [
+      lower,
+      skills,
+      { from: "/opt/verbatim", at: "/sandbox/package" },
+      { from: "/srv/checkouts/app", at: "/w/team/app" },
+    ],
+  });
+  expect(placementMounts("unshare", "/w/team/app", bound, mounts)).toEqual({
+    base: "host",
+    fresh: ["/w", "/tmp"],
+    binds: [
+      skills,
+      { from: "/opt/verbatim", at: "/sandbox/package" },
+      { from: "/sandbox/workspace", at: "/w/team/app" },
+    ],
+  });
+  // The image's table is the plan's own rebinds, its whole table: the trees, the configured path, the lower's own
+  // read-only bind, then the bundle and the workspace.
+  const image = placementMounts(
+    "container",
+    "/w/team/app",
+    planned({ kind: "overlay", lower: "/srv/checkouts/app" }, "root"),
+    mounts,
+  );
+  expect(image).toEqual({
+    base: "image",
+    binds: [
+      { from: "/sandbox", at: "/sandbox" },
+      { from: "/pkg", at: "/pkg" },
+      lower,
+      skills,
+      { from: "/opt/verbatim", at: "/sandbox/package" },
+      { from: "/srv/checkouts/app", at: "/w/team/app" },
+    ],
+  });
+  expect(image !== undefined && "fresh" in image).toBe(false);
+  expect(placementMounts("none", "/w/team/app", bound, mounts)).toBeUndefined();
+});
+
+// Only a tree the fence binds shows anything: a read-only PATH entry above the lower, outside the fresh entry, is the
+// host's own tree inside the fence, writable, so the lower keeps its read-only bind though the table left it out as
+// shown; the same parent under the entry is bound read-only and shows the lower, which then needs none. Real
+// directories, since the table reads this host to see one tree show another's place.
+test.skipIf(!CLAIMABLE)(
+  "a read-only parent outside the fresh entry does not stand in for the lower's bind; one bound under the entry does",
+  () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-lower-test-"));
+    const projects = join(realpathSync(scratch.path), "projects");
+    const app = join(projects, "app");
+    mkdirSync(app, { recursive: true });
+    const layered = (at: string) =>
+      plan({
+        at,
+        workspace: { kind: "overlay", lower: app },
+        root: LINKED_ROOT,
+        needed: [LINKED_ROOT],
+        searched: [{ from: projects, at: projects }],
+      });
+
+    expect(layered(OUTSIDE_CLAIM)).toMatchObject({
+      rebind: [{ from: app, at: app, readOnly: true }],
+    });
+    expect(layered(LINKED_CLAIM)).toMatchObject({
+      rebind: [
+        { from: LINKED_ROOT, at: LINKED_ROOT, readOnly: false },
+        { from: projects, at: projects, readOnly: true },
+      ],
+    });
+  },
+);

@@ -470,7 +470,7 @@ export interface Harness {
    * whole: the names it knows by rule, and the files the home's own configuration names relative to itself, read
    * from the placement given. What a live run lays into the sandbox from a caller's homes (each entry at `at` of
    * the sandbox's placement, else at its own path) and what `deriveRequest` reads, so nothing else under a home is
-   * ever opened. The workspace is the session's cwd and is laid whole.
+   * ever opened. The workspace is the session's cwd, which the fence shows as it stands, never laid.
    *
    * @throws {Error} the configuration names a relative path that walks out of its home, which the sandbox lays nothing of
    */

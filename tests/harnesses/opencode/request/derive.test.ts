@@ -305,16 +305,15 @@ test.each([".gitconfig", join(".config", "git", "config")])(
     const layout = layoutOf(harness, placement);
     const unlisted = { ...harness, placementPaths: () => [] };
 
-    await using laid = await makeHome(
-      layout,
-      harness.launch.homeUnder,
-      await placementLayout(harness, placement),
-    );
-    await using bare = await makeHome(
-      layout,
-      harness.launch.homeUnder,
-      await placementLayout(unlisted, placement),
-    );
+    // The repository is the caller's own, bound at its path; the sandbox lays the homes alone.
+    const bound = async (plugin: typeof harness) => ({
+      kind: "bound" as const,
+      tree: placement.tree,
+      claim: placement.workspace,
+      files: await placementLayout(plugin, placement),
+    });
+    await using laid = await makeHome(layout, harness.launch.homeUnder, await bound(harness));
+    await using bare = await makeHome(layout, harness.launch.homeUnder, await bound(unlisted));
 
     expect(originUnder(place.userHome, place.workspace)).toBe(REWRITTEN_ORIGIN);
     expect(originUnder(laid.paths.userHome, laid.paths.tree)).toBe(REWRITTEN_ORIGIN);

@@ -1,14 +1,15 @@
-// The root plan: how a fence shows the laid tree at the path a run claims, decided once from paths alone and rendered
-// by each backend in its own words. The claim's top-level entry is made fresh inside the fence, so every ancestor of
-// the claim is new and no mount point is ever made on this host; what the run needs under that entry is bound back
-// at its own path; the tree is bound at the claim. The bundle, the package root verbatim runs from, is no needed
-// tree: a backend binds it from the mounts at a path of its own under the temp root. A claim the plan cannot hold
-// is refused with the reason.
+// The root plan: how a fence shows the workspace at the path a run claims (the sandbox's own tree bound there, or
+// a caller's directory as the read-only lower of an overlay whose upper takes the run's writes), decided once from
+// paths alone and rendered by each backend in its own words. The claim's top-level entry is made fresh inside the
+// fence, so every ancestor of the claim is new and no mount point is ever made on this host; what the run needs
+// under that entry is bound back at its own path; a layered lower stands read-only at its own path too. The bundle,
+// the package root verbatim runs from, is no needed tree: a backend binds it from the mounts at a path of its own
+// under the temp root. A claim the plan cannot hold is refused with the reason.
 
 import { realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { maxBy, memoize, partition, sortBy, uniq, uniqBy } from "es-toolkit";
+import { compact, maxBy, memoize, partition, sortBy, uniq, uniqBy } from "es-toolkit";
 import which from "which";
 import type { PlacementMounts, Rebind } from "../../../harnesses/contract/records/records.ts";
 import {
@@ -25,6 +26,7 @@ import {
   type Binding,
   type FenceMounts,
   type PlanMount,
+  type PlanWorkspace,
   type RootPlan,
 } from "./records.ts";
 
@@ -32,6 +34,8 @@ import {
 const LAUNCHER_INTERPRETER = "node";
 
 const STAGE_DIR = "stage";
+/** Under the temp root, the directory a run's overlay upper and work directory are made in, for the fence whose runtime mounts the overlay from this host. */
+const UPPER_DIR = "overlay";
 // The entries of the host's root a fresh tmpfs would hide the system behind: the programs and libraries the fence's
 // own tools and the interpreter need, the configuration, and the kernel's views.
 const SYSTEM_ENTRIES: ReadonlySet<string> = new Set([
@@ -49,7 +53,7 @@ const LIB_ENTRY = /^lib(32|64|x32)?$/;
 export const LINK_OUTSIDE = "is a link outside every tree the fence shows";
 /**
  * Why no plan holds a link under an entry the fence makes that leads into the claim or to a directory above it:
- * nothing carries it inside, a bind of its target would stand the host's tree over the laid one, and only the
+ * nothing carries it inside, a bind of its target would stand the host's tree over the shown one, and only the
  * fence's whole mount table could say what stands there; refused until that view reads it.
  */
 export const CROSSES_CLAIM =
@@ -86,17 +90,22 @@ const TEMP_COVERED: Readonly<Record<Fence, "always" | "placed" | "never">> = {
   none: "never",
 };
 
+/** The workspace a plan is asked to show at the claim: the sandbox's own tree, bound, or a caller's directory as the lower of an overlay; the plan puts the upper under the temp root. */
+export type PlannedWorkspace =
+  | { readonly kind: "bind"; readonly tree: string }
+  | { readonly kind: "overlay"; readonly lower: string };
+
 /**
- * What a plan is made from: the claim, the laid tree, the temp root it sits under, the trees the run needs where
- * they are, written (`needed`) and read (`readOnly`), a claim over or under one refused, what a launcher's lookup
- * passes through, each bound read-only from its real place at the path the lookup names, the paths the launch's
- * configuration names, each from its real place at its spelling, read-only, and what the fence makes fresh; a
- * searched or configured path is kept unless the claim holds it or it holds the claim, where the laid tree stands
- * in its place.
+ * What a plan is made from: the claim, the workspace to show there, the temp root it sits under, the trees the run
+ * needs where they are, written (`needed`) and read (`readOnly`), a claim over or under one refused, what a
+ * launcher's lookup passes through, each bound read-only from its real place at the path the lookup names, the
+ * paths the launch's configuration names, each from its real place at its spelling, read-only, and what the fence
+ * makes fresh; a searched or configured path is kept unless the claim holds it or it holds the claim, where the
+ * workspace stands in its place.
  */
 export interface PlanInput {
   readonly at: string;
-  readonly tree: string;
+  readonly workspace: PlannedWorkspace;
   readonly root: string;
   readonly needed: readonly string[];
   readonly readOnly: readonly string[];
@@ -124,6 +133,13 @@ type Standing = { readonly mounts: PlanMount[] } | PlanRefusal;
 
 /** The mounts once the links are followed, or the link the fence cannot show, as the refusal spells it. */
 type Moved = { readonly mounts: readonly PlanMount[] } | PlanRefusal;
+
+/** A planned workspace as the plan carries it, with the directory it shows at the claim (the tree it binds, or the lower it layers) and the lower alone where it layers one, normalized once. */
+interface Planned {
+  readonly workspace: PlanWorkspace;
+  readonly tree: string;
+  readonly lower: string | undefined;
+}
 
 // A PATH entry as a rebind: the real directory it is, as the kernel walks it, bound at the entry's own spelling
 // (a link's absolute text would be walked from the fresh root inside the fence and reach nothing there); nothing
@@ -177,17 +193,17 @@ function onceAt<T extends Rebind>(rebinds: readonly T[]): T[] {
   return uniqBy(rebinds, (rebind) => rebind.at).filter((rebind) => rebind.at !== sep);
 }
 
-/** A run's claim as the plan reads it: the path the workspace is claimed at, and the laid tree the fence shows there. */
-export interface Claimed {
+/** A run's claim as the plan reads it: the path the workspace is claimed at, and the tree the fence shows there. */
+interface Claimed {
   readonly at: string;
   readonly tree: string;
 }
 
 // The one reader of this host a plan makes, each path walked once, as the fence's kernel would walk it: over the
 // fenced view of the claim (`fencedView`), where the claim's ancestors are directories whatever this host holds
-// there and the laid tree stands at the claim, so a walk never enters this host's directory there (absent, a link,
-// or closed to this user). `real` is the place a path reaches, as the fence spells it: a host path, a directory the
-// fence makes above the claim, or a place under the claim, where a walk ending short in the laid tree still names
+// there and the tree stands at the claim, so a walk never enters this host's directory there (absent, a link, or
+// closed to this user). `real` is the place a path reaches, as the fence spells it: a host path, a directory the
+// fence makes above the claim, or a place under the claim, where a walk ending short in the tree still names
 // the claim's place (the tree a plan is made for may not stand yet); nothing where it reaches no directory or file.
 // `links` is the links on its way, `passed` the host directories it entered, `departed` the links a `..` took the way
 // out of.
@@ -206,7 +222,7 @@ function host(claim: Claimed | undefined): Host {
     const walk = placed(path);
     if (isStanding(walk)) return walk.path;
 
-    return (walk.kind === "missing" || walk.kind === "dangling") && walk.layer === "laid"
+    return (walk.kind === "missing" || walk.kind === "dangling") && walk.layer === "tree"
       ? walk.path
       : undefined;
   };
@@ -270,8 +286,8 @@ function eachPathOnce(mounts: readonly PlanMount[]): PlanMount[] {
   return mounts.filter((mount) => winners.has(mount));
 }
 
-// Rebinds at their normalized path, less those the claim holds or that hold the claim: the laid tree stands in
-// their place.
+// Rebinds at their normalized path, less those the claim holds or that hold the claim: the tree shown at the claim
+// stands in their place.
 function apartFrom<T extends Rebind>(claim: string | undefined, rebinds: readonly T[]): T[] {
   const normalized = rebinds.map((rebind) => ({ ...rebind, at: resolve(rebind.at) }));
   if (claim === undefined) return normalized;
@@ -305,8 +321,8 @@ function offLinks(
   // hop's mount, so the growing list bounds them.
   for (let pass = 0; pass <= current.length; pass += 1) {
     const carriers = current.filter((mount) => !throughLink(mount, host));
-    // A path under the claim is the laid tree's, which the fence binds whole: carried, never a hop (its input: a
-    // link the placement lays inside the workspace, `a/l -> ../b`, on a carried link's way with a `..` after it).
+    // A path under the claim is the shown tree's, which the fence binds whole: carried, never a hop (its input: a
+    // link inside the workspace, `a/l -> ../b`, on a carried link's way with a `..` after it).
     const carried = (at: string): boolean =>
       !made(at) ||
       (claim !== undefined && within(claim.at, at)) ||
@@ -396,25 +412,23 @@ function standing(
 }
 
 /**
- * The mounts a fence binding into an image of its own makes, in mount order: the trees at their own place,
- * written and read, and each configured path's source read-only at its spelling (every source its real place; a
- * spelling through a link at that place where a bound tree carries the link), less a path the claim holds or that
- * holds the claim; each path once, the writable mount winning; a mount the nearest tree holding it shows left
- * out; ancestors first. A mount at the runtime's own /dev, /proc or /sys is the refusal, thrown.
+ * The mounts a fence binding into an image of its own makes for a run with no claim, in mount order: the trees at
+ * their own place, written and read, and each configured path's source read-only at its spelling (every source its
+ * real place; a spelling through a link at that place where a bound tree carries the link); each path once, the
+ * writable mount winning; a mount the nearest tree holding it shows left out; ancestors first. A mount at the
+ * runtime's own /dev, /proc or /sys is the refusal, thrown. A run with a claim binds its plan's rebinds, the same
+ * table judged with the claim.
  *
- * @throws {Error} a configured spelling is a link no tree the fence shows carries; a run with a claim met the
- *   plan's refusal first, so this is a run without one
+ * @throws {Error} a configured spelling is a link no tree the fence shows carries, or a mount would stand at the
+ *   runtime's own entry
  */
-export function mountTable(
-  mounts: Omit<FenceMounts, "bundle">,
-  claim: Claimed | undefined,
-): PlanMount[] {
-  const seen = host(claim);
+export function mountTable(mounts: Omit<FenceMounts, "bundle">): PlanMount[] {
+  const seen = host(undefined);
   const trees = [
     ...mounts.writable.map((path) => ownTree(path, false, seen)),
     ...mounts.readOnly.map((path) => ownTree(path, true, seen)),
   ];
-  const table = standing(claim, trees, mounts.configured, () => true, REMADE.container, seen);
+  const table = standing(undefined, trees, mounts.configured, () => true, REMADE.container, seen);
   if ("refused" in table) throw new Error(table.refused);
   const atRoot = atFreshRoot(table.mounts, REMADE.container);
   if (atRoot !== undefined) throw new Error(atRoot.refused);
@@ -437,23 +451,23 @@ function freshEntries(fence: Fence, placed: boolean): string[] {
 /**
  * The trees a run through `fence` needs where they are, written and read, the directories its launcher searches,
  * the configured paths it shows, each once, and what it makes fresh with a claim shown. A fence binding over the
- * host's tree needs its mounts, the interpreter running verbatim (written, as the needed trees are bound), what
- * PATH finds, and the configured paths under a fresh entry; one binding into an image of its own needs its mounts
- * alone, which it binds itself (`mountTable`), its PATH being the image's, and makes the whole root fresh. The
- * root holds every claim and is never rebound, so it is no tree here, whatever named it (a link at the top of the
- * host, a merged `/bin`, has it for its holder).
+ * host's tree needs its mounts, the interpreter running verbatim (read), what PATH finds, and the configured paths
+ * under a fresh entry; one binding into an image of its own needs its mounts alone, which it binds itself
+ * (`mountTable`), its PATH being the image's, and makes the whole root fresh. The root holds every claim and is
+ * never rebound, so it is no tree here, whatever named it (a link at the top of the host, a merged `/bin`, has it
+ * for its holder).
  */
 export function treesFor(fence: Fence, mounts: Omit<FenceMounts, "bundle">): Trees {
   const binding: Binding = BINDINGS[fence];
-  const readOnly = once(mounts.readOnly);
+  const needed = once(mounts.writable);
   const configured = onceAt(mounts.configured);
   if (binding !== "host") {
-    return { needed: once(mounts.writable), readOnly, searched: [], configured, fresh: "root" };
+    return { needed, readOnly: once(mounts.readOnly), searched: [], configured, fresh: "root" };
   }
 
   return {
-    needed: once([...mounts.writable, realpathSync(process.execPath)]),
-    readOnly,
+    needed,
+    readOnly: once([...mounts.readOnly, realpathSync(process.execPath)]),
     searched: onceAt(searchedTrees()),
     configured,
     fresh: freshEntries(fence, true),
@@ -507,6 +521,23 @@ export function remadeTable(fence: Fence, mounts: FenceMounts): PlanMount[] {
   return table.mounts.filter((each) => made(each.at));
 }
 
+/** The directory on this host a plan shows at the claim: the tree it binds, or the lower it layers. */
+export function shownTree(workspace: PlanWorkspace): string {
+  return workspace.kind === "bind" ? workspace.tree : workspace.lower;
+}
+
+/** The workspace to plan: `directory` on this host, bound at the claim or layered there as `kind` says. */
+export function shownAs(kind: PlanWorkspace["kind"], directory: string): PlannedWorkspace {
+  return kind === "bind" ? { kind, tree: directory } : { kind, lower: directory };
+}
+
+/** A plan's workspace with its upper under `upper`, for the fence that keeps one upper per run; a bound workspace as it is. */
+export function withUpper(plan: RootPlan, upper: string): RootPlan {
+  if (plan.workspace.kind === "bind") return plan;
+
+  return { ...plan, workspace: { ...plan.workspace, upper } };
+}
+
 /** Text as a one-line notice spells it: a control character (one a plan refuses in a claim, one a host path may hold) shown as its `\\u` escape. */
 export function onOneLine(text: string): string {
   return text.replace(
@@ -529,36 +560,123 @@ function overlapping(at: string, own: readonly PlanMount[]): PlanRefusal | undef
   return undefined;
 }
 
-/**
- * The plan for `at`, or the refusal: a control character, a relative or unnormalized spelling (a `..` would walk
- * out of the fresh entry into the host's tree), the root, a system entry, a claim over or under a tree the run
- * needs, a mount standing at the root of an entry the fence remakes once its link is followed, or a configured
- * spelling the fence makes that reaches its place through a link no tree the fence shows carries. A searched or
- * configured path the claim holds, or that holds the claim, is left out, the laid tree standing at the claim (an
- * `npm run` puts the project's own `node_modules/.bin` on PATH). Every mount's source is its real place; a spelling
- * through a link stands at that place where a bound tree carries the link; a mount the nearest tree holding it
- * shows binds nothing. Every path is read normalized, so a trailing separator hides nothing.
- */
-export function planFor(input: PlanInput): RootPlan | PlanRefusal {
-  const { at, tree, root } = input;
+// Why a layered `lower` has no plan: the run writes it through no path, so a tree the run writes (the temp root,
+// the cache) cannot stand at or inside it, at its spelling or at its real place; and the root as a workspace would
+// hold the claim's entry, which the plan makes fresh. Nothing when neither holds.
+function lowerRefusal(
+  lower: string | undefined,
+  entry: string,
+  own: readonly PlanMount[],
+): PlanRefusal | undefined {
+  if (lower === undefined) return undefined;
+  if (lower !== entry && within(lower, entry)) {
+    return { refused: `the workspace ${lower} holds the claim's entry ${entry}` };
+  }
+  const written = own.find(
+    (tree) => !tree.readOnly && (within(lower, tree.at) || within(lower, tree.from)),
+  );
+
+  return written === undefined
+    ? undefined
+    : { refused: `the workspace ${lower} holds ${written.at}, which the run writes` };
+}
+
+// The rebinds of a plan over `table`: the mounts under the entries the fence makes fresh, and a layered lower's
+// read-only mount over its own path wherever the fence would otherwise show it writable. The table may have left
+// the lower out as shown by a tree above it, but only a tree the fence binds shows anything: a parent outside the
+// fresh entry is the host's, writable, so the lower's own bind stands unless a bound read-only tree above it shows
+// its place; ancestors first.
+function rebindsOf(
+  table: readonly PlanMount[],
+  lower: PlanMount | undefined,
+  made: (at: string) => boolean,
+  host: Host,
+): PlanMount[] {
+  const remade = table.filter((each) => made(each.at));
+  if (lower === undefined || remade.some((each) => each.at === lower.at)) return remade;
+
+  const holder = nearestHolder(remade, lower);
+  if (holder !== undefined && shownBy(holder, lower, host)) return remade;
+
+  return sortBy([...remade, lower], [depth]);
+}
+
+// The plan's workspace from the one asked for: a bound tree as given; a layered lower at the directory its
+// normalized spelling reaches on this host (`real`), since the fence mounts that directory, so a lower given through
+// a link is refused, bound and layered by its real place; with the run's upper under the root.
+function plannedOf(
+  workspace: PlannedWorkspace,
+  root: string,
+  real: (path: string) => string,
+): Planned {
+  if (workspace.kind === "bind") return { workspace, tree: workspace.tree, lower: undefined };
+
+  const lower = real(resolve(workspace.lower));
+
+  return {
+    workspace: { kind: "overlay", lower, upper: join(root, UPPER_DIR) },
+    tree: lower,
+    lower,
+  };
+}
+
+// The refusal of a claim's spelling before anything is read: a control character, a relative or unnormalized
+// spelling, the root, or a top-level entry the host's root provides.
+function claimRefusal(at: string): PlanRefusal | undefined {
   if (at.search(CONTROL_CHARACTER) !== -1) return { refused: "it holds a control character" };
   if (!isAbsolute(at)) return { refused: "it is not an absolute path" };
   if (resolve(at) !== at) return { refused: "it is not a normalized path" };
   if (at === sep) return { refused: "it is the root" };
 
   const name = at.split(sep)[1] ?? "";
-  const entry = `${sep}${name}`;
   if (SYSTEM_ENTRIES.has(name) || LIB_ENTRY.test(name)) {
-    return { refused: `its top-level entry ${entry} is one the host's root provides` };
+    return { refused: `its top-level entry ${sep}${name} is one the host's root provides` };
   }
 
+  return undefined;
+}
+
+/**
+ * The plan for `at`, or the refusal: a control character, a relative or unnormalized spelling (a `..` would walk
+ * out of the fresh entry into the host's tree), the root, a system entry, a claim over or under a tree the run
+ * needs, a layered lower holding the claim's entry or a tree the run writes (the run writes the lower through no
+ * path), a mount standing at the root of an entry the fence remakes once its link is followed, or a configured
+ * spelling the fence makes that reaches its place through a link no tree the fence shows carries. A searched or
+ * configured path the claim holds, or that holds the claim, is left out, the workspace standing at the claim (an
+ * `npm run` puts the project's own `node_modules/.bin` on PATH). A layered lower is a read-only tree at its own
+ * path, bound there under the fresh entry and outside it alike, so the fence never shows it writable (a configured
+ * file or a PATH entry inside it reads through that bind). Every mount's source is its real place; a spelling
+ * through a link stands at that place where a bound tree carries the link; a mount the nearest tree holding it
+ * shows binds nothing. Every path is read normalized, so a trailing separator hides nothing.
+ */
+export function planFor(input: PlanInput): RootPlan | PlanRefusal {
+  const { at, root } = input;
+  const refused = claimRefusal(at);
+  if (refused !== undefined) return refused;
+
+  const entry = `${sep}${at.split(sep)[1] ?? ""}`;
+  // A layered lower is the directory its spelling reaches on this host, read before the claim's view exists: that
+  // view shows the lower at the claim, so a lower under the claim's own path would read through it as its parent
+  // (its input: a recorded cwd `/x/recorded` and a workspace `/x/recorded/clones/project`).
+  const onHost = host(undefined);
+  const planned = plannedOf(input.workspace, root, (path) => onHost.real(path) ?? path);
+  const { tree, lower } = planned;
   const seen = host({ at, tree });
   const own = ownMounts(input, seen);
-  const overlap = overlapping(at, own);
+  const overlap = overlapping(at, own) ?? lowerRefusal(lower, entry, own);
   if (overlap !== undefined) return overlap;
 
-  // A lookup reads, so a searched tree is read-only, and one a read-only configured tree shows needs no mount.
-  const trees = [...own, ...apartFrom(at, input.searched).map((rebind) => mount(rebind, true))];
+  // A lookup reads, so a searched tree is read-only, and one a read-only configured tree shows needs no mount; the
+  // layered lower is a read-only tree at its own path, so a mount inside it that it shows already binds nothing. A
+  // lower the claim holds, or that holds the claim, is the workspace's own place and is bound nowhere else, so it
+  // is no tree and carries no link (its input: a configured link under such a lower, outside the claim, refused as
+  // under a bound tree rather than rewritten to a target the fenced harness finds missing at the link's place).
+  const layered =
+    lower === undefined || within(at, lower) || within(lower, at)
+      ? undefined
+      : ownTree(lower, true, seen);
+  const searched = apartFrom(at, input.searched).map((rebind) => mount(rebind, true));
+  const trees = compact([...own, layered, ...searched]);
   const { fresh } = input;
   // An image binding makes the whole root fresh and its runtime remakes the container's own entries; the roots
   // nothing may stand over, and no hop may be, are those entries, as `mountTable` has them.
@@ -571,9 +689,9 @@ export function planFor(input: PlanInput): RootPlan | PlanRefusal {
   if (atRoot !== undefined) return atRoot;
 
   return {
-    tree,
+    workspace: planned.workspace,
     entry,
-    rebind: table.mounts.filter((each) => made(each.at)),
+    rebind: rebindsOf(table.mounts, layered, made, seen),
     scratch: join(root, STAGE_DIR),
   };
 }
@@ -586,11 +704,13 @@ function asRebind(mount: PlanMount): Rebind {
 /**
  * The filesystem a fence shows a run at `claim`, as a derive at the sandbox's placement reads it: under a fence that
  * binds over this host, the entries it makes fresh (the plan's entry when a run claimed a path, and what the fence
- * makes fresh besides it, `freshEntries`) and the binds over them (the plan's rebinds, the bundle at its own path
- * and the laid tree at the claim; with no plan the trees under the fresh entries alone, `remadeTable`, the program
- * running from the bundle's own place); under one that binds into an image, the image blank with the table it
- * binds (`mountTable`), the bundle and the laid tree; under `none`, nothing (a claim under it was refused, and the
- * host stands as it is).
+ * makes fresh besides it, `freshEntries`) and the binds over them (the plan's rebinds, a layered lower's read-only
+ * bind over its own path among them, the bundle at its own path, and the workspace's directory at the claim, the
+ * tree it binds or the lower it layers, which a derive reads where the run's writes never land; with no plan the
+ * trees under the fresh entries alone, `remadeTable`, the program running from the bundle's own place); under one
+ * that binds into an image, the image blank with the table it binds (the plan's rebinds, its whole table, or
+ * `mountTable` with no plan), the bundle and the workspace; under `none`, nothing (a claim under it was refused,
+ * and the host stands as it is).
  *
  * @throws {Error} the mount table refuses a configured spelling (`mountTable`, `remadeTable`), which the pick met first
  */
@@ -603,15 +723,13 @@ export function placementMounts(
   const binding = BINDINGS[fence];
   if (binding === "none") return undefined;
 
-  const laid: Rebind[] = plan === undefined ? [] : [{ from: plan.tree, at: claim }];
+  const shown: Rebind[] =
+    plan === undefined ? [] : [{ from: shownTree(plan.workspace), at: claim }];
   const bundle: Rebind = { from: mounts.bundle.from, at: mounts.bundle.at };
   if (binding === "image") {
-    const table = mountTable(
-      mounts,
-      plan === undefined ? undefined : { at: claim, tree: plan.tree },
-    );
+    const table = plan === undefined ? mountTable(mounts) : plan.rebind;
 
-    return { base: "image", binds: [...table.map(asRebind), bundle, ...laid] };
+    return { base: "image", binds: [...table.map(asRebind), bundle, ...shown] };
   }
   if (plan === undefined) {
     return {
@@ -624,6 +742,6 @@ export function placementMounts(
   return {
     base: "host",
     fresh: uniq([plan.entry, ...freshEntries(fence, true)]),
-    binds: [...plan.rebind.map(asRebind), bundle, ...laid],
+    binds: [...plan.rebind.map(asRebind), bundle, ...shown],
   };
 }

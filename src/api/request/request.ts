@@ -75,7 +75,11 @@ import { translate } from "../../request/translate.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../../sandbox/process/placement.ts";
-import type { SlotReading } from "../../sandbox/process/records.ts";
+import type {
+  BoundWorkspace,
+  SandboxWorkspace,
+  SlotReading,
+} from "../../sandbox/process/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
 import { freshDirectory, rebased, resolvedDirectory, within } from "../../shared/fs.ts";
@@ -810,15 +814,32 @@ async function keepSessionFiles(
   }
 }
 
-// The live run: the caller's placement laid into the sandbox (the workspace whole, under the homes only what the
-// plug-in reads, the paths the home's configuration names outside it shown where they stand, read-only where the
-// fence's own fresh tree would hide them), the session written into the sandbox's home as `to` writes it, one turn
-// taken, the first scripted call kept, and the session files kept where the caller asked, once the call is in hand
-// and before the sandbox goes. The sandbox goes on the caller's stack, so a comparison that follows reads the
-// placement the turn ran
-// in. A harness home the caller named apart from its default place is laid apart from the user home, as
-// the caller has it, so a file under the user home's default tree never lands on one of its files. A cwd the
-// trajectory records is asked of the sandbox, whose fence shows the laid workspace there, or which refuses.
+// The workspace the live run has: a directory the caller named, bound at the session's claim (the recorded cwd,
+// else the directory's own path) under an upper that takes the run's writes, so nothing of it is copied, whatever
+// its size, and nothing reaches it; else the sandbox's own, shown at the recorded cwd when the trajectory records
+// one, laid with the home paths alone either way.
+function liveWorkspace(
+  settings: Settings,
+  given: Placement,
+  claim: string | undefined,
+  files: BoundWorkspace["files"],
+): SandboxWorkspace {
+  if (settings.workspace !== undefined) {
+    return { kind: "bound", tree: given.tree, claim: given.workspace, files };
+  }
+
+  return { kind: "laid", ...(claim === undefined ? {} : { claim }), files };
+}
+
+// The live run: the caller's placement in the sandbox (the workspace bound where the harness has it, under the
+// homes only what the plug-in reads, the paths the home's configuration names outside it shown where they stand,
+// read-only where the fence's own fresh tree would hide them), the session written into the sandbox's home as `to`
+// writes it, one turn taken, the first scripted call kept, and the session files kept where the caller asked, once
+// the call is in hand and before the sandbox goes. The sandbox goes on the caller's stack, so a comparison that
+// follows reads the placement the turn ran in. A harness home the caller named apart from its default place is
+// laid apart from the user home, as the caller has it, so a file under the user home's default tree never lands on
+// one of its files. A cwd the trajectory records is asked of the sandbox, whose fence shows the workspace there,
+// or which refuses.
 async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<Captured> {
   const { harness, settings, fence, notice, profile, placement: given } = run;
   const { plugin } = harness;
@@ -831,10 +852,6 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   // The launch's walk first, so a workspace it refuses by name is refused before the layout reads the placement.
   const configured = plugin.launch.configuredPaths(given);
   const files = await placementLayout(plugin, given);
-  // The fence is asked for the workspace the session claims when the trajectory records one or the caller named
-  // the directory; a temp tree claims nothing, so the run sits in the sandbox's own.
-  const asked =
-    claim === undefined && settings.workspace === undefined ? undefined : given.workspace;
   const sandbox = stack.use(
     await openSandbox({
       harness: plugin,
@@ -842,11 +859,10 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       binary,
       model: settings.model,
       ...(run.launchProvider === undefined ? {} : { provider: run.launchProvider }),
-      files,
       configured,
       fence,
+      workspace: liveWorkspace(settings, given, claim, files),
       notice,
-      ...(asked === undefined ? {} : { workspaceAt: asked }),
     }),
   );
   const placement = sandboxPlacement(sandbox);

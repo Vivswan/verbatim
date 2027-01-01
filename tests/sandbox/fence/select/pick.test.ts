@@ -13,6 +13,7 @@ import {
   realpathSync,
   statSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -22,7 +23,7 @@ import { CONTAINER_IMAGE, containers } from "../../../../src/sandbox/fence/backe
 import { NONE_UNPLACED, none } from "../../../../src/sandbox/fence/backends/none.ts";
 import { unshare } from "../../../../src/sandbox/fence/backends/unshare.ts";
 import { firstWorking, pickFence, probeFence } from "../../../../src/sandbox/fence/select/pick.ts";
-import { CROSSES_CLAIM, onOneLine } from "../../../../src/sandbox/fence/select/plan.ts";
+import { CROSSES_CLAIM, onOneLine, shownTree } from "../../../../src/sandbox/fence/select/plan.ts";
 import {
   type FenceBackend,
   type FencedProgram,
@@ -41,14 +42,13 @@ import {
 import { messageOf } from "../../../../src/shared/error.ts";
 import { within } from "../../../../src/shared/fs.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
-import { onPath } from "../../../helpers/host/env.ts";
-import { stubRuntime } from "./fixtures.ts";
+import { onPath, tmpdirScope } from "../../../helpers/host/env.ts";
+import { scripted, stubRuntime } from "./fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
 import type { Rebind } from "../../../../src/harnesses/contract/records/records.ts";
 import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";
-import { scripted } from "./fixtures.ts";
 
 // The tool's own smoke command, written apart from the production wrap so a broken wrapper fails the probe
 // instead of skipping it: the smallest namespaces bwrap and unshare can make, and a container runtime's own
@@ -217,6 +217,7 @@ test.each(STUB_CASES)(
 const CLAIM = "/home/example/project";
 const CLAIMING = {
   at: CLAIM,
+  workspace: { kind: "bind" } as const,
   mounts: (root: string) => ({
     writable: [root],
     readOnly: [],
@@ -224,6 +225,8 @@ const CLAIMING = {
     bundle: { from: packageRoot(), at: join(root, "package") },
   }),
 };
+// The same claim over a caller's directory layered under an upper.
+const LAYERED = { ...CLAIMING, workspace: { kind: "overlay", lower: "/srv/checkout" } as const };
 
 test("none asked for a claim refuses it by name, with no notice", async () => {
   const notices: string[] = [];
@@ -348,6 +351,69 @@ test.skipIf(NO_MOUNT_REFUSAL !== undefined)(
   },
 );
 
+// A backend's prepare and release are the probe's to judge: a prepare that throws is a broken probe by its reason,
+// before any control runs; a release that throws is named beside what the control read, so a daemon that could not
+// clear its upper never hides the control's own reading.
+test("a backend whose prepare throws fails its probe as broken by the reason; one whose release throws names the release beside the control's reading", async () => {
+  const log: string[] = [];
+
+  const unprepared = await probeFence(
+    scripted("unprepared", log, { places: true, unprepared: "no upper here" }),
+    { placing: LAYERED },
+  );
+  expect(unprepared).toEqual({
+    fence: "container",
+    tool: "unprepared",
+    works: false,
+    kind: "broken",
+    reason: "under unprepared, no upper here",
+  });
+  expect(log).toEqual(["unprepared:network"]);
+
+  const unreleased = await probeFence(
+    scripted("unreleased", log, { places: false, unreleased: "the daemon is down" }),
+    { placing: LAYERED },
+  );
+  expect(unreleased).toEqual({
+    fence: "container",
+    tool: "unreleased",
+    works: false,
+    kind: "broken",
+    reason: `under unreleased, the program stood at /elsewhere, not at ${CLAIM}; under unreleased, the daemon is down`,
+  });
+
+  // A release that throws after a passing control is the probe's one failure, named alone.
+  const alone = await probeFence(
+    scripted("alone", log, { places: true, unreleased: "the daemon is down" }),
+    { placing: CLAIMING },
+  );
+  expect(alone).toEqual({
+    fence: "container",
+    tool: "alone",
+    works: false,
+    kind: "broken",
+    reason: "under alone, the daemon is down",
+  });
+});
+
+// The placement control's scratch root goes on every path: a claim the planner refuses returns before the control
+// runs, and a prepare that throws returns before it too; each once left the scratch and its registration alive
+// until the process ended.
+test("a refused plan and a throwing prepare leave no placement scratch behind", async () => {
+  using tmp = tmpdirScope("verbatim-pick-test-");
+  const log: string[] = [];
+
+  const refused = await probeFence(scripted("refusing", log, { places: true }), {
+    placing: { ...CLAIMING, at: "/usr/local/project" },
+  });
+  expect(refused).toMatchObject({ works: false, kind: "no-plan" });
+  await probeFence(scripted("unprepared", log, { places: true, unprepared: "no upper here" }), {
+    placing: LAYERED,
+  });
+
+  expect(tmp.leftovers()).toEqual([]);
+});
+
 // A network reading that fails (an outbound route answered) is the isolation control's own failure, read as broken,
 // never as the fence tool's refusal: the kernel refused nothing, the fence let a connection through.
 test("a backend whose network control reads an outbound route fails its probe as broken, with the reading in the reason", async () => {
@@ -453,6 +519,7 @@ test.skipIf(!CLAIMABLE)(
     const second = scripted("second", log, { places: true });
     const placing = {
       at: claim,
+      workspace: { kind: "bind" } as const,
       mounts: (root: string) => ({
         writable: [root],
         readOnly: [],
@@ -510,6 +577,7 @@ test.skipIf(!CLAIMABLE || OUTSIDE_ENTRY === undefined)(
     };
     const placing = {
       at: claim,
+      workspace: { kind: "bind" } as const,
       mounts: (root: string) => ({
         writable: [root],
         readOnly: [],
@@ -582,6 +650,7 @@ test("a claim at the package root, or under it, launches the placement control o
   };
   const packaged = "/home/example/verbatim";
   const placing = {
+    workspace: { kind: "bind" } as const,
     mounts: (root: string) => ({
       writable: [root],
       readOnly: [],
@@ -602,7 +671,10 @@ test("a claim at the package root, or under it, launches the placement control o
     // tree; the package root itself is rebound nowhere.
     expect(plan.entry).toBe("/home");
     expect(plan.rebind.some((r) => within(packaged, r.at) || within(r.at, packaged))).toBe(false);
-    expect(bundle).toEqual({ from: packaged, at: join(dirname(plan.tree), "package") });
+    expect(bundle).toEqual({
+      from: packaged,
+      at: join(dirname(shownTree(plan.workspace)), "package"),
+    });
     expect(bundleMade).toBe(true);
   }
   expect(log).toEqual(["places:network", "places:placement", "places:network", "places:placement"]);
@@ -710,7 +782,12 @@ test("a claim holding a control character is spelled on one line in the refusal"
 // The pick never hands none a plan, so a plan reaching it is a defect of the caller, refused loudly rather than run
 // in the wrong directory.
 test("none handed a plan refuses it", () => {
-  const plan = { tree: "/tmp/s/workspace", entry: "/home", rebind: [], scratch: "/tmp/s/stage" };
+  const plan = {
+    workspace: { kind: "bind", tree: "/tmp/s/workspace" },
+    entry: "/home",
+    rebind: [],
+    scratch: "/tmp/s/stage",
+  } as const;
   const program = {
     script: "/opt/verbatim/inside.ts",
     args: [],
@@ -725,4 +802,40 @@ test("none handed a plan refuses it", () => {
   };
 
   expect(() => none.wrap(program)).toThrow("the none fence places nothing");
+});
+
+// A configured path inside the caller's directory that reaches its place through a link (a prompt file named by a
+// link beside it) is carried by that directory's own read-only bind in the run's plan, and a link there into a
+// directory outside carries a configured link under that directory in turn; the scratch tree the control runs over
+// carries none of it, so the scratch plan is made with no configured path, and the probe runs its control instead
+// of refusing a plan the run never makes.
+test("configured links inside the layered lower, one carrying another outside it, refuse nothing: the real plan carries them and the scratch plan has none", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-pick-lower-"));
+  const lower = join(realpathSync(dir.path), "lower");
+  const outside = join(realpathSync(dir.path), "outside");
+  mkdirSync(lower);
+  mkdirSync(outside);
+  writeFileSync(join(lower, "compact.md"), "compact");
+  symlinkSync("compact.md", join(lower, "active.md"));
+  writeFileSync(join(outside, "prompt.md"), "prompt");
+  symlinkSync("prompt.md", join(outside, "target"));
+  symlinkSync(outside, join(lower, "link"));
+  const log: string[] = [];
+  const placing = {
+    ...LAYERED,
+    workspace: { kind: "overlay", lower } as const,
+    mounts: (root: string) => ({
+      ...CLAIMING.mounts(root),
+      configured: [
+        { from: join(lower, "compact.md"), at: join(lower, "active.md") },
+        { from: outside, at: join(lower, "link") },
+        { from: join(outside, "prompt.md"), at: join(outside, "target") },
+      ],
+    }),
+  };
+
+  const probe = await probeFence(scripted("carrying", log, { places: true }), { placing });
+
+  expect(probe).toEqual({ fence: "container", tool: "carrying", works: true });
+  expect(log).toEqual(["carrying:network", "carrying:placement"]);
 });

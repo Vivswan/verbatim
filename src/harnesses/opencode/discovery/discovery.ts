@@ -1310,9 +1310,10 @@ function callerMounts(claim: string, tree: string): PlacementMounts {
 
 /** The roots a view is made of: the claimed workspace, the tree behind it, the user home, and a sandbox's mounts. */
 // The view of a placement before the project root is known (the claim stands for it): a sandbox's placement
-// carries the fence's own table, its bind at the claim read from the placement's tree, which a check hands over as
-// the turn's own snapshot of the laid tree (a tree that is the claim's own directory stands there too, against the
-// fresh entry above it); this host's placement has the host as it is with the tree at the claim.
+// carries the fence's own table, its bind at the claim read from the placement's tree, a laid tree's snapshot a
+// check hands over after the turn or the caller's own directory a bound workspace reads after it (a tree that is
+// the claim's own directory stands there too, against the fresh entry above it); this host's placement has the
+// host as it is with the tree at the claim.
 function viewOf(placement: ViewRoots): View {
   const claim = normalizedClaim(placement.workspace);
   const userHome = resolve(placement.userHome);

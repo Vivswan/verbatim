@@ -1,12 +1,12 @@
 // The request's placement through the library: the three roots a caller names are read as given and the rest are
 // made under a temp root that goes when disposed, the harness home where the plug-in lays it under the user home.
 //
-// A live run lays the workspace whole and, under the homes, only the paths the plug-in reads, each at the sandbox
-// placement's entry; the sandbox's layout is default exactly for a harness home at the plug-in's place.
+// A live run lays, under the homes, only the paths the plug-in reads, each at the sandbox placement's entry, and
+// nothing of the workspace, which the fence shows as it stands; the sandbox's layout is default exactly for a
+// harness home at the plug-in's place.
 //
-// A setup that
-// fails after the temp root exists and leaves it behind is the leak the house rule names, and a stray unreadable
-// file under a caller's home must never be opened.
+// A setup that fails after the temp root exists and leaves it behind is the leak the house rule names, and a stray
+// unreadable file under a real home must never be opened.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { once } from "node:events";
 import {
@@ -19,6 +19,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -27,40 +28,30 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { harness as antigravity } from "../../../src/harnesses/antigravity/harness/harness.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
-import type { HomePath, Placement, Turn } from "../../../src/harnesses/contract/records/records.ts";
+import type { HomePath, Placement } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
-import { systemText } from "../../../src/request/records.ts";
 import { makeHome } from "../../../src/sandbox/process/home.ts";
-import {
-  laidReachableSync,
-  layoutOf,
-  placementLayout,
-  placementOf,
-} from "../../../src/sandbox/process/placement.ts";
-import type { Laid } from "../../../src/sandbox/process/records.ts";
-import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
+import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
+import type { HomeLaid } from "../../../src/sandbox/process/records.ts";
 import { placedAt } from "../../helpers/contract/placement.ts";
-import { ownProfile } from "../../helpers/contract/profile-reads.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { byteNamesTaken } from "../../helpers/host/fs.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
-const HI: Turn = { type: "user", text: "Hi." };
 const BLOB = Buffer.from([0x89, 0x50, 0xff, 0xfe]);
 const BYTE_NAMES = byteNamesTaken();
 
 // A regular file as the walk lays it: copied from its source when the tree is made, with a plain file's mode, which
 // `plant` gives every text it writes.
-function copy(root: Laid["root"], path: string, from: string, mode = 0o644): Laid {
+function copy(root: HomeLaid["root"], path: string, from: string, mode = 0o644): HomeLaid {
   return { kind: "copy", root, path, from, mode };
 }
 
 // A link as the walk lays it.
-function link(root: Laid["root"], path: string, text: string): Laid {
+function link(root: HomeLaid["root"], path: string, text: string): HomeLaid {
   return { kind: "link", root, path, link: text };
 }
 
@@ -76,49 +67,45 @@ function byteName(dir: string, name: string): Buffer {
   return Buffer.concat([Buffer.from(`${dir}/${name}`), Buffer.from([0xe9])]);
 }
 
-// A workspace whose files and links are given by their paths under it; a text is written, a link is made.
-function workspaceWith(
+// A directory `name` under `root` whose files and links are given by their paths under it; a text is written, a
+// link is made.
+function treeWith(
   root: string,
+  name: string,
   entries: Readonly<Record<string, { text: string } | { link: string }>>,
 ): string {
-  const workspace = join(root, "work");
+  const tree = join(root, name);
+  mkdirSync(tree, { recursive: true });
   for (const [path, entry] of Object.entries(entries)) {
     if ("text" in entry) {
-      plant(join(workspace, path), entry.text);
+      plant(join(tree, path), entry.text);
       continue;
     }
 
-    mkdirSync(dirname(join(workspace, path)), { recursive: true });
-    symlinkSync(entry.link, join(workspace, path));
+    mkdirSync(dirname(join(tree, path)), { recursive: true });
+    symlinkSync(entry.link, join(tree, path));
   }
 
-  return workspace;
+  return tree;
 }
 
-// What the walk lays of a caller's workspace alone; the example lists no path under either home.
-async function workspaceLayout(workspace: string): Promise<Laid[]> {
-  const placement = placedAt(workspace, workspace);
-  const lay = await placementLayout(example, placement);
+// What the walk lays of the one path `listed` under a caller's harness home, laid at that path; the workspace is
+// an empty directory beside it.
+async function homeLayout(home: string, listed: string): Promise<HomeLaid[]> {
+  const workspace = join(dirname(home), "work");
+  mkdirSync(workspace, { recursive: true });
+  const reads = { ...example, placementPaths: (): HomePath[] => [{ root: "home", path: listed }] };
+  const placement = { home, userHome: home, workspace, tree: workspace };
+  const lay = await placementLayout(reads, placement);
 
   return lay(placement);
 }
 
-// The example's prompt derived from the tree a live run lays from `workspace`, so the AGENTS.md fold is what the
-// harness's own read finds in the sandbox.
-async function promptLaidFrom(workspace: string): Promise<string> {
-  const lay = await placementLayout(example, placedAt(workspace, workspace));
-  await using home = await makeHome("default", example.launch.homeUnder, lay);
+// The walk's layout of `home`'s listed path laid into a sandbox home, which the sandbox's dispose removes whole.
+async function laidHome(home: string, listed: string) {
+  const files = await homeLayout(home, listed);
 
-  return systemText(
-    example.deriveRequest(
-      sessionWith([]),
-      ownProfile(exampleProfile()),
-      HI,
-      home.paths,
-      {},
-      "resumed",
-    ),
-  );
+  return makeHome("default", example.launch.homeUnder, { kind: "laid", files: () => files });
 }
 
 function canRead(path: string): boolean {
@@ -151,7 +138,7 @@ test("a scratch placement makes its directories, the harness home where the plug
 // A caller's home holds far more than a harness reads; the live run lays only the paths the plug-in names, so a
 // stray file beside them, unreadable here, is never opened. The control lists the stray directory itself, and meets
 // the unreadable file where the tree is made.
-test("the live placement lays the workspace whole and, under a home, only the paths the plug-in reads; a stray unreadable file beside them is reached only when its directory is listed and the tree is made", async () => {
+test("the live placement lays, under a home, only the paths the plug-in reads, and nothing of the workspace; a stray unreadable file beside them is reached only when its directory is listed and the tree is made", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const placement = {
     home: join(root.path, "home"),
@@ -178,7 +165,6 @@ test("the live placement lays the workspace whole and, under a home, only the pa
   );
 
   expect(lay(placement)).toEqual([
-    copy("workspace", "src/a.ts", join(placement.workspace, "src", "a.ts")),
     copy(
       "userHome",
       ".agents/skills/tide/SKILL.md",
@@ -196,7 +182,9 @@ test("the live placement lays the workspace whole and, under a home, only the pa
       .map((file) => file.path),
   ).toEqual(["stray/stray.txt", "stray/unreadable.txt"]);
   if (!canRead(join(placement.userHome, "stray", "unreadable.txt"))) {
-    await expect(makeHome("default", example.launch.homeUnder, strays)).rejects.toThrow(/EACCES/);
+    await expect(
+      makeHome("default", example.launch.homeUnder, { kind: "laid", files: strays }),
+    ).rejects.toThrow(/EACCES/);
   }
   expect(root.leftovers()).toEqual(["home", "user-home", "work"]);
 });
@@ -263,7 +251,6 @@ test("a placement path moves by its at() for the sandbox placement, a directory'
   const lay = await placementLayout(slugged, source);
 
   expect(lay(destination)).toEqual([
-    copy("workspace", "notes.txt", join(source.workspace, "notes.txt")),
     copy(
       "home",
       "projects/workspace/MEMORY.md",
@@ -347,98 +334,100 @@ test("a caller's root that is missing or a file is refused by its name before an
   expect(root.leftovers()).toEqual(["not-a-directory"]);
 });
 
-// A repository whose CLAUDE.md is a symlink to AGENTS.md reached the sandbox without it, so the live request lacked
-// text the derived one carried. A link to a path in the workspace is laid as the same link, since a harness's own
-// walk may tell a link from a file; one pointing out of it is laid as what it points at, which is all the sandbox has.
-test("a symlinked AGENTS.md is in the layout, the same link for a target in the workspace and the file for one outside it, and its text reaches the example's derived request from the laid tree", async () => {
+// A home's listed directory whose SKILL.md is a symlink to a sibling reached the sandbox without it. A link to a
+// path in the listed tree is laid as the same link, since a harness's own walk may tell a link from a file; one
+// pointing out of it is laid as what it points at, which is all the sandbox has.
+test("a symlinked file under a listed home path is in the layout, the same link for a target in the listed tree and the file for one outside it, and the sandbox reads both", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const shared = join(root.path, "shared-rules.md");
   plant(shared, "shared rules");
-  const inside = workspaceWith(join(root.path, "inside"), {
-    "docs/RULES.md": { text: "inside rules" },
-    "AGENTS.md": { link: "docs/RULES.md" },
+  const home = treeWith(root.path, "home", {
+    "skills/docs/RULES.md": { text: "inside rules" },
+    "skills/SKILL.md": { link: "docs/RULES.md" },
+    "skills/SHARED.md": { link: shared },
   });
-  const outside = workspaceWith(join(root.path, "outside"), { "AGENTS.md": { link: shared } });
 
-  expect(await workspaceLayout(inside)).toEqual([
-    link("workspace", "AGENTS.md", "docs/RULES.md"),
-    copy("workspace", "docs/RULES.md", join(inside, "docs", "RULES.md")),
+  expect(await homeLayout(home, "skills")).toEqual([
+    copy("home", "skills/SHARED.md", join(home, "skills", "SHARED.md")),
+    link("home", "skills/SKILL.md", "docs/RULES.md"),
+    copy("home", "skills/docs/RULES.md", join(home, "skills", "docs", "RULES.md")),
   ]);
-  expect(await workspaceLayout(outside)).toEqual([
-    copy("workspace", "AGENTS.md", join(outside, "AGENTS.md")),
-  ]);
-  expect(await promptLaidFrom(inside)).toBe(`${EXAMPLE_PROMPT}\n\ninside rules`);
-  expect(await promptLaidFrom(outside)).toBe(`${EXAMPLE_PROMPT}\n\nshared rules`);
+  await using laid = await laidHome(home, "skills");
+  expect(readFileSync(join(laid.paths.home, "skills", "SKILL.md"), "utf8")).toBe("inside rules");
+  expect(readFileSync(join(laid.paths.home, "skills", "SHARED.md"), "utf8")).toBe("shared rules");
 });
 
 // Read as UTF-8 text, 89 50 ff fe came back as ef bf bd 50 ef bf bd ef bf bd.
-test("a file's bytes reach the laid tree unchanged, the layout naming the file they are copied from", async () => {
+test("a file's bytes reach the laid home unchanged, the layout naming the file they are copied from", async () => {
   using root = tmpdirScope("verbatim-placement-");
+  const home = join(root.path, "home");
+  plant(join(home, "blob.bin"), BLOB);
+
+  expect(await homeLayout(home, "blob.bin")).toEqual([
+    copy("home", "blob.bin", join(home, "blob.bin")),
+  ]);
+  await using laid = await laidHome(home, "blob.bin");
+  expect(readFileSync(join(laid.paths.home, "blob.bin"))).toEqual(BLOB);
+});
+
+// Written with no mode, a script lost its executable bit in the sandbox. The copy is the sandbox's own: a launcher
+// rewrites a laid config, so a read-only file is laid writable by its owner.
+test("an executable file keeps its mode through the layout and the laid home, and a read-only one is laid writable by its owner", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const home = join(root.path, "home");
+  plant(join(home, "bin", "run"), "#!/bin/sh\n");
+  chmodSync(join(home, "bin", "run"), 0o755);
+  plant(join(home, "bin", "config.toml"), "model = 'x'\n");
+  chmodSync(join(home, "bin", "config.toml"), 0o444);
+
+  expect(await homeLayout(home, "bin")).toEqual([
+    copy("home", "bin/config.toml", join(home, "bin", "config.toml")),
+    copy("home", "bin/run", join(home, "bin", "run"), 0o755),
+  ]);
+  await using laid = await laidHome(home, "bin");
+  expect(statSync(join(laid.paths.home, "bin", "run")).mode & 0o777).toBe(0o755);
+  expect(statSync(join(laid.paths.home, "bin", "config.toml")).mode & 0o777).toBe(0o644);
+});
+
+// A directory is made by what is laid under it, so an empty one went missing: a link to it dangled in the sandbox,
+// and a harness that tells an empty skills directory from a missing one read the other state.
+test("an empty directory is laid on its own, under a listed home path and as one, so a link to one resolves", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const home = treeWith(root.path, "home", { "rules/alias": { link: "empty" } });
+  mkdirSync(join(home, "rules", "empty"));
+  mkdirSync(join(home, ".agents", "skills"), { recursive: true });
   const workspace = join(root.path, "work");
-  plant(join(workspace, "blob.bin"), BLOB);
+  mkdirSync(workspace);
+  const skills = {
+    ...example,
+    placementPaths: (): HomePath[] => [
+      { root: "home", path: "rules" },
+      { root: "userHome", path: ".agents/skills" },
+    ],
+  };
+  const placement = { home, userHome: home, workspace, tree: workspace };
 
-  const lay = await placementLayout(example, placedAt(workspace, workspace));
-  await using home = await makeHome("default", example.launch.homeUnder, lay);
+  const lay = await placementLayout(skills, placement);
+  const files = lay(placement);
+  await using laid = await makeHome("default", example.launch.homeUnder, {
+    kind: "laid",
+    files: () => files,
+  });
 
-  expect(lay(home.paths)).toEqual([copy("workspace", "blob.bin", join(workspace, "blob.bin"))]);
-  expect(readFileSync(join(home.paths.workspace, "blob.bin"))).toEqual(BLOB);
-});
-
-// A directory is made by what is laid under it, so an empty one went missing and a link to it dangled in the
-// sandbox. The matrix meets an empty directory first in its directory; here the sorted walk meets it after its link,
-// with an entry already laid before it, so a count read against the whole list instead of the directory's own
-// entries would miss it.
-test("an empty directory met after its link in the sorted walk is laid on its own, so the link resolves", async () => {
-  using root = tmpdirScope("verbatim-placement-");
-  const workspace = workspaceWith(root.path, { alias: { link: "empty" } });
-  mkdirSync(join(workspace, "empty"));
-
-  expect(await workspaceLayout(workspace)).toEqual([
-    link("workspace", "alias", "empty"),
-    { kind: "directory", root: "workspace", path: "empty" },
+  expect(files).toEqual([
+    link("home", "rules/alias", "empty"),
+    { kind: "directory", root: "home", path: "rules/empty" },
+    { kind: "directory", root: "userHome", path: ".agents/skills" },
   ]);
-});
-
-// A reader laying one corner of the tree visits an entry once, as the fence does, so a corner the fence lays under
-// its bound is laid under a bound of the corner's own size; a link on the way to the corner redirects the way and
-// lays nothing of its target beyond it. Two links out of the corner reach one directory, the second through its
-// parent: what the first laid is counted once on the way through the second (the parent, left with nothing of its
-// own to lay, is laid as a directory), so the corner's nine entries fit a bound of nine and refuse one of eight.
-test("the reachable laying visits each entry once and lays the corner alone: a link on the way redirects, a descendant reached before its parent counts once, and a bound the corner's size is enough", () => {
-  using root = tmpdirScope("verbatim-placement-");
-  const workspace = join(root.path, "ws");
-  mkdirSync(join(workspace, "tools", "skills", "greet"), { recursive: true });
-  writeFileSync(join(workspace, "tools", "skills", "greet", "SKILL.md"), "x");
-  writeFileSync(join(workspace, "tools", "other.txt"), "y");
-  symlinkSync("tools", join(workspace, ".agents"));
-  mkdirSync(join(workspace, "shared", "one"), { recursive: true });
-  writeFileSync(join(workspace, "shared", "one", "SKILL.md"), "z");
-  symlinkSync(join("..", "..", "shared", "one"), join(workspace, "tools", "skills", "a"));
-  symlinkSync(join("..", "..", "shared"), join(workspace, "tools", "skills", "b"));
-  const real = realpathSync.native(workspace);
-  const corner = join(real, ".agents", "skills");
-
-  expect(() => laidReachableSync("workspace", real, corner, 8)).toThrow("more than 8 entries");
-  expect(
-    laidReachableSync("workspace", real, corner, 9)
-      .map((entry) => entry.path)
-      .sort(),
-  ).toEqual([
-    ".agents",
-    "shared",
-    "shared/one/SKILL.md",
-    "tools/skills/a",
-    "tools/skills/b",
-    "tools/skills/greet/SKILL.md",
-  ]);
+  expect(statSync(join(laid.paths.home, "rules", "alias")).isDirectory()).toBe(true);
+  expect(readdirSync(join(laid.paths.userHome, ".agents", "skills"))).toEqual([]);
 });
 
 // What can sit at a path, by how the walk reaches it, and what the sandbox then holds: one table over the tree the
-// walk follows, so a new edge is a cell here, never a test of its own. The reaches: walked under the workspace,
-// behind a link out of it, named by a plug-in's list under the home, and behind a link in the tree, through which
-// nothing is reached, since that link is laid once, as a link. A file readable only through group or other bits
-// (another user's 0o044) is a cell one user cannot make, so it has no row. The executable row carries an incident:
-// a script laid with no mode lost its executable bit; what the laid tree then holds is home.test.ts's.
+// walk follows, so a new edge is a cell here, never a test of its own. The reaches: walked under a listed home
+// directory, behind a link out of it, named by the plug-in's list itself, and behind a link in the listed tree,
+// through which nothing is reached, since that link is laid once, as a link. A file readable only through group or
+// other bits (another user's 0o044) is a cell one user cannot make, so it has no row.
 type Reach = "walked" | "out" | "listed" | "inLink";
 type Kind =
   | "file"
@@ -527,21 +516,26 @@ const MATRIX: Record<Kind, Record<Reach, Outcome>> = {
   linkSocket: { walked: NOTHING, out: NOTHING, listed: NOTHING, inLink: NOTHING },
   cycle: {
     walked: [linkAt("self", ".")],
-    out: "refused at work/into/self -> outside/sub",
+    out: "refused at home/dir/into/self -> outside/sub",
     listed: [linkAt("self/self", ".")],
     inLink: NOTHING,
   },
   ancestor: {
-    walked: "refused at work/nest/up -> .",
-    out: "refused at work/into/nest/up -> outside",
+    walked: "refused at home/dir/nest/up -> home",
+    out: "refused at home/dir/into/nest/up -> outside",
     listed: "refused at home/nest/up -> .",
     inLink: NOTHING,
   },
 };
 
-/** Where a reach plants a kind, under the scratch root; the path the walk lays it under; and the directory two levels above it, which the ancestor kind reaches and nothing may open. */
+/**
+ * Where a reach plants a kind, under the scratch root; the listed home path the walk reaches it through, the kind's
+ * own name when the list names it; the path the walk lays it under; and the directory two levels above it, which
+ * the ancestor kind reaches and nothing may open.
+ */
 interface ReachPlan {
   readonly plantIn: string;
+  readonly listed: string | undefined;
   readonly under: string;
   readonly above: string;
 }
@@ -549,10 +543,10 @@ interface ReachPlan {
 // The link out lands one directory deep in `outside`, so an ancestor two levels up is `outside` itself, above the
 // descent and beside no other tree: a check against the tree's root alone would enter it.
 const REACHES: Record<Reach, ReachPlan> = {
-  walked: { plantIn: "work", under: "", above: "" },
-  out: { plantIn: "outside/sub", under: "into/", above: "outside" },
-  listed: { plantIn: "home", under: "", above: "" },
-  inLink: { plantIn: "work/real", under: "alias/", above: "" },
+  walked: { plantIn: "home/dir", listed: "dir", under: "dir/", above: "" },
+  out: { plantIn: "outside/sub", listed: "dir", under: "dir/into/", above: "outside" },
+  listed: { plantIn: "home", listed: undefined, under: "", above: "" },
+  inLink: { plantIn: "home/dir/real", listed: "dir", under: "dir/alias/", above: "" },
 };
 
 async function listenAt(path: string, servers: AsyncDisposableStack): Promise<void> {
@@ -624,7 +618,7 @@ const PLANTERS: Record<Kind, (dir: string, servers: AsyncDisposableStack) => Pro
 };
 
 // A file's text is read where the lay copies it from; a suite's own bytes, which the walk never lays, read as they are.
-function cellOf(entry: Laid, under: string): Cell {
+function cellOf(entry: HomeLaid, under: string): Cell {
   const path = entry.path.slice(under.length);
   if (entry.kind === "link") return { kind: "link", path, link: entry.link };
   if (entry.kind === "directory") return { kind: "directory", path };
@@ -660,6 +654,7 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
   await using servers = new AsyncDisposableStack();
   const work = join(root.path, "work");
   const home = join(root.path, "home");
+  const listedDir = join(home, "dir");
   const dir = join(root.path, REACHES[reach].plantIn);
   for (const made of [work, home, dir]) mkdirSync(made, { recursive: true });
   const locked = join(root.path, REACHES[reach].above, "locked");
@@ -667,18 +662,20 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
   chmodSync(locked, 0o000);
   // Listable again before the root goes, whose recursive removal lists what it removes.
   servers.defer(() => chmodSync(locked, 0o755));
-  if (reach === "out") symlinkSync(dir, join(work, "into"));
-  if (reach === "inLink") symlinkSync("real", join(work, "alias"));
+  if (reach === "out") {
+    mkdirSync(listedDir);
+    symlinkSync(dir, join(listedDir, "into"));
+  }
+  if (reach === "inLink") symlinkSync("real", join(listedDir, "alias"));
   const name = await PLANTERS[kind](dir, servers);
   const under = `${REACHES[reach].under}${name}`;
-  const cellRoot = reach === "listed" ? "home" : "workspace";
   const plugin = {
     ...example,
-    placementPaths: (): HomePath[] => (reach === "listed" ? [{ root: "home", path: name }] : []),
+    placementPaths: (): HomePath[] => [{ root: "home", path: REACHES[reach].listed ?? name }],
   };
   const placement = placedAt(home, work);
 
-  let lay: (destination: Placement) => Laid[];
+  let lay: (destination: Placement) => HomeLaid[];
   try {
     lay = await placementLayout(plugin, placement);
   } catch (error) {
@@ -686,7 +683,6 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
   }
 
   return lay(placement)
-    .filter((entry) => entry.root === cellRoot)
     .filter((entry) => entry.path === under || entry.path.startsWith(`${under}/`))
     .map((entry) => cellOf(entry, REACHES[reach].under));
 }
@@ -701,6 +697,32 @@ test("the layout matrix: every kind of path, by how the walk reaches it, lays wh
   }
 
   expect(observed).toEqual(MATRIX);
+});
+
+// A session recorded its cwd at a checkout with its node_modules, and the live run refused it while walking the
+// workspace to copy it into the sandbox. The workspace is bound at the claim, never copied, so the layout reads
+// nothing under it, whatever it holds, and lays the listed home paths alone.
+test("the layout lays nothing of the workspace, a file nobody may read and a link out of it included, and the listed home paths as before", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const outside = join(root.path, "outside.md");
+  plant(outside, "outside");
+  const workspace = treeWith(root.path, "work", {
+    "src/a.ts": { text: "a" },
+    "AGENTS.md": { link: outside },
+    "locked.txt": { text: "never read" },
+  });
+  chmodSync(join(workspace, "locked.txt"), 0o000);
+  const home = join(root.path, "home");
+  plant(join(home, "AGENTS.md"), "home rules");
+  const reads = {
+    ...example,
+    placementPaths: (): HomePath[] => [{ root: "home", path: "AGENTS.md" }],
+  };
+  const placement = { home, userHome: home, workspace, tree: workspace };
+
+  const lay = await placementLayout(reads, placement);
+
+  expect(lay(placement)).toEqual([copy("home", "AGENTS.md", join(home, "AGENTS.md"))]);
 });
 
 // A derive canonicalizes some of what it reads under the tree (a skill root, say), so the tree is the real path of
@@ -765,109 +787,71 @@ test("a workspace inside a repository, a .git directory or a linked worktree's .
   expect(alone.tree).toBe(realpathSync(plain));
 });
 
-// A cwd recorded at a home directory, hundreds of thousands of entries, was walked until the caller's outer
-// timeout ended the run with no verdict. The bound holds per laid tree, the workspace or one listed path, and the
-// count is every directory entry the walk visits, a directory's own included.
-test("a tree past the bound is refused naming the bound and the entry the walk stopped at; one at the bound lays whole; a listed home path has a bound of its own", async () => {
-  using root = tmpdirScope("verbatim-placement-");
-  const workspace = workspaceWith(root.path, {
-    "a.txt": { text: "a" },
-    "b/c.txt": { text: "c" },
-    "d.txt": { text: "d" },
-  });
-  const userHome = join(root.path, "user-home");
-  for (const name of ["one", "two", "three", "four"]) plant(join(userHome, ".agents", name), name);
-  const skills = {
-    ...example,
-    placementPaths: (): HomePath[] => [{ root: "userHome", path: ".agents" }],
-  };
-  const placement = { home: workspace, userHome, workspace, tree: workspace };
-  const empty = join(root.path, "empty");
-  mkdirSync(empty);
-
-  await expect(placementLayout(example, placement, 3)).rejects.toThrow(
-    `${workspace} has more than 3 entries: the walk stopped at ${join(workspace, "d.txt")}`,
-  );
-  await expect(
-    placementLayout(skills, { home: empty, userHome, workspace: empty, tree: empty }, 3),
-  ).rejects.toThrow(
-    `${join(userHome, ".agents")} has more than 3 entries: the walk stopped at ${join(userHome, ".agents", "two")}`,
-  );
-  expect((await placementLayout(skills, placement, 4))(placement)).toEqual([
-    copy("workspace", "a.txt", join(workspace, "a.txt")),
-    copy("workspace", "b/c.txt", join(workspace, "b", "c.txt")),
-    copy("workspace", "d.txt", join(workspace, "d.txt")),
-    copy("userHome", ".agents/four", join(userHome, ".agents", "four")),
-    copy("userHome", ".agents/one", join(userHome, ".agents", "one")),
-    copy("userHome", ".agents/three", join(userHome, ".agents", "three")),
-    copy("userHome", ".agents/two", join(userHome, ".agents", "two")),
-  ]);
-});
-
 // A tree entry gone between the walk's listing and its read ended a run on a raw ENOENT. The walk reads no file;
 // the lay copies each from the path the walk named, so one gone by then is refused by that path, and the temp tree
 // goes with the refusal.
-test("a file gone since the walk listed it is refused by its path when the tree is laid, and nothing is left behind", async () => {
+test("a file gone since the walk listed it is refused by its path when the home is laid, and nothing is left behind", async () => {
   using root = tmpdirScope("verbatim-placement-");
-  const workspace = workspaceWith(root.path, {
-    "kept.txt": { text: "kept" },
-    "gone.txt": { text: "gone" },
+  const home = treeWith(root.path, "home", {
+    "rules/kept.txt": { text: "kept" },
+    "rules/gone.txt": { text: "gone" },
   });
-  const placement = placedAt(workspace, workspace);
-  const lay = await placementLayout(example, placement);
-  rmSync(join(workspace, "gone.txt"));
+  const files = await homeLayout(home, "rules");
+  rmSync(join(home, "rules", "gone.txt"));
 
-  await expect(makeHome("default", example.launch.homeUnder, lay)).rejects.toThrow(
-    `${join(workspace, "gone.txt")} is gone: the tree changed since the walk listed it`,
+  await expect(
+    makeHome("default", example.launch.homeUnder, { kind: "laid", files: () => files }),
+  ).rejects.toThrow(
+    `${join(home, "rules", "gone.txt")} is gone: the tree changed since the walk listed it`,
   );
-  expect(root.leftovers()).toEqual(["work"]);
+  expect(root.leftovers()).toEqual(["home", "work"]);
 });
 
 // A name outside UTF-8 has no text any path string carries: decoded, it names no file, so a walk that read it would
 // stat a path that is not there, pass a link by as dangling, or lay its twin named with the replacement character
-// in its place. The listing refuses the bytes before any entry is read, whatever kind the entry is and whatever
-// stands beside it. A file system that takes no such name (APFS) has no case to show.
+// in its place. The listing of a listed home path refuses the bytes before any entry is read, whatever kind the
+// entry is and whatever stands beside it. A file system that takes no such name (APFS) has no case to show.
 test.skipIf(!BYTE_NAMES)(
-  "an entry named outside UTF-8 is refused by its bytes before anything is read, whatever its kind and whatever stands beside it",
+  "an entry named outside UTF-8 under a listed home path is refused by its bytes before anything is read, whatever its kind and whatever stands beside it",
   async () => {
     using root = tmpdirScope("verbatim-placement-");
-    const planters: Record<string, (work: string, outside: string) => void> = {
-      file: (work) => writeFileSync(byteName(work, "menu"), "x"),
-      directory: (work) => mkdirSync(byteName(work, "dir")),
-      "link to a file in the tree": (work) => {
-        plant(join(work, "target.txt"), "text");
-        symlinkSync("target.txt", byteName(work, "sym"));
+    const planters: Record<string, (listed: string, outside: string) => void> = {
+      file: (listed) => writeFileSync(byteName(listed, "menu"), "x"),
+      directory: (listed) => mkdirSync(byteName(listed, "dir")),
+      "link to a file in the tree": (listed) => {
+        plant(join(listed, "target.txt"), "text");
+        symlinkSync("target.txt", byteName(listed, "sym"));
       },
-      "link to a file out of the tree": (work, outside) => {
+      "link to a file out of the tree": (listed, outside) => {
         plant(join(outside, "secret.txt"), "text");
-        symlinkSync(join(outside, "secret.txt"), byteName(work, "ext"));
+        symlinkSync(join(outside, "secret.txt"), byteName(listed, "ext"));
       },
-      "file beside its twin named with the replacement character": (work) => {
-        plant(join(work, "menu\uFFFD"), "twin");
-        writeFileSync(byteName(work, "menu"), "x");
+      "file beside its twin named with the replacement character": (listed) => {
+        plant(join(listed, "menu\uFFFD"), "twin");
+        writeFileSync(byteName(listed, "menu"), "x");
       },
     };
     const refusals: Record<string, string> = {};
     for (const [kind, make] of Object.entries(planters)) {
-      const work = join(root.path, "work", kind);
+      const home = join(root.path, "home", kind);
+      const listed = join(home, "listed");
       const outside = join(root.path, "outside", kind);
-      mkdirSync(work, { recursive: true });
+      mkdirSync(listed, { recursive: true });
       mkdirSync(outside, { recursive: true });
-      make(work, outside);
-      const placement = placedAt(work, work);
+      make(listed, outside);
       try {
-        await placementLayout(example, placement);
+        await homeLayout(home, "listed");
         refusals[kind] = "laid";
       } catch (error) {
         refusals[kind] = (error instanceof Error ? error.message : String(error)).replace(
-          work,
-          "<work>",
+          listed,
+          "<listed>",
         );
       }
     }
 
     const expected = (name: string) =>
-      `an entry of <work> is named outside UTF-8 (${byteName("", name).subarray(1).toString("hex")}), which no path string carries`;
+      `an entry of <listed> is named outside UTF-8 (${byteName("", name).subarray(1).toString("hex")}), which no path string carries`;
     expect(refusals).toEqual({
       file: expected("menu"),
       directory: expected("dir"),
@@ -877,6 +861,7 @@ test.skipIf(!BYTE_NAMES)(
     });
   },
 );
+
 // The repository refusal follows the plug-in's own markers, the ones its walks stop at above the workspace: opencode's
 // project resolve reads `.hg` beside `.git`, antigravity's walk a `.jj` directory, codex's `.git` alone (its
 // `project_root_markers` default), so a workspace under a Mercurial repository is refused for opencode and placed for

@@ -10,7 +10,7 @@
 import { lstatSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { Option, Schema } from "effect";
-import { countBy, maxBy, trimEnd, uniq, uniqBy } from "es-toolkit";
+import { countBy, maxBy, memoize, trimEnd, uniq, uniqBy } from "es-toolkit";
 import {
   CST,
   type Document,
@@ -34,9 +34,10 @@ import {
   type SlotRules,
 } from "../../../profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../profile/store/records.ts";
-import { laidReachableSync, readEntrySync } from "../../../sandbox/process/placement.ts";
+import { readEntrySync } from "../../../sandbox/process/placement.ts";
 import {
   type LaidView,
+  listedKinds,
   type ViewKind,
   viewCanonical,
   viewEntries,
@@ -55,6 +56,7 @@ import {
   type JsonValue,
 } from "../../../shared/json.ts";
 import { claimedPath, type Placement, spelledUnder } from "../../contract/records/records.ts";
+import { fencedView, isStanding, resolvePath, type View } from "../../contract/view/resolve.ts";
 import {
   injectedOpening,
   SKILLS_INSTRUCTIONS_CLOSE,
@@ -782,7 +784,23 @@ interface Frontmatter {
   readonly description: string;
 }
 
-/** One directory the walk reads in a view: the path it was walked to through link names, its canonical path, and its depth below the root. */
+/**
+ * A skill root's file system as the harness meets it inside the fence, every path absolute as the harness names it:
+ * a home's listed path held in memory as the fence lays it (`laidFs`), or the bound workspace and the host above
+ * it, read through the fence's view (`boundFs`).
+ */
+interface RootFs {
+  /** What stands at `path`, through its links; nothing where it reaches nothing. */
+  readonly kind: (path: string) => ViewKind | undefined;
+  /** The path as the harness canonicalizes it, through its links; nothing where it reaches nothing. */
+  readonly canonical: (path: string) => string | undefined;
+  /** The entries of the directory at `path`, through its links, each by its own kind, in byte order of their names; none where no directory stands there. */
+  readonly entries: (path: string) => readonly (readonly [string, ViewKind])[];
+  /** The text of the regular file at `path`, through its links; nothing where none stands. */
+  readonly text: (path: string) => string | undefined;
+}
+
+/** One directory the walk reads in a root's file system: the path it was walked to through link names, its canonical path, and its depth below the root. */
 interface ViewLevel {
   readonly walked: string;
   readonly canonical: string;
@@ -1114,12 +1132,76 @@ function syntheticSkill(name: string): string {
   return `${FRONTMATTER_FENCE}\nname: ${JSON.stringify(name)}\ndescription: ${SYNTHETIC_DESCRIPTION}\n${FRONTMATTER_FENCE}\n`;
 }
 
+// A home's listed path as the fence lays it, held in memory: a path under the laid path is its own under the
+// mount, and nothing stands outside it.
+function laidFs(view: LaidView): RootFs {
+  const under = (path: string): string | undefined =>
+    within(view.named, path) ? relative(view.named, path).split(sep).join("/") : undefined;
+  const canonical = (path: string): string | undefined => {
+    const at = under(path);
+    const reached = at === undefined ? undefined : viewCanonical(view, at);
+
+    return reached === undefined ? undefined : spelledUnder(view.named, reached);
+  };
+
+  return {
+    kind: (path) => {
+      const at = under(path);
+
+      return at === undefined ? undefined : viewKind(view, at, true);
+    },
+    canonical,
+    entries: (path) => {
+      const at = under(path);
+
+      return at === undefined ? [] : viewEntries(view, at);
+    },
+    text: (path) => {
+      const at = under(path);
+
+      return at === undefined ? undefined : viewText(view, at);
+    },
+  };
+}
+
+// The bound workspace and the host above it, read through the fence's view: every path walked once, as the kernel
+// walks it inside the fence (path_resolution(7), the contract's one resolver), every link followed wherever it
+// leads, and read at the host place the view has for it. A path that reaches nothing (a missing name, a name under
+// a file, a dangling link, a loop past the hop limit) or lands in a directory the fence makes fresh with nothing of
+// this host behind it is nothing, where Codex keeps the original path and its walk of the root is the empty
+// discovery it logs a warning for.
+function boundFs(view: View): RootFs {
+  const placed = memoize((path: string) => resolvePath(path, view));
+  const standing = (path: string) => {
+    const walk = placed(path);
+
+    return isStanding(walk) && walk.hostPath !== undefined ? walk : undefined;
+  };
+
+  return {
+    kind: (path) => standing(path)?.kind,
+    canonical: (path) => standing(path)?.path,
+    entries: (path) => {
+      const walk = standing(path);
+
+      return walk?.kind === "directory"
+        ? listedKinds(readdirSync(walk.hostPath, { withFileTypes: true }))
+        : [];
+    },
+    text: (path) => {
+      const placed = standing(path);
+
+      return placed?.kind === "file" ? fileText(placed.hostPath) : undefined;
+    },
+  };
+}
+
 // Whether the walk records a skill directory's interface directory (`discovery.rs`, `metadata_directory_parents`):
 // an entry named `agents` in any ASCII case that is a directory, or a directory link under a walk that follows
 // links (a linked directory is no entry of the system walk). Recorded, Codex probes `agents/openai.yaml` through
 // its links; unrecorded, no interface stands.
 function recordsInterface(
-  view: LaidView,
+  fs: RootFs,
   level: ViewLevel,
   entries: readonly (readonly [string, ViewKind])[],
   walk: Walk,
@@ -1130,11 +1212,7 @@ function recordsInterface(
     if (asciiLower(name) !== interfaceDirectory) return false;
     if (kind === "directory") return true;
 
-    return (
-      kind === "link" &&
-      walk.followLinks &&
-      viewKind(view, posix.join(level.walked, name), true) === "directory"
-    );
+    return kind === "link" && walk.followLinks && fs.kind(join(level.walked, name)) === "directory";
   });
 }
 
@@ -1142,22 +1220,22 @@ function recordsInterface(
 // `host_merge.rs`) and the canonical path of the file; nothing where the file is gone, no skill as Codex parses it,
 // or not served to this product by the interface file the walk records; listed as that file says.
 function skillAt(
-  view: LaidView,
+  fs: RootFs,
   level: ViewLevel,
   start: string,
   recorded: boolean,
 ): Skill | undefined {
-  const text = viewText(view, posix.join(level.walked, SKILL_FILE));
+  const text = fs.text(join(level.walked, SKILL_FILE));
   if (text === undefined) return undefined;
 
-  const canonical = spelledUnder(view.named, posix.join(level.canonical, SKILL_FILE));
-  const directory = posix.relative(start, level.walked);
+  const canonical = join(level.canonical, SKILL_FILE);
+  const directory = relative(start, level.walked);
   const fallback = singleLine(basename(dirname(canonical))) || UNNAMED_SKILL;
   const skill = skillOf(text, directory, fallback);
   if (skill === undefined) return undefined;
   const face = interfaceOf(
-    recorded ? viewText(view, posix.join(level.walked, SKILL_INTERFACE)) : undefined,
-    spelledUnder(view.named, posix.join(level.walked, SKILL_INTERFACE)),
+    recorded ? fs.text(join(level.walked, SKILL_INTERFACE)) : undefined,
+    join(level.walked, SKILL_INTERFACE),
   );
   if (!face.serves) return undefined;
 
@@ -1167,7 +1245,7 @@ function skillAt(
 // The directory an entry of `level` leads the walk into: a directory as it stands, a link followed where the walk
 // follows links; nothing past the walk's depth, for a hidden name, a non-directory, or one reached before.
 function enteredIn(
-  view: LaidView,
+  fs: RootFs,
   level: ViewLevel,
   entry: readonly [string, ViewKind],
   walk: Walk,
@@ -1177,9 +1255,9 @@ function enteredIn(
   if (kind === "link" && !walk.followLinks) return undefined;
   if (level.depth >= walk.depth || name.startsWith(".")) return undefined;
 
-  const walked = posix.join(level.walked, name);
-  const canonical = viewCanonical(view, walked);
-  if (canonical === undefined || viewKind(view, walked, true) !== "directory") return undefined;
+  const walked = join(level.walked, name);
+  const canonical = fs.canonical(walked);
+  if (canonical === undefined || fs.kind(walked) !== "directory") return undefined;
   if (visited.has(canonical)) return undefined;
 
   visited.add(canonical);
@@ -1198,29 +1276,29 @@ function holdsSkillFile(
   return entries.some(([name, kind]) => kind === "file" && name === SKILL_FILE);
 }
 
-// Codex's discovery (`loader/discovery.rs`) over a view from `start`: breadth first to the walk's depth, a hidden
-// directory listed but not entered, a directory reached once by its canonical path, a directory link followed where
-// the walk follows links and a file link never a skill; under a direct-children walk only a SKILL.md one level down
-// counts. Nothing for a start that is no directory.
+// Codex's discovery (`loader/discovery.rs`) over a root's file system from `start`: breadth first to the walk's
+// depth, a hidden directory listed but not entered, a directory reached once by its canonical path, a directory
+// link followed where the walk follows links and a file link never a skill; under a direct-children walk only a
+// SKILL.md one level down counts. Nothing for a start that is no directory.
 //
 // fdir (which takes an injected fs) and readdirp walk depth first and document no order of their entries, where
 // Codex walks breadth first by sorted names; readdirp refuses a directory link that recurses (its 3.5 rule), where
 // Codex lists the directory once and goes on.
-function walkView(view: LaidView, start: string, walk: Walk): Skill[] {
-  const canonical = viewCanonical(view, start);
-  if (canonical === undefined || viewKind(view, start, true) !== "directory") return [];
+function walkView(fs: RootFs, start: string, walk: Walk): Skill[] {
+  const canonical = fs.canonical(start);
+  if (canonical === undefined || fs.kind(start) !== "directory") return [];
 
   const visited = new Set([canonical]);
   const queue: ViewLevel[] = [{ walked: start, canonical, depth: 0 }];
   const found: Skill[] = [];
   for (let level = queue.shift(); level !== undefined; level = queue.shift()) {
-    const entries = viewEntries(view, level.walked);
+    const entries = fs.entries(level.walked);
     const skill = holdsSkillFile(entries, level, walk)
-      ? skillAt(view, level, start, recordsInterface(view, level, entries, walk))
+      ? skillAt(fs, level, start, recordsInterface(fs, level, entries, walk))
       : undefined;
     if (skill !== undefined) found.push(skill);
     for (const entry of entries.filter(([, kind]) => kind !== "file")) {
-      const next = enteredIn(view, level, entry, walk, visited);
+      const next = enteredIn(fs, level, entry, walk, visited);
       if (next !== undefined) queue.push(next);
     }
   }
@@ -1228,60 +1306,59 @@ function walkView(view: LaidView, start: string, walk: Walk): Skill[] {
   return found;
 }
 
-// A root at `start` inside a view: configured at the start's own path, named by the canonical path the harness
-// sees there (the start itself where it resolves to nothing), its skills walked from it.
-function rootOf(view: LaidView, start: string, rank: number, walk: Walk): SkillRoot {
+// A root at `start` in a root's file system: configured at the start's own path, named by the canonical path the
+// harness sees there (the start itself where it resolves to nothing), its skills walked from it.
+function rootOf(fs: RootFs, start: string, rank: number, walk: Walk): SkillRoot {
   return {
-    spelled: spelledUnder(view.named, start),
-    named: spelledUnder(view.named, viewCanonical(view, start) ?? start),
+    spelled: start,
+    named: fs.canonical(start) ?? start,
     rank,
-    skills: walkView(view, start, walk),
+    skills: walkView(fs, start, walk),
   };
 }
 
 // Codex's roots in its order (`host_roots.rs`): the home's own `skills`, the user home's `.agents/skills` (by HOME,
 // not CODEX_HOME: measured with the two apart), the system root it installs under the home, then `.agents/skills`
 // from the project root (the nearest directory holding one of `markers`) down to the workspace, each path once by
-// the name the harness sees. A home root is a listed path laid whole at its configured path; a repository root
-// inside the tree is the corner of the whole laid tree its walk can reach, named under the claimed workspace; one
-// above the tree is outside the fence and keeps its configured path. A root with no skill to list has no alias.
+// the name the harness sees. A home root is a listed path laid whole at its configured path. The workspace is
+// bound at the claim as it stands, read through the fence's view: a repository root under it is spelled under the
+// claim, where Codex canonicalizes it inside the fence; one above it is spelled as configured and stands as the
+// host has it (bwrap and `unshare` bind the host's tree through), a link of its own followed, one into the
+// workspace resolving through the claim's bind. A root with no skill to list has no alias.
 function skillRoots(
   placement: Placement,
   installed: readonly InstalledSkill[],
   markers: readonly string[],
 ): SkillRoot[] {
   const userSkills = join(placement.home, USER_SKILLS);
-  const home = withSystemInstall(
-    viewOf(userSkills, readEntrySync("home", placement.home, USER_SKILLS)),
-    installed,
+  const home = laidFs(
+    withSystemInstall(
+      viewOf(userSkills, readEntrySync("home", placement.home, USER_SKILLS)),
+      installed,
+    ),
   );
   const userAgents = join(placement.userHome, AGENTS_SKILLS);
-  const userHome = viewOf(userAgents, readEntrySync("userHome", placement.userHome, AGENTS_SKILLS));
-  // The tree is read resolved, as a placement may spell it with a trailing separator.
+  const userHome = laidFs(
+    viewOf(userAgents, readEntrySync("userHome", placement.userHome, AGENTS_SKILLS)),
+  );
+  // The tree's real root is read once, as a placement may spell it with a trailing separator or through a link:
+  // the fence binds the directory the spelling reaches, so a link on the way to it is no link inside the fence.
   const treePath = resolve(placement.tree);
   const treeReal = resolvedPath(treePath) ?? treePath;
-  const treeNamed = claimedPath(placement, { root: "workspace", path: "" });
+  const named = resolve(claimedPath(placement, { root: "workspace", path: "" }));
+  const bound = boundFs(fencedView(named, treeReal));
   const repository = (directory: string): SkillRoot => {
-    const configured = join(directory, AGENTS_SKILLS);
-    const real = resolvedPath(configured);
-    if (!within(treePath, directory) && (real === undefined || !within(treeReal, real))) {
-      const view = viewOf(configured, readEntrySync("workspace", directory, AGENTS_SKILLS));
+    const real = resolvedPath(directory) ?? resolve(directory);
+    const configured = within(treeReal, real)
+      ? join(named, relative(treeReal, real), AGENTS_SKILLS)
+      : join(directory, AGENTS_SKILLS);
 
-      return rootOf(view, "", REPO_RANK, HOST_WALK);
-    }
-
-    const at = within(treePath, directory)
-      ? relative(treePath, configured)
-      : relative(treeReal, real ?? configured);
-    const start = at.split(sep).join("/");
-    const view = viewOf(treeNamed, laidReachableSync("workspace", treeReal, join(treeReal, at)));
-
-    return rootOf(view, start, REPO_RANK, HOST_WALK);
+    return rootOf(bound, configured, REPO_RANK, HOST_WALK);
   };
   const roots: SkillRoot[] = [
-    rootOf(home, "", USER_RANK, HOST_WALK),
-    rootOf(userHome, "", USER_RANK, HOST_WALK),
-    rootOf(home, SYSTEM_DIR, SYSTEM_RANK, SYSTEM_WALK),
+    rootOf(home, userSkills, USER_RANK, HOST_WALK),
+    rootOf(userHome, userAgents, USER_RANK, HOST_WALK),
+    rootOf(home, join(userSkills, SYSTEM_DIR), SYSTEM_RANK, SYSTEM_WALK),
     ...skillProjectDirectories(placement, markers).map(repository),
   ];
   // Codex's order (`host_roots.rs`, `host_merge.rs`): the configured paths once each, every root canonicalized and

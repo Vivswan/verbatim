@@ -356,8 +356,8 @@ async function sessionRoundTrip(
     homeLayout: "default",
     binary: subject.binary,
     model: PROBE_MODEL,
-    files: () => [],
     configured: [],
+    workspace: { kind: "laid", files: () => [] },
     fence: profile.fence,
     notice: () => {},
   });

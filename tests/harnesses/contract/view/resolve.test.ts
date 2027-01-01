@@ -285,9 +285,42 @@ test("linkHolders names the real directory holding each link a lookup passes, wa
   expect(linkHolders(join(root, "missing", "node"))).toEqual([]);
 });
 
+// The tree stands at its own path inside the fence too (the lower's read-only bind, the rebound root holding the
+// sandbox's own tree), so a link in it back to its own host path resolves there even under a fresh entry, where this
+// host's directories otherwise stand nowhere (its input: a checkout's `.agents -> <checkout>/config`, the checkout
+// and the claim under one entry); a tree that holds the claim has no place of its own, so its file is missing at its
+// host path under the fresh entry and stands through the claim alone.
+test("a link in the tree back to the tree's own host path resolves there under a fresh entry, as the fence binds the tree at its path", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
+  const real = realpathSync(scratch.path);
+  const tree = join(real, "checkout");
+  const work = join(real, "work");
+  const rule = join(tree, "config", "rule.md");
+  mkdirSync(join(tree, "config"), { recursive: true });
+  writeFileSync(rule, "rule");
+  symlinkSync(join(tree, "config"), join(tree, ".agents"));
+  const entry = `${sep}${real.split(sep)[1] ?? ""}`;
+  const view = fencedView(work, tree, [], entry);
+
+  expect(resolvePath(join(work, ".agents", "rule.md"), view)).toMatchObject({
+    kind: "file",
+    layer: "host",
+    path: rule,
+    hostPath: rule,
+  });
+  expect(namesIn(real, view)?.sort()).toEqual(["checkout", "work"]);
+  const nested = join(tree, "sub");
+  const under = fencedView(nested, tree, [], entry);
+  expect(resolvePath(rule, under)).toMatchObject({ kind: "missing" });
+  expect(resolvePath(join(nested, "config", "rule.md"), under)).toMatchObject({
+    kind: "file",
+    hostPath: rule,
+  });
+});
+
 // A listing inside the fence holds the layer's own entries and the next name toward each mount below: a fresh
 // directory the claim's next name alone, a host-backed ancestor its own entries with the fresh entry's name beside
-// them, the laid root the tree's entries; nothing where no directory stands. A home laid apart under the claim is
+// them, the tree's root its own entries; nothing where no directory stands. A home laid apart under the claim is
 // this host's at its own path, listed among the claim's names and read there, where the same view without it
 // shows the tree's; one at the claim or outside it changes nothing.
 test("namesIn lists a directory as the fence shows it, and a home laid apart under the claim is this host's there", () => {
@@ -325,12 +358,12 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
   });
   expect(resolvePath(join(work, "f"), apart)).toMatchObject({
     kind: "file",
-    layer: "laid",
+    layer: "tree",
     hostPath: join(tree, "f"),
   });
   expect(resolvePath(join(home, "x"), fencedView(work, tree))).toMatchObject({
     kind: "missing",
-    layer: "laid",
+    layer: "tree",
   });
   expect(namesIn(work, fencedView(work, tree, [work, real]))?.sort()).toEqual(["a", "b", "f"]);
   // A home apart that stands nowhere on this host is no mount; one below a directory the tree lacks reaches through
@@ -374,7 +407,7 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
     });
   }
   expect(namesIn(join(deep, "sub"), shared)).toEqual(["inner"]);
-  // A home apart that is itself a link is its real directory there, never followed into the laid tree.
+  // A home apart that is itself a link is its real directory there, never followed into the tree.
   mkdirSync(join(work, "real-home"), { recursive: true });
   writeFileSync(join(work, "real-home", "w"), "host");
   mkdirSync(join(tree, "real-home"), { recursive: true });
@@ -387,9 +420,9 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
     layer: "host",
     hostPath: join(work, "real-home", "w"),
   });
-  // The laid layer names a link by its own name, unfollowed, and its lookup says what the placement lays behind
-  // it: nothing for a dangling link or a link to a device (neither is laid, so neither dangles there), the file for
-  // a link to a regular one.
+  // The tree's layer names a link by its own name, unfollowed, and its lookup walks the link's text as the kernel
+  // does inside the fence: a dangling link dangles, one to a device reaches the device on this host, one to a
+  // regular file reaches the file.
   writeFileSync(join(tree, "real.md"), "");
   symlinkSync("missing", join(tree, "dangling"));
   symlinkSync("/dev/null", join(tree, "dev"));
@@ -405,8 +438,15 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
     "real-home",
     "real.md",
   ]);
-  expect(resolvePath(join(claim, "dangling"), view)).toMatchObject({ kind: "missing" });
-  expect(resolvePath(join(claim, "dev"), view)).toMatchObject({ kind: "missing" });
+  expect(resolvePath(join(claim, "dangling"), view)).toMatchObject({
+    kind: "dangling",
+    code: "ENOENT",
+  });
+  expect(resolvePath(join(claim, "dev"), view)).toMatchObject({
+    kind: "file",
+    layer: "host",
+    hostPath: "/dev/null",
+  });
   expect(resolvePath(join(claim, "linked.md"), view)).toMatchObject({
     kind: "file",
     hostPath: join(tree, "real.md"),
@@ -444,7 +484,7 @@ test("a fresh entry hides this host's directories under it but the claim's chain
     kind: "directory",
     layer: "fresh",
   });
-  expect(resolvePath(join(claim, "f"), view)).toMatchObject({ kind: "file", layer: "laid" });
+  expect(resolvePath(join(claim, "f"), view)).toMatchObject({ kind: "file", layer: "tree" });
   expect(resolvePath(join(home, "h"), view)).toMatchObject({ kind: "file", layer: "host" });
   expect(
     resolvePath(join(entry, "team", "sibling", "AGENTS.md"), fencedView(claim, tree)),
@@ -458,7 +498,7 @@ test("a fresh entry hides this host's directories under it but the claim's chain
   const under = join(above, "projects", "work");
   mkdirSync(join(above, "projects", ".git"), { recursive: true });
   const inside = fencedView(under, tree, [above], entry);
-  expect(resolvePath(join(under, "f"), inside)).toMatchObject({ kind: "file", layer: "laid" });
+  expect(resolvePath(join(under, "f"), inside)).toMatchObject({ kind: "file", layer: "tree" });
   expect(resolvePath(join(above, "projects"), inside)).toMatchObject({
     kind: "directory",
     layer: "fresh",
@@ -468,14 +508,14 @@ test("a fresh entry hides this host's directories under it but the claim's chain
   // The root is no entry to remake, and an entry under a directory this host lacks starts the chain above itself.
   expect(resolvePath(join(claim, "f"), fencedView(claim, tree, [], sep))).toMatchObject({
     kind: "file",
-    layer: "laid",
+    layer: "tree",
   });
   const gone = join(real, "gone", "entry", "work");
   expect(
     resolvePath(join(gone, "f"), fencedView(gone, tree, [], join(real, "gone", "entry"))),
   ).toMatchObject({
     kind: "file",
-    layer: "laid",
+    layer: "tree",
   });
   expect(
     namesIn(join(real, "gone"), fencedView(gone, tree, [], join(real, "gone", "entry"))),
@@ -483,10 +523,10 @@ test("a fresh entry hides this host's directories under it but the claim's chain
 });
 
 // The resolver's table, one row per geometry of a lookup across this host, the fence's fresh directories and the
-// laid tree: where the fenced harness's lookup lands, and what stands there, each link read before it is followed
-// and the walk ended at the first name it cannot take. The scratch trees are hand-laid; the claims sit under the
-// scratch, their parent a directory, a link, nothing, or a directory closed to this user.
-test("resolvePath places each geometry of a fenced lookup: the laid tree under the workspace, fresh directories at its ancestors, this host elsewhere, and a halt before a refused name", () => {
+// tree shown at the claim: where the fenced harness's lookup lands, and what stands there, each link read before it
+// is followed and the walk ended at the first name it cannot take. The scratch trees are hand-laid; the claims sit
+// under the scratch, their parent a directory, a link, nothing, or a directory closed to this user.
+test("resolvePath places each geometry of a fenced lookup: the tree under the workspace, fresh directories at its ancestors, this host elsewhere, and a halt before a refused name", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
   const real = realpathSync(scratch.path);
   const work = join(real, "work");
@@ -510,9 +550,9 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     mkdirSync(directory, { recursive: true });
   }
   writeFileSync(join(work, "docs", "prompt.md"), "host");
-  writeFileSync(join(tree, "docs", "prompt.md"), "laid");
+  writeFileSync(join(tree, "docs", "prompt.md"), "tree");
   writeFileSync(join(tree, "f"), "");
-  writeFileSync(join(tree, "x"), "laid");
+  writeFileSync(join(tree, "x"), "tree");
   writeFileSync(join(real, "own.md"), "");
   writeFileSync(join(real, "actual", "project", "x"), "host");
   // A link's text is spelled literally, never joined: a join would collapse the dots before the kernel sees them.
@@ -526,7 +566,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     hostPath: join(real, name),
     target,
   });
-  const laid = (under: string) => ({ layer: "laid" as const, hostPath: join(tree, under) });
+  const shown = (under: string) => ({ layer: "tree" as const, hostPath: join(tree, under) });
   // The host directories a walk from the root enters down to `directory`, the root left out.
   const hostTrailOf = (directory: string) =>
     directory
@@ -537,30 +577,30 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
         return { path, layer: "host" as const, hostPath: path };
       });
 
-  // Spelled under the workspace: the laid tree's at the same place, a nested home's path included; a name the tree
+  // Spelled under the workspace: the tree's at the same place, a nested home's path included; a name the tree
   // lacks before a `..` ends the walk there, as the kernel's would.
   expect(resolvePath(join(work, "docs"), view)).toEqual({
     path: join(work, "docs"),
-    ...laid("docs"),
+    ...shown("docs"),
     kind: "directory",
     links: [],
     passed: [
       ...hostTrailOf(real),
-      { path: work, layer: "laid", hostPath: tree },
-      { path: join(work, "docs"), ...laid("docs") },
+      { path: work, layer: "tree", hostPath: tree },
+      { path: join(work, "docs"), ...shown("docs") },
     ],
     departed: [],
     rest: [],
   });
   expect(resolvePath(join(work, ".cfg", "docs"), view)).toMatchObject({
     kind: "directory",
-    ...laid(join(".cfg", "docs")),
+    ...shown(join(".cfg", "docs")),
   });
   expect(resolvePath(`${work}/gone/../docs`, view)).toMatchObject({
     kind: "missing",
     code: "ENOENT",
     path: join(work, "gone"),
-    ...laid("gone"),
+    ...shown("gone"),
     rest: ["..", "docs"],
   });
   // Outside the workspace, reaching nothing of it: this host's, as it stands.
@@ -577,40 +617,40 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     links: [hostLink("aside", join(real, "own.md"))],
     rest: [],
   });
-  // A host link into the workspace, absolute or relative to the link's directory: the laid tree's at the place the
+  // A host link into the workspace, absolute or relative to the link's directory: the tree's at the place the
   // rest of the lookup names, the same with the claim gone from this host; the link's own target missing in the
   // tree dangles, where a child missing after a target the tree holds is a missing path.
   const into = link(join(real, "into"), join(work, "docs", "prompt.md"));
   expect(resolvePath(into, view)).toMatchObject({
     path: join(work, "docs", "prompt.md"),
-    ...laid(join("docs", "prompt.md")),
+    ...shown(join("docs", "prompt.md")),
     kind: "file",
     links: [hostLink("into", join(work, "docs", "prompt.md"))],
     rest: [],
   });
   expect(resolvePath(link(join(real, "rel"), join("work", "docs")), view)).toMatchObject({
     kind: "directory",
-    ...laid("docs"),
+    ...shown("docs"),
   });
   const docsLink = link(join(real, "docs-link"), join(work, "docs"));
   expect(resolvePath(join(docsLink, "missing"), view)).toMatchObject({
     kind: "missing",
     code: "ENOENT",
     path: join(work, "docs", "missing"),
-    ...laid(join("docs", "missing")),
+    ...shown(join("docs", "missing")),
   });
   const goneLink = link(join(real, "gone-link"), join(work, "gone"));
   expect(resolvePath(goneLink, view)).toMatchObject({
     kind: "dangling",
     code: "ENOENT",
     path: join(work, "gone"),
-    ...laid("gone"),
+    ...shown("gone"),
     link: hostLink("gone-link", join(work, "gone")),
   });
   rmSync(work, { recursive: true });
   expect(resolvePath(into, view)).toMatchObject({
     kind: "file",
-    ...laid(join("docs", "prompt.md")),
+    ...shown(join("docs", "prompt.md")),
   });
   // A link reaching the tree through another link, whose own target the tree lacks: the outer link dangles, its
   // frame still open when the name is missing, where the same missing name on the path's own names is a missing
@@ -626,7 +666,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   };
   expect(resolvePath(outer, view)).toMatchObject({
     path: join(work, "docs", "gone"),
-    ...laid(join("docs", "gone")),
+    ...shown(join("docs", "gone")),
     kind: "dangling",
     code: "ENOENT",
     link: outerLink,
@@ -642,7 +682,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   mkdirSync(join(tree, "docs", "gone"));
   expect(resolvePath(outer, view)).toMatchObject({
     kind: "directory",
-    ...laid(join("docs", "gone")),
+    ...shown(join("docs", "gone")),
   });
   expect(resolvePath(join(mid, "gone"), view)).toMatchObject({ kind: "directory" });
   // A name missing before a `..` on a link's way ends the walk there, the link dangling, the `..` never taken;
@@ -656,7 +696,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     rest: ["..", "..", "work", "docs"],
   });
   mkdirSync(join(home, "missing"));
-  expect(resolvePath(ref, view)).toMatchObject({ kind: "directory", ...laid("docs") });
+  expect(resolvePath(ref, view)).toMatchObject({ kind: "directory", ...shown("docs") });
   // A `.` or `..` after a link enters the workspace is walked in the tree, in view coordinates: `..` above the
   // workspace is its parent on this host; a name the tree lacks before a `..` ends the walk there.
   for (const [name, target] of [
@@ -666,7 +706,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   ] as const) {
     expect(resolvePath(link(join(real, name), target), view)).toMatchObject({
       kind: "directory",
-      ...laid("docs"),
+      ...shown("docs"),
     });
   }
   const missingDotdot = link(join(real, "missing-dotdot"), `${work}/missing/../docs`);
@@ -674,11 +714,11 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     kind: "dangling",
     code: "ENOENT",
     path: join(work, "missing"),
-    ...laid("missing"),
+    ...shown("missing"),
     rest: ["..", "docs"],
   });
   mkdirSync(join(tree, "missing"));
-  expect(resolvePath(missingDotdot, view)).toMatchObject({ kind: "directory", ...laid("docs") });
+  expect(resolvePath(missingDotdot, view)).toMatchObject({ kind: "directory", ...shown("docs") });
   const climbing = link(join(real, "climbing"), `${work}/docs/../../beside`);
   expect(resolvePath(climbing, view)).toMatchObject({
     kind: "directory",
@@ -686,25 +726,25 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     layer: "host",
     hostPath: beside,
   });
-  // A link inside the laid tree is read as the placement lays it, its target walked on this host from the link's
-  // own directory: one reaching into the tree is the same link, spelled to its target's place in the view; one
-  // reaching outside, by an absolute text or by climbing out of the workspace, is the copy of what it reaches, a
-  // file or a directory laid at the link's place (its parent the link's directory, in the view); one reaching
-  // nothing is nothing laid, where this host has a dangling link.
+  // A link inside the tree is read as written and walked on from the claim's coordinates, as the kernel walks it
+  // inside the fence: one reaching into the tree lands at its target's place in the view; one reaching out, by an
+  // absolute text or by climbing out of the workspace, lands where its text leads on this host (`../beside` beside
+  // the claim, never beside the tree); one climbing out and back under the workspace lands in the tree, the claim
+  // covering the host's path; one reaching nothing dangles.
   link(join(tree, "a", "l"), join("..", "b"));
   link(join(tree, "abs"), join(real, "own.md"));
   link(join(tree, "up"), join("..", "beside"));
+  link(join(tree, "side"), join("..", "work", "docs", "prompt.md"));
   link(join(tree, "nowhere"), "missing-target");
   const viaLink = resolvePath(join(work, "a", "l"), view);
   expect(viaLink).toMatchObject({
     path: join(work, "b"),
-    ...laid("b"),
+    ...shown("b"),
     kind: "directory",
-    links: [{ path: join(work, "a", "l"), ...laid(join("a", "l")), target: join("..", "b") }],
+    links: [{ path: join(work, "a", "l"), ...shown(join("a", "l")), target: join("..", "b") }],
     rest: [],
   });
-  // The directories entered, in order: down to the link's directory, then, the link's text being relative as the
-  // placement spells it, its target from there.
+  // The directories entered, in order: down to the link's directory, then its target from there.
   const down = [...hostTrailOf(real).map((place) => place.path), work];
   expect(viaLink.passed.map((place) => place.path)).toEqual([
     ...down,
@@ -713,22 +753,28 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   ]);
   expect(resolvePath(join(work, "abs"), view)).toMatchObject({
     kind: "file",
-    path: join(work, "abs"),
-    layer: "laid",
+    path: join(real, "own.md"),
+    layer: "host",
     hostPath: join(real, "own.md"),
+    links: [{ path: join(work, "abs"), ...shown("abs"), target: join(real, "own.md") }],
   });
   expect(resolvePath(join(work, "up"), view)).toMatchObject({
     kind: "directory",
-    path: join(work, "up"),
-    layer: "laid",
+    path: beside,
+    layer: "host",
     hostPath: beside,
   });
+  expect(resolvePath(join(work, "side"), view)).toMatchObject({
+    kind: "file",
+    path: join(work, "docs", "prompt.md"),
+    ...shown(join("docs", "prompt.md")),
+  });
   // Spelled literally: a join would collapse the `..` before the walk sees it.
-  // The copy is no link: a `..` out of it departs from no link; one out of a host link's target departs from it.
+  // A `..` out of a link's target departs from it, a link in the tree and a host link alike.
   expect(resolvePath(`${work}/up/..`, view)).toMatchObject({
     kind: "directory",
-    path: work,
-    departed: [],
+    path: real,
+    departed: [{ path: join(work, "up"), target: join("..", "beside") }],
   });
   link(join(real, "to-beside"), beside);
   expect(resolvePath(`${real}/to-beside/..`, view)).toMatchObject({
@@ -737,10 +783,11 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     departed: [{ path: join(real, "to-beside"), target: beside }],
   });
   expect(resolvePath(join(work, "nowhere"), view)).toMatchObject({
-    kind: "missing",
+    kind: "dangling",
     code: "ENOENT",
-    path: join(work, "nowhere"),
-    ...laid("nowhere"),
+    path: join(work, "missing-target"),
+    ...shown("missing-target"),
+    link: { path: join(work, "nowhere"), ...shown("nowhere"), target: "missing-target" },
   });
   expect(() => realpathSync.native(join(tree, "nowhere"))).toThrow(
     expect.objectContaining({ code: "ENOENT" }),
@@ -751,15 +798,18 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     path: beside,
     layer: "host",
   });
-  expect(resolvePath(join(work, "up"), view)).toMatchObject({ kind: "missing", layer: "laid" });
-  // The placement's walk of a link in the tree lays nothing for one reaching what is never laid (a fifo).
+  expect(resolvePath(join(work, "up"), view)).toMatchObject({
+    kind: "dangling",
+    path: beside,
+    layer: "host",
+  });
   // A trailing separator asks a directory of what stands before it, in the walk itself: over a file in the tree it
   // is the kernel's ENOTDIR (a link dangling, a path missing); over a directory it is that directory.
   expect(resolvePath(link(join(real, "file-slash"), `${join(work, "f")}/`), view)).toMatchObject({
     kind: "dangling",
     code: "ENOTDIR",
     path: join(work, "f"),
-    ...laid("f"),
+    ...shown("f"),
     rest: [""],
   });
   expect(resolvePath(`${join(work, "f")}/`, view)).toMatchObject({
@@ -769,7 +819,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   });
   expect(resolvePath(link(join(real, "dir-slash"), `${join(work, "docs")}/`), view)).toMatchObject({
     kind: "directory",
-    ...laid("docs"),
+    ...shown("docs"),
   });
   // The caller's halt ends the walk before the name under a refused path is read, wherever the walk meets it: on
   // the path's own names, or on the target of a link in the tree reached through a trailing separator; the closed
@@ -800,7 +850,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     }
     if (!denied)
       console.log("skip: this process reads through a mode-000 directory, so no walk is refused");
-    // The claim's parent closed to this user: the fence makes a fresh directory there, so the claim is the laid
+    // The claim's parent closed to this user: the fence makes a fresh directory there, so the claim is the shown
     // tree's, never looked up on this host, a link into it is read from the tree, and a sibling under the closed
     // directory is missing in the fresh one, where this host refuses the lookup; a user the mode does not stop has
     // the host's directory there, its siblings the host's.
@@ -809,11 +859,11 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     expect(resolvePath(intoClosed, shut)).toMatchObject({
       kind: "file",
       path: join(closed, "work", "docs", "prompt.md"),
-      ...laid(join("docs", "prompt.md")),
+      ...shown(join("docs", "prompt.md")),
     });
     expect(resolvePath(join(closed, "work"), shut)).toMatchObject({
       kind: "directory",
-      layer: "laid",
+      layer: "tree",
       hostPath: tree,
     });
     expect(resolvePath(closed, shut)).toMatchObject({
@@ -846,12 +896,12 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   expect(resolvePath(`${closed}/..`, HOST_VIEW)).toMatchObject({ kind: "directory", path: real });
   expect(resolvePath(slashed, view)).toMatchObject({
     kind: "directory",
-    path: join(work, "link"),
-    layer: "laid",
+    path: join(closed, "sub"),
+    layer: "host",
     hostPath: join(closed, "sub"),
   });
   // A host link at an ancestor of the claim (a session directory linked to its real place): inside the fence a
-  // fresh directory stands there, holding the claim's next name alone, so a lookup through it reaches the laid
+  // fresh directory stands there, holding the claim's next name alone, so a lookup through it reaches the shown
   // tree, never the host's place behind the link, and a sibling under it is missing in the fresh directory, where
   // this host would find it behind the link.
   const session = link(join(real, "session"), join(real, "actual"));
@@ -861,7 +911,7 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
   ).toMatchObject({
     kind: "file",
     path: join(session, "project", "x"),
-    ...laid("x"),
+    ...shown("x"),
   });
   expect(resolvePath(session, above)).toMatchObject({
     path: session,
@@ -884,18 +934,18 @@ test("resolvePath places each geometry of a fenced lookup: the laid tree under t
     layer: "host",
     hostPath: join(real, "actual", "project", "x"),
   });
-  // The claim's ancestor absent from this host: a fresh directory stands there too, the claim the laid tree's.
+  // The claim's ancestor absent from this host: a fresh directory stands there too, the claim the tree's.
   const unplaced = fencedView(join(real, "gone-parent", "project"), tree);
   expect(
     resolvePath(link(join(real, "into-gone"), join(real, "gone-parent", "project", "x")), unplaced),
-  ).toMatchObject({ kind: "file", ...laid("x") });
+  ).toMatchObject({ kind: "file", ...shown("x") });
   expect(resolvePath(join(real, "gone-parent"), unplaced)).toMatchObject({
     kind: "directory",
     layer: "fresh",
   });
   expect(resolvePath(join(real, "gone-parent", "project"), unplaced)).toMatchObject({
     kind: "directory",
-    layer: "laid",
+    layer: "tree",
     hostPath: tree,
   });
 });

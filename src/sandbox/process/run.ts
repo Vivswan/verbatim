@@ -1,9 +1,10 @@
 // A sandbox: the fence picked, the temp tree made and seeded outside it, then each run spawned through the fence
 // as the inner program, which starts the recorder and drives the plug-in. Seeding happens before the fence because
 // it may need the network; everything after it cannot reach one. A run that claims a path for its workspace has
-// the fence show the laid tree there, the pick having refused when no fence passes its placement control, which
-// binds a scratch root and a scratch runtime directory where a run binds its own; a run claiming none keeps the
-// workspace at its own path under the temp root.
+// the fence show the workspace there, the sandbox's own tree bound or a caller's directory layered under an upper
+// of the run's own, the pick having refused when no fence passes its placement control, which binds a scratch root
+// and a scratch runtime directory where a run binds its own; a run claiming none keeps the workspace at its own
+// path under the temp root.
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
@@ -18,16 +19,24 @@ import { readLog } from "../../recorder/log.ts";
 import { messageOf } from "../../shared/error.ts";
 import { ancestorDirectories, isFileSync, isMissing, within } from "../../shared/fs.ts";
 import { isJsonObject } from "../../shared/json.ts";
+import { rootRelease } from "../../shared/temp.ts";
 import { IMAGE_BIN_DIRS } from "../fence/backends/container.ts";
 import { fenceHolds } from "../fence/control/network.ts";
 import { pickFence } from "../fence/select/pick.ts";
-import { placementMounts, planFor, treesFor } from "../fence/select/plan.ts";
+import {
+  type PlannedWorkspace,
+  placementMounts,
+  planFor,
+  treesFor,
+  withUpper,
+} from "../fence/select/plan.ts";
 import type {
   FenceBackend,
   FenceMounts,
   FenceProbe,
   NetworkCheck,
   PickedFence,
+  PlacedWorkspace,
   RootPlan,
 } from "../fence/select/records.ts";
 import { makeHome, runtimeRoot } from "./home.ts";
@@ -50,6 +59,8 @@ import {
   type SandboxOptions,
   type SandboxPaths,
   type SandboxRun,
+  type SandboxSetup,
+  type SandboxWorkspace,
 } from "./records.ts";
 import {
   type Collected,
@@ -64,6 +75,7 @@ const RUNS_DIR = "runs";
 const INPUT_FILE = "input.json";
 const RESULT_FILE = "result.json";
 const LOG_DIR = "recorder";
+const UPPER_DIR = "overlay";
 const PACKAGE_DIR = "package";
 const NODE_MODULES = "node_modules";
 const BIN_LINKS = ".bin";
@@ -244,18 +256,31 @@ async function readResult<Result>(
   }
 }
 
-// The plan that shows the tree at the workspace the run claims, nothing when the workspace is the tree. The pick
-// held the same plan over a scratch root, so a refusal here is a defect, named.
+// How the fence shows the sandbox's workspace at the claim: its own tree bound, or a caller's directory layered,
+// whatever path it claims, since the run's writes must not reach a caller's directory even at its own path. The
+// one conversion the pick's placing and the plan both read.
+function placedOf(workspace: SandboxWorkspace): PlacedWorkspace {
+  return workspace.kind === "laid" ? { kind: "bind" } : { kind: "overlay", lower: workspace.tree };
+}
+
+// The workspace a plan is asked to show: the placed one, a bound tree being the sandbox's own `tree`.
+function plannedWorkspace(placed: PlacedWorkspace, tree: string): PlannedWorkspace {
+  return placed.kind === "bind" ? { kind: "bind", tree } : placed;
+}
+
+// The plan that shows the workspace at the path the run claims, nothing when the sandbox's own tree claims none.
+// The pick held the same plan over a scratch root, so a refusal here is a defect, named.
 function planOf(
   paths: SandboxPaths,
+  workspace: SandboxWorkspace,
   backend: FenceBackend,
   mounts: FenceMounts,
 ): RootPlan | undefined {
-  if (paths.workspace === paths.tree) return undefined;
+  if (workspace.kind === "laid" && workspace.claim === undefined) return undefined;
 
   const planned = planFor({
     at: paths.workspace,
-    tree: paths.tree,
+    workspace: plannedWorkspace(placedOf(workspace), paths.tree),
     root: paths.root,
     ...treesFor(backend.name, mounts),
   });
@@ -275,10 +300,22 @@ interface FencedSpawn<Result> {
   readonly parse: (text: string) => Result;
 }
 
+// The run's upper prepared and its release registered with the roots, for an overlay plan: a bind or no plan
+// needs neither, so an unfenced turn installs no handler; a prepare that fails registers nothing, so no release
+// runs over what was never made. Disposed by the caller's `using`, a run that threw keeps its own error beside
+// the release's.
+function releasing(backend: FenceBackend, plan: RootPlan | undefined): Disposable {
+  if (plan === undefined || plan.workspace.kind !== "overlay") return { [Symbol.dispose]() {} };
+
+  backend.prepare(plan);
+
+  return rootRelease(() => backend.release(plan));
+}
+
 /**
  * What the fence shows a sandbox's runs, decided once when the sandbox opens: the mounts the fence binds (`none`
- * binds none of them), the plan that shows the tree at the claim where a run claimed one, and the sandbox's paths
- * as every run and every derive at its placement reads them, the fence's table on them.
+ * binds none of them), the plan that shows the workspace at the claim where a run claimed one, and the sandbox's
+ * paths as every run and every derive at its placement reads them, the fence's table on them.
  */
 export interface Opened {
   readonly mounts: FenceMounts;
@@ -288,20 +325,21 @@ export interface Opened {
 
 /**
  * What the fence `backend` shows the runs of the sandbox at `paths`: the mounts of `binary` and the launch's
- * `configured` binds, made once per sandbox, the plan that shows the tree at the claim when the run claims one
- * (`none` shows no tree at a claim, so a run under it claims none), and the fence's own table on the placement's
- * paths, which every run and every derive there reads alike.
+ * `configured` binds, made once per sandbox, the plan that shows `workspace` at the claim when the run claims one
+ * (`none` shows no workspace at a claim, so a run under it claims none), and the fence's own table on the
+ * placement's paths, which every run and every derive there reads alike.
  *
- * @throws {Error} no plan shows the tree at the claimed workspace
+ * @throws {Error} no plan shows the workspace at the claimed workspace
  */
 export function openedOf(
   backend: FenceBackend,
   paths: SandboxPaths,
   binary: Binary,
   configured: readonly Rebind[],
+  workspace: SandboxWorkspace,
 ): Opened {
   const mounts = mountsFor(paths.root, paths.runtimeDir, binary, configured);
-  const plan = planOf(paths, backend, mounts);
+  const plan = planOf(paths, workspace, backend, mounts);
   const placement = placementMounts(backend.name, paths.workspace, plan, mounts);
 
   return { mounts, plan, paths: placement === undefined ? paths : { ...paths, mounts: placement } };
@@ -322,26 +360,40 @@ async function spawnInside<Result>(
   const resultPath = join(runDir, RESULT_FILE);
   await outputFile(inputPath, input);
 
-  // The outer spawn starts in the tree, which stands on this host; the fence moves the program onto the claim, by
-  // the one plan the sandbox opened with, and binds the mounts it opened with.
+  // The outer spawn starts under the temp root, which stands on this host; the fence moves the program onto the
+  // claim, by the one plan the sandbox opened with, and binds the mounts it opened with. The plan's upper is the
+  // run's own, made before the run and released after it (on a signal too), so a run starts over an empty upper
+  // as it does under a fence whose upper is a tmpfs of its own.
+  const plan =
+    opened.plan === undefined ? undefined : withUpper(opened.plan, join(runDir, UPPER_DIR));
+  using released = releasing(backend, plan);
   const argv = backend.wrap({
     script: shippedScript(script),
     args: [inputPath, resultPath],
     cwd: paths.workspace,
-    ...(opened.plan === undefined ? {} : { plan: opened.plan }),
+    ...(plan === undefined ? {} : { plan }),
     mounts,
   });
   const collected = await runCollected(argv, {
-    cwd: paths.tree,
+    cwd: paths.root,
     env: process.env,
     ownGroup: true,
   });
+  try {
+    released[Symbol.dispose]();
+  } catch (error) {
+    // The release's failure names the run it followed, whose own failure would otherwise be lost behind it.
+    throw new Error(
+      `${messageOf(error)}; the fenced run exited ${collected.code}: ${firstLine(collected.stderr)}`,
+      { cause: error },
+    );
+  }
 
   return { collected, result: await readResult(resultPath, collected, parse) };
 }
 
 async function runOnce(
-  options: PickedSandboxOptions,
+  options: SandboxSetup,
   backend: FenceBackend,
   opened: Opened,
   runDir: string,
@@ -387,46 +439,43 @@ async function runOnce(
 }
 
 // The binary by its real path, which the mounts and the inner program both take, resolved once per sandbox.
-function withCanonicalBinary<O extends PickedSandboxOptions>(options: O): O {
+function withCanonicalBinary<O extends SandboxSetup>(options: O): O {
   return { ...options, binary: { ...options.binary, path: realpathSync(options.binary.path) } };
 }
 
-// The pick's placement control over a claim, its runtime directory a scratch one of the sandbox's kind, gone with
-// the pick.
+// The pick's placement control over a claim, how the workspace is shown there and the mounts a run over a temp
+// root needs, its runtime directory a scratch one of the sandbox's kind, gone with the pick; no control for the
+// sandbox's own tree claiming none.
 async function pickOver(
   options: SandboxOptions,
   binary: Binary,
 ): Promise<Awaited<ReturnType<typeof pickFence>>> {
   using runtime = runtimeRoot();
   const mounts = (scratch: string) => mountsFor(scratch, runtime.path, binary, options.configured);
-  const at = options.workspaceAt;
+  const { workspace } = options;
+  const at = workspace.claim;
 
   return await pickFence(
     options.fence,
     options.notice,
-    at === undefined ? { mounts } : { placing: { at, mounts } },
+    at === undefined ? { mounts } : { placing: { at, workspace: placedOf(workspace), mounts } },
   );
 }
 
-// The temp tree made and seeded under the picked fence, with the binary already canonical; `claim` is the path the
-// pick was asked to show the tree at, which the workspace is then laid for, and none where no run claimed one.
+// The temp tree made and seeded under the picked fence, with the binary already canonical, the workspace as the
+// pick was asked to show it.
 async function openCanonicalSandbox(
   picked: PickedFence,
-  canonical: PickedSandboxOptions,
-  claim: string | undefined,
+  canonical: SandboxSetup,
+  workspace: SandboxWorkspace,
 ): Promise<Sandbox> {
   await using stack = new AsyncDisposableStack();
   const home = stack.use(
-    await makeHome(
-      canonical.homeLayout,
-      canonical.harness.launch.homeUnder,
-      canonical.files,
-      claim,
-    ),
+    await makeHome(canonical.homeLayout, canonical.harness.launch.homeUnder, workspace),
   );
   const { paths } = home;
   await canonical.harness.launch.seed(paths.home);
-  const opened = openedOf(picked.backend, paths, canonical.binary, canonical.configured);
+  const opened = openedOf(picked.backend, paths, canonical.binary, canonical.configured, workspace);
 
   const kept = stack.move();
   let runs = 0;
@@ -492,7 +541,7 @@ async function openCanonicalSandbox(
 
 /**
  * Make and seed the temp tree under a fence already picked with no path claimed, and hand back the sandbox to run
- * turns in; the workspace sits at its own path under the temp root.
+ * turns in; the workspace is the sandbox's own, laid, at its own path under the temp root.
  *
  * @throws {Error} the tree could not be made, or the plug-in's seed failed; nothing is left behind
  */
@@ -500,19 +549,23 @@ export function openPickedSandbox(
   picked: PickedFence,
   options: PickedSandboxOptions,
 ): Promise<Sandbox> {
-  return openCanonicalSandbox(picked, withCanonicalBinary(options), undefined);
+  const { files, ...setup } = options;
+
+  return openCanonicalSandbox(picked, withCanonicalBinary(setup), { kind: "laid", files });
 }
 
 /**
- * Pick the fence, make and seed the temp tree, and hand back the sandbox to run turns in. A `workspaceAt` is asked
- * of the pick, which refuses when no fence shows the tree there; the workspace is then laid for that path.
+ * Pick the fence, make and seed the temp tree, and hand back the sandbox to run turns in. A workspace claiming a
+ * path is asked of the pick, which refuses when no fence shows a tree there as the workspace needs it: the
+ * sandbox's own tree bound at the claim, or a caller's directory layered under an upper of the run's own.
  *
- * @throws {Error} the named fence does not work here, no fence shows the tree at `workspaceAt`, the tree could not
- *   be made, or the plug-in's seed failed; nothing is left behind
+ * @throws {Error} the named fence does not work here, no fence shows the workspace at its claim, the tree could
+ *   not be made, or the plug-in's seed failed; nothing is left behind
  */
 export async function openSandbox(options: SandboxOptions): Promise<Sandbox> {
-  const canonical = withCanonicalBinary(options);
+  const { workspace, fence, notice, ...setup } = options;
+  const canonical = withCanonicalBinary(setup);
   const picked = await pickOver(options, canonical.binary);
 
-  return openCanonicalSandbox(picked, canonical, options.workspaceAt);
+  return openCanonicalSandbox(picked, canonical, workspace);
 }

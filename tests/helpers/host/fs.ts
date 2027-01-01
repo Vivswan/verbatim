@@ -1,18 +1,24 @@
-// The host's file system as tests lay and list it: the spellings of a directory a test hands to the code under test,
-// each against the directory the kernel reaches by it, and a listing that compares a name outside UTF-8 byte for byte.
+// The host's file system as tests lay, list and read it: the spellings of a directory a test hands to the code under
+// test, each against the directory the kernel reaches by it; a listing that compares a name outside UTF-8 byte for
+// byte; a workspace of a given size, for the tests that hand the code a tree too large to copy; and a tree read
+// whole with its bytes, compared with itself later.
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
+  readFileSync,
+  readlinkSync,
   rmdirSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { outputFileSync } from "fs-extra/esm";
-import { errorCode } from "../../../src/shared/fs.ts";
+import { errorCode, pathsUnder } from "../../../src/shared/fs.ts";
 
 /** Writes each of `files` under `root` at its relative path, the directories made as needed: the one way a test lays a placement's files. */
 export function layUnder(root: string, files: Readonly<Record<string, string>>): void {
@@ -49,6 +55,8 @@ const BYTES_PROBE = "verbatim-bytes-probe-";
 // What a file system says to a name it does not take: EILSEQ, APFS's by its documentation and unmeasured here, and
 // the generic EINVAL.
 const NAME_REFUSED = new Set(["EILSEQ", "EINVAL"]);
+// How many empty files one directory of a made workspace holds before the next directory starts.
+const FILES_PER_DIRECTORY = 1000;
 
 // A plain subdirectory, the control; one named outside UTF-8 behind a link, where a path turned into text on its
 // way to the kernel names another directory; one through a linked directory and `..`, where a lexical collapse of
@@ -105,6 +113,38 @@ export const SPELLINGS = Object.keys(LAYOUTS) as readonly Spelling[];
 
 function bytesDirectory(scratch: string): Buffer {
   return Buffer.concat([Buffer.from(`${scratch}/`), BYTES_DIRECTORY]);
+}
+
+/**
+ * `count` directory entries made under `root`, made when missing: directories of up to a thousand empty files each,
+ * every directory and every file one entry, as a walk that counts entries sees them.
+ */
+export function entriesUnder(root: string, count: number): void {
+  mkdirSync(root, { recursive: true });
+  let directory = root;
+  for (let made = 0; made < count; made += 1) {
+    if (made % (FILES_PER_DIRECTORY + 1) === 0) {
+      directory = join(root, `d${made / (FILES_PER_DIRECTORY + 1)}`);
+      mkdirSync(directory);
+      continue;
+    }
+
+    writeFileSync(join(directory, `f${made}`), "");
+  }
+}
+
+/** Every path under `dir`, a file with its bytes as base64, a directory as the word and a link as its target, never followed: a tree as it stands, compared whole with itself later. */
+export function treeSnapshot(dir: string): Record<string, string> {
+  return Object.fromEntries(
+    pathsUnder(dir, () => true).map((path) => [path, cellOf(join(dir, path))]),
+  );
+}
+
+function cellOf(at: string): string {
+  const stat = lstatSync(at);
+  if (stat.isSymbolicLink()) return `link:${readlinkSync(at)}`;
+
+  return stat.isDirectory() ? "directory" : readFileSync(at).toString("base64");
 }
 
 /** What `directory` lists, sorted, each name as latin1 text, so a name outside UTF-8 compares byte for byte. */

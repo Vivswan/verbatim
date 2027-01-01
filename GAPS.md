@@ -32,7 +32,29 @@ On read, a JSON Lines session line past the limit is refused at its file and lin
 
 A claude-code message is bounded by the canonical JSON of one block and by the one text its system pieces join into, each refused by name with the limit where it is spelled, since no probe has drawn one.
 
-Across harnesses, a live run whose session claims a cwd needs a fence that can bind the laid workspace at that path: bwrap and `unshare` need a host that lets them mount inside a new mount namespace (`unshare` from an unprivileged user namespace), docker needs its daemon, docker and podman the image; where none can, `request --live` and `--check` refuse by name, never running in another tree.
+Across harnesses, a live run whose session claims a cwd, or whose caller names a workspace, needs a fence that shows the workspace at that path. A caller's directory is the read-only lower of an overlay whose upper takes the run's writes: nothing of it is copied, its size decides nothing, and it is left as it was; with no directory named, the sandbox's own tree is bound there.
+
+The upper per fence: bwrap's `--tmp-overlay`, an overlay mount with `userxattr` in the `unshare` prelude, docker's local volume of type overlay under the temp root. bwrap and `unshare` need a host that lets them mount inside a new mount namespace (`unshare` from an unprivileged user namespace), docker its daemon, docker and podman the image; where none can, `request --live` and `--check` refuse by name, never running in another tree.
+
+The pick's placement control reads a planted file through the claim, writes, overwrites and removes there, then reads the host's tree back: a bound tree took the writes, a layered lower took none. Podman's overlay volume is unmeasured.
+
+Docker's work directory is root's, so the run's upper, one per turn under the temp root, goes through a root container after the turn, on a signal too (measured: a removal inside leaves a whiteout in the upper and the lower's file as it was, and the release leaves the upper empty).
+
+A path's spelling never splits the overlay's options: bwrap names its lower by the /proc/self/fd path of a descriptor it opens on it, the unshare prelude names its layers relative to the tmpfs it enters, and the container escapes its three paths into them.
+
+The host fences bind the host's tree through, so the caller's directory stands at its own path inside the fence too; the plan binds it read-only there, outside the claim's top-level entry and under it alike, so the run writes it through no path and a configured file or PATH entry inside it reads as it stands.
+
+A link in the workspace spelling the directory's own path absolutely reads the caller's file inside every fence, as a derive does, and a write through it is refused (EROFS) where the harness on the user's machine writes: the host fences show the directory read-only at its own path, and the image's table binds it there read-only too.
+
+That holds for a directory apart from the claim; one holding the claim, or inside it, gets no bind of its own, its path standing behind the entry's tmpfs or inside the overlay.
+
+With the claim at the directory's own path, such a link resolves through the overlay on every backend, and a write through it lands above the lower like any other.
+
+A write through a workspace link whose target lies outside the directory lands where the user's machine lands it under bwrap and `unshare`, whose host tree is bound through writable outside the entries they make fresh (the claim's top-level entry among them); under a fresh entry, or anywhere in the container, the target is absent unless a configured bind carries it, read-only. The directory stays as it was.
+
+Measured under bwrap, util-linux `unshare` and docker, podman unmeasured: the lower read at the claim, the self-link's read and refused write under every fence, the view's reading agreeing with the fenced program's, the directory byte for byte unchanged, a writable bind the control; under docker the lower stands read-only at its own path beside the overlay, as the plan's table says.
+
+A workspace holding a tree the run writes (the temp root, the cache root), or holding the claim's top-level entry, is refused by name in `--live` and `--check`.
 
 Across harnesses, a fence holding a mount namespace (bwrap, `unshare` while it shows a claim) covers the host's `/tmp` with a tmpfs and binds the run's trees back under it, so a harness spelling `/tmp` leaves nothing on the host; the container's `/tmp` is the image's own; under `unshare` with no claim and under `none`, the temp variables alone point the harness at the sandbox's temp directory.
 
@@ -52,9 +74,9 @@ Across harnesses, a path reaches the kernel as spelled: the staged sibling and t
 
 Across harnesses, a version that is not installed is fetched once into the cache's `binaries/<harness>@<version>/` folder (src/profile/store/binaries.ts), written as a sibling renamed into place, so a failed fetch leaves nothing there; every later build and live run reuses it, and nothing under it enters a profile or the package. A folder holding an earlier fetch of what the version does not pin (the example's program) is fetched again.
 
-Across harnesses, a workspace inside a repository (a `.git` above it, none at it) is refused by name in every `request` mode: the fence lays the tree alone, so a fenced run has no repository where a derive finds one above (opencode's project id, codex's and antigravity's instruction walks); carrying the parent is unbuilt; the container's image carries git, and the gate's repository placement rows run under it.
+Across harnesses, a workspace inside a repository (a `.git` above it, none at it) is refused by name in every `request` mode: the fence shows the workspace's tree alone, so a fenced run has no repository where a derive finds one above (opencode's project id, codex's and antigravity's instruction walks); carrying the parent is unbuilt; the container's image carries git, and the gate's repository placement rows run under it.
 
-Across harnesses, a live run lays the claimed workspace and each listed home path by a walk that copies nothing until every tree is walked, at most the entries per tree src/sandbox/process/placement.ts declares; a tree past that count, a link out of it leading back to a directory above, an entry gone when read, or a name outside UTF-8 is refused; binding the real tree read-only is unbuilt.
+Across harnesses, a live run lays each listed home path by a walk that copies nothing until every tree is walked; a link out of it leading back to a directory above, an entry gone when read, or a name outside UTF-8 is refused. The workspace is never walked or copied: the fence shows the caller's directory itself.
 
 Across harnesses, a profile records two digests and serves derived under the same two: the probe digest, over the suites, their trajectories, the slot rules, and the declared leaves, the grammar's and the launcher's; the rules digest, over the plug-in's harness.ts, every measure and probe module, and what they import, transitively, each as its parse tree, so an imported launch module counts and a comment or reflow does not.
 

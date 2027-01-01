@@ -45,6 +45,9 @@ const live = new Set<string>();
 // The processes writing under the roots.
 const writers = new Set<Writer>();
 
+// The releases registered with the roots, each run before the roots go.
+const releases = new Set<() => void>();
+
 // Whether the signal and exit handlers are on.
 let watching = false;
 
@@ -139,10 +142,24 @@ function remove(path: string): void {
   }
 }
 
+// Each release goes on its own too: one that fails is named on stderr and the root it served is removed as far as
+// it goes, named in turn when it cannot be.
+function runReleases(): void {
+  for (const step of releases) {
+    try {
+      step();
+    } catch (error) {
+      writeSync(STDERR, `a temp root's release failed: ${String(error)}\n`);
+    }
+  }
+  releases.clear();
+}
+
 // Each path goes on its own: one that will not (a tree a grandchild keeps writing, a directory nobody may write) is
 // named on stderr, synchronously, and left, and the next still goes.
 function cleanUp(): void {
   stopWriters();
+  runReleases();
   for (const path of live) {
     try {
       remove(path);
@@ -194,12 +211,12 @@ function unwatch(): void {
 // callback runs before any poll. A registration in between keeps them on. The process's JavaScript listeners are
 // then as they were.
 function settle(): void {
-  if (live.size > 0 || writers.size > 0) return;
+  if (live.size > 0 || writers.size > 0 || releases.size > 0) return;
 
   const seen = epoch;
   setImmediate(() =>
     setImmediate(() => {
-      if (epoch === seen && live.size === 0 && writers.size === 0) unwatch();
+      if (epoch === seen && live.size === 0 && writers.size === 0 && releases.size === 0) unwatch();
     }),
   );
 }
@@ -211,6 +228,27 @@ function settle(): void {
  */
 export function stopGroup(command: Writer): void {
   escalate([stopOf(command, isGroupAlive)]);
+}
+
+/**
+ * Register a step that frees what a run left under a live root that this process's user cannot remove (a mount a
+ * daemon made as root), run once before the roots go: on dispose, or by the signal and exit handlers first, where
+ * dispose then finds it done. A step that throws on dispose throws there; one that throws on a signal is named on
+ * stderr and the root's removal goes on.
+ */
+export function rootRelease(step: () => void): Disposable {
+  releases.add(step);
+  watch();
+
+  return {
+    [Symbol.dispose]() {
+      try {
+        if (releases.delete(step)) step();
+      } finally {
+        settle();
+      }
+    },
+  };
 }
 
 /** Register a process that writes under a live root, stopped before the roots go; dispose forgets it. */

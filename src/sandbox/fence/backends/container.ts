@@ -1,5 +1,5 @@
-// A container with no network, one backend per runtime so the pick and the pull settle each by its control: a
-// docker whose daemon is down does not hide a podman that works.
+// A container with no network, one backend per runtime so the pick settles each by its control: a docker whose
+// daemon is down does not hide a podman that works.
 //
 // The program says what it must see (its `mounts`: the temp tree, the cache, the binary's own directories, each
 // bound at its own path, read-only or read-write as asked; the launch's configured paths, each read-only at its
@@ -14,15 +14,31 @@
 // subordinate range instead.
 //
 // The image is never pulled by a run: it is fetched before the fence, by the profile build or the release gate, and
-// a runtime without it is absent.
-// The image is the container's root, so a plan is the tree bound at the claim and the program started there: the
-// runtime makes the mount point in that root, and nothing of the host's tree stands at the claim's ancestors.
+// a runtime without it is absent. The image is the container's root, so a plan is the workspace shown at the claim
+// and the program started there: the runtime makes the mount point in that root, and nothing of the host's tree
+// stands at the claim's ancestors.
+//
+// A caller's directory is shown through an overlay the daemon mounts as a local volume, since the runtime's own
+// seccomp and capability set refuse every mount inside the container; its upper and work directory stand on this
+// host under the plan's upper, made before the run and one upper per run, and the kernel makes the work directory
+// root's with no permission bits, so the fence's own user cannot remove it: a root container bound to the upper
+// removes both after the run.
 
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { stringify } from "csv-stringify/sync";
 import { execa, execaSync } from "execa";
+import { messageOf } from "../../../shared/error.ts";
 import { rebased } from "../../../shared/fs.ts";
+import { firstLine } from "../../process/util.ts";
 import { mountTable } from "../select/plan.ts";
-import type { FailureKind, FenceBackend, FencedProgram, RootPlan } from "../select/records.ts";
+import type {
+  FailureKind,
+  FenceBackend,
+  FencedProgram,
+  PlanWorkspace,
+  RootPlan,
+} from "../select/records.ts";
 import { toolAbsent } from "../select/util.ts";
 
 /** The image the container backends run, the full variant rather than slim: git must be inside for a harness's repository state to read as the host-side git slot does, and slim carries none; it must already be present, since the fence pulls nothing. */
@@ -43,14 +59,28 @@ const INTERPRETER = "node";
 
 // A runtime command read by its exit code alone: nothing it prints is kept, and a non-zero exit is not thrown.
 const EXIT_CODE_ONLY = { stdio: "ignore", reject: false } as const;
+// A runtime command whose failure is read off its stderr, kept; a non-zero exit is not thrown.
+const STDERR_KEPT = { stdio: ["ignore", "ignore", "pipe"], reject: false } as const;
+// Under a plan's upper directory: where the daemon keeps the written files, and the kernel its work directory.
+const UPPER_DIRS = { upper: "upper", work: "work" } as const;
+// The overlay's own index directory would be root's too and is nothing the run needs.
+const OVERLAY_OPTIONS = "index=off";
+// The removal a root container runs over the upper; the image's coreutils.
+const REMOVE = ["rm", "-rf"];
 
+/** One container runtime: its tool, how the run's user is mapped, and how a volume is told to take nothing of the image at its target (docker's mount option; podman's local driver option). */
 interface Runtime {
   readonly tool: string;
+  readonly volumeFlags: readonly string[];
   userFlags(): readonly string[];
 }
 
+/** A plan's layered workspace: the lower, and the upper its two directories are made under. */
+type Layered = Extract<PlanWorkspace, { kind: "overlay" }>;
+
 const DOCKER: Runtime = {
   tool: "docker",
+  volumeFlags: ["volume-nocopy"],
   userFlags: () => {
     const uid = process.getuid?.();
     const gid = process.getgid?.();
@@ -61,6 +91,7 @@ const DOCKER: Runtime = {
 
 const PODMAN: Runtime = {
   tool: "podman",
+  volumeFlags: ["volume-opt=nocopy=true"],
   userFlags: () => ["--userns=keep-id"],
 };
 
@@ -76,15 +107,15 @@ function bind(source: string, target: string, readOnly: boolean): readonly strin
   return ["--mount", stringify([fields], { eof: false })];
 }
 
-// The program's cwd is the claim when it has a plan, which a configured path must not cover or sit under; the
-// bundle is bound after the table, at its own path under the temp tree.
+// The table is the plan's own rebinds when the run has a plan (an image makes its whole root fresh, so every mount
+// of the table is a rebind, a layered lower's read-only bind over its own path included), else the mount table of
+// the program's mounts; the bundle is bound after it, at its own path under the temp tree.
 function bindFlags(program: FencedProgram): readonly string[] {
-  const { mounts } = program;
-  const claim =
-    program.plan === undefined ? undefined : { at: program.cwd, tree: program.plan.tree };
+  const { mounts, plan } = program;
+  const table = plan === undefined ? mountTable(mounts) : plan.rebind;
 
   return [
-    ...mountTable(mounts, claim).flatMap((mount) => bind(mount.from, mount.at, mount.readOnly)),
+    ...table.flatMap((mount) => bind(mount.from, mount.at, mount.readOnly)),
     ...bind(mounts.bundle.from, mounts.bundle.at, true),
   ];
 }
@@ -98,8 +129,94 @@ function shellFlags(): readonly string[] {
   return shell === undefined ? [] : ["--env", `SHELL=${shell}`];
 }
 
-function placing(plan: RootPlan | undefined, cwd: string): readonly string[] {
-  return plan === undefined ? [] : bind(plan.tree, cwd, false);
+// The paths the overlay's option string spells, in its order: the lower, the upper and the work directory under the
+// plan's upper.
+function optionPaths(workspace: Layered): readonly [lower: string, upper: string, work: string] {
+  return [
+    workspace.lower,
+    join(workspace.upper, UPPER_DIRS.upper),
+    join(workspace.upper, UPPER_DIRS.work),
+  ];
+}
+
+// A path in the overlay's mount options as the kernel reads them: a colon separates lower directories and a comma
+// the options, and a backslash escapes either, so each of the three is escaped.
+function escaped(path: string): string {
+  return path.replace(/[\\:,]/g, (char) => `\\${char}`);
+}
+
+// A caller's directory as the daemon's local volume of type overlay at the claim: the lower read-only under the
+// written files and the work directory on this host, as one CSV field to the runtime's reader, and anonymous, so it
+// goes with the container. The runtime copies what the image holds at the target into a new volume unless told
+// not to, which would put the image's files above the lower at a claim the image populates.
+function layered(runtime: Runtime, workspace: Layered, target: string): readonly string[] {
+  const [lower, upper, work] = optionPaths(workspace).map(escaped);
+  const options = [
+    `lowerdir=${lower}`,
+    `upperdir=${upper}`,
+    `workdir=${work}`,
+    OVERLAY_OPTIONS,
+  ].join(",");
+  const fields = [
+    "type=volume",
+    `target=${target}`,
+    "volume-driver=local",
+    ...runtime.volumeFlags,
+    "volume-opt=type=overlay",
+    "volume-opt=device=overlay",
+    `volume-opt=o=${options}`,
+  ];
+
+  return ["--mount", stringify([fields], { eof: false })];
+}
+
+function shown(runtime: Runtime, workspace: PlanWorkspace, cwd: string): readonly string[] {
+  if (workspace.kind === "bind") return bind(workspace.tree, cwd, false);
+
+  return layered(runtime, workspace, cwd);
+}
+
+function placing(runtime: Runtime, plan: RootPlan | undefined, cwd: string): readonly string[] {
+  return plan === undefined ? [] : shown(runtime, plan.workspace, cwd);
+}
+
+// The overlay's upper and work directories made under the plan's upper, which the daemon needs standing before it
+// mounts; nothing for a plan that binds.
+function prepare(plan: RootPlan): void {
+  if (plan.workspace.kind !== "overlay") return;
+
+  for (const name of Object.values(UPPER_DIRS)) {
+    mkdirSync(join(plan.workspace.upper, name), { recursive: true });
+  }
+}
+
+// What a run's overlay left under the plan's upper, removed as root inside the image, since the kernel made the
+// work directory root's; a failure is named with the runtime's words, since the temp root's removal would then
+// fail on it.
+function release(runtime: Runtime, plan: RootPlan): void {
+  if (plan.workspace.kind !== "overlay") return;
+
+  const { upper } = plan.workspace;
+  const argv = [
+    "run",
+    "--rm",
+    "--pull=never",
+    "--network",
+    "none",
+    ...bind(upper, upper, false),
+    CONTAINER_IMAGE,
+    ...REMOVE,
+    ...Object.values(UPPER_DIRS).map((name) => join(upper, name)),
+  ];
+  const removed = execaSync(runtime.tool, argv, STDERR_KEPT);
+  if (removed.exitCode === 0) return;
+
+  // A runtime that could not start has no exit and no stderr: its failure is the spawn's own message.
+  const exit = removed.exitCode === undefined ? "" : ` (exit ${removed.exitCode})`;
+  const detail = firstLine(removed.stderr || messageOf(removed));
+  throw new Error(
+    `${runtime.tool} could not remove the overlay's upper under ${upper}${exit}${detail === "" ? "" : `: ${detail}`}`,
+  );
 }
 
 // A runtime is present when its `info` succeeds, the one reading the probe and the pull share. docker's client
@@ -137,6 +254,8 @@ function backendOn(runtime: Runtime): FenceBackend {
     tool: runtime.tool,
     absent: () => runtimeAbsent(runtime.tool) ?? imageAbsent(runtime.tool),
     exited,
+    prepare,
+    release: (plan: RootPlan) => release(runtime, plan),
     wrap: (program: FencedProgram) => [
       runtime.tool,
       "run",
@@ -149,7 +268,7 @@ function backendOn(runtime: Runtime): FenceBackend {
       "--workdir",
       program.cwd,
       ...bindFlags(program),
-      ...placing(program.plan, program.cwd),
+      ...placing(runtime, program.plan, program.cwd),
       CONTAINER_IMAGE,
       INTERPRETER,
       rebased(program.script, program.mounts.bundle.from, program.mounts.bundle.at),

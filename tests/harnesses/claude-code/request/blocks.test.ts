@@ -1627,10 +1627,10 @@ test("the live layout lays the memory file from the slug of the caller's project
   expect(memoryPath(repository)).not.toBe(memoryPath(source.workspace));
 });
 
-// A linked worktree's `.git` file points at the main checkout, and the laid copy keeps it, so the sandbox's project
-// root is the main checkout once the workspace stands and the memory file lands under its slug; read before the
-// copy, the empty tree would name the sandbox workspace, where the binary never looks.
-test("the live sandbox lays a linked worktree's memory file under the main checkout's slug, the destination read after the workspace is laid", async () => {
+// A linked worktree's `.git` file points at the main checkout, and the sandbox binds the caller's directory as it
+// stands, so the sandbox's project root is the main checkout and the memory file lands under its slug; read off an
+// empty tree instead, it would name the sandbox workspace, where the binary never looks.
+test("the live sandbox lays a linked worktree's memory file under the main checkout's slug, the destination read off the caller's directory it binds", async () => {
   using scratch = tempRoot("verbatim-derive-");
   const { repository, linked } = scratchRepositories(scratch.path);
   const source = {
@@ -1640,11 +1640,12 @@ test("the live sandbox lays a linked worktree's memory file under the main check
     tree: linked,
   };
   outputFileSync(join(source.home, memoryPath(repository)), "# Memory\n");
-  await using sandbox = await makeHome(
-    layoutOf(harness, source),
-    harness.launch.homeUnder,
-    await placementLayout(harness, source),
-  );
+  await using sandbox = await makeHome(layoutOf(harness, source), harness.launch.homeUnder, {
+    kind: "bound",
+    tree: linked,
+    claim: linked,
+    files: await placementLayout(harness, source),
+  });
 
   expect(existsSync(join(sandbox.paths.home, memoryPath(repository)))).toBe(true);
   expect(existsSync(join(sandbox.paths.home, memoryPath(sandbox.paths.workspace)))).toBe(false);

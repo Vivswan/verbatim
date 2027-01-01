@@ -58,7 +58,7 @@ import { PROFILE as OPENCODE_PROFILE } from "../../harnesses/opencode/harness/st
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { CLI_CAP, SANDBOX_CAP } from "../../helpers/host/constants.ts";
-import { spelledDirectory } from "../../helpers/host/fs.ts";
+import { entriesUnder, spelledDirectory } from "../../helpers/host/fs.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import type { SuiteFixture } from "../../helpers/profile/example.ts";
@@ -363,43 +363,37 @@ test("--date takes a calendar day, a leap day included; the example's prompt car
 });
 
 // The claim is the trajectory's recorded cwd, a path every host's planner accepts, so where the scratch sits (a
-// TMPDIR under /dev, say, which the planner refuses as a claim) decides nothing; the workspace supplies the files.
+// TMPDIR under /dev, say, which the planner refuses as a claim) decides nothing; the workspace supplies the files,
+// bound at the claim under the run's upper, so the measurement asks for the overlay. A session once recorded its
+// cwd at a checkout with its node_modules, and --check and --live refused it at a bound of 100000 entries while
+// copying the workspace into the sandbox: the second workspace holds a generated tree past that bound under its
+// node_modules, which decides nothing now that the workspace is bound, never copied.
+const PAST_THE_OLD_BOUND = 100_001;
 const AT_THE_RECORDED_CWD =
-  "--check on a trajectory recording a cwd, with a workspace holding an AGENTS.md: the live turn runs with the workspace at the recorded cwd and the check is empty, " +
-  "or is refused naming the cwd and every fence's failure; the derivation reads the AGENTS.md either way";
+  "--check on a trajectory recording a cwd, with a workspace%s holding an AGENTS.md: the live turn runs with the workspace at the recorded cwd and the check is empty, " +
+  "or is refused naming the cwd and every fence's failure, never the workspace's size; the derivation reads the AGENTS.md either way";
 
-test(AT_THE_RECORDED_CWD, async () => {
-  const workspace = join(fx.work, "agents-workspace");
-  await mkdir(workspace, { recursive: true });
+test.each([
+  ["", 0],
+  [" past the old copy bound", PAST_THE_OLD_BOUND],
+])(AT_THE_RECORDED_CWD, async (_size, entries) => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-agents-workspace-"));
+  const workspace = join(scratch.path, "checkout");
+  await mkdir(workspace);
   await writeFile(join(workspace, "AGENTS.md"), "Answer in one line.\n");
+  if (entries > 0) entriesUnder(join(workspace, "node_modules"), entries);
   const atif = await claimingAtif(fx.atif("fresh"), fx.work);
-  const claiming = await measuredClaim(CLAIM, await exampleBinary());
+  const claiming = await measuredClaim(CLAIM, await exampleBinary(), {
+    kind: "overlay",
+    lower: workspace,
+  });
+  const flags = ["--atif", atif, "--turn", "Next.", "--workspace", workspace];
 
-  const check = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    atif,
-    "--turn",
-    "Next.",
-    "--workspace",
-    workspace,
-    "--check",
-  );
-  const derived = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    atif,
-    "--turn",
-    "Next.",
-    "--workspace",
-    workspace,
-    "--as",
-    "wire",
-  );
+  const check = await verbatim("request", "example", ...flags, "--check");
+  const derived = await verbatim("request", "example", ...flags, "--as", "wire");
 
   expect(JSON.parse(derived.stdout).system).toContain("Answer in one line.");
+  expect(check.stderr).not.toContain("entries");
   if (!claiming.placed) {
     expect(check.code).toBe(2);
     expect(check.stderr).toContain(`no fence shows the workspace at ${CLAIM}: `);

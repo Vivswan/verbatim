@@ -21,7 +21,13 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
-import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../src/shared/temp.ts";
+import {
+  isRunning,
+  rootRelease,
+  type TempRoot,
+  tempRoot,
+  tempRootUnder,
+} from "../../src/shared/temp.ts";
 import { CHILD_CAP, scaled } from "../helpers/host/constants.ts";
 import { withVariable } from "../helpers/host/env.ts";
 import {
@@ -163,6 +169,23 @@ for (const runtime of RUNTIMES) {
       });
     }
   }
+
+  // A daemon mounts a run's overlay as root and the kernel makes its work directory root's, so the run registers a
+  // release that frees it; a signal that removed the roots without running the release first would leave the root
+  // behind, named on stderr. A process that may remove a read-only directory (root) cannot be shown the ordering.
+  test(`under ${runtime}, a release registered with a root runs before the roots go on SIGTERM, so a root it makes removable is removed`, async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), PREFIX));
+    if (canRemoveInReadOnlyDir(scratch.path)) return;
+    await using child = start(runtime, scratch.path, "released");
+    const root = await firstLine(child.stdout);
+    expect(existsSync(root)).toBe(true);
+
+    child.kill("SIGTERM");
+    await child.exited;
+
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(readdirSync(scratch.path)).toEqual([]);
+  });
 
   // A signal queued behind a synchronous section is seen only at a poll, and the last listener's removal drops it;
   // from inside a poll callback, an immediate runs before the next one. One row per state the section ends in:
@@ -371,6 +394,24 @@ test("a TMPDIR resolving to the root gives a root under one slash", async () => 
   expect(await rootPathUnder(scratch.path)).toStartWith(
     `${realpathSync.native(scratch.path)}/${PREFIX}`,
   );
+});
+
+// The release's dispose runs the step and forgets it, so a second dispose, or the exit handler after it, runs
+// nothing twice; a step that throws on dispose throws there.
+test("a release registered with the roots runs once on dispose, never twice, and a throwing step throws on dispose", () => {
+  let runs = 0;
+  const release = rootRelease(() => {
+    runs += 1;
+  });
+
+  release[Symbol.dispose]();
+  release[Symbol.dispose]();
+  expect(runs).toBe(1);
+
+  const failing = rootRelease(() => {
+    throw new Error("the daemon is down");
+  });
+  expect(() => failing[Symbol.dispose]()).toThrow("the daemon is down");
 });
 
 test("dispose, sync or async, removes the root, a throw inside its scope too, and a root under a named parent; a second root adds no listener", async () => {

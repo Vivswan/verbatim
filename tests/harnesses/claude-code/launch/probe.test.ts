@@ -117,7 +117,10 @@ async function readingOf(
   files: readonly ProbeFile[],
   repository?: ProbeRepository,
 ): Promise<LaidReading> {
-  await using home = await makeHome("default", homeUnder, () => files.map(laidText));
+  await using home = await makeHome("default", homeUnder, {
+    kind: "laid",
+    files: () => files.map(laidText),
+  });
   const placement = sandboxPlacement(home.paths);
   if (repository !== undefined) await materializeRepository(placement.tree, repository, files);
   const slots = slotValues({
@@ -172,9 +175,10 @@ test("every suite's workspace reads as a repository to git and derives the git s
 test("the with-repository suite's workspace derives the reminder git itself prints: the branch, the remote's default branch, the laid user, the staged, changed, and untracked entries, and the two commits", async () => {
   const suite = PROBE.find((candidate) => candidate.name === "with-repository");
   if (suite?.repository === undefined) throw new Error("no with-repository suite");
-  await using home = await makeHome("default", homeUnder, () =>
-    suite.files(PLACEMENT).map(laidText),
-  );
+  await using home = await makeHome("default", homeUnder, {
+    kind: "laid",
+    files: () => suite.files(PLACEMENT).map(laidText),
+  });
   const placement = sandboxPlacement(home.paths);
   await materializeRepository(placement.tree, suite.repository, suite.files(PLACEMENT));
   const reading = await readingOf(suite.files(PLACEMENT), suite.repository);
