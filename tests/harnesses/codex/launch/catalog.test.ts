@@ -3,8 +3,11 @@
 // (`supported_reasoning_levels[].effort`, `default_reasoning_level`) are the binary's own, which nothing in this
 // repository enforces, so a renamed field shows here before it shows as a profile with no levels.
 
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { catalogExemplar, codexCatalogOf } from "../../../../src/harnesses/codex/launch/catalog.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
+
+setDefaultTimeout(STORE_CAP);
 
 const LEVELS = [
   { effort: "low", description: "Fast responses with lighter reasoning" },
