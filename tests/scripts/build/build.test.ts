@@ -1,7 +1,8 @@
 // npm ships dist/ alone, and a program running from it resolves a shipped script at dist/<path under src>.js, so a
 // published package whose dist/ lacks a script has no executable to run; the library entry and its declarations
 // ship beside them, at the paths package.json's exports map names. Its dependencies are the packages the bundles
-// leave to run time, so the build refuses a list that differs from the outputs' import records.
+// leave to run time, so the build refuses a list that differs from the outputs' import records. Each program starts
+// under node, the runtime the package ships for; a start under bun, the test runner, proves nothing about it.
 import { aroundAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
@@ -24,12 +25,14 @@ import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { EXAMPLE_SCRIPT, EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
 import { parseNetworkCheck } from "../../../src/sandbox/fence/control/network.ts";
+import { CONTROL_FAILED } from "../../../src/sandbox/fence/select/records.ts";
 import {
   type Collected,
   runCollectedSync,
   SANDBOX_SCRIPTS,
 } from "../../../src/sandbox/process/util.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
+import { SHIPPED_RUNTIME } from "../../helpers/host/child.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { BUILD, buildPackage, PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
 
@@ -67,6 +70,8 @@ const ANSWERS = [
     "",
     `usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`,
   ],
+  // The placement control fails with the control's own exit, which the fence pick tells from the interpreter's 1.
+  [`${SANDBOX_SCRIPTS.place}.js`, [], CONTROL_FAILED, "", "usage: place <marker-file>"],
   [
     `${SANDBOX_SCRIPTS.inside}.js`,
     [FOREIGN_INPUT, "result.json"],
@@ -145,9 +150,9 @@ describe("the built package", () => {
     await runSuite();
   }, PACKAGE_BUILD_CAP);
 
-  // A built program started from the scratch root, where the foreign input sits by its name.
+  // A built program started under the shipped runtime from the scratch root, where the foreign input sits by its name.
   function start(script: string, args: readonly string[]): Collected {
-    const argv = [process.execPath, join(dist, script), ...args];
+    const argv = [SHIPPED_RUNTIME, join(dist, script), ...args];
 
     return runCollectedSync(argv, { cwd: root, env: process.env });
   }
@@ -225,6 +230,14 @@ describe("the built package", () => {
     expect(check.code).toBe(0);
     expect(parseNetworkCheck(JSON.parse(check.stdout))).toBeDefined();
   });
+});
+
+// A program the build emits that no case starts would ship with its node start unproved: PROGRAMS derives from the
+// resolvers, so a script added there lands here too, and this reads red until it has a case.
+test("every program the build emits has a case that starts it", () => {
+  const started = [...ANSWERS.map(([script]) => script), `${SANDBOX_SCRIPTS.check}.js`];
+
+  expect([...new Set(started)].sort()).toEqual([...PROGRAMS].sort());
 });
 
 // The gate's controls; the build above is its positive case on the real bundles and the real list.

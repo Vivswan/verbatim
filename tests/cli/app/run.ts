@@ -3,11 +3,12 @@
 import { resolve } from "node:path";
 import { omit } from "es-toolkit";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
+import { SHIPPED_RUNTIME } from "../../helpers/host/child.ts";
 
 const ENTRY = resolve(import.meta.dir, "..", "..", "..", "src", "cli", "app", "main.ts");
 
 /** The interpreters the checkout's entry starts under: bun develops the code, and the container fence starts the inner programs under the image's node (src/sandbox/fence/backends/container.ts), so the checkout's import graph must load under both. */
-export const INTERPRETERS = ["bun", "node"] as const;
+export const INTERPRETERS = ["bun", SHIPPED_RUNTIME] as const;
 
 type Interpreter = (typeof INTERPRETERS)[number];
 

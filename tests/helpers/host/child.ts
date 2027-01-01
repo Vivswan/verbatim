@@ -1,8 +1,11 @@
-// A child process a test drives under node, the shipped runtime: a reader on a FIFO, as one waiting on `--out`, and
-// a write of a path ended by SIGTERM while in flight, both halves of its handshake here.
+// The runtime the package ships for, and a child process a test drives under it: a reader on a FIFO, as one waiting
+// on `--out`, and a write of a path ended by SIGTERM while in flight, both halves of its handshake here.
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Subprocess } from "bun";
+
+/** The runtime the package ships for, package.json's one engine: the `node` on PATH, which CI pins to the engines floor. */
+export const SHIPPED_RUNTIME = "node";
 
 const FIFO_READER = `
   import { createReadStream } from "node:fs";
@@ -53,7 +56,7 @@ export function fifoReader(path: string): Subprocess<"ignore", "pipe", "pipe"> {
   const made = Bun.spawnSync(["mkfifo", path]);
   if (made.exitCode !== 0) throw new Error(made.stderr.toString());
 
-  return Bun.spawn(["node", "--input-type=module", "-e", FIFO_READER, path], {
+  return Bun.spawn([SHIPPED_RUNTIME, "--input-type=module", "-e", FIFO_READER, path], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -64,7 +67,7 @@ export function fifoReader(path: string): Subprocess<"ignore", "pipe", "pipe"> {
  * write is in flight and then pauses, and ends it by SIGTERM in that pause.
  */
 export async function interruptedWrite(script: string, path: string): Promise<InterruptedWrite> {
-  await using child = Bun.spawn(["node", "--input-type=module", "-e", script, path], {
+  await using child = Bun.spawn([SHIPPED_RUNTIME, "--input-type=module", "-e", script, path], {
     stdout: "pipe",
     stderr: "pipe",
   });
