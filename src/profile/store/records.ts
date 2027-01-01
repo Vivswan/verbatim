@@ -644,7 +644,7 @@ export function printModel(model: string): string {
 }
 
 /** A key as a listing shows it under its version: the model JSON-spelled, then `under <provider>` where the key has one. */
-export function printKeyModel(key: ProfileKey): string {
+export function printKeyModel(key: Pick<ProfileKey, "model" | "provider">): string {
   return key.provider === undefined
     ? printModel(key.model)
     : `${printModel(key.model)} under ${key.provider}`;

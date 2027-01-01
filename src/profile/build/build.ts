@@ -191,7 +191,7 @@ export const THREADS_VARIABLE = "VERBATIM_THREADS";
 const EXCERPT_CHARS = 40;
 
 // The gap kinds the build names itself, beside the wire keys the comparison names.
-const COMPACTION_KIND = "compaction";
+export const COMPACTION_KIND = "compaction";
 const SESSION_KIND = "session";
 const WRITER_KIND = "writer";
 const DERIVE_KIND = "derive";
@@ -1197,6 +1197,11 @@ export async function storedState(
     : { state: "stale", changed, profile };
 }
 
+/** Whether a suite scripts a compaction: the build measures a compaction only where one does. */
+export function scriptsCompaction(suite: ProbeSuite): boolean {
+  return suite.steps.some((step) => step.type === "compact");
+}
+
 // A suite's compact step is missing from its capture where the suite has none, or where a provider that compacts
 // remotely had the probe stop before it (compactsRemotely); either is this profile's unmeasured compaction.
 function compactionGaps(
@@ -1207,10 +1212,8 @@ function compactionGaps(
   const gaps: Gap[] = [];
   for (const capture of captures) {
     const compaction = capture.turns.find((turn) => turn.turn.type === "compact");
-    const scripted =
-      suites
-        .find((suite) => suite.name === capture.suite)
-        ?.steps.some((step) => step.type === "compact") === true;
+    const suite = suites.find((candidate) => candidate.name === capture.suite);
+    const scripted = suite !== undefined && scriptsCompaction(suite);
     if (compaction === undefined) {
       const why =
         scripted && remote
