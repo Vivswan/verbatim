@@ -1,8 +1,9 @@
 // How long a test of each slow kind may take under bun's per-test timeout, in milliseconds. Each cap is a safety net
 // sized far over the seconds the work takes alone, never a fact a test pins. Every test file sets one as its default
-// through setDefaultTimeout (tests/lint/repository/test_caps.test.ts names a file that does not): CHILD_CAP where the
-// file spawns or serves, CLI_CAP and SANDBOX_CAP for the CLI and the sandbox, STORE_CAP where it lays or reads files
-// or keeps to memory; bun's 5 s default then reaches no test, on a loaded runner included.
+// through setDefaultTimeout before its first registration, since bun binds the default to each test as it registers
+// (tests/lint/repository/test_caps.test.ts names a file that does not): CHILD_CAP where the file spawns or serves,
+// CLI_CAP and SANDBOX_CAP for the CLI and the sandbox, STORE_CAP where it lays or reads files or keeps to memory;
+// bun's 5 s default then reaches no test, on a loaded runner included.
 //
 // VERBATIM_TEST_CAP_SCALE multiplies every cap that goes through `scaled`, here and in the test files importing it;
 // scripts/run_tests.ts reads the variable once and hands the resolved scale to the test process. The defaults never
