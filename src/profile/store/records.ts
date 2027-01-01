@@ -454,6 +454,9 @@ function absolutePath(value: string | undefined): string | undefined {
  * The cache root: `$XDG_CACHE_HOME/verbatim`, else `$HOME/.cache/verbatim`. XDG ignores an empty or relative
  * `XDG_CACHE_HOME`. This module treats `HOME` the same way, so the root is absolute or there is none.
  *
+ * env-paths and xdg-basedir read the process's own `os.homedir()` and `process.env`, never an env they are handed.
+ * env-paths also appends `-nodejs` to the name.
+ *
  * @throws {Error} neither `XDG_CACHE_HOME` nor `HOME` holds an absolute path
  */
 export function cacheRoot(env: Readonly<Record<string, string | undefined>>): CacheRoot {
@@ -468,7 +471,12 @@ export function cacheRoot(env: Readonly<Record<string, string | undefined>>): Ca
   return join(home, ".cache", CACHE_DIR) as CacheRoot;
 }
 
-/** A model string as its file name: `[a-z0-9_-]` as it is, every other byte percent-encoded in UTF-8. */
+/**
+ * A model string as its file name: `[a-z0-9_-]` as it is, every other byte percent-encoded in UTF-8.
+ *
+ * encodeURIComponent keeps `A-Z` and `.!~*'()`, so `Opus` and `opus` would share one file on a case-folding disk.
+ * filenamify replaces a reserved character with `!` and cuts to a default length of 100, so its name does not invert.
+ */
 export function modelFileName(model: string): string {
   let name = "";
   for (const byte of new TextEncoder().encode(model)) {
