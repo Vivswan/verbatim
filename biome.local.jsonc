@@ -92,6 +92,38 @@
         }
       }
     },
+    // The document layer is what every plug-in depends on, so a module under src/atif/ imports nothing from
+    // src/harnesses/, whose contract reads the document's records and never the other way. The src/** bans (bun,
+    // node's readline) are repeated, since an override's patterns replace the outer list rather than extend it;
+    // tests/lint/imports/atif_imports.test.ts plants each form, the repeated bans included.
+    {
+      "includes": ["src/atif/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["bun", "bun:*"],
+                    "message": "src/ ships as dist/cli.js and runs under node, a type import included (the src/** rule's reason); the ban is repeated here since an override's patterns replace the outer list."
+                  },
+                  {
+                    "group": ["node:readline", "node:readline/**", "readline", "readline/**"],
+                    "message": "node's readline splits a line at U+2028 and U+2029: read the lines through src/shared/lines.ts (the src/** rule's reason); the ban is repeated here since an override's patterns replace the outer list."
+                  },
+                  {
+                    "group": ["**/harnesses/**"],
+                    "message": "The document layer is what every plug-in depends on: a module under src/atif/ imports nothing from src/harnesses/, whose contract reads the document's records and never the other way."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     // The contract's and the claude-code plug-in's import graphs have no cycle, runtime or type-only: a runtime cycle
     // would load, either kind hides which module owns the concept its two ends share, and a type import is a
     // dependency a reader follows, so the rule names a new one at both ends. Under the contract, harness.ts imports
