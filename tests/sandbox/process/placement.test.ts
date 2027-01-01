@@ -33,6 +33,7 @@ import { makeHome } from "../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { exampleProfile, sessionWith } from "../../harnesses/example/harness/fixtures.ts";
+import { placedAt } from "../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
 import { byteNamesTaken } from "../../helpers/host/fs.ts";
@@ -88,7 +89,7 @@ function workspaceWith(
 
 // What the walk lays of a caller's workspace alone; the example lists no path under either home.
 async function workspaceLayout(workspace: string): Promise<Laid[]> {
-  const placement = { home: workspace, userHome: workspace, workspace, tree: workspace };
+  const placement = placedAt(workspace, workspace);
   const lay = await placementLayout(example, placement);
 
   return lay(placement);
@@ -97,12 +98,7 @@ async function workspaceLayout(workspace: string): Promise<Laid[]> {
 // The example's prompt derived from the tree a live run lays from `workspace`, so the AGENTS.md fold is what the
 // harness's own read finds in the sandbox.
 async function promptLaidFrom(workspace: string): Promise<string> {
-  const lay = await placementLayout(example, {
-    home: workspace,
-    userHome: workspace,
-    workspace,
-    tree: workspace,
-  });
+  const lay = await placementLayout(example, placedAt(workspace, workspace));
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
   return systemText(
@@ -299,14 +295,7 @@ test("the live layout is default for a harness home at the plug-in's place under
       tree: workspace,
     }),
   ).toBe("apart");
-  expect(
-    layoutOf(example, {
-      home: "/tmp/example-os",
-      userHome: "/tmp/example-os",
-      workspace,
-      tree: workspace,
-    }),
-  ).toBe("default");
+  expect(layoutOf(example, placedAt("/tmp/example-os", workspace))).toBe("default");
   expect(
     layoutOf(example, {
       home: "/tmp/example-custom",
@@ -380,12 +369,7 @@ test("a file's bytes reach the laid tree unchanged, the layout naming the file t
   const workspace = join(root.path, "work");
   plant(join(workspace, "blob.bin"), BLOB);
 
-  const lay = await placementLayout(example, {
-    home: workspace,
-    userHome: workspace,
-    workspace,
-    tree: workspace,
-  });
+  const lay = await placementLayout(example, placedAt(workspace, workspace));
   await using home = await makeHome("default", example.launch.homeUnder, lay);
 
   expect(lay(home.paths)).toEqual([copy("workspace", "blob.bin", join(workspace, "blob.bin"))]);
@@ -650,7 +634,7 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
     ...example,
     placementPaths: (): HomePath[] => (reach === "listed" ? [{ root: "home", path: name }] : []),
   };
-  const placement = { home, userHome: home, workspace: work, tree: work };
+  const placement = placedAt(home, work);
 
   let lay: (destination: Placement) => Laid[];
   try {
@@ -787,7 +771,7 @@ test("a file gone since the walk listed it is refused by its path when the tree 
     "kept.txt": { text: "kept" },
     "gone.txt": { text: "gone" },
   });
-  const placement = { home: workspace, userHome: workspace, workspace, tree: workspace };
+  const placement = placedAt(workspace, workspace);
   const lay = await placementLayout(example, placement);
   rmSync(join(workspace, "gone.txt"));
 
@@ -828,7 +812,7 @@ test.skipIf(!BYTE_NAMES)(
       mkdirSync(work, { recursive: true });
       mkdirSync(outside, { recursive: true });
       make(work, outside);
-      const placement = { home: work, userHome: work, workspace: work, tree: work };
+      const placement = placedAt(work, work);
       try {
         await placementLayout(example, placement);
         refusals[kind] = "laid";

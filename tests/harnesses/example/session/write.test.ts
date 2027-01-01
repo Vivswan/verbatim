@@ -26,6 +26,7 @@ import {
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   COUNT_PATH,
@@ -41,12 +42,7 @@ setDefaultTimeout(STORE_CAP);
 
 test("write then read gives the document back as the ATIF pair normalizes it, from the path locate names, with the home noted", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const bytes = new Uint8Array([1, 2, 3, 255]);
   const blobs = new Map([[sha256Urn(bytes), bytes]]);
   const document = { trajectory: documentWith(HELLO_STEPS), blobs };
@@ -70,12 +66,7 @@ test("write then read gives the document back as the ATIF pair normalizes it, fr
 // second record, written and read back as given.
 test("a session record carrying every field, and a second record, are written whole and read back as given", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const trajectory = withSessionRecords(HELLO_STEPS);
 
   const written = await write({ trajectory, blobs: new Map() }, exampleProfile(), target);
@@ -87,12 +78,7 @@ test("a session record carrying every field, and a second record, are written wh
 
 test("a document with no session record is stored under its trajectory id, where locate finds it with no id given", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const document = {
     ...sessionWith(HELLO_STEPS),
     trajectory: { ...documentWith(HELLO_STEPS), sessions: [] },
@@ -109,12 +95,7 @@ test("a document with no session record is stored under its trajectory id, where
 // is the shared unwritable error before anything is created, whatever its session records say.
 test("a session-only document is unwritable on every path, nothing created", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const document = {
     ...sessionWith(HELLO_STEPS),
     trajectory: {
@@ -168,12 +149,7 @@ test.each(NESTED)(
   "an id that is not one path segment is the writer's unwritable document by the field that spelled it, nothing created: $spelledBy",
   async ({ trajectory, path }) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-    const target = {
-      home: join(scratch.path, "home"),
-      userHome: join(scratch.path, "home"),
-      workspace: join(scratch.path, "workspace"),
-      tree: join(scratch.path, "workspace"),
-    };
+    const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
 
     const thrown = await write({ trajectory, blobs: new Map() }, exampleProfile(), target).then(
       () => undefined,
@@ -191,12 +167,7 @@ test.each(NESTED)(
 
 test("a root trajectory id that is not one path segment still writes when a session record carries a plain id", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const trajectory = {
     ...BASE,
     trajectories: BASE.trajectories.map((entry) => ({ ...entry, trajectory_id: NESTED_ID })),
@@ -220,12 +191,7 @@ const FLOAT_SPELLED = [
 
 test("the stored text keeps the writer's number spelling, so a session with 1e+20 reads back", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const trajectory = parseAtifV2(FLOAT_SPELLED).document;
 
   const written = await write({ trajectory, blobs: new Map() }, exampleProfile(), target);
@@ -238,12 +204,7 @@ test("the stored text keeps the writer's number spelling, so a session with 1e+2
 
 test("a blob whose key is not the digest of its bytes is refused by name on write", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const wrongKey = sha256Urn(new Uint8Array([1]));
   const document = {
     trajectory: documentWith(HELLO_STEPS),
@@ -257,12 +218,7 @@ test("a blob whose key is not the digest of its bytes is refused by name on writ
 
 test("the file has no place for a compaction's count: a member carrying one is refused by path before any write, reads back less that path once written through the drop, and a file spelled with the count reads back without it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-session-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const whole = { trajectory: AFTER_COMPACTION.trajectory, blobs: new Map() };
   const less = asWritten(withoutFields(AFTER_COMPACTION.trajectory, [COUNT_PATH]));
 

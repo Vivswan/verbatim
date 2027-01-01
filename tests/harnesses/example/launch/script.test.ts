@@ -32,6 +32,7 @@ import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import type { FunctionTool } from "../../../../src/request/records.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import {
   exampleProfile,
@@ -139,12 +140,7 @@ async function takeTurn(
   model: string | null = MODEL,
 ): Promise<{ readonly session: string; readonly log: string }> {
   const { home, workspace, log } = layout(root, files);
-  const written = await write(sessionWith([], model), exampleProfile(), {
-    home,
-    userHome: home,
-    workspace,
-    tree: workspace,
-  });
+  const written = await write(sessionWith([], model), exampleProfile(), placedAt(home, workspace));
   const session = written.paths[0] ?? "";
 
   return { session, log: await resumed(session, workspace, log, turns) };
@@ -189,12 +185,7 @@ test("the home's tools file is offered after the script's own tool, in file orde
 test("a session laid into another home offers that home's tools file, not the one its note names", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace, log } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), {
-    home,
-    userHome: home,
-    workspace,
-    tree: workspace,
-  });
+  const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
   const laying = join(scratch.path, "home-laid");
   writeToolsFile(laying, JSON.stringify([HOME_TOOL]));
   await lay(written.paths[0] ?? "", laying);
@@ -365,12 +356,7 @@ test.each(REFUSED_HOME_FILES)(
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
     const { home, workspace } = layout(scratch.path, {});
     const file = plant(home);
-    const written = await write(sessionWith([]), exampleProfile(), {
-      home,
-      userHome: home,
-      workspace,
-      tree: workspace,
-    });
+    const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
     const session = written.paths[0] ?? "";
     const before = readFileSync(session, "utf8");
 
@@ -562,12 +548,7 @@ test("a file the tool cannot read comes back as an errored result and the turn s
 test("a refused post leaves the session file as it was", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), {
-    home,
-    userHome: home,
-    workspace,
-    tree: workspace,
-  });
+  const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
   const session = written.paths[0] ?? "";
   const before = readFileSync(session, "utf8");
 
@@ -640,12 +621,7 @@ test.each(EMPTY_VALUES)(
 test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is refused before any post", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([], null), exampleProfile(), {
-    home,
-    userHome: home,
-    workspace,
-    tree: workspace,
-  });
+  const written = await write(sessionWith([], null), exampleProfile(), placedAt(home, workspace));
 
   await expect(
     main([`--session=${written.paths[0]}`, "--text=hi"], { ...ENV, EXAMPLE_MODEL: "" }, workspace),
@@ -655,12 +631,7 @@ test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is re
 test("a user text opening with a slash is answered by the script itself: no call reaches the endpoint, and the session is left as it was", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
   const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), {
-    home,
-    userHome: home,
-    workspace,
-    tree: workspace,
-  });
+  const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
   const session = written.paths[0] ?? "";
   const before = readFileSync(session, "utf8");
 
@@ -690,12 +661,11 @@ test.each([
   async (keyHeader, credentials) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
     const { home, workspace, log } = layout(scratch.path, {});
-    const written = await write(sessionWith([], MODEL), exampleProfile(), {
-      home,
-      userHome: home,
-      workspace,
-      tree: workspace,
-    });
+    const written = await write(
+      sessionWith([], MODEL),
+      exampleProfile(),
+      placedAt(home, workspace),
+    );
     {
       await using recorder = await startRecorder({
         directory: log,

@@ -15,6 +15,7 @@ import type { Placement, Turn } from "../../../../src/harnesses/contract/records
 import { EXAMPLE_COMPACTION_PROMPT } from "../../../../src/harnesses/example/harness/records.ts";
 import { deriveRequest, messagesFor } from "../../../../src/harnesses/example/request/request.ts";
 import type { Message, Origin, Part } from "../../../../src/request/records.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { ownProfile } from "../../../helpers/profile/fixtures.ts";
 import {
@@ -35,12 +36,7 @@ const THANKS: Turn = { type: "user", text: "Thanks." };
 const LISTED = { type: "text" } as const;
 const TURN: Origin = { from: "turn" };
 // A placement whose workspace holds nothing: the prompt stays the base.
-const BARE: Placement = {
-  home: "/nonexistent/home",
-  userHome: "/nonexistent/home",
-  workspace: "/nonexistent/workspace",
-  tree: "/nonexistent/workspace",
-};
+const BARE: Placement = placedAt("/nonexistent/home", "/nonexistent/workspace");
 
 function user(text: string): Step {
   return { source: "user", content: [{ type: "text", text }] };
@@ -290,12 +286,7 @@ test("the caller's model slot stands over the trajectory's", () => {
 });
 
 test("a user text opening with a slash is a command the script answers itself: the derive refuses it by name, as the live turn draws no call", () => {
-  const placement: Placement = {
-    home: "/home/user",
-    userHome: "/home/user",
-    workspace: "/home/user/project",
-    tree: "/home/user/project",
-  };
+  const placement: Placement = placedAt("/home/user", "/home/user/project");
 
   expect(() =>
     deriveRequest(
@@ -364,7 +355,7 @@ test("a home whose hooks file names a command refuses the derive as ExternalRunE
   const home = join(scratch.path, "home");
   const workspace = join(scratch.path, "workspace");
   mkdirSync(workspace);
-  const placement: Placement = { home, userHome: home, workspace, tree: workspace };
+  const placement: Placement = placedAt(home, workspace);
   const derive = () => deriveRequest(sessionWith([]), ownProfile(PROFILE), THANKS, placement, {});
   const file = writeHooksFile(home, hooksText(MARKER_COMMAND));
 

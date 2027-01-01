@@ -30,6 +30,7 @@ import { harness as opencode } from "../../../src/harnesses/opencode/harness/har
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { documentRead } from "../../helpers/atif/stream.ts";
 import { asWritten } from "../../helpers/contract/derived.ts";
+import { placedAt } from "../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { fixtureProfile, underProfile } from "../../helpers/profile/fixtures.ts";
 import { fixtureDb, withScratch } from "../antigravity/harness/shared.ts";
@@ -125,12 +126,7 @@ function workspaceOf(document: SessionDocument): string {
 
 /** The paths the writer refuses the document by, sorted; none when it writes. */
 async function refusedBy(store: Store, document: SessionDocument, home: string): Promise<string[]> {
-  const target = {
-    home,
-    userHome: home,
-    workspace: workspaceOf(document),
-    tree: workspaceOf(document),
-  };
+  const target = placedAt(home, workspaceOf(document));
   try {
     await store.plugin.session.write(document, store.profile, target, underProfile(store.profile));
   } catch (error) {
@@ -148,7 +144,7 @@ async function roundTrip(
   home: string,
 ): Promise<{ readonly dropped: string[]; readonly back: SessionDocument }> {
   const workspace = workspaceOf(document);
-  const target = { home, userHome: home, workspace, tree: workspace };
+  const target = placedAt(home, workspace);
   const outcome = await writeLessRefused(
     store.plugin,
     document,

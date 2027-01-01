@@ -18,6 +18,7 @@ import { SUITE_TRAJECTORIES } from "../../../../src/profile/probe/suite/trajecto
 import { fixtureDocument } from "../../../helpers/atif/text.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
 
@@ -26,12 +27,7 @@ setDefaultTimeout(STORE_CAP);
 const WORKSPACE = "/home/example/project";
 
 /** The placement a walk is given where nothing is written: the walks read the workspace alone. */
-const PLACEMENT = {
-  home: "/home/example/.harness",
-  userHome: "/home/example/.harness",
-  workspace: WORKSPACE,
-  tree: WORKSPACE,
-};
+const PLACEMENT = placedAt("/home/example/.harness", WORKSPACE);
 
 /** Every plug-in the registry ships, by name, so one added there is measured here or fails here. */
 const SHIPPED = HARNESSES.map((harness) => [harness.name, harness] as const);
@@ -153,12 +149,7 @@ test.each(SHIPPED)(
 
     using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-suite-fields-"));
     for (const [member, pass] of passes) {
-      const target = {
-        home: join(dir.path, member),
-        userHome: join(dir.path, member),
-        workspace: WORKSPACE,
-        tree: WORKSPACE,
-      };
+      const target = placedAt(join(dir.path, member), WORKSPACE);
       await write(
         { trajectory: pass.reduced, blobs: new Map() },
         profile,

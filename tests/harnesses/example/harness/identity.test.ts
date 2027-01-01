@@ -10,6 +10,7 @@ import { SESSION_ID_GRAMMAR } from "../../../../src/harnesses/example/harness/re
 import { files, locate, mint, pick } from "../../../../src/harnesses/example/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile, SESSION_ID, sessionWith } from "./fixtures.ts";
 
@@ -27,12 +28,7 @@ test("mint gives an id the locator accepts, a different one each time", () => {
 
 test("an unwritten session reads as none yet with no files; once written it reads back and names its one file", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-identity-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
 
   expect(await readSession(target.home, SESSION_ID)).toBeUndefined();
   expect(files(target.home, SESSION_ID)).toEqual([]);
@@ -60,12 +56,7 @@ test("a file at the session's place that is no session file is refused by name, 
 
 test("pick names the written session's id and refuses an empty home", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-identity-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
 
   expect(() => pick(target.home)).toThrow("no example session under");
 

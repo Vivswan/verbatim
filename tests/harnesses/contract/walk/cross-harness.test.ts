@@ -48,6 +48,7 @@ import { type Case, caseFile, conformanceCases } from "../../../helpers/atif/con
 import { conversionDefects } from "../../../helpers/atif/read_back.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
 import { asWritten } from "../../../helpers/contract/derived.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { fixtureProfile, underProfile } from "../../../helpers/profile/fixtures.ts";
 import {
@@ -151,7 +152,7 @@ async function convert(given: SessionDocument, to: Store, home: string): Promise
       to.plugin,
       given,
       to.profile,
-      { home, userHome: home, workspace, tree: workspace },
+      placedAt(home, workspace),
       underProfile(to.profile),
     );
   } catch (error) {
@@ -509,7 +510,7 @@ test.each(STORES.map((store) => [store.plugin.name, store] as const))(
     const seen = new Set<string>();
     for (const [index, { label, document, workspace, drop }] of agreementsFor(to).entries()) {
       const under = join(scratch.path, String(index));
-      const target = { home: under, userHome: under, workspace, tree: workspace };
+      const target = placedAt(under, workspace);
 
       const reduced = await outcomeOf(() =>
         reduceSession(to.plugin, document, to.profile, target, drop),

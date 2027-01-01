@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exemplars } from "../../../../src/harnesses/example/session/exemplars.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile, sessionWith } from "../harness/fixtures.ts";
 
@@ -29,12 +30,7 @@ const STEPS = [
 
 test("one record per kind, the first of each, with every id and timestamp blanked", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-exemplars-test-"));
-  const target = {
-    home: join(scratch.path, "home"),
-    userHome: join(scratch.path, "home"),
-    workspace: join(scratch.path, "workspace"),
-    tree: join(scratch.path, "workspace"),
-  };
+  const target = placedAt(join(scratch.path, "home"), join(scratch.path, "workspace"));
   const written = await write(sessionWith(STEPS), exampleProfile(), target);
 
   const found = await exemplars(written);

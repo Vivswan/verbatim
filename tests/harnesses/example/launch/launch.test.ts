@@ -15,6 +15,7 @@ import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import { runCollected } from "../../../../src/sandbox/process/util.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { SANDBOX_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile, scriptedRequests, sessionWith, textTurn } from "../harness/fixtures.ts";
 
@@ -40,12 +41,7 @@ describe("the fetched launcher", () => {
     const workspace = join(scratch.path, "workspace");
     const log = join(scratch.path, "recorder");
     mkdirSync(workspace, { recursive: true });
-    const written = await write(sessionWith([], null), exampleProfile(), {
-      home,
-      userHome: home,
-      workspace,
-      tree: workspace,
-    });
+    const written = await write(sessionWith([], null), exampleProfile(), placedAt(home, workspace));
     const session = written.paths[0] ?? "";
 
     let outcome: Awaited<ReturnType<typeof runCollected>>;

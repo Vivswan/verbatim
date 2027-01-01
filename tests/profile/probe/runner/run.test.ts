@@ -24,6 +24,7 @@ import type { Answered } from "../../../../src/recorder/records.ts";
 import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
 import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { SANDBOX_CAP, scaled } from "../../../helpers/host/constants.ts";
 
 setDefaultTimeout(SANDBOX_CAP);
@@ -392,7 +393,7 @@ test("a model step's own counts reach the recorder's answer, the base stands whe
     reasoning_tokens: 0,
   };
   const compacting = { ...own, input_tokens: 90000 };
-  const placement = { home: "/h", userHome: "/h", workspace: "/w", tree: "/w" };
+  const placement = placedAt("/h", "/w");
   const [segment] = segmentsOf({
     name: "counts",
     files: () => [],

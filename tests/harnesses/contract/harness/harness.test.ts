@@ -20,6 +20,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
 import { FRESH } from "../../../../src/profile/probe/suite/fresh.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { exampleProfile } from "../../../helpers/profile/example.ts";
 
@@ -52,12 +53,7 @@ test.each(TOKEN_CASES)("tokens before a compaction: %s", (_call, make, outcome) 
 // The one drop runs under two attempts, the store's write (`writeLessRefused`) and its admission (`reduceSession`),
 // through one rule. A writer that refuses a path the document does not hold has a defect, named before any drop or
 // second attempt; otherwise a false drop would be listed and the document written, or derived on, unchanged.
-const TARGET = {
-  home: "/home/user/h",
-  userHome: "/home/user/h",
-  workspace: "/home/user/w",
-  tree: "/home/user/w",
-};
+const TARGET = placedAt("/home/user/h", "/home/user/w");
 
 const WHOLE = { trajectory: FRESH.trajectory, blobs: new Map() };
 

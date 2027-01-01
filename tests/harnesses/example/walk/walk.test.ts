@@ -7,6 +7,7 @@ import { unsupportedFields } from "../../../../src/harnesses/example/walk/walk.t
 import { AFTER_COMPACTION } from "../../../../src/profile/probe/suite/after-compaction.ts";
 import { fixtureDocument } from "../../../helpers/atif/text.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
+import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { COUNT_PATH, HELLO_STEPS, withSessionRecords } from "../harness/fixtures.ts";
 
@@ -14,12 +15,7 @@ setDefaultTimeout(STORE_CAP);
 
 /** The placement a walk is given where nothing is written: the example's walk reads neither root. */
 const WORKSPACE = "/home/example/project";
-const PLACEMENT = {
-  home: "/home/example/.harness",
-  userHome: "/home/example/.harness",
-  workspace: WORKSPACE,
-  tree: WORKSPACE,
-};
+const PLACEMENT = placedAt("/home/example/.harness", WORKSPACE);
 
 test("a session record carrying every field, and a second record, are no field the walk names", () => {
   expect(unsupportedFields(withSessionRecords(HELLO_STEPS))).toEqual([]);
