@@ -924,7 +924,8 @@ export function settledRow(row: Record<string, unknown>): Record<string, unknown
       recipe: (part: JsonObject) => void,
     ) =>
       Effect.sync(() => {
-        const part = parts.find(
+        // The last part under the id, as both of the package's own adapters match it.
+        const part = parts.findLast(
           (candidate) => candidate.type === match.type && candidate.id === match.callID,
         );
         if (part !== undefined) recipe(part);

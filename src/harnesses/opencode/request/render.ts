@@ -58,9 +58,8 @@ export interface AgentBuilt {
   readonly results: readonly Built[];
 }
 
-// The builders read a row's stored fields alone (its text and files, its parts, model, error and finish), so the
-// writer's row data goes in as the store's decoded row.
-function sessionRow(data: Row): SessionRow {
+/** The writer's row as the store's decoded row, which the package's builders and readers take: they read a row's stored fields alone (its text and files, its parts, model, error and finish). */
+export function sessionRow(data: Row): SessionRow {
   return data as unknown as SessionRow;
 }
 
@@ -94,11 +93,11 @@ export function rowsBuilt(
   return toLLMMessages(rows.map(sessionRow), ref, key).map((message) => built(message, naming));
 }
 
-/** A person's turn as the harness builds it over the step's row (to-llm-message.ts userContent): nothing where the row has no content, as the harness sends no message for it. */
-export function userBuilt(row: Row, stepId: number, replay: Replay): Built | undefined {
+/** A person's turn as the harness builds it over its row (to-llm-message.ts userContent), named by `origin`: nothing where the row has no content, as the harness sends no message for it. */
+export function userBuilt(row: Row, origin: Origin, replay: Replay): Built | undefined {
   const { model, pinned, key } = replay;
 
-  return rowsBuilt([row], model, pinned, { fixed: { from: "step", step: stepId } }, key)[0];
+  return rowsBuilt([row], model, pinned, { fixed: origin }, key)[0];
 }
 
 /**
@@ -130,7 +129,7 @@ export function switchedBuilt(
   return rowsBuilt([row], model, pinned, { fixed: origin })[0];
 }
 
-/** A message of one text under a fixed origin: the turn, a compaction prompt, a checkpoint. */
+/** A message of one text under a fixed origin: the compaction prompt. */
 export function textBuilt(value: string, origin: Origin): Built {
   return built(Message.make({ role: "user", content: [{ type: "text", text: value }] }), {
     fixed: origin,

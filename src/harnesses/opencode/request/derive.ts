@@ -1122,7 +1122,7 @@ export function renderHistory(input: HistoryInput): History {
       }
       case "user": {
         const row = userRow(step);
-        const built = userBuilt(row, stepId, replay);
+        const built = userBuilt(row, { from: "step", step: stepId }, replay);
         loaded.push(row, ...idle);
         if (built !== undefined) rendered.push({ step: index, built, kind: "own" });
         rendered.push(...notes);
@@ -1226,7 +1226,7 @@ function turnRow(text: string): Row {
 
 // The steps since the boundary with a recent text, and the new turn after them, each as the recent part of a
 // checkpoint shows it (recent-text.ts messageToText).
-function entriesSince(rows: StepRows, from: number, turnText: string | undefined): Entry[] {
+function entriesSince(rows: StepRows, from: number, turn: Row | undefined): Entry[] {
   const { steps } = rows;
   const entries: Entry[] = [];
   steps.forEach((step, index) => {
@@ -1235,8 +1235,8 @@ function entriesSince(rows: StepRows, from: number, turnText: string | undefined
     const text = recentText(rows, index);
     if (text !== "") entries.push({ step: index, text, input: step.kind === "user" });
   });
-  if (turnText !== undefined) {
-    const text = messageToText(turnRow(turnText) as RecentMessage);
+  if (turn !== undefined) {
+    const text = messageToText(turn as RecentMessage);
     entries.push({ step: steps.length, text, input: true });
   }
 
@@ -1884,10 +1884,8 @@ function turnHistory(input: TurnInput): TurnPlan {
   const { history, rows, sizing, turn, live, profiles, slots } = input;
   const { loaded, rendered, boundary } = history;
   const from = boundary?.index ?? -1;
-  const turnText = turn.type === "user" ? turn.text : undefined;
-  // An empty turn text makes no canonical message, as an empty user row makes none (to-llm-message.ts userContent).
-  const turnBuilt =
-    turnText === undefined || turnText === "" ? undefined : textBuilt(turnText, { from: "turn" });
+  const row = turn.type === "user" ? turnRow(turn.text) : undefined;
+  const turnBuilt = row === undefined ? undefined : userBuilt(row, { from: "turn" }, sizing.replay);
   const notice = idleRowsOf(input.notice === undefined ? [] : [input.notice], undefined);
   const noted = rowsBuilt(notice, sizing.replay.model, sizing.replay.pinned, {
     fixed: NOTICE_ORIGIN,
@@ -1898,7 +1896,7 @@ function turnHistory(input: TurnInput): TurnPlan {
     ...noted.map((built) => ({ step: own, built, kind: "note" }) as const),
     ...(turnBuilt === undefined ? [] : [{ step: own, built: turnBuilt, kind: "own" } as const]),
   ];
-  const stored = [...loaded, ...notice, ...(turnText === undefined ? [] : [turnRow(turnText)])];
+  const stored = [...loaded, ...notice, ...(row === undefined ? [] : [row])];
   const size = promptSize(sizing, stored, frameOf(live), input.matching(from));
   // A replayed window counts as nothing the provider measured, so a compaction waits for a response counted after
   // it (compaction.ts due).
@@ -1921,7 +1919,7 @@ function turnHistory(input: TurnInput): TurnPlan {
   // The compaction request is sized by the compaction body's own prompt and tools (compaction.ts prepare), its
   // fit by whether that body carries an output limit (summaryRoomOf).
   const chosen = turn.type === "user" ? input.compact() : live;
-  const entries = entriesSince(rows, from, turnText);
+  const entries = entriesSince(rows, from, row);
   const plan = compactionMessages(
     {
       rendered: context,

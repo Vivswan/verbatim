@@ -1,13 +1,14 @@
 // What a completed compaction becomes in the next request, as 2.7.0 builds it over the compaction's row
 // (runner/to-llm-message.ts): the checkpoint text with the lists its metadata recorded, or a provider compaction's
 // window in place of the text; the escaped closing tag was measured in the fence, a list and a window were not.
-// history.ts decides before the builders run which window replays and keeps that rule (`replayable`) to itself, so
-// it is spelled here; the builders would throw on a window the rule passes over.
+// Which row keeps a window is the package's own reading (history.ts isNativeCompaction). history.ts decides before
+// the builders run which window replays and keeps that rule (`replayable`) to itself, so it is spelled here; the
+// builders would throw on a window the rule passes over.
 
-import { NativeWindow } from "@opencode/core/session/history";
+import { isNativeCompaction, NativeWindow } from "@opencode/core/session/history";
 import { Option, Schema } from "effect";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { type Built, type Row, rowsBuilt } from "./render.ts";
+import { type Built, type Row, rowsBuilt, sessionRow } from "./render.ts";
 
 // A provider compaction's window decodes as the harness reads it (history.ts NativeWindow): canonical messages
 // stored as JSON, a legacy metadata key renamed.
@@ -56,9 +57,6 @@ function replayable(input: CheckpointInput, window: unknown): boolean {
  */
 export function checkpointOf(input: CheckpointInput): Checkpoint {
   const { summary, recent, record, stepId, model, pinned } = input;
-  const window = isJsonObject(record.native) ? record.native.messages : undefined;
-  if (window !== undefined && !replayable(input, window)) return { kind: "skipped" };
-
   const metadata = isJsonObject(record.metadata) ? record.metadata : {};
   const row = {
     ...record,
@@ -67,7 +65,11 @@ export function checkpointOf(input: CheckpointInput): Checkpoint {
     summary,
     metadata: { ...metadata, recent },
   };
+  const stored = sessionRow(row);
+  const native = isNativeCompaction(stored);
+  if (native && !replayable(input, stored.native.messages)) return { kind: "skipped" };
+
   const built = rowsBuilt([row], model, pinned, { fixed: { from: "step", step: stepId } });
 
-  return { kind: "messages", row, built, native: window !== undefined };
+  return { kind: "messages", row, built, native };
 }
