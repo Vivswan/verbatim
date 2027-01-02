@@ -1,12 +1,16 @@
 // The preload is what refuses a run that skipped the launcher or got a broken one: a bare `bun test`, a temp
 // directory outside the scratch HOME, a tier the launcher did not name, a harness within the unit tier's reach.
 // Every real run passes all four, so only a run arranged to trip each shows the refusal still fires and says why.
+// It is also what names a child still there as its case's cap nears, which only a case arranged to outlive a short
+// cap shows: the line stands before bun's report of the timeout, and a child that exited gets none.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCollectedSync } from "../../../src/sandbox/process/util.ts";
-import { CLI_CAP } from "./constants.ts";
+import { isRunning } from "../../../src/shared/temp.ts";
+import { CHILD_LINE, PROCFS, procState, SHIPPED_RUNTIME } from "./child.ts";
+import { CAP_SCALE, CLI_CAP, SCALE_VARIABLE } from "./constants.ts";
 import { pathWith } from "./env.ts";
 
 setDefaultTimeout(CLI_CAP);
@@ -14,11 +18,60 @@ setDefaultTimeout(CLI_CAP);
 // The preload under test.
 const PRELOAD = resolve(import.meta.dir, "preload.ts");
 
+// The cap module a held run's file sets its cap from.
+const CONSTANTS = resolve(import.meta.dir, "constants.ts");
+
 // The harness the reach case plants on PATH.
 const PLANTED_HARNESS = "codex";
 
 // What the planted harness prints: the version line codex's `binary` parses.
 const PLANTED_SCRIPT = "#!/bin/sh\necho codex-cli 0.0.0\n";
+
+// The scale a held run's caps shrink under, a tenth of this run's, so its one case times out well inside this file's cap.
+const HELD_SCALE = String(CAP_SCALE / 10);
+
+// A node child that exits at once.
+const EXITING = "";
+
+// The case of a held run that outlives the cap, as bun spells its name under the file the run plants.
+const HELD_CASE = "held past the cap";
+
+// The case of a held run beside the held one, under a longer cap, whose child it ends in time.
+const LONGER_CASE = "under a longer cap beside it";
+
+// The word the pause between two readings of an unreaped child waits on, which nothing notifies.
+const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
+
+// The pause between two readings of an unreaped child.
+const POLL_MS = 10;
+
+// The file of a held run: a case holding two children past its cap beside two that exit, and a longer-capped case.
+const HELD_TEST = `import { setDefaultTimeout, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { CHILD_CAP } from ${JSON.stringify(CONSTANTS)};
+
+setDefaultTimeout(CHILD_CAP);
+
+// A holder's timer runs twice the cap, so it ends on its own at any scale.
+const HOLDING = \`setTimeout(() => {}, \${2 * CHILD_CAP})\`;
+
+// One holder per spawn route; a direct holder inherits no stderr, so the run's end never waits on it.
+test.concurrent(${JSON.stringify(HELD_CASE)}, async () => {
+  spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", HOLDING]);
+  Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", HOLDING], { stderr: "ignore" });
+  await once(spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", ${JSON.stringify(EXITING)}]), "exit");
+  await Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", ${JSON.stringify(EXITING)}]).exited;
+  await new Promise(() => {});
+});
+
+test.concurrent(${JSON.stringify(LONGER_CASE)}, async () => {
+  const child = Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", HOLDING], { stderr: "ignore" });
+  await Bun.sleep(CHILD_CAP);
+  child.kill();
+  await child.exited;
+}, 3 * CHILD_CAP);
+`;
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -84,13 +137,13 @@ function soundEnv(root: string): Env {
 }
 
 // The empty bunfig.toml in the child's cwd is the one bun reads, whatever its search of the ancestors, so the only
-// preload is the command line's.
-function bareRun(root: string, overrides: Env): BareRun {
+// preload is the command line's. The file under test is the marking one unless `source` names another.
+function bareRun(root: string, overrides: Env, source = markingTest): BareRun {
   const work = join(root, "work");
   const marker = join(root, "ran");
   mkdirSync(join(work, "tests"), { recursive: true });
   writeFileSync(join(work, "bunfig.toml"), "");
-  writeFileSync(join(work, "tests", "marks.test.ts"), markingTest(marker));
+  writeFileSync(join(work, "tests", "planted.test.ts"), source(marker));
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin", PLANTED_HARNESS), PLANTED_SCRIPT, { mode: 0o755 });
 
@@ -116,3 +169,55 @@ test("a run shaped as the launcher shapes it passes the preload and runs its tes
 
   expect({ code: run.code, ran: run.ran }).toEqual({ code: 0, ran: true });
 });
+
+test.skipIf(!PROCFS)(
+  "a child still there as its case's cap nears is named on stderr with its state before the timeout, through either spawn route; one that exited, or one under a concurrent case with a longer cap, is not",
+  () => {
+    using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-preload-test-"));
+    const run = bareRun(root.path, { [SCALE_VARIABLE]: HELD_SCALE }, () => HELD_TEST);
+    const lines = run.stderr.split("\n").filter((line) => line.startsWith(CHILD_LINE));
+    // bun 1.5.0 kills a timed-out plain case's children at the file's end, a concurrent case's not (measured); the
+    // named holders are ended here by pid.
+    for (const line of lines) {
+      const pid = Number(/ pid (\d+) /.exec(line)?.[1]);
+      if (isRunning(pid)) process.kill(pid);
+    }
+
+    expect(run.code).toBe(1);
+    expect(Bun.stripANSI(run.stderr)).toMatch(/\n 1 pass\n/);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).toMatch(
+        new RegExp(`^${CHILD_LINE} pid \\d+ S( \\(\\w+\\))? after \\d+\\.\\d s, under `),
+      );
+      expect(line).toMatch(
+        new RegExp(
+          `under "tests/planted[.]test[.]ts > ${HELD_CASE}", command ${SHIPPED_RUNTIME} -e setTimeout\\(\\(\\) => \\{\\}, \\d+\\)$`,
+        ),
+      );
+    }
+    expect(run.stderr.lastIndexOf(CHILD_LINE)).toBeLessThan(run.stderr.indexOf("timed out after"));
+  },
+);
+
+test.skipIf(!PROCFS)(
+  "a child exited before the runner reaped it reads Z with its exit code, the shape a lost exit notification leaves, and reaped it reads gone",
+  async () => {
+    const child = Bun.spawn([SHIPPED_RUNTIME, "-e", "process.exit(3)"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    // The loop is held between readings, so the runner reaps nothing: the first reading past a live state is the
+    // zombie's.
+    const bound = Date.now() + CLI_CAP;
+    let state = procState(child.pid);
+    while (/^[RSD]\b/.test(state) && Date.now() < bound) {
+      Atomics.wait(SLEEPER, 0, 0, POLL_MS);
+      state = procState(child.pid);
+    }
+
+    expect(state).toBe("Z (exit 3)");
+    await child.exited;
+    expect(procState(child.pid)).toBe("gone from /proc (exited and reaped)");
+  },
+);

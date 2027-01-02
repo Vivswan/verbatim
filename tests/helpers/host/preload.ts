@@ -1,9 +1,11 @@
-// Refuses a run that skipped scripts/run_tests.ts, since a bare `bun test` keeps the caller's own HOME; and
-// starts every test from the run's own TMPDIR and cache, whatever the test before it left them at.
-import { afterEach } from "bun:test";
+// Refuses a run that skipped scripts/run_tests.ts, since a bare `bun test` keeps the caller's own HOME; starts
+// every test from the run's own TMPDIR and cache, whatever the test before it left them at; and names on stderr a
+// child still there as its case's cap nears.
+import { afterEach, aroundEach } from "bun:test";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { sep } from "node:path";
+import { nameChildrenAtCap, underCase } from "./child.ts";
 import { launcherFoldersBack } from "./env.ts";
 // The cap module reads VERBATIM_TEST_CAP_SCALE at load, so an invalid value refuses the whole run here, before any
 // file's tests, the files that set no cap included.
@@ -27,6 +29,10 @@ if (!temp.startsWith(home + sep)) {
 afterEach(() => {
   launcherFoldersBack();
 });
+
+// Every spawn of the run, held to the cap of the case under way: bun's own line at the cap names no child.
+nameChildrenAtCap();
+aroundEach((runTest, context) => underCase(context.task, runTest));
 
 const tier = process.env.VERBATIM_TEST_TIER;
 if (tier !== "unit" && tier !== "release") {

@@ -1,12 +1,27 @@
 // The runtime the package ships for, and a child process a test drives under it: a reader on a FIFO, as one waiting
-// on `--out`, and a write of a path ended by SIGTERM while in flight, both halves of its handshake here.
-import { readdirSync, readFileSync } from "node:fs";
+// on `--out`, a write of a path ended by SIGTERM while in flight, both halves of its handshake here, and a line on
+// stderr for a child still there as its case's cap nears, which the preload turns on for every spawn of the run.
+//
+// The line is a measurement beside bun's "killed N dangling process", which names nothing. It is one reading, taken
+// while the child's exit has not reached this process:
+//   R, S or D       live when read
+//   Z (exit N)      exited, unreaped when read
+//   no /proc entry  exited and reaped
+// A live state says the child had not ended; the other two say it had, its exit not yet observed here. Off Linux
+// there is no /proc to read, and the line carries no state.
+//
+// A synchronous spawn's child gets no line: the thread is blocked until it ends, so no timer runs.
+import type { TestTask } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readdirSync, readFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Subprocess } from "bun";
+import { CHILD_CAP } from "./constants.ts";
 
 /** The runtime the package ships for, package.json's one engine: the `node` on PATH, which CI pins to the engines floor. */
 export const SHIPPED_RUNTIME = "node";
 
+// What fifoReader's node child runs: the FIFO at its argument piped to its stdout.
 const FIFO_READER = `
   import { createReadStream } from "node:fs";
   createReadStream(process.argv[1]).pipe(process.stdout);
@@ -17,6 +32,33 @@ export const READY_THEN_HOLD = `
   process.stdout.write("ready\\n");
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
 `;
+
+/** What the line on a child still there as its cap nears opens with. */
+export const CHILD_LINE = "child near its cap:";
+
+/** Whether /proc is there to read a process's state from: Linux. */
+export const PROCFS = process.platform === "linux";
+
+// The file descriptor the line lands on, written synchronously so it stands before bun's report of the timeout.
+const STDERR = 2;
+
+// The part of a cap left when a child still there is named: room for a late timer on a loaded runner, at every cap.
+const MARGIN_OF_CAP = 0.1;
+
+// The waitpid-shaped exit status, proc(5)'s field 52, as an index into the fields after the command's parenthesis.
+const EXIT_STATUS_FIELD = 49;
+
+// The low bits of a waitpid status: the signal that ended the process, none for an exit.
+const SIGNAL_BITS = 0x7f;
+
+// Where an exit's code sits in a waitpid status, above the signal bits.
+const EXIT_CODE_SHIFT = 8;
+
+// How many characters of the command the line carries, once its whitespace runs are folded to one space each.
+const COMMAND_CHARS = 120;
+
+// The case under way in the current async context, so a spawn under a concurrent case reads its own case's cap.
+const CASE = new AsyncLocalStorage<RunningCase>();
 
 /** What a write ended by SIGTERM left: read when the child reported ready, and again once it had ended. */
 export interface InterruptedWrite {
@@ -35,6 +77,17 @@ export interface InterruptedWrite {
   /** The destination's content once the child ended. */
   readonly content: string;
 }
+
+// A case under way: its name as bun spells it (file, blocks, name) and when a line for its children is due, never
+// for a case with no cap.
+interface RunningCase {
+  readonly name: string;
+  readonly lineAt: number;
+}
+
+// Bun.spawn's two call shapes, read for the command alone: the array first, or inside the options object.
+type SpawnCall =
+  [cmd: readonly string[], options?: object] | [options: { readonly cmd: readonly string[] }];
 
 // The child's ready line, read to its newline: a chunk may carry part of it.
 async function readyLine(stdout: ReadableStream<Uint8Array>): Promise<string> {
@@ -84,4 +137,115 @@ export async function interruptedWrite(script: string, path: string): Promise<In
     beside: readdirSync(dirname(path)),
     content: readFileSync(path, "utf8"),
   };
+}
+
+// The kernel function a process waits in, as /proc/<pid>/wchan names it; "0" is a running process, or a kernel that
+// names none.
+function waitChannel(pid: number): string | undefined {
+  try {
+    const name = readFileSync(`/proc/${pid}/wchan`, "utf8").trim();
+
+    return name === "" || name === "0" ? undefined : name;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What /proc says of `pid`: R, S or D with the kernel function it waits in, Z with the exit code or the signal that
+ * ended it, or the entry gone, which is a process exited and reaped; off Linux, that there is no /proc to read.
+ */
+export function procState(pid: number): string {
+  if (!PROCFS) return "state unread (no /proc on this platform)";
+
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return "gone from /proc (exited and reaped)";
+  }
+
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const state = fields[0] ?? "?";
+  if (state === "Z") {
+    const status = Number(fields[EXIT_STATUS_FIELD]);
+    const signal = status & SIGNAL_BITS;
+
+    return signal === 0 ? `Z (exit ${status >> EXIT_CODE_SHIFT})` : `Z (signal ${signal})`;
+  }
+
+  const channel = waitChannel(pid);
+
+  return channel === undefined ? state : `${state} (${channel})`;
+}
+
+// When the line for a child spawned at `spawnedAt` is due, and what the child is under: the case in this async
+// context, or the helper's own cap from the spawn for a spawn outside any case.
+function lineDue(spawnedAt: number): { readonly at: number; readonly under: string } {
+  const running = CASE.getStore();
+  if (running === undefined) {
+    return {
+      at: spawnedAt + CHILD_CAP * (1 - MARGIN_OF_CAP),
+      under: "no case (a hook or the module's top level)",
+    };
+  }
+
+  return { at: running.lineAt, under: JSON.stringify(running.name) };
+}
+
+// Arms the line for `child` at its due instant, and disarms it when the child's exit reaches this process.
+function hold(child: Subprocess, command: readonly string[]): void {
+  const spawnedAt = Date.now();
+  const { at, under } = lineDue(spawnedAt);
+  if (at === Number.POSITIVE_INFINITY) return;
+
+  const words = command.join(" ").replace(/\s+/g, " ").slice(0, COMMAND_CHARS);
+  const timer = setTimeout(
+    () => {
+      const seconds = ((Date.now() - spawnedAt) / 1000).toFixed(1);
+      const state = procState(child.pid);
+      writeSync(
+        STDERR,
+        `${CHILD_LINE} pid ${child.pid} ${state} after ${seconds} s, under ${under}, command ${words}\n`,
+      );
+    },
+    Math.max(0, at - spawnedAt),
+  );
+  // An armed line never holds the process open past its last test.
+  timer.unref();
+  const disarm = (): void => clearTimeout(timer);
+  child.exited.then(disarm, disarm);
+}
+
+// The command as Bun.spawn was given it, under either call shape.
+function commandOf(call: SpawnCall): readonly string[] {
+  const [first] = call;
+
+  return "cmd" in first ? first.cmd : first;
+}
+
+/**
+ * From here on, every child this process spawns, through Bun.spawn or through node's child_process and execa over
+ * it, is named on stderr when it is still there as its case's cap nears.
+ */
+export function nameChildrenAtCap(): void {
+  const spawn = Bun.spawn;
+  const host: { spawn: typeof Bun.spawn } = Bun;
+  host.spawn = ((...call: SpawnCall): Subprocess => {
+    const child: Subprocess = Reflect.apply(spawn, Bun, call);
+    hold(child, commandOf(call));
+
+    return child;
+  }) as typeof Bun.spawn;
+}
+
+/** `run`, the body of `task`, in an async context that carries the task's cap, so a child spawned under it is held to that cap. */
+export function underCase<T>(
+  task: Pick<TestTask, "fullName" | "timeout">,
+  run: () => Promise<T>,
+): Promise<T> {
+  const lineAt =
+    task.timeout > 0 ? Date.now() + task.timeout * (1 - MARGIN_OF_CAP) : Number.POSITIVE_INFINITY;
+
+  return CASE.run({ name: task.fullName, lineAt }, run);
 }
