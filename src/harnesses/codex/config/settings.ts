@@ -3,10 +3,17 @@
 // with their measured effect, what the home alone decides before any layer (the root markers and the projects
 // table), and the settings the request reads off the result.
 import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
-import { Result, Schema, SchemaIssue } from "effect";
+import {
+  BigInt as EffectBigInt,
+  Record as EffectRecord,
+  Result,
+  Schema,
+  SchemaIssue,
+} from "effect";
 import { isPlainObject, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { isDirectorySync } from "../../../shared/fs.ts";
+import { fieldPath } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import type { HomePath, HomeRoot } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
@@ -21,6 +28,21 @@ import type { ConfigFile, HomeConfig } from "./file.ts";
 const AUTO_COMPACT_KEY = "model_auto_compact_token_limit";
 
 export const CONTEXT_WINDOW_KEY = "model_context_window";
+
+const EFFORT_KEY = "model_reasoning_effort";
+
+const SUMMARY_KEY = "model_reasoning_summary";
+
+const VERBOSITY_KEY = "model_verbosity";
+
+export const TIER_KEY = "service_tier";
+
+const FEATURES_KEY = "features";
+
+// The levels Codex sends as given (`resolve_reasoning_effort`).
+const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const VERBOSITY_LEVELS = ["low", "medium", "high"] as const;
 
 /** What the home's config.toml alone decides, before any layer (`merged_so_far` in `load_config_layers_state`, the user layer before any project one): whether it exists, the root markers the walk stops at, and the `projects` table that trusts a layer. */
 export interface HomeDiscovery {
@@ -37,6 +59,10 @@ export interface HomeDiscovery {
 // The scope config.toml may give the limit: `total` is the one modelled; `body_after_prefix` charges the body past
 // the window's prefill, a baseline Codex keeps in its own state (`auto_compact_window_snapshot`), so it refuses.
 const SCOPE_KEY = "model_auto_compact_token_limit_scope";
+
+const TOTAL_SCOPE = "total";
+
+const BODY_SCOPE = "body_after_prefix";
 
 const PROFILE_KEY = "profile";
 
@@ -128,7 +154,8 @@ const INSTRUCTIONS_FILE_KEY = "model_instructions_file";
 
 // Keys Codex answers with items the derive lacks; project_doc_fallback_filenames alone rests on the source, unmeasured.
 // The file's text comes before the key's (`base_instructions.or(file).or(cfg.instructions)`, core/src/config/mod.rs),
-// so a refusal names the file key where both are set.
+// so `KEY_SHAPES` judges the file key first and a refusal names it where both are set.
+
 const REFUSED_KEYS: Readonly<Record<string, string>> = {
   [INSTRUCTIONS_FILE_KEY]: MODEL_INSTRUCTIONS_EFFECT,
   [INSTRUCTIONS_KEY]: MODEL_INSTRUCTIONS_EFFECT,
@@ -142,7 +169,7 @@ const REFUSED_KEYS: Readonly<Record<string, string>> = {
 // `include_permissions_instructions = false` sent no permissions block where the stored permissions moved, and on
 // a fresh thread the developer blocks in another order (measured); where the stored permissions stand it moved
 // nothing.
-const TOP_SWITCHES: Readonly<Record<string, Switch>> = {
+const TOP_SWITCHES: Readonly<Partial<Record<keyof KeyShapes, Switch>>> = {
   include_permissions_instructions: {
     defaultOn: true,
     on: undefined,
@@ -356,29 +383,26 @@ const Toggle = Table({ enabled: Optional(Schema.Boolean) });
 // the loader converts to `i64` (`goals.max_goal_token_budget`, `config/mod.rs`), and a percent (`u8` the loader
 // bounds to 100). Whether Codex's TOML parser takes a count above `i64`'s maximum before the typed read
 // (`layer_io.rs` parses through `toml::Value` first) is unverified, so the unsigned width stands here.
-const Count = Schema.BigInt.check(Schema.isBetweenBigInt({ minimum: 0n, maximum: 2n ** 64n - 1n }));
 
-const Positive = Schema.BigInt.check(
-  Schema.isBetweenBigInt({ minimum: 1n, maximum: 2n ** 64n - 1n }),
-);
+// An integer within `range`, as the parser hands one (a bigint).
+// The annotation follows the check, so a type refusal says `an integer` where the keyword's own word is `bigint`.
+function Integer(range: { readonly minimum: bigint; readonly maximum: bigint }) {
+  return Schema.BigInt.check(Schema.isBetweenBigInt(range)).annotate({ identifier: "an integer" });
+}
 
-const PositiveSigned64 = Schema.BigInt.check(
-  Schema.isBetweenBigInt({ minimum: 1n, maximum: 2n ** 63n - 1n }),
-);
+const Count = Integer({ minimum: 0n, maximum: 2n ** 64n - 1n });
 
-const Unsigned32 = Schema.BigInt.check(
-  Schema.isBetweenBigInt({ minimum: 0n, maximum: 2n ** 32n - 1n }),
-);
+const Positive = Integer({ minimum: 1n, maximum: 2n ** 64n - 1n });
 
-const Signed32 = Schema.BigInt.check(
-  Schema.isBetweenBigInt({ minimum: -(2n ** 31n), maximum: 2n ** 31n - 1n }),
-);
+const PositiveSigned64 = Integer({ minimum: 1n, maximum: 2n ** 63n - 1n });
 
-const Signed64 = Schema.BigInt.check(
-  Schema.isBetweenBigInt({ minimum: -(2n ** 63n), maximum: 2n ** 63n - 1n }),
-);
+const Unsigned32 = Integer({ minimum: 0n, maximum: 2n ** 32n - 1n });
 
-const Percent = Schema.BigInt.check(Schema.isBetweenBigInt({ minimum: 0n, maximum: 100n }));
+const Signed32 = Integer({ minimum: -(2n ** 31n), maximum: 2n ** 31n - 1n });
+
+const Signed64 = Integer({ minimum: -(2n ** 63n), maximum: 2n ** 63n - 1n });
+
+const Percent = Integer({ minimum: 0n, maximum: 100n });
 
 const AllowDeny = Schema.Literals(["allow", "deny"]);
 
@@ -394,10 +418,62 @@ const Discoverable = Table({
   id: Schema.String,
 });
 
-const KEY_SHAPES: Readonly<Record<string, Schema.ConstraintDecoder<unknown>>> = {
+const RootMarkers = Schema.Array(Schema.String);
+
+// A `projects` entry (`ProjectConfig`): `trust_level` is its one field, and serde ignores any other sub-key.
+const Projects = TableRecord(Table({ trust_level: Optional(Schema.Literals(TRUST_LEVELS)) }));
+
+/** One switch's key in the table and its default (`features/src/lib.rs`). */
+interface SwitchKey {
+  readonly key: string;
+  readonly defaultOn: boolean;
+}
+
+// The `[features]` keys a fenced run measured, each a boolean of `FeaturesToml`'s flattened entries. The inert
+// switch, `fast_mode`, gates the `fast` and `priority` tiers alone.
+//   fast_mode on  -> a configured tier that reaches settlement refuses by name where the catalog entry decides
+//   fast_mode off -> either spelling refuses by name: Codex drops the configured priority tier (measured), unmodelled here (`checkFeatures`)
+
+const SWITCH_KEYS: Readonly<Record<keyof FeatureSwitches, SwitchKey>> = {
+  effortUpdate: { key: "reasoning_effort_override", defaultOn: true },
+  itemKinds: { key: "content_item_kinds", defaultOn: true },
+  concurrentSummaries: { key: "concurrent_reasoning_summaries", defaultOn: true },
+  tokenReplay: { key: "output_token_replay", defaultOn: false },
+  incrementalExecTools: { key: "incremental_exec_tools", defaultOn: true },
+  suppressModelChangeAnnouncements: {
+    key: "suppress_model_change_announcements",
+    defaultOn: false,
+  },
+};
+
+const FAST_MODE_SWITCH = "fast_mode";
+
+const INERT_SWITCHES = [FAST_MODE_SWITCH];
+
+const MEASURED_SWITCHES = [
+  ...Object.values(SWITCH_KEYS).map((entry) => entry.key),
+  ...INERT_SWITCHES,
+];
+
+const Features = Table(
+  Object.fromEntries(MEASURED_SWITCHES.map((key) => [key, Optional(Schema.Boolean)])),
+);
+
+// The keys `homeDiscovery` decodes off the home's file alone, before any layer, so `judgedShapes` leaves them.
+const DISCOVERY_KEYS: ReadonlySet<string> = new Set([ROOT_MARKERS_KEY, PROJECTS_KEY]);
+
+// The measured tables' rules by key, each read at the key's turn.
+const TABLE_RULES: Readonly<Partial<Record<keyof KeyShapes, TableRule>>> = {
+  [TOOLS_KEY]: TOOLS_TABLE,
+  [AGENTS_KEY]: AGENTS_TABLE,
+  [MEMORIES_KEY]: MEMORIES_TABLE,
+};
+
+// The shapes stand in the order `judgedShapes` judges the keys.
+const KEY_SHAPES = {
   [DEVELOPER_INSTRUCTIONS_KEY]: Schema.String,
-  instructions: Schema.String,
   model_instructions_file: Schema.String,
+  instructions: Schema.String,
   compact_prompt: Schema.String,
   experimental_compact_prompt_file: Schema.String,
   model_catalog_json: Schema.String,
@@ -410,7 +486,8 @@ const KEY_SHAPES: Readonly<Record<string, Schema.ConstraintDecoder<unknown>>> = 
   experimental_use_unified_exec_tool: Schema.Boolean,
   daybreak: Schema.Boolean,
   project_doc_fallback_filenames: Schema.Array(Schema.String),
-  project_root_markers: Schema.Array(Schema.String),
+  [ROOT_MARKERS_KEY]: RootMarkers,
+  [PROJECTS_KEY]: Projects,
   personality: PERSONALITY,
   model_post_turn_compact_threshold_percent: Percent,
   tool_output_token_limit: Count,
@@ -503,17 +580,21 @@ const KEY_SHAPES: Readonly<Record<string, Schema.ConstraintDecoder<unknown>>> = 
   orchestrator: Table({ skills: Optional(Toggle), mcp: Optional(Toggle) }),
   cloud: Table({ skills: Optional(Toggle) }),
   responses_api_metadata: TableRecord(Schema.String),
-};
+  [SCOPE_KEY]: Schema.Literals([TOTAL_SCOPE, BODY_SCOPE]),
+  [EFFORT_KEY]: Schema.String,
+  [SUMMARY_KEY]: Schema.Literals(SUMMARY_LEVELS),
+  [VERBOSITY_KEY]: Schema.Literals(VERBOSITY_LEVELS),
+  [TIER_KEY]: Schema.String,
+  [FEATURES_KEY]: Features,
+  [PROJECT_DOC_KEY]: Count,
+  [AUTO_COMPACT_KEY]: Signed64,
+  [CONTEXT_WINDOW_KEY]: Signed64,
+} satisfies Readonly<Record<string, Schema.ConstraintDecoder<unknown>>>;
 
-const EFFORT_KEY = "model_reasoning_effort";
+type KeyShapes = typeof KEY_SHAPES;
 
-const SUMMARY_KEY = "model_reasoning_summary";
-
-const VERBOSITY_KEY = "model_verbosity";
-
-export const TIER_KEY = "service_tier";
-
-const FEATURES_KEY = "features";
+/** The forwarded keys the table set, each decoded against its shape in `KEY_SHAPES`, absent where the key is. */
+type Decoded = { readonly [K in keyof KeyShapes]?: KeyShapes[K]["Type"] };
 
 /**
  * The home's config.toml keys the launcher carries into the fence's: the ones read here, which `configuredSettings`
@@ -585,12 +666,6 @@ export const LAYER_TABLE_KEYS: Readonly<Record<string, readonly string[]>> = {
   [SKILLS_KEY]: [SKILLS_LISTING_KEY],
 };
 
-// The levels Codex sends as given (`resolve_reasoning_effort`); `ultra`, `persistent` and a custom string each
-// refuse by name, `configuredEffort` saying why.
-const EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-const VERBOSITY_LEVELS = ["low", "medium", "high"];
-
 // The tier spellings that reach the wire (`get_service_tier`, `service_tier_for_request`): config.toml's `fast` is
 // loaded as `priority`, a record carries the request value, and `default`, `ultrafast` under its switch off, and
 // any other string send none; `priority` goes only where the catalog entry lists it, so it refuses by name.
@@ -620,28 +695,6 @@ export interface FeatureSwitches {
   /** `suppress_model_change_announcements`: an incremental window's `<model_instructions>` item names no model where the name changed. */
   readonly suppressModelChangeAnnouncements: boolean;
 }
-
-/** One switch's key in the table and its default (`features/src/lib.rs`). */
-interface SwitchKey {
-  readonly key: string;
-  readonly defaultOn: boolean;
-}
-
-const SWITCH_KEYS: Readonly<Record<keyof FeatureSwitches, SwitchKey>> = {
-  effortUpdate: { key: "reasoning_effort_override", defaultOn: true },
-  itemKinds: { key: "content_item_kinds", defaultOn: true },
-  concurrentSummaries: { key: "concurrent_reasoning_summaries", defaultOn: true },
-  tokenReplay: { key: "output_token_replay", defaultOn: false },
-  incrementalExecTools: { key: "incremental_exec_tools", defaultOn: true },
-  suppressModelChangeAnnouncements: {
-    key: "suppress_model_change_announcements",
-    defaultOn: false,
-  },
-};
-
-// The switches measured to move nothing the derivation renders: `fast_mode` gates the `priority` tier alone,
-// which refuses by name whatever the switch says.
-const INERT_SWITCHES = ["fast_mode"];
 
 /** A tier as the request spells it (`fast` loaded as `priority`), and the words naming the file and spelling that set it, which a refusal of `priority` opens with. */
 export interface TierSetting {
@@ -675,7 +728,7 @@ export interface ConfiguredSettings extends HomeDiscovery {
   /** The `[features]` switches the derivation reads, each at the loader's default where absent. */
   readonly features: FeatureSwitches;
 
-  /** `project_doc_max_bytes` as written (`Option<usize>`), the default where the key is absent. */
+  /** `project_doc_max_bytes` as written (`Option<usize>`), the default where the key is absent. Zero loads no document at all (`load_project_instructions`, `agents_md.rs`). */
   readonly budget: bigint;
 
   /** `[agents] max_concurrent_threads_per_session` (or its alias `max_threads`) as written; the v2 runtime counts one more slot than it (`resolve_multi_agent_v2_config`). */
@@ -737,59 +790,20 @@ export function spelled(value: unknown): string {
   return losslessStringify(value) ?? String(value);
 }
 
-// An integer under `key` of config.toml, nothing where the key is absent; a float, a string, or a count outside
-// `i64` is refused, as Codex's loader refuses it (zero and a negative count load, and the count compares
-// inclusively against them; one past the safe integers stays a bigint until the cap or the comparison resolves it).
-function integer(config: ConfigFile, key: string): bigint | undefined {
-  const value = config.table?.[key];
-  if (value === undefined) return undefined;
-  if (typeof value !== "bigint" || value < -(2n ** 63n) || value >= 2n ** 63n) {
-    throw new Error(
-      `${config.fileOf(key)} sets ${key} to ${spelled(value)}; Codex reads an integer there`,
-    );
-  }
-
-  return value;
-}
-
-function checkScope(config: ConfigFile): void {
-  const scope = config.table?.[SCOPE_KEY];
-  if (scope === undefined || scope === "total") return;
-  if (scope === "body_after_prefix") {
-    throw new Error(
-      `${config.fileOf(SCOPE_KEY)} sets ${SCOPE_KEY} = "body_after_prefix"; Codex then counts the body past the window's prefill (context_window_token_status), a baseline the derivation has no copy of`,
-    );
-  }
+function checkScope(config: ConfigFile, decoded: Decoded): void {
+  if (decoded[SCOPE_KEY] !== BODY_SCOPE) return;
 
   throw new Error(
-    `${config.fileOf(SCOPE_KEY)} sets ${SCOPE_KEY} to ${spelled(scope)}; Codex reads total or body_after_prefix there`,
-  );
-}
-
-// A config.toml value under `key` as one of `levels`, nothing where the key is absent; another is refused by name, as
-// Codex's loader refuses a value outside the enum.
-function configuredLevel(
-  config: ConfigFile,
-  key: string,
-  levels: readonly string[],
-): string | undefined {
-  const value = config.table?.[key];
-  if (value === undefined) return undefined;
-  if (typeof value === "string" && levels.includes(value)) return value;
-
-  throw new Error(
-    `${config.fileOf(key)} sets ${key} to ${spelled(value)}; Codex reads one of ${levels.join(", ")} there`,
+    `${config.fileOf(SCOPE_KEY)} sets ${SCOPE_KEY} = "${BODY_SCOPE}"; Codex then counts the body past the window's prefill (context_window_token_status), a baseline the derivation has no copy of`,
   );
 }
 
 // The effort config.toml sets, which a resume naming the model takes over any saved one (`has_model_resume_override`
-// restores none). A level outside the ones sent as given refuses by what Codex does with it
-// (`resolve_reasoning_effort`, `effort_for_configuration_update`): `ultra` against the catalog entry, `persistent`
-// renamed, a custom string with no effort update; the body was measured for each, the update item for none.
-function configuredEffort(config: ConfigFile): string | undefined {
-  const value = config.table?.[EFFORT_KEY];
-  if (value === undefined) return undefined;
-  if (typeof value === "string" && EFFORT_LEVELS.includes(value)) return value;
+// restores none). A level outside the ones sent as given refuses by what Codex does with it (`resolve_reasoning_effort`,
+// `effort_for_configuration_update`), the body measured for each and the update item for none.
+function checkEffort(config: ConfigFile, decoded: Decoded): void {
+  const value = decoded[EFFORT_KEY];
+  if (value === undefined || EFFORT_LEVELS.includes(value)) return;
 
   const sets = `${config.fileOf(EFFORT_KEY)} sets ${EFFORT_KEY} to ${spelled(value)}; `;
   if (value === "") throw new Error(`${sets}Codex reads a non-empty level there`);
@@ -803,24 +817,18 @@ function configuredEffort(config: ConfigFile): string | undefined {
       `${sets}Codex sends persistent as disabled, measured on the body alone and not on the effort update that closes the input under the built-in provider, so use --live`,
     );
   }
-  if (typeof value === "string") {
-    throw new Error(
-      `${sets}Codex sends a non-empty level outside ${EFFORT_LEVELS.join(", ")} as given and closes the input with no effort update, unmeasured under the built-in provider, so use --live`,
-    );
-  }
 
-  throw new Error(`${sets}Codex reads a string there`);
+  throw new Error(
+    `${sets}Codex sends a non-empty level outside ${EFFORT_LEVELS.join(", ")} as given and closes the input with no effort update, unmeasured under the built-in provider, so use --live`,
+  );
 }
 
-// The tier as config.toml spells it for the request: `fast` loads as `priority` (`config/src/types.rs`).
-function configuredTier(config: ConfigFile): TierSetting | undefined {
-  const value = config.table?.[TIER_KEY];
+// The tier as config.toml spells it for the request: `fast` loads as `priority` (`ServiceTier::Fast.request_value`,
+// protocol/src/config_types.rs). Codex resolves it under the `fast_mode` switch (core/src/config/mod.rs), which
+// `checkFeatures` reads.
+function configuredTier(config: ConfigFile, decoded: Decoded): TierSetting | undefined {
+  const value = decoded[TIER_KEY];
   if (value === undefined) return undefined;
-  if (typeof value !== "string") {
-    throw new Error(
-      `${config.fileOf(TIER_KEY)} sets ${TIER_KEY} to ${spelled(value)}; Codex reads a string there`,
-    );
-  }
 
   return {
     value: value === FAST_TIER ? PRIORITY_TIER : value,
@@ -841,91 +849,32 @@ function threadLimitOf(config: ConfigFile): bigint | undefined {
   return typeof value === "bigint" ? value : undefined;
 }
 
-// The `[features]` table's switches, each at its default where the table leaves it; a switch no fenced run
-// measured refuses by name, as does a value that is no boolean.
-function featureSwitches(config: ConfigFile): FeatureSwitches {
-  const features = config.table?.[FEATURES_KEY];
-  if (features !== undefined && !isPlainObject(features)) {
+// The `[features]` keys beyond the measured switches refuse by name off the home's own table, which the decode
+// does not keep. The tier under `fast_mode` off refuses here, where both stand decoded: Codex drops the configured
+// priority tier (measured), which the derivation does not model.
+function checkFeatures(config: ConfigFile, decoded: Decoded): void {
+  const home = config.table?.[FEATURES_KEY];
+  for (const key of isPlainObject(home) ? Object.keys(home) : []) {
+    if (MEASURED_SWITCHES.includes(key)) continue;
+
     throw new Error(
-      `${config.fileOf(FEATURES_KEY)} sets ${FEATURES_KEY} to ${spelled(features)}; Codex reads a table there`,
+      `${config.fileOf(FEATURES_KEY, key)} sets ${fieldPath(FEATURES_KEY, key)}, a switch no fenced run measured, so use --live`,
     );
   }
 
-  const table = (features ?? {}) as Record<string, unknown>;
-  const measured = new Set([
-    ...Object.values(SWITCH_KEYS).map((entry) => entry.key),
-    ...INERT_SWITCHES,
-  ]);
-  for (const key of Object.keys(table)) {
-    if (measured.has(key)) continue;
-
+  const tier = decoded[TIER_KEY];
+  const gated = tier === FAST_TIER || tier === PRIORITY_TIER;
+  if (gated && decoded[FEATURES_KEY]?.[FAST_MODE_SWITCH] === false) {
     throw new Error(
-      `${config.fileOf(FEATURES_KEY, key)} sets ${FEATURES_KEY}.${key}, a switch no fenced run measured, so use --live`,
+      `${config.fileOf(TIER_KEY)} sets ${TIER_KEY} = ${spelled(tier)} under ${fieldPath(FEATURES_KEY, FAST_MODE_SWITCH)} = false; Codex then drops the configured priority tier (measured), which the derivation does not model, so use --live`,
     );
   }
-
-  const switched = (key: string, defaultOn: boolean): boolean => {
-    const set = table[key];
-    if (set === undefined) return defaultOn;
-    if (typeof set === "boolean") return set;
-
-    throw new Error(
-      `${config.fileOf(FEATURES_KEY, key)} sets ${FEATURES_KEY}.${key} to ${spelled(set)}; Codex reads a boolean there`,
-    );
-  };
-  for (const key of INERT_SWITCHES) switched(key, true);
-
-  return mapValues(SWITCH_KEYS, (entry) => switched(entry.key, entry.defaultOn));
 }
 
-// `project_doc_max_bytes` as Codex reads it (`Option<usize>`, `load_project_instructions` in `agents_md.rs`): the
-// byte budget across the project documents, zero loading none at all, nothing where the key is absent; a negative
-// count refuses, and any other stays a bigint until the documents' own lengths bound it.
-function configuredBudget(config: ConfigFile): bigint | undefined {
-  const value = integer(config, PROJECT_DOC_KEY);
-  if (value === undefined) return undefined;
-  if (value < 0n) {
-    throw new Error(
-      `${config.fileOf(PROJECT_DOC_KEY)} sets ${PROJECT_DOC_KEY} to ${value}; Codex reads a non-negative integer there`,
-    );
-  }
+function featureSwitches(decoded: Decoded): FeatureSwitches {
+  const table = decoded[FEATURES_KEY] ?? {};
 
-  return value;
-}
-
-// Whether a value is one of the two trust levels.
-function isTrustLevel(value: unknown): value is TrustLevel {
-  return typeof value === "string" && (TRUST_LEVELS as readonly string[]).includes(value);
-}
-
-// The `projects` table as Codex's loader reads it: a table of tables, each `trust_level` one of the two words.
-function checkedProjects(config: ConfigFile): ProjectsTable | undefined {
-  const projects = config.table?.[PROJECTS_KEY];
-  if (projects === undefined) return undefined;
-  if (!isPlainObject(projects)) {
-    throw new Error(
-      `${config.fileOf(PROJECTS_KEY)} sets ${PROJECTS_KEY} to ${spelled(projects)}; Codex reads a table there`,
-    );
-  }
-
-  const table = new Map<string, TrustLevel | undefined>();
-  for (const [key, entry] of Object.entries(projects as Record<string, unknown>)) {
-    if (!isPlainObject(entry)) {
-      throw new Error(
-        `${config.fileOf(PROJECTS_KEY, key)} sets ${PROJECTS_KEY}.${JSON.stringify(key)} to ${spelled(entry)}; Codex reads a table there`,
-      );
-    }
-
-    const level = (entry as Record<string, unknown>).trust_level;
-    if (level !== undefined && !isTrustLevel(level)) {
-      throw new Error(
-        `${config.fileOf(PROJECTS_KEY, key)} sets ${PROJECTS_KEY}.${JSON.stringify(key)}.trust_level to ${spelled(level)}; Codex reads one of ${TRUST_LEVELS.join(", ")} there`,
-      );
-    }
-    table.set(key, level);
-  }
-
-  return table;
+  return mapValues(SWITCH_KEYS, (entry) => table[entry.key] ?? entry.defaultOn);
 }
 
 /**
@@ -972,13 +921,13 @@ function checkSwitch(file: string, named: string, value: unknown, refusal: Switc
   if (effect !== undefined) throw new Error(`${file} sets ${spot} = ${enabled}; ${effect}`);
 }
 
-// One key of config.toml decoded against the loader's shape of it (`KEY_SHAPES`), nothing where the key is absent;
-// a value off its shape refuses by name, the leaf and what the loader expects there named (the standard issue
-// formatter gives the leaf's path and message), by the file that set the leaf.
-function decodedShape(config: ConfigFile, key: string): unknown {
+function decodedShape<S extends Schema.ConstraintDecoder<unknown>>(
+  config: ConfigFile,
+  key: string,
+  shape: S,
+): S["Type"] | undefined {
   const value = config.table?.[key];
-  const shape = KEY_SHAPES[key];
-  if (value === undefined || shape === undefined) return undefined;
+  if (value === undefined) return undefined;
 
   const result = Schema.decodeUnknownResult(shape)(value);
   if (Result.isSuccess(result)) return result.success;
@@ -988,19 +937,7 @@ function decodedShape(config: ConfigFile, key: string): unknown {
   const expected = issue?.message.replace(/^Expected /, "") ?? "another shape";
   const named = path.filter((step): step is string => typeof step === "string");
   throw new Error(
-    `${config.fileOf(key, ...named)} sets ${[key, ...path].join(".")} to ${spelled(valueAt(value, path))}; Codex's loader reads ${expected} there`,
-  );
-}
-
-// Each forwarded key the table sets, decoded against the loader's shape of it: the decoded values by key, so each
-// shape has one owner; the root markers are the discovery's, decoded there alone.
-function decodedShapes(config: ConfigFile): Record<string, unknown> {
-  const table = config.table ?? {};
-
-  return Object.fromEntries(
-    Object.keys(KEY_SHAPES)
-      .filter((key) => key !== ROOT_MARKERS_KEY && table[key] !== undefined)
-      .map((key) => [key, decodedShape(config, key)]),
+    `${config.fileOf(key, ...named)} sets ${fieldPath(key, ...path)} to ${spelled(valueAt(value, path))}; Codex's loader reads ${expected} there`,
   );
 }
 
@@ -1017,7 +954,7 @@ function checkTable(config: ConfigFile, key: string, rule: TableRule): void {
     const spelled = aliases.filter((name) => entries[name] !== undefined);
     if (spelled.length > 1) {
       throw new Error(
-        `${config.fileOf(key)} sets ${key}.${spelled.join(` and ${key}.`)}, two names of one field, which Codex's loader refuses as a duplicate`,
+        `${config.fileOf(key)} sets ${spelled.map((name) => fieldPath(key, name)).join(" and ")}, two names of one field, which Codex's loader refuses as a duplicate`,
       );
     }
   }
@@ -1027,22 +964,11 @@ function checkTable(config: ConfigFile, key: string, rule: TableRule): void {
     const refusal = Object.hasOwn(rule.switches, name) ? rule.switches[name] : undefined;
     if (refusal === undefined) {
       throw new Error(
-        `${config.fileOf(key, name)} sets ${key}.${name}, which no fenced run measured, so use --live`,
+        `${config.fileOf(key, name)} sets ${fieldPath(key, name)}, which no fenced run measured, so use --live`,
       );
     }
-    checkSwitch(config.fileOf(key, name), `${key}.${name}`, value, refusal);
+    checkSwitch(config.fileOf(key, name), fieldPath(key, name), value, refusal);
   }
-}
-
-// A boolean switch, decoded already, at its default where the key is absent.
-function configuredSwitch(
-  decoded: Record<string, unknown>,
-  key: string,
-  defaultOn: boolean,
-): boolean {
-  const value = decoded[key];
-
-  return typeof value === "boolean" ? value : defaultOn;
 }
 
 /** What the `[skills]` table sets of the listing: whether it is rendered, and its token budget where overridden. */
@@ -1051,19 +977,21 @@ interface SkillsTable {
   readonly budget: bigint | undefined;
 }
 
-// The `[skills]` table's keys (`SkillsConfig`): `include_instructions` and `max_context_tokens` are read;
-// `catalog_layout` draws another listing (`descriptions` measured: a grouped catalog under "Available plugins and
-// skills" with `- name [path]` entries, `preparation.rs`) and `bundled.enabled = false` seeds no system root (measured:
-// a "No host skills are currently available" notice in place of the listing), neither of which the derivation
-// renders; the per-skill entries are unmeasured.
-function checkSkillsKeys(config: ConfigFile, table: Record<string, unknown>): void {
-  for (const name of Object.keys(table)) {
+// The `[skills]` keys as the home spells them (`SkillsConfig`), read off the table because the decode drops the keys
+// the shape does not declare.
+//   catalog_layout -> measured under `descriptions`: a grouped catalog with `- name [path]` rows (ext/skills prompt_catalog/budget.rs and prompt_catalog/world_state.rs), not rendered here
+//   bundled        -> measured under `enabled = false`: a "No host skills are currently available" notice in the listing's place
+function checkSkills(config: ConfigFile): void {
+  const skills = config.table?.[SKILLS_KEY];
+  if (!isPlainObject(skills)) return;
+
+  for (const name of Object.keys(skills)) {
     if (name === SKILLS_LISTING_KEY || name === SKILLS_BUDGET_KEY) continue;
 
-    const sets = `${config.fileOf(SKILLS_KEY, name)} sets ${SKILLS_KEY}.${name}`;
+    const sets = `${config.fileOf(SKILLS_KEY, name)} sets ${fieldPath(SKILLS_KEY, name)}`;
     if (name === SKILLS_LAYOUT_KEY) {
       throw new Error(
-        `${sets} = ${spelled(table[name])}; Codex then renders the skills listing in that catalog layout (measured: a grouped listing with other prose and entries), which the derivation renders in the legacy layout alone, so use --live`,
+        `${sets} = ${spelled(skills[name])}; Codex then renders the skills listing in that catalog layout (measured: a grouped listing with other prose and entries), which the derivation renders in the legacy layout alone, so use --live`,
       );
     }
     if (name === SKILLS_BUNDLED_KEY) {
@@ -1076,23 +1004,13 @@ function checkSkillsKeys(config: ConfigFile, table: Record<string, unknown>): vo
   }
 }
 
-// The `[skills]` table as the listing reads it: its keys as the home spells them (checked), its values shape-checked
-// already, its budget capped.
-function skillsTable(config: ConfigFile): SkillsTable {
-  const skills = config.table?.[SKILLS_KEY];
-  if (!isPlainObject(skills)) return { listing: true, budget: undefined };
-
-  const table = skills as Record<string, unknown>;
-  checkSkillsKeys(config, table);
-  const listing = table[SKILLS_LISTING_KEY];
-  const budget = table[SKILLS_BUDGET_KEY];
+function skillsTable(decoded: Decoded): SkillsTable {
+  const skills = decoded[SKILLS_KEY];
+  const budget = skills?.[SKILLS_BUDGET_KEY];
 
   return {
-    listing: typeof listing === "boolean" ? listing : true,
-    budget:
-      typeof budget !== "bigint" || budget <= SKILLS_BUDGET_CAP
-        ? (budget as bigint | undefined)
-        : SKILLS_BUDGET_CAP,
+    listing: skills?.[SKILLS_LISTING_KEY] ?? true,
+    budget: budget === undefined ? undefined : EffectBigInt.min(budget, SKILLS_BUDGET_CAP),
   };
 }
 
@@ -1203,68 +1121,56 @@ function compactPromptFile(config: HomeConfig, file: string | undefined): string
 
 // The compaction prompt as Codex resolves it (`compact_prompt` in `config/mod.rs`): the file read first whatever
 // the key says, then the key's text trimmed (`str::trim`) where that leaves any, else the file's.
-function compactPromptOf(config: HomeConfig, decoded: Record<string, unknown>): string | undefined {
-  const file = compactPromptFile(config, decoded[COMPACT_PROMPT_FILE_KEY] as string | undefined);
+function compactPromptOf(config: HomeConfig, decoded: Decoded): string | undefined {
+  const file = compactPromptFile(config, decoded[COMPACT_PROMPT_FILE_KEY]);
   const prompt = decoded[COMPACT_PROMPT_KEY];
-  const trimmed = typeof prompt === "string" ? trimWhiteSpace(prompt) : "";
+  const trimmed = prompt === undefined ? "" : trimWhiteSpace(prompt);
 
   return trimmed === "" ? file : trimmed;
 }
 
-// One entry of `responses_api_metadata`, a string already, as Codex's loader bounds it (`validate_extra_metadata`):
-// the pair where the turn metadata takes it, nothing for a key Codex owns and once accepted, which it filters out
-// (the client session header kept as ordinary metadata), nor for the acknowledgement key it removes.
-function metadataEntry(sets: string, key: string, value: string): [string, string] | undefined {
-  if (Buffer.byteLength(key) > METADATA_KEY_BYTES || !METADATA_KEY_SHAPE.test(key)) {
-    throw new Error(
-      `${sets}.${JSON.stringify(key)}; Codex reads keys of at most ${METADATA_KEY_BYTES} bytes opening on a letter, of letters, digits, _, . and -`,
-    );
-  }
-  if (RESERVED_METADATA_KEYS.has(key) && !COMPATIBLE_METADATA_KEYS.has(key)) {
-    throw new Error(`${sets}.${key}, a key Codex reserves for the turn metadata it writes itself`);
-  }
-  if (Buffer.byteLength(value) > METADATA_VALUE_BYTES) {
-    throw new Error(
-      `${sets}.${key} to a value of ${Buffer.byteLength(value)} bytes; Codex reads at most ${METADATA_VALUE_BYTES}`,
-    );
-  }
-
-  const dropped =
-    (RESERVED_METADATA_KEYS.has(key) && key !== CLIENT_SESSION_KEY) || key === MISALIGNMENT_KEY;
-
-  return dropped ? undefined : [key, value];
-}
-
-// `responses_api_metadata`, a table of strings already, as Codex's loader bounds it and as the turn metadata takes
-// it (`filter_extra_metadata`: the keys Codex owns dropped), in key order, as the `BTreeMap` holds it.
-function metadataOf(
-  config: ConfigFile,
-  decoded: Record<string, unknown>,
-): readonly (readonly [string, string])[] {
-  const metadata = decoded[METADATA_KEY];
-  if (!isPlainObject(metadata)) return [];
-
-  const entries = Object.entries(metadata as Record<string, string>);
-  const sets = `${config.fileOf(METADATA_KEY)} sets ${METADATA_KEY}`;
+// `validate_extra_metadata`'s bounds, each refused by name.
+function checkMetadata(config: ConfigFile, decoded: Decoded): void {
+  const entries = Object.entries(decoded[METADATA_KEY] ?? {});
+  const file = config.fileOf(METADATA_KEY);
   if (entries.length > METADATA_ENTRIES) {
     throw new Error(
-      `${sets} with ${entries.length} entries; Codex reads at most ${METADATA_ENTRIES}`,
+      `${file} sets ${METADATA_KEY} with ${entries.length} entries; Codex reads at most ${METADATA_ENTRIES}`,
     );
   }
 
-  const kept = entries.flatMap(([key, value]) => {
-    const entry = metadataEntry(sets, key, value);
+  for (const [key, value] of entries) {
+    const sets = `${file} sets ${fieldPath(METADATA_KEY, key)}`;
+    if (Buffer.byteLength(key) > METADATA_KEY_BYTES || !METADATA_KEY_SHAPE.test(key)) {
+      throw new Error(
+        `${sets}; Codex reads keys of at most ${METADATA_KEY_BYTES} bytes opening on a letter, of letters, digits, _, . and -`,
+      );
+    }
+    if (RESERVED_METADATA_KEYS.has(key) && !COMPATIBLE_METADATA_KEYS.has(key)) {
+      throw new Error(`${sets}, a key Codex reserves for the turn metadata it writes itself`);
+    }
+    if (Buffer.byteLength(value) > METADATA_VALUE_BYTES) {
+      throw new Error(
+        `${sets} to a value of ${Buffer.byteLength(value)} bytes; Codex reads at most ${METADATA_VALUE_BYTES}`,
+      );
+    }
+  }
+}
 
-    return entry === undefined ? [] : [entry];
-  });
+// `responses_api_metadata` as the turn metadata takes it (`filter_extra_metadata`): a key Codex owns and once
+// accepted dropped (the client session header kept as ordinary metadata), the acknowledgement key dropped, the
+// rest in key order, as the `BTreeMap` holds it.
+function metadataOf(decoded: Decoded): readonly (readonly [string, string])[] {
+  const kept = Object.entries(decoded[METADATA_KEY] ?? {}).filter(
+    ([key]) =>
+      !(RESERVED_METADATA_KEYS.has(key) && key !== CLIENT_SESSION_KEY) && key !== MISALIGNMENT_KEY,
+  );
 
   return sortBy(kept, [([key]) => key]);
 }
 
-// The keys Codex refuses to load, the tables naming a run outside the process, the tables this module does not
-// encode, and the keys whose request the derivation has no copy of, each refused by name with the measured effect;
-// then the measured tables' sub-keys.
-function checkKeys(config: ConfigFile, decoded: Record<string, unknown>): void {
+// The keys with no shape in `KEY_SHAPES`: the legacy profile key and the unencoded tables (`apps`, `computer_use`).
+function checkUnshapedKeys(config: ConfigFile): void {
   const table = config.table ?? {};
   if (table[PROFILE_KEY] !== undefined) {
     throw new Error(
@@ -1272,21 +1178,49 @@ function checkKeys(config: ConfigFile, decoded: Record<string, unknown>): void {
     );
   }
 
-  const run = externalRunOf(table, config.fileOf);
-  if (run !== undefined) throw new ExternalRunError(run);
-
-  for (const [key, effect] of Object.entries({ ...UNENCODED_TABLES, ...REFUSED_KEYS })) {
+  for (const [key, effect] of Object.entries(UNENCODED_TABLES)) {
     if (table[key] === undefined) continue;
 
     throw new Error(`${config.fileOf(key)} sets ${key}; ${effect}`);
   }
-  for (const [key, refusal] of Object.entries(TOP_SWITCHES)) {
-    if (decoded[key] !== undefined) checkSwitch(config.fileOf(key), key, decoded[key], refusal);
+}
+
+function keyRefusal(config: ConfigFile, key: keyof KeyShapes, decoded: Decoded): void {
+  const readings: Readonly<
+    Partial<Record<keyof KeyShapes, (config: ConfigFile, decoded: Decoded) => void>>
+  > = {
+    [SKILLS_KEY]: checkSkills,
+    [METADATA_KEY]: checkMetadata,
+    [SCOPE_KEY]: checkScope,
+    [EFFORT_KEY]: checkEffort,
+    [FEATURES_KEY]: checkFeatures,
+  };
+  const effect = REFUSED_KEYS[key];
+  if (effect !== undefined) throw new Error(`${config.fileOf(key)} sets ${key}; ${effect}`);
+
+  const refusal = TOP_SWITCHES[key];
+  if (refusal !== undefined) checkSwitch(config.fileOf(key), key, decoded[key], refusal);
+
+  const rule = TABLE_RULES[key];
+  if (rule !== undefined) checkTable(config, key, rule);
+
+  readings[key]?.(config, decoded);
+}
+
+// Two refused keys resolve in this order, whatever the file's. The record has no prototype, so a key spelled like
+// a prototype member is a key.
+//   homeDiscovery's two keys (the derive runs it first) -> the run tables -> the shapeless keys -> each key here, its shape before its measured refusal
+function judgedShapes(config: ConfigFile): Decoded {
+  const table = config.table ?? {};
+  const judged: Record<string, unknown> = Object.create(null);
+  for (const [key, shape] of EffectRecord.toEntries(KEY_SHAPES)) {
+    if (DISCOVERY_KEYS.has(key) || table[key] === undefined) continue;
+
+    judged[key] = decodedShape(config, key, shape);
+    keyRefusal(config, key, judged as Decoded);
   }
 
-  checkTable(config, TOOLS_KEY, TOOLS_TABLE);
-  checkTable(config, AGENTS_KEY, AGENTS_TABLE);
-  checkTable(config, MEMORIES_KEY, MEMORIES_TABLE);
+  return judged as Decoded;
 }
 
 /**
@@ -1297,12 +1231,16 @@ function checkKeys(config: ConfigFile, decoded: Record<string, unknown>): void {
  * @throws {Error} a value Codex's loader refuses in either key, named with the key and what Codex reads
  */
 export function homeDiscovery(config: HomeConfig): HomeDiscovery {
-  const markers = decodedShape(config, ROOT_MARKERS_KEY);
+  const rootMarkers = decodedShape(config, ROOT_MARKERS_KEY, RootMarkers) ?? DEFAULT_ROOT_MARKERS;
+  const projects = decodedShape(config, PROJECTS_KEY, Projects);
 
   return {
     present: config.table !== undefined,
-    rootMarkers: Array.isArray(markers) ? (markers as string[]) : DEFAULT_ROOT_MARKERS,
-    projects: checkedProjects(config),
+    rootMarkers,
+    projects:
+      projects === undefined
+        ? undefined
+        : new Map(Object.entries(projects).map(([path, entry]) => [path, entry.trust_level])),
   };
 }
 
@@ -1315,36 +1253,38 @@ export function configuredSettings(
   config: HomeConfig,
   discovery: HomeDiscovery,
 ): ConfiguredSettings {
-  const decoded = decodedShapes(config);
-  checkKeys(config, decoded);
-  checkScope(config);
-  const skills = skillsTable(config);
+  const run = externalRunOf(config.table ?? {}, config.fileOf);
+  if (run !== undefined) throw new ExternalRunError(run);
+
+  checkUnshapedKeys(config);
+  const decoded = judgedShapes(config);
+  const skills = skillsTable(decoded);
   const developer = decoded[DEVELOPER_INSTRUCTIONS_KEY];
+  const personality = decoded[PERSONALITY_KEY];
 
   return {
     ...discovery,
     path: config.path,
-    effort: configuredEffort(config),
-    summary: configuredLevel(config, SUMMARY_KEY, SUMMARY_LEVELS),
-    verbosity: configuredLevel(config, VERBOSITY_KEY, VERBOSITY_LEVELS),
-    tier: configuredTier(config),
-    features: featureSwitches(config),
-    budget: configuredBudget(config) ?? BigInt(PROJECT_DOC_BUDGET),
+    effort: decoded[EFFORT_KEY],
+    summary: decoded[SUMMARY_KEY],
+    verbosity: decoded[VERBOSITY_KEY],
+    tier: configuredTier(config, decoded),
+    features: featureSwitches(decoded),
+    budget: decoded[PROJECT_DOC_KEY] ?? BigInt(PROJECT_DOC_BUDGET),
     threadLimit: threadLimitOf(config),
-    limit: integer(config, AUTO_COMPACT_KEY),
-    window: integer(config, CONTEXT_WINDOW_KEY),
-    developerInstructions:
-      typeof developer === "string" && developer !== "" ? developer : undefined,
-    environment: configuredSwitch(decoded, ENVIRONMENT_KEY, true),
-    environmentTime: configuredSwitch(decoded, ENVIRONMENT_TIME_KEY, true),
-    collaborationSection: configuredSwitch(decoded, COLLABORATION_KEY, true),
+    limit: decoded[AUTO_COMPACT_KEY],
+    window: decoded[CONTEXT_WINDOW_KEY],
+    developerInstructions: developer === "" ? undefined : developer,
+    environment: decoded[ENVIRONMENT_KEY] ?? true,
+    environmentTime: decoded[ENVIRONMENT_TIME_KEY] ?? true,
+    collaborationSection: decoded[COLLABORATION_KEY] ?? true,
     personality:
-      typeof decoded[PERSONALITY_KEY] === "string"
-        ? { value: decoded[PERSONALITY_KEY], file: config.fileOf(PERSONALITY_KEY) }
-        : undefined,
+      personality === undefined
+        ? undefined
+        : { value: personality, file: config.fileOf(PERSONALITY_KEY) },
     skillsListing: skills.listing,
     skillsBudget: skills.budget,
     compactPrompt: compactPromptOf(config, decoded),
-    metadata: metadataOf(config, decoded),
+    metadata: metadataOf(decoded),
   };
 }

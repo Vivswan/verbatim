@@ -83,7 +83,7 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
     [
       'model_auto_compact_token_limit = "many"\n',
       async (home) => {
-        const named = `${join(home, "config.toml")} sets model_auto_compact_token_limit to "many"; Codex reads an integer there`;
+        const named = `${join(home, "config.toml")} sets model_auto_compact_token_limit to "many"; Codex's loader reads an integer there`;
         await expect(compact(home)).rejects.toThrow(new RegExp(`^${escapeRegExp(named)}$`));
       },
     ],

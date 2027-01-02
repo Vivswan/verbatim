@@ -52,7 +52,7 @@ test("config.toml's window as a float, a limit scope of body_after_prefix, and a
     requestFor(document, PROFILE, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
   await withPlacement({ "home/config.toml": "model_context_window = 10000.0\n" }, async (laid) => {
     await expect(derive(laid.home)).rejects.toThrow(
-      "sets model_context_window to 10000; Codex reads an integer there",
+      "sets model_context_window to 10000; Codex's loader reads an integer there",
     );
   });
   await withPlacement(
@@ -67,7 +67,7 @@ test("config.toml's window as a float, a limit scope of body_after_prefix, and a
     { "home/config.toml": 'model_auto_compact_token_limit_scope = "half"\n' },
     async (laid) => {
       await expect(derive(laid.home)).rejects.toThrow(
-        "Codex reads total or body_after_prefix there",
+        'Codex\'s loader reads "total" | "body_after_prefix" there',
       );
     },
   );
@@ -126,12 +126,19 @@ const INERT_CONFIG = [
   "",
 ].join("\n");
 
-// A value Codex's loader refuses (an enum field, a boolean switch, the features table, a string tier, the legacy
-// `profile` key), a key or a switch no fenced run measured, and an effort level sent otherwise than as given
-// (`ultra` resolved against the catalog entry, `persistent` as `disabled`, a custom string as given with no effort
-// update) each refuse by name, config.toml read whole before any record (Codex's loader runs first); a `priority`
-// tier refuses by name from either source, since the catalog entry decides it. The parser hands integers as
-// bigint, so a refusal naming one spells its digits.
+// Codex's loader runs before any record is restored, so a value it refuses stops the derive whatever the record says:
+// an enum field, a boolean switch, the features table, a string tier, the legacy `profile` key.
+// A key or a switch no fenced run measured refuses by name, a structured feature's table among them.
+// The parser hands integers as bigint, so a refusal naming one spells its digits.
+//
+// The measured limits refuse by name.
+// `ultra` resolves against the catalog entry.
+// `persistent` sends as `disabled`.
+// A custom level other than `disabled` sends as given, no effort update.
+// `priority` needs the catalog entry.
+// Under `fast_mode` off Codex drops the configured priority tier (measured), unmodelled here.
+// After the discovery's keys, a run table refuses ahead of any other.
+// Two refused keys name the earlier one in the table's order.
 test("a loader-refused value, an unmeasured key or switch, a catalog-resolved effort level, a priority tier and the legacy profile key are refused by name, digits spelled, before any record is read", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const derive = (home: string) =>
@@ -151,31 +158,31 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       "model_reasoning_effort = 1\n",
-      "sets model_reasoning_effort to 1; Codex reads a string there",
+      "sets model_reasoning_effort to 1; Codex's loader reads string there",
     ],
     [
       "model_reasoning_effort = [1]\n",
-      "sets model_reasoning_effort to [1]; Codex reads a string there",
+      "sets model_reasoning_effort to [1]; Codex's loader reads string there",
     ],
     [
       'model_reasoning_summary = "brief"\n',
-      'sets model_reasoning_summary to "brief"; Codex reads one of auto, concise, detailed, none there',
+      'sets model_reasoning_summary to "brief"; Codex\'s loader reads "auto" | "concise" | "detailed" | "none" there',
     ],
     [
       'model_verbosity = "loud"\n',
-      'sets model_verbosity to "loud"; Codex reads one of low, medium, high there',
+      'sets model_verbosity to "loud"; Codex\'s loader reads "low" | "medium" | "high" there',
     ],
-    ["service_tier = 1\n", "sets service_tier to 1; Codex reads a string there"],
+    ["service_tier = 1\n", "sets service_tier to 1; Codex's loader reads string there"],
     [
       'service_tier = "fast"\n',
       'sets service_tier = "fast"; Codex sends priority where the model\'s catalog entry lists the tier (service_tiers), which no profile carries, so set service_tier to flex or default, or use --live',
     ],
     ['service_tier = "priority"\n', 'sets service_tier = "priority"; Codex sends priority where'],
-    ["features = 1\n", "sets features to 1; Codex reads a table there"],
+    ["features = 1\n", "sets features to 1; Codex's loader reads a table there"],
     ["features = 2026-03-04\n", "sets features to"],
     [
       "[features]\nreasoning_effort_override = 0\n",
-      "sets features.reasoning_effort_override to 0; Codex reads a boolean there",
+      "sets features.reasoning_effort_override to 0; Codex's loader reads boolean there",
     ],
     [
       "[features]\nweb_search_request = true\n",
@@ -346,7 +353,7 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       '[responses_api_metadata]\n"1team" = "example"\n',
-      'sets responses_api_metadata."1team"; Codex reads keys of at most 64 bytes opening on a letter, of letters, digits, _, . and -',
+      'sets responses_api_metadata["1team"]; Codex reads keys of at most 64 bytes opening on a letter, of letters, digits, _, . and -',
     ],
     [
       '[responses_api_metadata]\nthread_id = "example"\n',
@@ -366,26 +373,80 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     ],
     [
       "project_doc_max_bytes = -1\n",
-      "sets project_doc_max_bytes to -1; Codex reads a non-negative integer there",
+      "sets project_doc_max_bytes to -1; Codex's loader reads a value between 0n and 18446744073709551615n there",
     ],
     [
       "model_auto_compact_token_limit_scope = 1\n",
-      "sets model_auto_compact_token_limit_scope to 1; Codex reads total or body_after_prefix there",
+      'sets model_auto_compact_token_limit_scope to 1; Codex\'s loader reads "total" | "body_after_prefix" there',
     ],
-    ["[features]\nfast_mode = 1\n", "sets features.fast_mode to 1; Codex reads a boolean there"],
+    [
+      "[features]\nfast_mode = 1\n",
+      "sets features.fast_mode to 1; Codex's loader reads boolean there",
+    ],
     [
       'model_reasoning_effort = ""\n',
       'sets model_reasoning_effort to ""; Codex reads a non-empty level there',
     ],
     [
       "model_auto_compact_token_limit = 9223372036854775808\n",
-      "sets model_auto_compact_token_limit to 9223372036854775808; Codex reads an integer there",
+      "sets model_auto_compact_token_limit to 9223372036854775808; Codex's loader reads a value between -9223372036854775808n and 9223372036854775807n there",
     ],
     [
       '[projects."/home/example/project"]\ntrust_level = "friendly"\n',
-      'sets projects."/home/example/project".trust_level to "friendly"; Codex reads one of trusted, untrusted there',
+      'sets projects["/home/example/project"].trust_level to "friendly"; Codex\'s loader reads "trusted" | "untrusted" there',
     ],
-    ["projects = 1\n", "sets projects to 1; Codex reads a table there"],
+    ["projects = 1\n", "sets projects to 1; Codex's loader reads a table there"],
+    [
+      "[features.code_mode]\nenabled = true\n",
+      "sets features.code_mode, a switch no fenced run measured, so use --live",
+    ],
+    [
+      'service_tier = "fast"\n[features]\nfast_mode = false\n',
+      'sets service_tier = "fast" under features.fast_mode = false; Codex then drops the configured priority tier (measured)',
+    ],
+    [
+      'service_tier = "priority"\n[features]\nfast_mode = false\n',
+      'sets service_tier = "priority" under features.fast_mode = false; Codex then drops the configured priority tier (measured)',
+    ],
+    ["instructions = 123\n", "sets instructions to 123; Codex's loader reads string there"],
+    [
+      'profile = "p"\n[mcp_servers.docs]\ncommand = "docs-server"\n',
+      "sets mcp_servers, a table of MCP servers",
+    ],
+    [
+      'model_reasoning_effort = 1\n[mcp_servers.docs]\ncommand = "docs-server"\n',
+      "sets mcp_servers, a table of MCP servers",
+    ],
+    [
+      "project_root_markers = 1\nprojects = 1\n",
+      "sets project_root_markers to 1; Codex's loader reads",
+    ],
+    ['profile = "p"\nservice_tier = 1\n', 'sets profile = "p"; Codex'],
+    ['service_tier = 1\nprofile = "p"\n', 'sets profile = "p"; Codex'],
+    [
+      'instructions = "Be brief."\nmodel_reasoning_effort = 1\n',
+      "sets instructions; Codex then takes the model's base instructions from it",
+    ],
+    [
+      'model_reasoning_effort = 1\ninstructions = "Be brief."\n',
+      "sets instructions; Codex then takes the model's base instructions from it",
+    ],
+    [
+      "model_reasoning_effort = 1\ntools = 1\n",
+      "sets tools to 1; Codex's loader reads a table there",
+    ],
+    [
+      "tools = 1\nmodel_reasoning_effort = 1\n",
+      "sets tools to 1; Codex's loader reads a table there",
+    ],
+    [
+      'instructions = "Be brief."\nmodel_instructions_file = "/home/example/prompt.md"\n',
+      "sets model_instructions_file; Codex then takes the model's base instructions from it",
+    ],
+    [
+      'model_instructions_file = "/home/example/prompt.md"\ninstructions = "Be brief."\n',
+      "sets model_instructions_file; Codex then takes the model's base instructions from it",
+    ],
   ];
   for (const [config, message] of refusals) {
     await withPlacement({ "home/config.toml": config }, async (laid) => {
