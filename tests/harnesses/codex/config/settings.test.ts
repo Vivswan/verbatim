@@ -138,8 +138,10 @@ const INERT_CONFIG = [
 // `priority` needs the catalog entry.
 // Under `fast_mode` off Codex drops the configured priority tier (measured), unmodelled here.
 // After the discovery's keys, a run table refuses ahead of any other.
-// Two refused keys name the earlier one in the table's order.
-test("a loader-refused value, an unmeasured key or switch, a catalog-resolved effort level, a priority tier and the legacy profile key are refused by name, digits spelled, before any record is read", async () => {
+// Two refused keys name the earlier one in the declared order, whatever the file's: the table's for the keys, a
+// table's declared sub-keys then its undeclared ones as the file spells them, and after every key the compaction
+// prompt file, the personality and the tier.
+test("a loader-refused value, an unmeasured key or switch, a catalog-resolved effort level, a priority tier and the legacy profile key are refused by name, digits spelled, whatever the retained record says", async () => {
   const document = await read(join(FIXTURES, "text-turn.jsonl"));
   const derive = (home: string) =>
     requestFor(document, PROFILE, { type: "user", text: "x" }, { ...PLACEMENT, home }, RECORDED);
@@ -446,6 +448,123 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
     [
       'model_instructions_file = "/home/example/prompt.md"\ninstructions = "Be brief."\n',
       "sets model_instructions_file; Codex then takes the model's base instructions from it",
+    ],
+    // Two keys each refusing alone name the earlier in the table's order, in either TOML order.
+    [
+      'project_doc_fallback_filenames = ["README.md"]\nmodel_catalog_json = "models.json"\n',
+      "sets model_catalog_json; Codex then takes the model's catalog entry from that file",
+    ],
+    [
+      'model_catalog_json = "models.json"\nproject_doc_fallback_filenames = ["README.md"]\n',
+      "sets model_catalog_json; Codex then takes the model's catalog entry from that file",
+    ],
+    [
+      'model_auto_compact_token_limit_scope = "body_after_prefix"\nskills.catalog_layout = "descriptions"\n',
+      'sets skills.catalog_layout = "descriptions"; Codex then renders the skills listing in that catalog layout',
+    ],
+    [
+      'skills.catalog_layout = "descriptions"\nmodel_auto_compact_token_limit_scope = "body_after_prefix"\n',
+      'sets skills.catalog_layout = "descriptions"; Codex then renders the skills listing in that catalog layout',
+    ],
+    [
+      'model_reasoning_effort = "ultra"\nresponses_api_metadata.thread_id = "example"\n',
+      "sets responses_api_metadata.thread_id, a key Codex reserves for the turn metadata it writes itself",
+    ],
+    [
+      'responses_api_metadata.thread_id = "example"\nmodel_reasoning_effort = "ultra"\n',
+      "sets responses_api_metadata.thread_id, a key Codex reserves for the turn metadata it writes itself",
+    ],
+    // A table's sub-keys off their shape name the first in the shape's declared order: `features` the inert
+    // `fast_mode` first, `tools` its `web_search`.
+    [
+      "[features]\nfast_mode = 1\nreasoning_effort_override = 1\n",
+      "sets features.fast_mode to 1; Codex's loader reads boolean there",
+    ],
+    [
+      "[features]\nreasoning_effort_override = 1\nfast_mode = 1\n",
+      "sets features.fast_mode to 1; Codex's loader reads boolean there",
+    ],
+    [
+      "tools.update_plan.enabled = 1\ntools.web_search = 1\n",
+      "sets tools.web_search to 1; Codex's loader reads a boolean or a table there",
+    ],
+    [
+      "tools.web_search = 1\ntools.update_plan.enabled = 1\n",
+      "sets tools.web_search to 1; Codex's loader reads a boolean or a table there",
+    ],
+    // A table's measured sub-keys follow the same declared order; the undeclared ones come after, as the file
+    // spells them.
+    [
+      'skills.bundled.enabled = false\nskills.catalog_layout = "descriptions"\n',
+      'sets skills.catalog_layout = "descriptions"; Codex then renders the skills listing in that catalog layout',
+    ],
+    [
+      'skills.catalog_layout = "descriptions"\nskills.bundled.enabled = false\n',
+      'sets skills.catalog_layout = "descriptions"; Codex then renders the skills listing in that catalog layout',
+    ],
+    [
+      "tools.update_plan.enabled = true\ntools.experimental_request_user_input.enabled = false\n",
+      "sets tools.experimental_request_user_input.enabled = false; Codex then withdraws request_user_input_async",
+    ],
+    [
+      "tools.experimental_request_user_input.enabled = false\ntools.update_plan.enabled = true\n",
+      "sets tools.experimental_request_user_input.enabled = false; Codex then withdraws request_user_input_async",
+    ],
+    [
+      "features.web_search_request = true\nfeatures.code_mode.enabled = true\n",
+      "sets features.web_search_request, a switch no fenced run measured, so use --live",
+    ],
+    [
+      "features.code_mode.enabled = true\nfeatures.web_search_request = true\n",
+      "sets features.code_mode, a switch no fenced run measured, so use --live",
+    ],
+    // Under a list of tables and a record of tables the element's and the value's declared order holds too, and
+    // a required sub-key the table lacks ranks by its declared place.
+    [
+      "skills.config = [{ name = 1, path = 1, enabled = true }]\n",
+      "sets skills.config[0].path to 1; Codex's loader reads string there",
+    ],
+    [
+      "skills.config = [{ path = 1, name = 1, enabled = true }]\n",
+      "sets skills.config[0].path to 1; Codex's loader reads string there",
+    ],
+    [
+      "marketplaces.local = { last_updated = 1, auto_update = 1 }\n",
+      "sets marketplaces.local.auto_update to 1; Codex's loader reads boolean there",
+    ],
+    [
+      "marketplaces.local = { auto_update = 1, last_updated = 1 }\n",
+      "sets marketplaces.local.auto_update to 1; Codex's loader reads boolean there",
+    ],
+    [
+      "skills.config = [{ name = 1 }]\n",
+      "sets skills.config[0].name to 1; Codex's loader reads string there",
+    ],
+    ["tool_suggest.discoverables = [{ id = 1 }]\n", "sets tool_suggest.discoverables[0].type"],
+    // After every key: the compaction prompt file at the reader's end, then the settle's personality, then its tier.
+    [
+      'experimental_compact_prompt_file = "/home/example/missing-compact.md"\nmodel_catalog_json = "models.json"\n',
+      "sets model_catalog_json; Codex then takes the model's catalog entry from that file",
+    ],
+    [
+      'model_catalog_json = "models.json"\nexperimental_compact_prompt_file = "/home/example/missing-compact.md"\n',
+      "sets model_catalog_json; Codex then takes the model's catalog entry from that file",
+    ],
+    [
+      'experimental_compact_prompt_file = "/home/example/missing-compact.md"\nservice_tier = "fast"\n',
+      'sets experimental_compact_prompt_file = "/home/example/missing-compact.md", which cannot be read',
+    ],
+    [
+      'service_tier = "fast"\nexperimental_compact_prompt_file = "/home/example/missing-compact.md"\n',
+      'sets experimental_compact_prompt_file = "/home/example/missing-compact.md", which cannot be read',
+    ],
+    [
+      'personality = "none"\nservice_tier = "fast"\n',
+      'sets personality = "none"; Codex strips the Personality section',
+    ],
+    [
+      'service_tier = "fast"\npersonality = "none"\n',
+      'sets personality = "none"; Codex strips the Personality section',
     ],
   ];
   for (const [config, message] of refusals) {

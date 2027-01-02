@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
 import {
   BigInt as EffectBigInt,
   Record as EffectRecord,
+  Order,
   Result,
   Schema,
   SchemaIssue,
@@ -346,7 +347,25 @@ const RESERVED_METADATA_KEYS = new Set([
 // them), over the values smol-toml hands over (integers as bigints, tables as objects): a home value off its shape
 // refuses as the loader refuses it, since forwarding it would derive a request Codex never sends. A sub-key the
 // shape does not name passes here, as serde ignores it; the tables' own rules refuse an unmeasured one by name.
-const Optional = Schema.optionalKey;
+/** What a shape holds under a step, for a refusal's path to rank level by level: the sub-keys a table declares, in the order a refusal names them (none for a record or a list), and the shape under each step. */
+interface SubShapes {
+  readonly declared: readonly string[];
+  readonly under: (step: string | number) => object | undefined;
+}
+
+// `Table`, `BooleanOrTable`, `TableRecord` and `List` register theirs; `Optional` carries its field's through.
+const SUB_SHAPES = new WeakMap<object, SubShapes>();
+
+// Two ranks compare level by level, the shorter first where one is the other's prefix.
+const BY_RANK = Order.Array(Order.Number);
+
+function Optional<S extends Schema.Top>(schema: S) {
+  const optional = Schema.optionalKey(schema);
+  const sub = SUB_SHAPES.get(schema);
+  if (sub !== undefined) SUB_SHAPES.set(optional, sub);
+
+  return optional;
+}
 
 // A table shape reads a table alone: smol-toml's dates are `Date` instances with no own keys, which a struct or
 // record decoder would read as an empty table where the loader refuses the date.
@@ -354,14 +373,35 @@ const PLAIN_TABLE = Schema.makeFilter((value: unknown) => isPlainObject(value), 
   expected: "a table",
 });
 
+// A struct's fields as what stands under its steps: declared in their order, each step's shape its field's.
+function fieldShapes(fields: Schema.Struct.Fields): SubShapes {
+  return {
+    declared: Object.keys(fields),
+    under: (step) => (typeof step === "string" ? fields[step] : undefined),
+  };
+}
+
 function Table<F extends Schema.Struct.Fields>(fields: F) {
-  return Schema.Unknown.check(PLAIN_TABLE).pipe(Schema.decodeTo(Schema.Struct(fields)));
+  const table = Schema.Unknown.check(PLAIN_TABLE).pipe(Schema.decodeTo(Schema.Struct(fields)));
+  SUB_SHAPES.set(table, fieldShapes(fields));
+
+  return table;
 }
 
 function TableRecord<V extends Schema.Top>(value: V) {
-  return Schema.Unknown.check(PLAIN_TABLE).pipe(
+  const record = Schema.Unknown.check(PLAIN_TABLE).pipe(
     Schema.decodeTo(Schema.Record(Schema.String, value)),
   );
+  SUB_SHAPES.set(record, { declared: [], under: () => value });
+
+  return record;
+}
+
+function List<E extends Schema.Top>(element: E) {
+  const list = Schema.Array(element);
+  SUB_SHAPES.set(list, { declared: [], under: () => element });
+
+  return list;
 }
 
 // A key the loader reads as a boolean or a table (`tools.web_search`, `WebSearchToml`): the two arms behind one
@@ -372,9 +412,12 @@ const BOOLEAN_OR_TABLE = Schema.makeFilter(
 );
 
 function BooleanOrTable<F extends Schema.Struct.Fields>(fields: F) {
-  return Schema.Unknown.check(BOOLEAN_OR_TABLE).pipe(
+  const either = Schema.Unknown.check(BOOLEAN_OR_TABLE).pipe(
     Schema.decodeTo(Schema.Union([Schema.Boolean, Schema.Struct(fields)])),
   );
+  SUB_SHAPES.set(either, fieldShapes(fields));
+
+  return either;
 }
 
 const Toggle = Table({ enabled: Optional(Schema.Boolean) });
@@ -418,7 +461,7 @@ const Discoverable = Table({
   id: Schema.String,
 });
 
-const RootMarkers = Schema.Array(Schema.String);
+const RootMarkers = List(Schema.String);
 
 // A `projects` entry (`ProjectConfig`): `trust_level` is its one field, and serde ignores any other sub-key.
 const Projects = TableRecord(Table({ trust_level: Optional(Schema.Literals(TRUST_LEVELS)) }));
@@ -450,9 +493,10 @@ const FAST_MODE_SWITCH = "fast_mode";
 
 const INERT_SWITCHES = [FAST_MODE_SWITCH];
 
+// The switches' one judged order, the inert one first: a `[features]` table refusing on two names the earlier.
 const MEASURED_SWITCHES = [
-  ...Object.values(SWITCH_KEYS).map((entry) => entry.key),
   ...INERT_SWITCHES,
+  ...Object.values(SWITCH_KEYS).map((entry) => entry.key),
 ];
 
 const Features = Table(
@@ -469,7 +513,9 @@ const TABLE_RULES: Readonly<Partial<Record<keyof KeyShapes, TableRule>>> = {
   [MEMORIES_KEY]: MEMORIES_TABLE,
 };
 
-// The shapes stand in the order `judgedShapes` judges the keys.
+// The shapes stand in the order `judgedShapes` judges the keys, each its shape then its measured refusal, so two
+// keys each refusing name the earlier one here whatever the file's order; under a table, `declaredSubKeys`.
+//   after every key -> the compaction prompt file (`compactPromptOf`), then the settle's personality and tier refusals
 const KEY_SHAPES = {
   [DEVELOPER_INSTRUCTIONS_KEY]: Schema.String,
   model_instructions_file: Schema.String,
@@ -485,7 +531,7 @@ const KEY_SHAPES = {
   include_environment_context_time: Schema.Boolean,
   experimental_use_unified_exec_tool: Schema.Boolean,
   daybreak: Schema.Boolean,
-  project_doc_fallback_filenames: Schema.Array(Schema.String),
+  project_doc_fallback_filenames: List(Schema.String),
   [ROOT_MARKERS_KEY]: RootMarkers,
   [PROJECTS_KEY]: Projects,
   personality: PERSONALITY,
@@ -495,7 +541,7 @@ const KEY_SHAPES = {
     web_search: Optional(
       BooleanOrTable({
         context_size: Optional(Schema.Literals(["low", "medium", "high"])),
-        allowed_domains: Optional(Schema.Array(Schema.String)),
+        allowed_domains: Optional(List(Schema.String)),
         location: Optional(
           Table({
             country: Optional(Schema.String),
@@ -543,7 +589,7 @@ const KEY_SHAPES = {
     catalog_layout: Optional(Schema.Literals(["legacy", "descriptions", "descriptions_and_names"])),
     bundled: Optional(Toggle),
     config: Optional(
-      Schema.Array(
+      List(
         Table({
           path: Optional(Schema.String),
           name: Optional(Schema.String),
@@ -560,7 +606,7 @@ const KEY_SHAPES = {
       source_type: Optional(Schema.Literals(["git", "local"])),
       source: Optional(Schema.String),
       ref: Optional(Schema.String),
-      sparse_paths: Optional(Schema.Array(Schema.String)),
+      sparse_paths: Optional(List(Schema.String)),
     }),
   ),
   browser_use: Table({
@@ -569,8 +615,8 @@ const KEY_SHAPES = {
     origins: Optional(TableRecord(OriginPolicy)),
   }),
   tool_suggest: Table({
-    discoverables: Optional(Schema.Array(Discoverable)),
-    disabled_tools: Optional(Schema.Array(Discoverable)),
+    discoverables: Optional(List(Discoverable)),
+    disabled_tools: Optional(List(Discoverable)),
   }),
   code_mode: Table({ heartbeat_interval_s: Optional(Unsigned32) }),
   goals: Table({ max_goal_token_budget: Optional(PositiveSigned64) }),
@@ -854,7 +900,7 @@ function threadLimitOf(config: ConfigFile): bigint | undefined {
 // priority tier (measured), which the derivation does not model.
 function checkFeatures(config: ConfigFile, decoded: Decoded): void {
   const home = config.table?.[FEATURES_KEY];
-  for (const key of isPlainObject(home) ? Object.keys(home) : []) {
+  for (const key of isPlainObject(home) ? declaredSubKeys(FEATURES_KEY, home) : []) {
     if (MEASURED_SWITCHES.includes(key)) continue;
 
     throw new Error(
@@ -921,6 +967,51 @@ function checkSwitch(file: string, named: string, value: unknown, refusal: Switc
   if (effect !== undefined) throw new Error(`${file} sets ${spot} = ${enabled}; ${effect}`);
 }
 
+// A table's sub-keys in the order they are judged: the ones its shape declares first, as declared, then the rest
+// as the file spells them (a record declares none, so the file's order is its order).
+function declaredSubKeys(key: string, table: Record<string, unknown>): string[] {
+  const shape = (KEY_SHAPES as Record<string, object | undefined>)[key];
+  const declared = (shape === undefined ? [] : (SUB_SHAPES.get(shape)?.declared ?? [])).filter(
+    (name) => Object.hasOwn(table, name),
+  );
+  const rest = Object.keys(table).filter((name) => !declared.includes(name));
+
+  return [...declared, ...rest];
+}
+
+// One level's rank: a declared sub-key by its place in the declaration, any other by its place among the value's
+// own keys after the declared ones, one the value lacks after every present one, a list element by its index.
+function levelRank(step: string | number, declared: readonly string[], at: unknown): number {
+  if (typeof step === "number") return step;
+
+  const index = declared.indexOf(step);
+  if (index >= 0) return index;
+
+  const own = isPlainObject(at) ? Object.keys(at) : [];
+  const place = own.indexOf(step);
+
+  return declared.length + (place >= 0 ? place : own.length);
+}
+
+// A refusal's path ranked level by level (`levelRank`), the shape under each step read from the registry; a level
+// the registry does not know ranks by the value's own keys alone.
+function pathRank(path: readonly (string | number)[], shape: object, value: unknown): number[] {
+  const rank: number[] = [];
+  let sub = SUB_SHAPES.get(shape);
+  let at: unknown = value;
+  for (const step of path) {
+    rank.push(levelRank(step, sub?.declared ?? [], at));
+
+    const under = sub?.under(step);
+    sub = under === undefined ? undefined : SUB_SHAPES.get(under);
+    at = isPlainObject(at) || Array.isArray(at) ? (at as Record<string, unknown>)[step] : undefined;
+  }
+
+  return rank;
+}
+
+// Every issue is collected and the one named is the first in the declared order (`pathRank`), the decoder's own
+// order breaking a tie, so the named sub-key never follows the decoder's traversal.
 function decodedShape<S extends Schema.ConstraintDecoder<unknown>>(
   config: ConfigFile,
   key: string,
@@ -929,11 +1020,20 @@ function decodedShape<S extends Schema.ConstraintDecoder<unknown>>(
   const value = config.table?.[key];
   if (value === undefined) return undefined;
 
-  const result = Schema.decodeUnknownResult(shape)(value);
+  const result = Schema.decodeUnknownResult(shape, { errors: "all" })(value);
   if (Result.isSuccess(result)) return result.success;
 
-  const issue = SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue).issues[0];
-  const path = (issue?.path ?? []).map((step) => (typeof step === "number" ? step : String(step)));
+  const issues = SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue).issues.map(
+    (found, index) => {
+      const path = (found.path ?? []).map((step) =>
+        typeof step === "number" ? step : String(step),
+      );
+
+      return { message: found.message, path, index, rank: pathRank(path, shape, value) };
+    },
+  );
+  const [issue] = issues.toSorted((a, b) => BY_RANK(a.rank, b.rank) || a.index - b.index);
+  const path = issue?.path ?? [];
   const expected = issue?.message.replace(/^Expected /, "") ?? "another shape";
   const named = path.filter((step): step is string => typeof step === "string");
   throw new Error(
@@ -941,8 +1041,8 @@ function decodedShape<S extends Schema.ConstraintDecoder<unknown>>(
   );
 }
 
-// A measured table's sub-keys as the home spells them (the decoder drops the keys the shape does not name, so
-// the home's own table is read, its values shape-checked already): an inert one passes, a switch earns its
+// A measured table's sub-keys in the order `declaredSubKeys` gives (the decoder drops the keys the shape does not
+// name, so the home's own table is read, its values shape-checked already): an inert one passes, a switch earns its
 // setting's refusal, two names of one field spelled together refuse as serde refuses the duplicate, and any other
 // sub-key refuses by name as unmeasured (a role table under `agents` among them).
 function checkTable(config: ConfigFile, key: string, rule: TableRule): void {
@@ -958,7 +1058,8 @@ function checkTable(config: ConfigFile, key: string, rule: TableRule): void {
       );
     }
   }
-  for (const [name, value] of Object.entries(entries)) {
+  for (const name of declaredSubKeys(key, entries)) {
+    const value = entries[name];
     if (rule.inert.includes(name) || rule.read?.includes(name) === true) continue;
 
     const refusal = Object.hasOwn(rule.switches, name) ? rule.switches[name] : undefined;
@@ -977,15 +1078,15 @@ interface SkillsTable {
   readonly budget: bigint | undefined;
 }
 
-// The `[skills]` keys as the home spells them (`SkillsConfig`), read off the table because the decode drops the keys
-// the shape does not declare.
+// The `[skills]` keys in the order `declaredSubKeys` gives (`SkillsConfig`), read off the table because the decode
+// drops the keys the shape does not declare.
 //   catalog_layout -> measured under `descriptions`: a grouped catalog with `- name [path]` rows (ext/skills prompt_catalog/budget.rs and prompt_catalog/world_state.rs), not rendered here
 //   bundled        -> measured under `enabled = false`: a "No host skills are currently available" notice in the listing's place
 function checkSkills(config: ConfigFile): void {
   const skills = config.table?.[SKILLS_KEY];
   if (!isPlainObject(skills)) return;
 
-  for (const name of Object.keys(skills)) {
+  for (const name of declaredSubKeys(SKILLS_KEY, skills)) {
     if (name === SKILLS_LISTING_KEY || name === SKILLS_BUDGET_KEY) continue;
 
     const sets = `${config.fileOf(SKILLS_KEY, name)} sets ${fieldPath(SKILLS_KEY, name)}`;
