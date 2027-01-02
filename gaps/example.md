@@ -13,6 +13,9 @@ The template plug-in, a script in the package that the unit tier builds in place
 
 ### settled
 
+- `read-paths` what the derive reads for a request laid in the workspace `/home/example/project` and the user home `/home/example`, as the library's `readings` lists it and the sandbox lays a live run from it: under each directory relative to it, elsewhere absolute; a location the placement's own configuration names, or a folder that stands there, adds its entries (readings.test.ts holds the list to the derive's reads and to these spans):
+  - under the workspace: `AGENTS.md`
+  - under the user home: `.example/tools.json`, `.example/hooks.json`
 - `declared-tools` the file carries `agent.tools`, so the derived request offers the declared tools as listed and as recorded, the script's definition filling what a declaration of its own tool lacks, the profile's list where the file declares none; the live script offers its own and the home's tools file's, so a check counts a declared tool the script lacks as tools drift; one the file offers compares exactly
   - tests/api/request/request.test.ts plants `run_shell`, which the script lacks, and `list_files`, which a tools file offers, once as declared and once with a drifted description, an entry under `body.tools`
 - `home-owned` `tools`: the one class the template declares: the tool definitions the home's tools file adds beside the script's own, which the derive clones from the profile, so a difference there is the home's; verify.test.ts plants the file and the check row counts it with exit 0, and a planted prompt change still fails as drift

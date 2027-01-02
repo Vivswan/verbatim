@@ -21,8 +21,8 @@ const HG_ROOT_ARGS = ["log", "-r", "roots(all())", "-T", "{node}\n"];
 
 /** The files git reads its user-level configuration from under the user home, `.gitconfig` and `.config/git/config`; a live placement lays them, so the fenced harness's git reads what the derive's did. */
 export const GIT_CONFIGURATION_PATHS: readonly HomePath[] = [
-  { root: "userHome", path: ".gitconfig" },
-  { root: "userHome", path: join(".config", "git", "config") },
+  { root: "userHome", path: ".gitconfig", kind: "config file" },
+  { root: "userHome", path: join(".config", "git", "config"), kind: "config file" },
 ];
 
 // The id the harness mints for a root: its own `Hash.fast` over the kind-prefixed value (project.ts in the vendor's core).

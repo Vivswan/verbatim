@@ -68,7 +68,12 @@ import {
   resolveIn,
   type View,
 } from "../../contract/placement/view.ts";
-import { type HomePath, type Placement, spelledUnder } from "../../contract/records/records.ts";
+import {
+  type HomePath,
+  type Placement,
+  type ReadPath,
+  spelledUnder,
+} from "../../contract/records/records.ts";
 import { CONFIG_FILE } from "../config/file.ts";
 import {
   hooksFileBeside,
@@ -91,7 +96,12 @@ import { trimWhiteSpace } from "../store/util.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
 import type { OriginatedItem } from "./wire.ts";
 
-const AGENTS_FILES = ["AGENTS.override.md", "AGENTS.md"];
+// The two names as a directory is read for them: the override first, the plain file where it is absent.
+const AGENTS_PATHS: readonly ReadPath[] = [
+  { path: "AGENTS.override.md", kind: "instruction file" },
+  { path: "AGENTS.md", kind: "instruction fallback" },
+];
+const AGENTS_FILES = AGENTS_PATHS.map((entry) => entry.path);
 
 const PROJECT_DOC_SEPARATOR = "\n\n--- project-doc ---\n\n";
 
@@ -571,12 +581,21 @@ export const INSTALLATION_FILE = "installation_id";
  * places it there), and the `.agents/skills` host root under the user home.
  */
 export const HOME_PATHS: readonly HomePath[] = [
-  { root: "home", path: USER_SKILLS },
-  ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
-  { root: "home", path: INSTALLATION_FILE },
-  { root: "home", path: CONFIG_FILE },
-  { root: "home", path: hooksFileBeside("") },
-  { root: "userHome", path: AGENTS_SKILLS },
+  { root: "home", path: USER_SKILLS, kind: "skill root" },
+  ...AGENTS_PATHS.map((entry): HomePath => ({ root: "home", ...entry })),
+  { root: "home", path: INSTALLATION_FILE, kind: "config file" },
+  { root: "home", path: CONFIG_FILE, kind: "config file" },
+  { root: "home", path: hooksFileBeside(""), kind: "hook file" },
+  { root: "userHome", path: AGENTS_SKILLS, kind: "skill root" },
+];
+
+/** What Codex reads under the workspace for a request, the project root where the workspace is one: its AGENTS files, its project layer's config.toml, hooks file and skills, and its `.agents/skills` root. */
+export const WORKSPACE_PATHS: readonly ReadPath[] = [
+  ...AGENTS_PATHS,
+  { path: join(PROJECT_LAYER_DIR, CONFIG_FILE), kind: "config file" },
+  { path: hooksFileBeside(PROJECT_LAYER_DIR), kind: "hook file" },
+  { path: PROJECT_SKILLS, kind: "skill root" },
+  { path: AGENTS_SKILLS, kind: "skill root" },
 ];
 
 /** The exemplar the build keeps the installed set under: what the probe measured in the built home's system root. */

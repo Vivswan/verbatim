@@ -22,7 +22,7 @@ import {
   repositoryDirectoriesIn,
   type View,
 } from "../../contract/placement/view.ts";
-import type { Placement } from "../../contract/records/records.ts";
+import type { Placement, ReadPath } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
 import { isSetWord } from "../request/settings.ts";
@@ -32,6 +32,8 @@ import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 export const CONFIG_SKILLS_DIR = "skills";
 
 const WORKSPACE_SKILLS_DIR = join(".claude", "skills");
+/** The project skills root under the workspace, as the derive reads it. */
+export const WORKSPACE_SKILLS_PATH: ReadPath = { path: WORKSPACE_SKILLS_DIR, kind: "skill root" };
 const SKILL_FILE = "SKILL.md";
 /** The heading the listing opens with, the line a skills piece is known by wherever the harness sends one. */
 export const SKILLS_HEADER = "The following skills are available for use with the Skill tool:";

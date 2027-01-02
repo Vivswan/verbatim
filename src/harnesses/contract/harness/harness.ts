@@ -43,6 +43,7 @@ import {
   type Owned,
   type Placement,
   printHarnessRef,
+  type ReadPaths,
   type Rebind,
   type Roots,
   type SessionDocument,
@@ -666,6 +667,20 @@ export interface Harness {
    * @throws {Error} the configuration names a relative path that walks out of its home, which the sandbox lays nothing of
    */
   placementPaths(placement: Placement): readonly HomePath[];
+
+  /**
+   * The paths this harness's derive reads for a request under `placement`, in two lists: `laid`, what the fence
+   * lays from the homes (`placementPaths`, the same list), and `unlaid`, what the derive reads beyond them, each
+   * with what it is read as: the workspace's, relative to it (the names its walks read by rule there, the
+   * repository root where the workspace is one, since a workspace inside a repository is refused before any derive),
+   * and, absolute, the locations its walks and the placement's configuration name beyond it (an ancestor's
+   * instruction files, a prompt file a setting points at, the folders a manifest or a repository config names), as
+   * the derive finds them for this placement, its configuration read once for both lists. The fence shows the
+   * workspace as it stands and binds the rest where it stands; `readingsOf` joins the two for a caller.
+   *
+   * @throws {Error} the placement's configuration names what the derive refuses, by the derive's own message
+   */
+  readPaths(placement: Placement): ReadPaths;
 
   /**
    * The wire paths whose content an owner other than the derive decides under a live comparison, by class and owner:

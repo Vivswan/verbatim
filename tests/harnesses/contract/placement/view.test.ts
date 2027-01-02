@@ -330,7 +330,7 @@ test("identityOf tells a home entry's files as the fence lays them and a workspa
   symlinkSync("own.md", join(home, "rules", "twin.md"));
   symlinkSync(join(tree.workspace, "notes.txt"), join(home, "rules", "notes.md"));
   const placement = { ...hostPlacement(tree), home };
-  const view = viewOf(placement, [{ root: "home", path: "rules" }]);
+  const view = viewOf(placement, [{ root: "home", path: "rules", kind: "rule root" }]);
   const homes = homeViewOf(view, placement);
 
   expect(identityOf(homes, join(home, "rules", "twin.md"))).toBe(
@@ -350,7 +350,10 @@ test("identityOf tells a home entry's files as the fence lays them and a workspa
   const linked = join(tree.root, "linked-home");
   symlinkSync(tree.userHome, linked);
   const spelled = { ...placement, home: join(linked, ".harness") };
-  const spelledHomes = homeViewOf(viewOf(spelled, [{ root: "home", path: "rules" }]), spelled);
+  const spelledHomes = homeViewOf(
+    viewOf(spelled, [{ root: "home", path: "rules", kind: "rule root" }]),
+    spelled,
+  );
   const viaLink = identityOf(spelledHomes, join(linked, ".harness", "rules", "own.md"));
   expect(viaLink).toBe(identityOf(spelledHomes, join(home, "rules", "own.md")));
   expect(isLaidIdentity(viaLink)).toBe(true);

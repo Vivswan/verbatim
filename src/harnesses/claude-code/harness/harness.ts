@@ -25,6 +25,7 @@ import {
   historyOf,
   OWN_SLOT_RULES,
   placementPaths,
+  readPaths,
   slotProse,
   slotSite,
 } from "../request/derive.ts";
@@ -81,6 +82,7 @@ export const harness: Harness = {
   slotRules: OWN_SLOT_RULES,
   slotProse,
   placementPaths,
+  readPaths,
   // The home owns the tool list its plugins and MCP servers extend and the user_id member whose device and account
   // ids the config file holds. A system block a caller's home also moves stays undeclared until the block is known.
   //

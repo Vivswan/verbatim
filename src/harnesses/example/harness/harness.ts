@@ -5,7 +5,13 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
-import { deriveRequest, placementPaths, slotSite, unstableSpan } from "../request/request.ts";
+import {
+  deriveRequest,
+  placementPaths,
+  readPaths,
+  slotSite,
+  unstableSpan,
+} from "../request/request.ts";
 import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readSession } from "../session/read.ts";
@@ -38,6 +44,7 @@ export const harness: Harness = {
   providers: [{ id: "example-provider", compaction: "local" }],
   slots: ["cwd", "home", "model", "date"],
   placementPaths,
+  readPaths,
   slotSite,
   // The home's tools file extends the live tool list and the derive clones the profile's, so the list is the home's;
   // the script's headless run sends nothing a terminal's would not, so the launcher owns no leaf.

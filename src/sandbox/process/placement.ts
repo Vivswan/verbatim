@@ -291,10 +291,14 @@ async function checkGiven(root: PlacementRoot, dir: string): Promise<void> {
   if (!info.isDirectory()) throw new Error(`the ${ROOT_NAMES[root]} ${dir} is not a directory`);
 }
 
-// A derive on this host finds a repository above the tree (a project id's origin, an instruction walk's root) where
-// a fenced run, which has the tree alone, finds none, so the two would differ by construction: a tree inside a
-// repository, by the markers the plug-in's own walks stop at, is refused before either reads it.
-function checkRepository(plugin: Plugin, tree: string): void {
+/**
+ * Refuses a tree inside a repository, by the markers the plug-in's own walks stop at: a derive on this host finds
+ * the repository above the tree (a project id's origin, an instruction walk's root) where a fenced run, which has
+ * the tree alone, finds none, so the two would differ by construction, and neither reads it.
+ *
+ * @throws {Error} the tree sits inside a repository whose root is above it
+ */
+export function checkRepository(plugin: Plugin, tree: string): void {
   const root = repositoryRoot(tree, plugin.repositoryMarkers);
   if (root === undefined || root === tree) return;
 

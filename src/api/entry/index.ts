@@ -93,6 +93,9 @@ export {
   type Owned,
   parseHarnessRef,
   printHarnessRef,
+  type Reading,
+  type ReadingHome,
+  type ReadingKind,
   type SessionDocument,
   type SessionStream,
   type SessionTail,
@@ -225,6 +228,7 @@ export {
   profileCheck,
   profileShow,
 } from "../profile/profile.ts";
+export { type ReadingsOptions, readings } from "../request/readings.ts";
 export {
   type CalendarDay,
   CalendarDayError,

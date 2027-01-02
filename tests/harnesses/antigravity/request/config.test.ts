@@ -13,20 +13,24 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { attempt, attemptAsync } from "es-toolkit";
+import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
-import { externalRuns } from "../../../../src/harnesses/antigravity/request/config.ts";
+import { externalRuns, readPaths } from "../../../../src/harnesses/antigravity/request/config.ts";
+import { AGENTS_DIRS } from "../../../../src/harnesses/antigravity/request/discovery.ts";
 import {
   type ExternalRun,
   ExternalRunError,
 } from "../../../../src/harnesses/contract/harness/harness.ts";
+import { placementOf, readingsOf } from "../../../../src/harnesses/contract/placement/readings.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
+import { gapsPage, rowsUnder } from "../../../helpers/repo/gaps_rows.ts";
 import {
   emptyDocument,
   filledFor,
@@ -888,5 +892,78 @@ test("a plug-in's manifest is the first loadable one of its locations, and a col
       join(root, ".agents", "plugins", "beta", "plugin.json"),
       join(root, "tools", "good", "plugin.json"),
     ]);
+  });
+});
+
+// The `rule-locations` row says the home's two manifests go unread and unlaid; a reading listed there would have the
+// sandbox lay them and the live prompt hold what the derive's does not, while each standing workspace folder's is
+// read, under every spelling.
+test("the home manifests the rule-locations row names stay out of the readings: none under the user home, each under each of the four workspace folder spellings that stand", async () => {
+  const lists = rowsUnder(gapsPage(harness.name), harness.name);
+  const row = [...(lists?.values() ?? [])]
+    .flat()
+    .find((candidate) => candidate.kind === "rule-locations");
+  if (row === undefined) throw new Error("the page has no rule-locations row");
+  const manifests = row.spans.filter((span) => span.endsWith(".json"));
+  expect(manifests.length).toBeGreaterThan(0);
+
+  await withScratch((dir) => {
+    const roots = { workspace: join(dir, "project"), userHome: join(dir, "home") };
+    for (const folder of [...AGENTS_DIRS, ".gemini/config"]) {
+      mkdirSync(join(roots.workspace, folder), { recursive: true });
+      mkdirSync(join(roots.userHome, folder), { recursive: true });
+    }
+    const list = readingsOf(harness, placementOf(harness, roots));
+    const pathsUnder = (home: "workspace" | "user"): string[] =>
+      list.filter((reading) => reading.home === home).map((reading) => reading.path);
+
+    expect(pathsUnder("user").filter((path) => manifests.includes(basename(path)))).toEqual([]);
+    expect(pathsUnder("workspace")).toEqual(
+      expect.arrayContaining(
+        AGENTS_DIRS.flatMap((folder) => manifests.map((manifest) => join(folder, manifest))),
+      ),
+    );
+  });
+});
+
+// A folder entry's nested `include_only` items are probed as rule files but for those its own `exclude` or the
+// manifest's hides (measured on 1.6.7, as the rules block reads them); a file entry and one at which nothing stands
+// are probed themselves and no further, so a nested item under either is no reading.
+test("a rules manifest entry lists its nested items as the derive probes them: under a folder, the excludes' left out; none under a file entry or a missing one", async () => {
+  await withScratch((dir) => {
+    const root = join(dir, "repo");
+    const placement: Placement = {
+      home: join(dir, "home"),
+      userHome: join(dir, "home"),
+      workspace: root,
+      tree: root,
+    };
+    layUnder(root, {
+      ".git/HEAD": "ref: refs/heads/main\n",
+      ".agents/rules.json": JSON.stringify({
+        entries: [
+          {
+            path: "folder",
+            include_only: ["nested/gone", "nested/kept.md", "nested/wide"],
+            exclude: ["gone"],
+          },
+          { path: "file.md", include_only: ["nested/under-file"] },
+          { path: "missing", include_only: ["nested/under-missing"] },
+        ],
+        exclude: ["wide"],
+      }),
+      "folder/.keep": "",
+      "file.md": "rule\n",
+    });
+    const rules = readPaths(placement).unlaid.filter(
+      (entry) => entry.kind === "instruction file" || entry.kind === "rule root",
+    );
+
+    expect(rules.filter((entry) => entry.path.includes("nested"))).toEqual([
+      { path: join(root, "folder", "nested", "kept.md"), kind: "instruction file" },
+    ]);
+    expect(rules).toContainEqual({ path: join(root, "folder"), kind: "rule root" });
+    expect(rules).toContainEqual({ path: join(root, "file.md"), kind: "instruction file" });
+    expect(rules).toContainEqual({ path: join(root, "missing"), kind: "rule root" });
   });
 });

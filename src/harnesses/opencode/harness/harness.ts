@@ -13,7 +13,12 @@ import { streamingRead } from "../../contract/records/stream.ts";
 import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discovery.ts";
 import { launchVariables, runEnvironmentOf, startEnvironment } from "../launch/environment.ts";
 import { continuous, launch } from "../launch/launch.ts";
-import { configurationUnder, placementPaths, preparedPlacement } from "../launch/placement.ts";
+import {
+  configurationUnder,
+  placementPaths,
+  preparedPlacement,
+  readPaths,
+} from "../launch/placement.ts";
 import { probe } from "../launch/probe.ts";
 import { SUITE } from "../launch/suite.ts";
 import { deriveRequest } from "../request/derive/derive.ts";
@@ -156,6 +161,7 @@ export const harness: Harness = {
     ),
   slots: ["cwd", "home", "model", "date", "os", "shell", "git", "temp"],
   placementPaths,
+  readPaths,
   // The config's MCP servers and tool switches change the tool list; the skills listing and instruction sections
   // share their system block with the prompt, undeclared.
   owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],

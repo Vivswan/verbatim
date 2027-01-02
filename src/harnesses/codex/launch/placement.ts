@@ -3,10 +3,10 @@
 import { userGitPaths } from "../../../git/config.ts";
 import { repositoryAt } from "../../../git/repository.ts";
 import { viewOf } from "../../contract/placement/view.ts";
-import type { HomePath, Placement } from "../../contract/records/records.ts";
+import type { HomePath, Placement, ReadPaths } from "../../contract/records/records.ts";
 import { type HomeConfig, homeConfig } from "../config/file.ts";
-import { configuredHomePaths } from "../config/settings.ts";
-import { HOME_PATHS } from "../request/customizations.ts";
+import { configuredHomePaths, configuredPromptPath } from "../config/settings.ts";
+import { HOME_PATHS, WORKSPACE_PATHS } from "../request/customizations.ts";
 
 /**
  * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
@@ -26,8 +26,28 @@ export function placementPaths(
   return [
     ...HOME_PATHS,
     ...userGitPaths(placement.userHome, repositoryAt(placement.tree)).map(
-      (path) => ({ root: "userHome", path }) as const,
+      (path) => ({ root: "userHome", path, kind: "config file" }) as const,
     ),
     ...configuredHomePaths(config),
   ];
+}
+
+/**
+ * What Codex reads for a request, the home's config.toml read once: the homes' entries (`placementPaths`) and,
+ * beyond them, the workspace's own (`WORKSPACE_PATHS`) and the compaction prompt file config.toml names by an
+ * absolute path, read where it stands.
+ *
+ * @throws as `placementPaths` and `configuredPromptPath`
+ */
+export function readPaths(placement: Placement): ReadPaths {
+  const config = homeConfig(viewOf(placement), placement);
+  const prompt = configuredPromptPath(config);
+
+  return {
+    laid: placementPaths(placement, config),
+    unlaid: [
+      ...WORKSPACE_PATHS,
+      ...(prompt === undefined ? [] : [{ path: prompt, kind: "config file" } as const]),
+    ],
+  };
 }

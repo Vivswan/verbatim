@@ -172,13 +172,64 @@ export function normalizedClaim(workspace: string): string {
 export type HomeRoot = "home" | "userHome";
 
 /**
+ * What a derive reads a path of a placement as, the kinds a caller lays there: an instruction file, the file a
+ * directory is read for where its instruction file is absent, a folder of rules, a folder of skills, a hooks file,
+ * a settings file, the memory file, a folder of agents, and any other configuration the derive reads, a folder of
+ * plug-ins included.
+ */
+export type ReadingKind =
+  | "instruction file"
+  | "instruction fallback"
+  | "rule root"
+  | "skill root"
+  | "hook file"
+  | "settings file"
+  | "memory file"
+  | "agent folder"
+  | "config file";
+
+/**
+ * A path a derive reads, a file or a directory read whole, with what it reads it as: relative to the root it is
+ * read under, or absolute where a configuration or a walk names a location of its own (an ancestor's instruction
+ * file, a prompt file a setting points at, a personal folder a repository config names).
+ */
+export interface ReadPath {
+  readonly path: string;
+  readonly kind: ReadingKind;
+}
+
+/**
  * A path under one of the placement's homes, relative to it: a file, or a directory read whole; what a plug-in lists.
  * `at` is where the entry sits under its root in another placement, for the one kind of entry that moves with the
  * placement (a memory file under the slug of the placement's project root); absent, the same path in every placement.
  */
-export interface HomePath extends PlacementPath {
+export interface HomePath extends PlacementPath, ReadPath {
   readonly root: HomeRoot;
   at?(placement: Placement): string;
+}
+
+/**
+ * What a plug-in's derive reads for a request under a placement, in the plug-in's own two lists: what the fence
+ * lays from the homes (`placementPaths`), and what it reads beyond them (`unlaid`: the workspace's files, relative
+ * to the workspace, and the locations its walks and the placement's configuration name, absolute), each read from
+ * the placement given, its configuration read once for both.
+ */
+export interface ReadPaths {
+  readonly laid: readonly HomePath[];
+  readonly unlaid: readonly ReadPath[];
+}
+
+/**
+ * Where a reading lies: under the workspace a request claims or under the user home (the plug-in's default layout
+ * puts the harness home there), its path relative to that directory (`.` for the directory itself); or elsewhere, a
+ * location the derive reads outside both (an ancestor's instruction file, a file a configuration names), its path
+ * absolute. A path the derive reads in two roles is two readings, one per kind.
+ */
+export type ReadingHome = "workspace" | "user" | "elsewhere";
+
+/** One path a harness's derive reads for a request, by where it lies, with what it reads it as: what a caller laying a placement holds a leftover file against. */
+export interface Reading extends ReadPath {
+  readonly home: ReadingHome;
 }
 
 /** One extra request header the harness sends on every call, as given; a repeated name is one entry per value. */

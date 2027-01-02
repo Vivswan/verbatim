@@ -39,7 +39,7 @@ import {
   readTextAt,
   type View,
 } from "../../contract/placement/view.ts";
-import type { Placement } from "../../contract/records/records.ts";
+import { normalizedClaim, type Placement, type ReadPath } from "../../contract/records/records.ts";
 import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
 import { FRONTMATTER } from "../listings/frontmatter.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
@@ -62,7 +62,8 @@ const MEMORY_FILE = join("memory", "MEMORY.md");
 // in a way no capture measured, so either refuses.
 const PROJECT_FILES = [PROJECT_FILE, join(".claude", PROJECT_FILE)] as const;
 const AGENTS_FILE = "AGENTS.md";
-const UNMEASURED_FILES = ["CLAUDE.local.md", join(".claude", AGENTS_FILE)] as const;
+const LOCAL_FILE = "CLAUDE.local.md";
+const UNMEASURED_FILES = [LOCAL_FILE, join(".claude", AGENTS_FILE)] as const;
 // An import by the memory page's grammar: `@` and a path anywhere outside a code span or a fenced block, the
 // path running to the first space unless a backslash escapes it, a quoted path not imported (so an `@` after a
 // quote, or inside a word such as an address, is none); the derive expands none, so a file carrying one refuses.
@@ -70,6 +71,14 @@ const IMPORT = /(?<![\w"'])@(?:[^\s\\"']|\\ )+/;
 const FENCE_START = /^ {0,3}[`~]{3}/;
 // The rules directory under the workspace the harness loads path-less rules from at launch, in a way no capture measured.
 const WORKSPACE_RULES_DIR = join(".claude", "rules");
+/** The paths under the workspace the instruction walk reads: the project files, AGENTS.md standing in for them, the two files no capture measured, and the rules folder. */
+export const WORKSPACE_INSTRUCTION_PATHS: readonly ReadPath[] = [
+  ...PROJECT_FILES.map((path): ReadPath => ({ path, kind: "instruction file" })),
+  { path: AGENTS_FILE, kind: "instruction fallback" },
+  { path: LOCAL_FILE, kind: "instruction file" },
+  { path: join(".claude", AGENTS_FILE), kind: "instruction file" },
+  { path: WORKSPACE_RULES_DIR, kind: "rule root" },
+];
 const INSTRUCTIONS_HEADER =
   "Codebase and user instructions are shown below. Be sure to adhere to these instructions. IMPORTANT: These instructions OVERRIDE any default behavior and you MUST follow them exactly as written.";
 const QUOTE = "> ";
@@ -719,8 +728,8 @@ function workspaceUnmeasured(view: View, placement: Placement): string | undefin
 
 // The directories above the workspace, outermost first, up to but not including the root: the memory page's walk,
 // which the fence's fresh entry empties unless the launch declares what the walk reads (`instructionReaches`).
-function directoriesAbove(view: View): string[] {
-  return ancestorDirectories(dirname(view.claim))
+function directoriesAbove(claim: string): string[] {
+  return ancestorDirectories(dirname(claim))
     .filter((directory) => directory !== sep)
     .reverse();
 }
@@ -769,7 +778,7 @@ interface InstructionWalk {
 // `refuse`, the derive's side, the first finding refuses; the launch's side probes alone and declares what it read.
 function instructionWalk(view: View, placement: Placement, refuse: boolean): InstructionWalk {
   const home = resolve(placement.home);
-  const directories = directoriesAbove(view).filter((directory) => {
+  const directories = directoriesAbove(view.claim).filter((directory) => {
     const found = orDenied(() => unmeasuredIn(view, directory, directory, home));
     if (found === DENIED) return false;
     if (found !== undefined && refuse) refuseResume(found);
@@ -852,6 +861,29 @@ function quotedOrder(read: ReadInstructions): InstructionFile[] {
 
 function contentsOf(file: InstructionFile & PresentFile): string {
   return `Contents of ${file.named} ${PARENTHETICAL[file.type]}:\n\n${file.content}`;
+}
+
+/**
+ * The paths the instruction walk probes in each directory above the workspace, absolute, in the order the walk
+ * reads them: the project files (the config directory's own CLAUDE.md apart, quoted as the user file), AGENTS.md
+ * standing in for them, the two files no capture measured, and the rules folder (the config directory's own apart).
+ */
+export function instructionPathsAbove(placement: Placement): ReadPath[] {
+  const home = resolve(placement.home);
+  const userRules = join(home, USER_RULES_DIR);
+
+  return directoriesAbove(normalizedClaim(placement.workspace)).flatMap((directory): ReadPath[] => [
+    ...aboveCandidates(directory, home).map(
+      (path): ReadPath => ({ path, kind: "instruction file" }),
+    ),
+    { path: join(directory, AGENTS_FILE), kind: "instruction fallback" },
+    ...UNMEASURED_FILES.map(
+      (file): ReadPath => ({ path: join(directory, file), kind: "instruction file" }),
+    ),
+    ...(join(directory, WORKSPACE_RULES_DIR) === userRules
+      ? []
+      : [{ path: join(directory, WORKSPACE_RULES_DIR), kind: "rule root" } as const]),
+  ]);
 }
 
 /** The instruction-file reminder the first user message opens with, when the config directory, a directory above the workspace, or the workspace has a CLAUDE.md, read over the placement's view. */

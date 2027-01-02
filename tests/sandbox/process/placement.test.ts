@@ -95,7 +95,10 @@ function treeWith(
 async function homeLayout(home: string, listed: string): Promise<HomeLaid[]> {
   const workspace = join(dirname(home), "work");
   mkdirSync(workspace, { recursive: true });
-  const reads = { ...example, placementPaths: (): HomePath[] => [{ root: "home", path: listed }] };
+  const reads = {
+    ...example,
+    placementPaths: (): HomePath[] => [{ root: "home", path: listed, kind: "config file" }],
+  };
   const placement = { home, userHome: home, workspace, tree: workspace };
   const lay = await placementLayout(reads, placement);
 
@@ -160,10 +163,10 @@ test("the live placement lays only the listed home paths, an empty one as a dire
 
   const lay = await placementLayout(
     reads([
-      { root: "userHome", path: ".agents/skills" },
-      { root: "userHome", path: ".agents/plugins" },
-      { root: "home", path: "AGENTS.md" },
-      { root: "home", path: "missing" },
+      { root: "userHome", path: ".agents/skills", kind: "skill root" },
+      { root: "userHome", path: ".agents/plugins", kind: "config file" },
+      { root: "home", path: "AGENTS.md", kind: "instruction file" },
+      { root: "home", path: "missing", kind: "config file" },
     ]),
     placement,
   );
@@ -180,7 +183,10 @@ test("the live placement lays only the listed home paths, an empty one as a dire
   // The control lists the stray directory and so walks the stray beside the listed paths. The walk opens no file,
   // so the unreadable one is reached only where the tree is made, and a process that may read a mode-000 file
   // (root) lays it there instead.
-  const strays = await placementLayout(reads([{ root: "userHome", path: "stray" }]), placement);
+  const strays = await placementLayout(
+    reads([{ root: "userHome", path: "stray", kind: "config file" }]),
+    placement,
+  );
   expect(
     strays(placement)
       .filter((file) => file.root === "userHome")
@@ -238,12 +244,22 @@ test("a placement path moves by its at() for the sandbox placement, a directory'
   const slugged = {
     ...example,
     placementPaths: (placement: Placement): HomePath[] => [
-      { root: "home", path: slug(placement, "MEMORY.md"), at: (other) => slug(other, "MEMORY.md") },
-      { root: "home", path: slug(placement, "skills"), at: (other) => slug(other, "skills") },
+      {
+        root: "home",
+        path: slug(placement, "MEMORY.md"),
+        at: (other) => slug(other, "MEMORY.md"),
+        kind: "memory file",
+      },
+      {
+        root: "home",
+        path: slug(placement, "skills"),
+        at: (other) => slug(other, "skills"),
+        kind: "skill root",
+      },
       ...readFileSync(join(placement.home, "names.txt"), "utf8")
         .trim()
         .split("\n")
-        .map((path) => ({ root: "home", path }) as const),
+        .map((path) => ({ root: "home", path, kind: "config file" }) as const),
     ],
   };
   for (const [path, text] of [
@@ -687,7 +703,9 @@ async function observe(kind: Kind, reach: Reach): Promise<Outcome> {
   const under = `${REACHES[reach].under}${name}`;
   const plugin = {
     ...example,
-    placementPaths: (): HomePath[] => [{ root: "home", path: REACHES[reach].listed ?? name }],
+    placementPaths: (): HomePath[] => [
+      { root: "home", path: REACHES[reach].listed ?? name, kind: "config file" },
+    ],
   };
   const placement = placedAt(home, work);
 
@@ -732,7 +750,9 @@ test("the layout lays nothing of the workspace, a file nobody may read and a lin
   plant(join(home, "AGENTS.md"), "home rules");
   const reads = {
     ...example,
-    placementPaths: (): HomePath[] => [{ root: "home", path: "AGENTS.md" }],
+    placementPaths: (): HomePath[] => [
+      { root: "home", path: "AGENTS.md", kind: "instruction file" },
+    ],
   };
   const placement = { home, userHome: home, workspace, tree: workspace };
 

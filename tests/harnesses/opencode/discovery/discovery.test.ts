@@ -328,20 +328,27 @@ test("projectConfigurationsOf lists the claim's files, its .opencode directory's
   // The sandbox's home holds what the placement lays and no more, so `~/h.txt` is empty there, as the fenced run
   // reads it.
   const own = (placement: Placement, home: string) => [
-    { path: join(claim, "opencode.json"), text: `{ "a": 1, "m": , "t": 4, "h": ${home} }` },
+    {
+      path: join(claim, "opencode.json"),
+      text: `{ "a": 1, "m": , "t": 4, "h": ${home} }`,
+      references: ["a.txt", "missing.txt", "dumb.txt"]
+        .map((name) => join(claim, name))
+        .concat(join(placement.userHome, "h.txt")),
+    },
     {
       path: join(claim, ".opencode", "opencode.jsonc"),
       text: `{ "b": 2, "e": "", "home": "${placement.userHome}", "config": "${join(placement.userHome, ".config")}", "pin": "${join(placement.userHome, ".config", "opencode", "opencode.json")}", "seam": "" }`,
+      references: [],
     },
   ];
   try {
     process.env.TERM = "xterm";
     expect(projectConfigurationsOf(both.caller, environmentOf(both.caller))).toEqual([
-      { path: join(team, "opencode.json"), text: '{ "c": 3 }' },
+      { path: join(team, "opencode.json"), text: '{ "c": 3 }', references: [] },
       ...own(both.caller, "6"),
     ]);
     expect(projectConfigurationsOf(both.sandbox, environmentOf(both.sandbox))).toEqual([
-      { path: join(team, "opencode.json"), text: '{ "c": 3 }' },
+      { path: join(team, "opencode.json"), text: '{ "c": 3 }', references: [] },
       ...own(both.sandbox, ""),
     ]);
   } finally {

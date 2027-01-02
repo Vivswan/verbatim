@@ -60,6 +60,7 @@ import {
   hostFileOf,
   hostRealOf,
   identityOf,
+  isDirectoryAt,
   isMissingCode,
   isUnresolved,
   type Listed,
@@ -77,6 +78,7 @@ import {
 import {
   type HomePath,
   type Placement,
+  type ReadPath,
   type Rebind,
   type Roots,
   spelledUnder,
@@ -88,6 +90,8 @@ import { homeUnder } from "../harness/records.ts";
 // harness home holds the store alone.
 const CONFIG_DIR = join(".config", "opencode");
 const CLAUDE_DIR = ".claude";
+const AGENTS_DIR = ".agents";
+const PROJECT_DIR = ".opencode";
 const COMPATIBILITY_SKILLS = "skills";
 const SKILL_FOLDERS = ["skill", "skills"] as const;
 // The harness's discovery, the system layer off (the config directory and the `.opencode` folders are what the
@@ -106,17 +110,43 @@ const ORIGIN = "origin";
 
 /** What marks the repository root the harness's project resolve walks up to from its working directory: a `.git` entry (a directory, or a linked worktree's file) or a `.hg` entry of any kind, the first found upward (project.ts resolve). */
 export const REPOSITORY_MARKERS: readonly RepositoryMarker[] = [GIT_MARKER, HG_MARKER];
-// The global instruction files under the user home, the first readable quoted (config/plugin/instruction.ts), and the
-// home's own skill roots, which the two families read as the home's.
-const GLOBAL_INSTRUCTIONS = [join(CONFIG_DIR, "AGENTS.md"), join(CLAUDE_DIR, "CLAUDE.md")] as const;
-const HOME_SKILL_ROOTS = [
+// The instruction files a directory is read for, the first readable quoted (config/plugin/instruction.ts): AGENTS.md,
+// else CLAUDE.md, under the user home's config directory and compatibility tree, and in each directory walked by the
+// vendor's own names in its order, the first the file and the rest standing in for it.
+const GLOBAL_INSTRUCTIONS: readonly ReadPath[] = [
+  { path: join(CONFIG_DIR, "AGENTS.md"), kind: "instruction file" },
+  { path: join(CLAUDE_DIR, "CLAUDE.md"), kind: "instruction fallback" },
+];
+/** The instruction files a directory the instruction walk reaches is read for, relative to it, in the vendor's order: the first the file, the rest standing in for it. */
+export const INSTRUCTION_FILES: readonly ReadPath[] = InstructionDiscovery.filenames({
+  claude: true,
+}).map((path, index) => ({
+  path,
+  kind: index === 0 ? "instruction file" : "instruction fallback",
+}));
+// The skill roots the two families read as the home's, and those they read in each directory walked.
+const HOME_SKILL_ROOTS: readonly ReadPath[] = [
   join(CLAUDE_DIR, COMPATIBILITY_SKILLS),
-  join(".agents", COMPATIBILITY_SKILLS),
+  join(AGENTS_DIR, COMPATIBILITY_SKILLS),
   ...SKILL_FOLDERS.map((folder) => join(CONFIG_DIR, folder)),
-] as const;
+].map((path) => ({ path, kind: "skill root" }));
+const WALKED_SKILL_ROOTS: readonly ReadPath[] = [
+  join(CLAUDE_DIR, COMPATIBILITY_SKILLS),
+  join(AGENTS_DIR, COMPATIBILITY_SKILLS),
+  ...SKILL_FOLDERS.map((folder) => join(PROJECT_DIR, folder)),
+].map((path) => ({ path, kind: "skill root" }));
+// The configuration files the discovery names in each directory walked, and under a project folder standing there.
+const WALKED_CONFIGURATIONS: readonly ReadPath[] = ConfigDiscovery.names.map((path) => ({
+  path,
+  kind: "config file",
+}));
+const PROJECT_CONFIGURATIONS: readonly ReadPath[] = ConfigDiscovery.names.map((name) => ({
+  path: join(PROJECT_DIR, name),
+  kind: "config file",
+}));
 
 /** What the derive reads under the user home, which the live placement lays there: the global instruction files and the home's skill roots. */
-export const HOME_PATHS: readonly string[] = [...GLOBAL_INSTRUCTIONS, ...HOME_SKILL_ROOTS];
+export const HOME_PATHS: readonly ReadPath[] = [...GLOBAL_INSTRUCTIONS, ...HOME_SKILL_ROOTS];
 
 // What the view's errors name themselves as, and the mode a directory the fence makes fresh reports.
 const MODULE = "FileSystem";
@@ -195,6 +225,9 @@ export type ProjectRoot =
 export interface ProjectConfiguration {
   readonly path: string;
   readonly text: string;
+
+  /** The path of each `{file:}` token's file as the package resolved it, in text order, read or not. */
+  readonly references: readonly string[];
 }
 
 /** The discovery over one placement, read once for a request: the project the claim sits in, the project configuration files, the skills over the built-in ones, and the instruction block. */
@@ -654,7 +687,7 @@ function projectConfigurationsIn(
       const entry = statOf(view, path);
       if (entry === FRESH || !entry.stats.isFile()) return [];
 
-      const { text } = substituted(
+      const { text, references } = substituted(
         view.userHome,
         path,
         DECODER.decode(hostBytes(entry.host)),
@@ -662,7 +695,7 @@ function projectConfigurationsIn(
         () => view,
       );
 
-      return [{ path, text }];
+      return [{ path, text, references }];
     } catch (cause) {
       if (isMissingCode(cause) || isUnresolved(cause)) return [];
 
@@ -1376,4 +1409,19 @@ export function resolvedProject(placement: ViewRoots): ProjectRoot {
   const view = viewOf(placement);
 
   return projectOf(view, homeViewOf(view, placement));
+}
+
+/**
+ * What the harness's discovery probes in `directory`, one of the directories it walks from the workspace up to the
+ * root (config/discovery.ts), absolute: the configuration files by the vendor's names, the two compatibility roots,
+ * the project folder's skill folders, and, where the project folder stands in `view`, its configuration files,
+ * which the discovery reads under a present folder alone.
+ */
+export function walkedPaths(view: View, directory: string): ReadPath[] {
+  const project = isDirectoryAt(view, join(directory, PROJECT_DIR)) ? PROJECT_CONFIGURATIONS : [];
+
+  return [...WALKED_CONFIGURATIONS, ...project, ...WALKED_SKILL_ROOTS].map((entry) => ({
+    ...entry,
+    path: join(directory, entry.path),
+  }));
 }

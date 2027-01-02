@@ -18,7 +18,7 @@ import {
   readTextAt,
   type View,
 } from "../../contract/placement/view.ts";
-import type { Placement } from "../../contract/records/records.ts";
+import type { Placement, ReadPath } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 
@@ -26,6 +26,8 @@ import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
 export const CONFIG_AGENTS_DIR = "agents";
 
 const WORKSPACE_AGENTS_DIR = join(".claude", "agents");
+/** The project agents folder under the workspace, as the derive reads it. */
+export const WORKSPACE_AGENTS_PATH: ReadPath = { path: WORKSPACE_AGENTS_DIR, kind: "agent folder" };
 const AGENT_SUFFIX = ".md";
 const HEADER = "Available agent types for the Agent tool:\n";
 const ENTRY_PREFIX = "- ";

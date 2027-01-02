@@ -1201,7 +1201,22 @@ function placedPromptFile(
     );
   }
 
-  return { path: join(base, inside), placed: { root, path: inside }, sets };
+  return { path: join(base, inside), placed: { root, path: inside, kind: "config file" }, sets };
+}
+
+/**
+ * The compaction prompt file config.toml names by an absolute path, as Codex spells it, which the derive reads
+ * where it stands; none for a relative one (`configuredHomePaths`) or no key.
+ *
+ * @throws {Error} the path names a directory, as `promptFileOf` refuses it
+ */
+export function configuredPromptPath(config: HomeConfig): string | undefined {
+  const file = config.table?.[COMPACT_PROMPT_FILE_KEY];
+  if (typeof file !== "string" || !isAbsolute(file)) return undefined;
+
+  promptFileOf(config, file);
+
+  return resolve(file);
 }
 
 /**

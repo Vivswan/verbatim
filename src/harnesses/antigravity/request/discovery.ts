@@ -46,18 +46,16 @@ export const REPOSITORY_MARKERS: readonly RepositoryMarker[] = [
   { name: ".jj", directory: true },
 ];
 
-// The customization folders agy reads at each directory: `.agents`, and the three names the discovery page says it
-// also recognizes (the rule and skill manifests measured under `.agent` and `_agents` on 1.6.7).
-const AGENTS_DIRS: readonly string[] = [".agents", ".agent", "_agents", "_agent"];
+/** The customization folders agy reads at each directory: `.agents`, and the three names the discovery page says it also recognizes (the rule and skill manifests measured under `.agent` and `_agents` on 1.6.7). */
+export const AGENTS_DIRS: readonly string[] = [".agents", ".agent", "_agents", "_agent"];
 
 /** The discovery manifests, one per kind, each a `plugins.json`-shaped file in a customization folder. */
 export const PLUGINS_MANIFEST = "plugins.json";
 export const RULES_MANIFEST = "rules.json";
 export const SKILLS_MANIFEST = "skills.json";
 
-// The repository's own config at its root (the discovery page), naming the personal customization folder: a path
-// from the root with `{user}` standing for the caller's account (`callerUser`, the fence handed the same).
-const REPOSITORY_CONFIG = join(".gemini", "config.json");
+/** The repository's own config at its root (the discovery page), naming the personal customization folder: a path from the root with `{user}` standing for the caller's account (`callerUser`, the fence handed the same). */
+export const REPOSITORY_CONFIG = join(".gemini", "config.json");
 const PERSONAL_DIR_KEY = "personal_customization_dir";
 const USER_TOKEN = "{user}";
 
@@ -377,14 +375,12 @@ export function namesUnder(reader: Reader, spelling: string): string[] {
   }
 }
 
-/**
- * The directories agy reads from the repository root down to the workspace, each as agy spells it: the root is the
- * nearest of the workspace and its ancestors in the reader's view holding a marker (`REPOSITORY_MARKERS`,
- * `repositoryDirectoriesIn`), the workspace alone without one. The ancestors are the view's: this host's as far as
- * they lead, a marker probed above the claim declared for the launch, which binds it where it stands, so a fenced
- * run climbs to the same root; a fence's own table holds its fresh chain, with no marker.
- */
-export function repositoryDirectories(reader: Reader): string[] {
+// The directories agy reads from the repository root down to the workspace, each as agy spells it: the root is the
+// nearest of the workspace and its ancestors in the reader's view holding a marker (`REPOSITORY_MARKERS`,
+// `repositoryDirectoriesIn`), the workspace alone without one. The ancestors are the view's: this host's as far as
+// they lead, a marker probed above the claim declared for the launch, which binds it where it stands, so a fenced
+// run climbs to the same root; a fence's own table holds its fresh chain, with no marker.
+function repositoryDirectories(reader: Reader): string[] {
   return repositoryDirectoriesIn(reader.view, reader.claim, REPOSITORY_MARKERS).map((directory) =>
     named(reader, directory),
   );
@@ -530,17 +526,13 @@ function personalPath(directory: string, named: string): string {
   return directory.replaceAll(USER_TOKEN, () => user);
 }
 
-/**
- * The repository's personal customization folder, where its root config names one (the discovery page): the path
- * from the root, joined as agy joins it, `{user}` replaced by this process's user where the token stands (an empty
- * USER read as unset, GAPS `external-runs`); nothing without the file or the key, a `.gemini` that is no directory
- * included, nothing where the folder named is no directory, and nothing for an absolute path, inside the
- * repository or out of it (measured on 1.6.7: neither folder's files were read).
- *
- * @throws {Error} the config holds a JSON object of another shape than the page gives, or names `{user}` on a host
- *   with no account name
- */
-export function personalDirectory(reader: Reader, root: string): string | undefined {
+// The repository's personal customization folder, where its root config names one (the discovery page): the path
+// from the root, joined as agy joins it, `{user}` replaced by this process's user where the token stands (an empty
+// USER read as unset, GAPS `external-runs`); nothing without the file or the key, a `.gemini` that is no directory
+// included, nothing where the folder named is no directory, and nothing for an absolute path, inside the
+// repository or out of it (measured on 1.6.7: neither folder's files were read). The derive refuses a config of
+// another shape than the page gives, or one naming `{user}` on a host with no account name; the launch reads none.
+function personalDirectory(reader: Reader, root: string): string | undefined {
   const config = under(reader, root, REPOSITORY_CONFIG);
   const read = isFileAt(reader, config) ? configuredJson(reader, config) : undefined;
   if (read === undefined) return undefined;
@@ -564,4 +556,28 @@ export function personalDirectory(reader: Reader, root: string): string | undefi
   const spelled = under(reader, root, personal);
 
   return isDirectoryAt(reader, spelled) ? spelled : undefined;
+}
+
+/**
+ * What a reader finds of its workspace before any scope is read, once per operation: the repository directories
+ * from the root down (`repositoryDirectories`), the root itself (the given workspace where none is walked), and
+ * the personal folder the root's config names (`personalDirectory`), the config read once for every reader of it.
+ */
+export interface Discovered {
+  readonly reader: Reader;
+  readonly directories: readonly string[];
+  readonly root: string;
+  readonly personal: string | undefined;
+}
+
+/**
+ * `reader`'s workspace discovered (`Discovered`).
+ *
+ * @throws {Error} as `personalDirectory`
+ */
+export function discoveredOf(reader: Reader): Discovered {
+  const directories = repositoryDirectories(reader);
+  const root = directories[0] ?? reader.given;
+
+  return { reader, directories, root, personal: personalDirectory(reader, root) };
 }

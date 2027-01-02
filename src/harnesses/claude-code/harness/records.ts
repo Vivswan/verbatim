@@ -480,8 +480,8 @@ export function homeUnder(userHome: string): string {
  */
 export function configFileOf(placement: Placement): HomePath {
   return isDefaultLayout(placement, homeUnder)
-    ? { root: "userHome", path: CONFIG_FILE }
-    : { root: "home", path: CONFIG_FILE };
+    ? { root: "userHome", path: CONFIG_FILE, kind: "config file" }
+    : { root: "home", path: CONFIG_FILE, kind: "config file" };
 }
 
 /** Whether a row kind links by `parentUuid`. */

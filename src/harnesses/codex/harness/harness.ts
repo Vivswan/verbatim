@@ -4,7 +4,7 @@ import { GIT_MARKER } from "../../../shared/paths.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";
-import { placementPaths } from "../launch/placement.ts";
+import { placementPaths, readPaths } from "../launch/placement.ts";
 import { PROBE } from "../launch/probe.ts";
 import {
   DECLARED_SLOTS,
@@ -49,6 +49,7 @@ export const harness: Harness = {
   slotRules: OWN_SLOT_RULES,
   slotProse,
   placementPaths,
+  readPaths,
   slotSite,
   // The MCP servers config.toml names extend the tool list; the skills and AGENTS.md items sit at turn-dependent
   // input indices, undeclared.

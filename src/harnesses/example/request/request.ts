@@ -51,7 +51,13 @@ import {
   type View,
   viewOf,
 } from "../../contract/placement/view.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import type {
+  HomePath,
+  Placement,
+  ReadPaths,
+  SessionDocument,
+  Turn,
+} from "../../contract/records/records.ts";
 import {
   AGENTS_FILE,
   EXAMPLE_DAY_LABEL,
@@ -89,9 +95,14 @@ export interface Hook {
  */
 export function placementPaths(): readonly HomePath[] {
   return [
-    { root: "home", path: TOOLS_FILE },
-    { root: "home", path: HOOKS_FILE },
+    { root: "home", path: TOOLS_FILE, kind: "config file" },
+    { root: "home", path: HOOKS_FILE, kind: "hook file" },
   ];
+}
+
+/** What the example reads for a request: the home's two files (`placementPaths`), and beyond them the workspace's AGENTS.md, folded into the prompt, and nothing else. */
+export function readPaths(): ReadPaths {
+  return { laid: placementPaths(), unlaid: [{ path: AGENTS_FILE, kind: "instruction file" }] };
 }
 
 /**

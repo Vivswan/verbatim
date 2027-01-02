@@ -46,8 +46,9 @@ const TURN = { type: "user", text: "continue" } as const;
 // a request's reasoning params and a message's role; a document's meta and a step; a field of each error type).
 //
 // Typed too: helpers naming every exported result record directly, each arm of a union a consumer narrows (a
-// build outcome on `built`), the four operations that take a document in memory as `atif` given one, and a diff
-// entry's keys with the type inferred, so a field declared through an unexported name fails the emit.
+// build outcome on `built`), the four operations that take a document in memory as `atif` given one, a diff
+// entry's keys with the type inferred, so a field declared through an unexported name fails the emit, and a
+// reading's two unions.
 //
 // Run: one request on the fixture and placement named on its command line, the result printed for the comparison.
 // The run is node's, the one a consumer has, which the unit job installs at the engines floor.
@@ -93,6 +94,11 @@ import {
   profileShow,
   type ProfileShowOptions,
   printSetAside,
+  type Reading,
+  type ReadingHome,
+  type ReadingKind,
+  readings,
+  type ReadingsOptions,
   renderRequest,
   type RenderRequestOptions,
   request,
@@ -161,6 +167,7 @@ export const wrapped = {
   writeAtif: (options: WriteAtifOptions) => writeAtif(options),
   verify: (options: VerifyOptions) => verify(options),
   printSetAside: (classes: SetAsideClasses) => printSetAside(classes),
+  readings: (options: ReadingsOptions) => readings(options),
 };
 
 export const nested = {
@@ -232,6 +239,9 @@ export const records = {
   liftedMessages: async (options: RequestCheckOptions): Promise<readonly LiftedMessage[]> =>
     (await requestCheck(options)).lifted,
   layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
+  read: (options: ReadingsOptions): readonly Reading[] => readings(options),
+  readUnder: (reading: Reading): ReadingHome => reading.home,
+  readAs: (reading: Reading): ReadingKind => reading.kind,
 };
 
 export const inMemory = {

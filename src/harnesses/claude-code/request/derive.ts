@@ -65,7 +65,13 @@ import {
   type SlotProse,
 } from "../../contract/harness/harness.ts";
 import { type View, viewOf } from "../../contract/placement/view.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import type {
+  HomePath,
+  Placement,
+  ReadPaths,
+  SessionDocument,
+  Turn,
+} from "../../contract/records/records.ts";
 import {
   type Block,
   configFileOf,
@@ -76,12 +82,18 @@ import {
 } from "../harness/records.ts";
 import { gitRule } from "../launch/git.ts";
 import { shellRule } from "../launch/shell.ts";
-import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "../listings/agents.ts";
+import {
+  type AgentListing,
+  agentListingOf,
+  CONFIG_AGENTS_DIR,
+  WORKSPACE_AGENTS_PATH,
+} from "../listings/agents.ts";
 import {
   CONFIG_SKILLS_DIR,
   entriesOf,
   listingParts,
   nameOfEntry,
+  WORKSPACE_SKILLS_PATH,
   withSkillListing,
 } from "../listings/skills.ts";
 import type { AdmittedDocument, AdmittedTrajectory } from "../session/admitted.ts";
@@ -105,6 +117,7 @@ import {
   GIT_USER_LABEL,
   type GitStatusMoment,
   gitStatusText,
+  instructionPathsAbove,
   instructionsText,
   type LaunchEnvironment,
   launchedRows,
@@ -123,6 +136,7 @@ import {
   unwrapped,
   unwrappedRun,
   type Values,
+  WORKSPACE_INSTRUCTION_PATHS,
   withAttribution,
 } from "./blocks.ts";
 import {
@@ -148,6 +162,7 @@ import {
   type RequestSettings,
   refusedBy,
   requestSettings,
+  WORKSPACE_SETTINGS_PATHS,
 } from "./settings.ts";
 import {
   type DeferredListing,
@@ -2229,19 +2244,37 @@ function headOf(live: LiveRequest, values: Values, sessionId: string, toolSearch
  */
 export function placementPaths(placement: Placement): readonly HomePath[] {
   return [
-    { root: "home", path: CONFIG_SKILLS_DIR },
-    { root: "home", path: CONFIG_AGENTS_DIR },
-    { root: "home", path: USER_RULES_DIR },
-    { root: "home", path: memoryPathAt(placement), at: memoryPathAt },
-    { root: "home", path: USER_FILE },
-    { root: "home", path: SETTINGS_FILE },
+    { root: "home", path: CONFIG_SKILLS_DIR, kind: "skill root" },
+    { root: "home", path: CONFIG_AGENTS_DIR, kind: "agent folder" },
+    { root: "home", path: USER_RULES_DIR, kind: "rule root" },
+    { root: "home", path: memoryPathAt(placement), at: memoryPathAt, kind: "memory file" },
+    { root: "home", path: USER_FILE, kind: "instruction file" },
+    { root: "home", path: SETTINGS_FILE, kind: "settings file" },
     configFileOf(placement),
     // The files git reads under the user home, which the reminder and the git line follow; a live placement lays
     // them, so the fenced harness's git reads what the derive's reading did.
     ...userGitPaths(placement.userHome, repositoryAt(placement.tree)).map(
-      (path) => ({ root: "userHome", path }) as const,
+      (path) => ({ root: "userHome", path, kind: "config file" }) as const,
     ),
   ];
+}
+
+/**
+ * What the harness reads for a request: the homes' entries (`placementPaths`) and, beyond them, in the workspace the
+ * instruction files and rules folder the walk probes, the project settings files and MCP file, the project skills root
+ * and agents folder, and above it each directory's instruction files and rules folder.
+ */
+export function readPaths(placement: Placement): ReadPaths {
+  return {
+    laid: placementPaths(placement),
+    unlaid: [
+      ...WORKSPACE_INSTRUCTION_PATHS,
+      ...WORKSPACE_SETTINGS_PATHS,
+      WORKSPACE_SKILLS_PATH,
+      WORKSPACE_AGENTS_PATH,
+      ...instructionPathsAbove(placement),
+    ],
+  };
 }
 
 // A session in auto mode refuses before anything is composed (GAPS `auto-mode-request`).

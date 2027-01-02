@@ -20,10 +20,12 @@ import {
   type View,
   viewOf,
 } from "../../contract/placement/view.ts";
-import type { HomePath, Placement } from "../../contract/records/records.ts";
+import type { HomePath, Placement, ReadPath } from "../../contract/records/records.ts";
 import {
   type AgentsFolder,
+  type Discovered,
   declared,
+  discoveredOf,
   foldersIn,
   homeReaderOf,
   isDirectoryAt,
@@ -33,14 +35,12 @@ import {
   type ManifestEntry,
   manifestIn,
   namesUnder,
-  personalDirectory,
   placedAt,
   placedUnder,
   type Reader,
   type ReadMode,
   RULES_MANIFEST,
   readerOf,
-  repositoryDirectories,
   resolvedEntry,
   SKILLS_MANIFEST,
   standing,
@@ -92,11 +92,21 @@ const CONDITIONAL_PREAMBLE =
 
 /** What agy reads under its home for a request: its rule files and folder, and its skill roots. */
 export const HOME_PATHS: readonly HomePath[] = [
-  ...GLOBAL_RULE_FILES,
-  GLOBAL_RULE_DIR,
-  ...CLI_SKILL_ROOTS,
-  ...PERSONAL_SKILL_ROOTS,
-].map((path) => ({ root: "home", path }));
+  ...GLOBAL_RULE_FILES.map((path): HomePath => ({ root: "home", path, kind: "instruction file" })),
+  { root: "home", path: GLOBAL_RULE_DIR, kind: "rule root" },
+  ...[...CLI_SKILL_ROOTS, ...PERSONAL_SKILL_ROOTS].map(
+    (path): HomePath => ({ root: "home", path, kind: "skill root" }),
+  ),
+];
+
+/** What agy reads in each directory it walks, relative to it, the rules' and skills' side: its top rule files, its `.agents` rule files, its rule folders, and its skill roots; the manifests and the run files are config.ts's. */
+export const SCOPE_PATHS: readonly ReadPath[] = [
+  ...[...RULE_FILES, ...DOT_AGENTS_RULE_FILES].map(
+    (path): ReadPath => ({ path, kind: "instruction file" }),
+  ),
+  ...SCOPED_RULE_DIRS.map((path): ReadPath => ({ path, kind: "rule root" })),
+  ...SCOPED_SKILL_ROOTS.map((path): ReadPath => ({ path, kind: "skill root" })),
+];
 
 /** One skill as the prompt lists it: the frontmatter's name and description, and the SKILL.md path as agy names it. */
 export interface Skill {
@@ -379,11 +389,14 @@ function manifestsIn(reader: Reader, holders: readonly AgentsFolder[], file: str
 // The scopes of a placement, in agy's order, each with its manifests of the kind `file` names: the repository
 // directories from the root down, the home (read in this host's own view), and the personal folder where the root
 // names one that is no directory already walked (the external-run reader counts such a folder once too).
-function scopesOf(placement: Placement, file: string, view: View, mode: ReadMode): Scope[] {
-  const reader = readerOf(placement, view, mode);
-  const directories = repositoryDirectories(reader);
-  const root = directories[0] ?? reader.given;
-  const personal = personalDirectory(reader, root);
+function scopesOf(
+  placement: Placement,
+  file: string,
+  view: View,
+  mode: ReadMode,
+  discovered: Discovered = discoveredOf(readerOf(placement, view, mode)),
+): Scope[] {
+  const { reader, directories, root, personal } = discovered;
   const own =
     personal === undefined ||
     directories.some((dir) => identityOf(reader.view, dir) === identityOf(reader.view, personal));
@@ -421,6 +434,22 @@ function byName(files: readonly Located[]): Located[] {
   return sortBy(files, [(file) => dirname(file.named), (file) => basename(file.named)]);
 }
 
+// The nested items an entry's `include_only` names that its own `exclude` and the manifests' leave, each placed
+// under the folder `at` as a rule file within the repository: the paths the derive probes under a folder entry.
+function nestedPaths(
+  reader: Reader,
+  entry: ManifestEntry,
+  at: string,
+  root: string,
+  hidden: readonly string[],
+): string[] {
+  const hiding = [...hidden, ...entry.exclude];
+
+  return nestedItems(entry)
+    .filter((item) => !listed(hiding, item) && !listed(hiding, basename(item)))
+    .flatMap((item) => placedUnder(reader, at, `${stem(item)}${RULE_SUFFIX}`, root) ?? []);
+}
+
 // The rule files one manifest entry names at its resolved path `at`: a file is itself, as the entry's names keep
 // it (measured on 1.6.7: a file entry excluded by its own name adds nothing); a folder gives its `.md` files one
 // level down as the names keep them, a standard rule folder of any scope left to its own listing; the nested
@@ -441,13 +470,11 @@ function entryRuleFiles(
   }
   if (!isDirectoryAt(reader, at)) return NO_FILES;
 
-  const hiding = [...hidden, ...entry.exclude];
   const atStandard = standard.has(identityOf(reader.view, at));
   const flat = atStandard ? [] : ruleFilesIn(reader, at, (name) => keptRule(entry, hidden, name));
-  const nested = nestedItems(entry)
-    .filter((item) => !listed(hiding, item) && !listed(hiding, basename(item)))
-    .flatMap((item) => placedUnder(reader, at, `${stem(item)}${RULE_SUFFIX}`, root) ?? [])
-    .flatMap((path) => locatedFile(reader, path) ?? []);
+  const nested = nestedPaths(reader, entry, at, root, hidden).flatMap(
+    (path) => locatedFile(reader, path) ?? [],
+  );
 
   return atStandard
     ? { flat, nestedStandard: nested, nestedOther: [] }
@@ -950,6 +977,73 @@ export function skillRoots(
     ...directories.flatMap(scoped),
     ...PERSONAL_SKILL_ROOTS.map((path) => ofHome(path, hidden)),
   ];
+}
+
+// What a rules manifest entry resolved to `at` has the derive probe (`entryRuleFiles`): the location itself, a rule
+// file where a regular file stands there and a rule folder otherwise (probed whether or not anything stands), and,
+// where a directory stands, the nested `include_only` items the excludes leave (`nestedPaths`), each a rule file.
+function entryReadings(
+  reader: Reader,
+  entry: ManifestEntry,
+  at: string,
+  root: string,
+  hidden: readonly string[],
+): ReadPath[] {
+  const stood = standing(reader, at)?.kind;
+  const own: ReadPath =
+    stood === "file" ? { path: at, kind: "instruction file" } : { path: at, kind: "rule root" };
+  const nested =
+    stood === "directory"
+      ? nestedPaths(reader, entry, at, root, hidden).map(
+          (path): ReadPath => ({ path, kind: "instruction file" }),
+        )
+      : [];
+
+  return [own, ...nested];
+}
+
+/**
+ * The locations the placement's rule and skill manifests name, as the derive follows them (`manifestRules`,
+ * `manifestSkillRoots`) over the workspace `discovered` once: each rule entry's location and nested files, and
+ * each skill entry's location with the skill roots it gives, by the path agy names it, a location probed whether
+ * or not anything stands; an entry outside the repository contributes nothing.
+ *
+ * @throws as `skillRoots`
+ */
+export function manifestPaths(
+  placement: Placement,
+  view: View,
+  discovered: Discovered,
+): ReadPath[] {
+  const ruleScopes = scopesOf(placement, RULES_MANIFEST, view, "derive", discovered);
+  const ruleRoot = ruleScopes[0]?.dir ?? placement.workspace;
+  const ruleHidden = hiddenBy(ruleScopes);
+  const rules = ruleScopes.flatMap((scope) =>
+    scope.manifests.flatMap((manifest) =>
+      manifest.entries.flatMap((entry) => {
+        const at = resolvedEntry(scope.reader, entry.path, manifest.holder);
+
+        return at === undefined ? [] : entryReadings(scope.reader, entry, at, ruleRoot, ruleHidden);
+      }),
+    ),
+  );
+  const skillScopes = scopesOf(placement, SKILLS_MANIFEST, view, "derive", discovered);
+  const root = skillScopes[0]?.dir ?? placement.workspace;
+  const hidden = hiddenBy(skillScopes);
+  const skills = skillScopes.flatMap((scope) => [
+    ...scope.manifests.flatMap((manifest) =>
+      manifest.entries.flatMap((entry): ReadPath[] => {
+        const at = resolvedEntry(scope.reader, entry.path, manifest.holder);
+
+        return at === undefined ? [] : [{ path: at, kind: "skill root" }];
+      }),
+    ),
+    ...manifestSkillRoots(scope, root, hidden).map(
+      (skillRoot): ReadPath => ({ path: skillRoot.named, kind: "skill root" }),
+    ),
+  ]);
+
+  return [...rules, ...skills];
 }
 
 /** The skills under `roots`, one per name, the first root in precedence keeping a shared name. */

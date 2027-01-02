@@ -4,12 +4,24 @@
 // launch, the writer and the provider resolution before a request read the configuration through this one rule, so
 // a token's file is the same file on every side.
 
-import { join, resolve } from "node:path";
-import { within } from "../../../shared/paths.ts";
+import { dirname, join, resolve } from "node:path";
+import { ancestorDirectories, within } from "../../../shared/paths.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import { homeViewOf, type View, viewOf } from "../../contract/placement/view.ts";
-import type { HomePath, Placement, Roots } from "../../contract/records/records.ts";
-import { fencedHomes, HOME_PATHS } from "../discovery/discovery.ts";
+import type {
+  HomePath,
+  Placement,
+  ReadPath,
+  ReadPaths,
+  Roots,
+} from "../../contract/records/records.ts";
+import {
+  fencedHomes,
+  HOME_PATHS,
+  INSTRUCTION_FILES,
+  projectConfigurationsOf,
+  walkedPaths,
+} from "../discovery/discovery.ts";
 import {
   CONFIG_PATH,
   type Configuration,
@@ -83,11 +95,14 @@ function refuseUnlaid(placement: Placement, references: readonly Reference[], ho
  *
  * @throws {Error} as `refuseUnlaid`
  */
-export function placementPaths(placement: Placement): readonly HomePath[] {
-  const { references, homes } = preparedPlacement(placement, osTempDir());
+export function placementPaths(
+  placement: Placement,
+  prepared: PreparedPlacement = preparedPlacement(placement, osTempDir()),
+): readonly HomePath[] {
+  const { references, homes } = prepared;
   const named: readonly HomePath[] = [
-    ...HOME_PATHS.map((path): HomePath => ({ root: "userHome", path })),
-    { root: "userHome", path: CONFIG_PATH },
+    ...HOME_PATHS.map((entry): HomePath => ({ root: "userHome", ...entry })),
+    { root: "userHome", path: CONFIG_PATH, kind: "config file" },
   ];
   const known: readonly HomePath[] = [...named, ...GIT_CONFIGURATION_PATHS];
   const laid: HomePath[] = [];
@@ -96,7 +111,7 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
     const covered = [...known, ...laid].some(
       (held) => held.root === reference.root && within(held.path, reference.path),
     );
-    if (!covered) laid.push({ root: reference.root, path: reference.path });
+    if (!covered) laid.push({ root: reference.root, path: reference.path, kind: "config file" });
   }
 
   return [...named, ...laid, ...GIT_CONFIGURATION_PATHS];
@@ -141,4 +156,40 @@ export function configurationUnder(prepared: PreparedPlacement): Configuration |
   const { placement, environment, references, view, homes } = prepared;
 
   return configurationOf(placement.userHome, environment, tokenViews(references, view, homes));
+}
+
+/**
+ * What OpenCode reads for a request, the placement prepared once for both lists: the homes' entries
+ * (`placementPaths`) and, beyond them, as its discovery walks them (discovery.ts), the instruction files of the
+ * workspace and, where the workspace sits under the user home or is it, of each directory up to it; the
+ * configuration files, compatibility roots and project folder of the workspace and of every directory above it to
+ * the root (`walkedPaths`); the file each `{file:}` token of the user home's configuration names, at its host path,
+ * probed whether or not it stands (a laid one is among the homes' entries too, where the fence lays it from); and
+ * the files the project configuration files read through theirs, each as the package resolved it.
+ *
+ * @throws as `refuseUnlaid` and `projectConfigurationsOf`
+ */
+export function readPaths(placement: Placement): ReadPaths {
+  const prepared = preparedPlacement(placement, osTempDir());
+  const { claim, userHome } = prepared.view;
+  const instructed = within(userHome, claim) ? ancestorDirectories(claim, userHome) : [claim];
+  const instructions = instructed.flatMap((directory) =>
+    INSTRUCTION_FILES.map((entry) => ({ ...entry, path: join(directory, entry.path) })),
+  );
+  const walked = [claim, ...ancestorDirectories(dirname(claim))].flatMap((directory) =>
+    walkedPaths(prepared.view, directory),
+  );
+  const referenced = prepared.references.map((reference) => reference.host);
+  const project = projectConfigurationsOf(placement, prepared.environment).flatMap(
+    (configuration) => configuration.references,
+  );
+
+  return {
+    laid: placementPaths(placement, prepared),
+    unlaid: [
+      ...instructions,
+      ...walked,
+      ...[...referenced, ...project].map((path): ReadPath => ({ path, kind: "config file" })),
+    ],
+  };
 }

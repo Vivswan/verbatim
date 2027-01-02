@@ -32,7 +32,7 @@ import {
 import { errorCode, isMissing, within } from "../../../shared/paths.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { homeViewOf, readTextAt, type View } from "../../contract/placement/view.ts";
-import type { Placement } from "../../contract/records/records.ts";
+import type { Placement, ReadPath } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { errorFault, faultText } from "../store/schema.ts";
@@ -107,6 +107,12 @@ const USER_ID_KEY = "userID";
 const PROJECTS_KEY = "projects";
 const PROJECT_MCP_KEYS = ["mcpServers", "disabledMcpServers", "enabledMcpServers"];
 const PROJECT_MCP_FILE = ".mcp.json";
+/** The paths under the workspace the settings reads: the project and local settings files, and the project MCP file. */
+export const WORKSPACE_SETTINGS_PATHS: readonly ReadPath[] = [
+  { path: join(WORKSPACE_SETTINGS_DIR, SETTINGS_FILE), kind: "settings file" },
+  { path: join(WORKSPACE_SETTINGS_DIR, LOCAL_SETTINGS_FILE), kind: "settings file" },
+  { path: PROJECT_MCP_FILE, kind: "config file" },
+];
 
 // The variables the request follows, named as the env-vars page names them; the shell override is read by the
 // shell slot's rule (launch/shell.ts), at any value.

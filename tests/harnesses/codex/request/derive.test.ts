@@ -484,21 +484,21 @@ test("placementPaths lists the fixed home paths, then the compaction prompt file
     );
   const control = await listed(undefined);
 
-  expect(control).toContainEqual({ root: "home", path: "config.toml" });
+  expect(control).toContainEqual({ root: "home", path: "config.toml", kind: "config file" });
   expect(await listed('experimental_compact_prompt_file = "/home/example/compact.md"\n')).toEqual(
     control,
   );
   expect(await listed('experimental_compact_prompt_file = "./prompts/../compact.md"\n')).toEqual([
     ...control,
-    { root: "home", path: "compact.md" },
+    { root: "home", path: "compact.md", kind: "config file" },
   ]);
   expect(await listed('experimental_compact_prompt_file = "~/prompts/compact.md"\n')).toEqual([
     ...control,
-    { root: "userHome", path: "prompts/compact.md" },
+    { root: "userHome", path: "prompts/compact.md", kind: "config file" },
   ]);
   expect(await listed('experimental_compact_prompt_file = "compact.md\\\\"\n')).toEqual([
     ...control,
-    { root: "home", path: "compact.md\\" },
+    { root: "home", path: "compact.md\\", kind: "config file" },
   ]);
   await expect(listed('experimental_compact_prompt_file = "../home/compact.md"\n')).rejects.toThrow(
     "a path Codex resolves against",
