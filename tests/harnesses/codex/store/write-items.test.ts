@@ -255,18 +255,17 @@ test("an edited or emptied message is written from the ATIF under its retained i
   const emptied = agentEdited((step) => omit(step, ["content"]));
   const assistant = (lines: readonly Line[]) =>
     items(lines).find((item) => item.role === "assistant");
-  // An element edited in place keeps its own keys (the fixture's annotations) under the new text.
-  const rendered = (content: readonly JsonObject[]) =>
-    expect.objectContaining({
-      type: "message",
-      status: "completed",
-      id: "msg_asst_1",
-      role: "assistant",
-      internal_chat_message_metadata_passthrough: expect.objectContaining({
-        content_item_kinds: ["unknown"],
-      }),
-      content: content.map((element) => expect.objectContaining(element)),
-    });
+  // The assistant message's line as the file spells it, so its bytes are compared, not its fields.
+  const assistantText = (path: string) =>
+    readFileSync(path, "utf8")
+      .split("\n")
+      .find((line) => line.includes('"id":"msg_asst_1"'));
+  const keptText = assistantText(join(FIXTURES, "text-turn.jsonl"));
+  if (keptText === undefined) throw new Error("no assistant line in the fixture");
+  const kept = JSON.parse(keptText) as Line;
+  // Rendered anew, the item keeps its keys whole (its status, its passthrough) under the new content, and an
+  // element edited in place its own (the fixture's annotations) under the new text.
+  const rendered = (content: readonly JsonObject[]) => ({ ...kept.payload, content });
   await withHome(async (home) => {
     for (const [name, profile] of [
       ["fixture", PROFILE],
@@ -276,18 +275,10 @@ test("an edited or emptied message is written from the ATIF under its retained i
       const changed = await writeInto(join(home, name, "2"), retexted, WORKSPACE, profile);
       const cleared = await writeInto(join(home, name, "3"), emptied, WORKSPACE, profile);
 
-      expect([name, assistant(same.lines)]).toEqual([
-        name,
-        expect.objectContaining({
-          id: "msg_asst_1",
-          internal_chat_message_metadata_passthrough: expect.objectContaining({
-            content_item_kinds: ["unknown"],
-          }),
-        }),
-      ]);
+      expect([name, assistantText(same.path)]).toEqual([name, keptText]);
       expect([name, assistant(changed.lines)]).toEqual([
         name,
-        rendered([{ type: "output_text", text: "Hello from the edit." }]),
+        rendered([{ type: "output_text", text: "Hello from the edit.", annotations: [] }]),
       ]);
       expect([name, assistant(cleared.lines)]).toEqual([name, rendered([])]);
     }
@@ -308,17 +299,14 @@ test("a fresh compaction summary message carries no passthrough from the user ex
 
     return history?.at(-1);
   };
+  const kept = summaryOf(linesOf(join(FIXTURES, "compaction.jsonl")));
+  if (kept === undefined) throw new Error("no kept summary in the fixture");
   await withHome(async (home) => {
     const profile = await generated();
     const same = await writeInto(join(home, "1"), document, WORKSPACE, profile);
     const changed = await writeInto(join(home, "2"), edited, WORKSPACE, profile);
 
-    expect(summaryOf(same.lines)).toEqual({
-      type: "message",
-      id: "msg_sum_1",
-      role: "user",
-      content: [{ type: "input_text", text: expect.stringMatching(/^Another language model/) }],
-    });
+    expect(summaryOf(same.lines)).toEqual(kept);
     expect(summaryOf(changed.lines)).toEqual({
       type: "message",
       id: expect.stringMatching(/^msg_/),
