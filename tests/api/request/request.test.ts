@@ -1626,9 +1626,9 @@ test("a variant the row lacks is refused at the field that spelled it, with the 
 // closed registry (a read that went ahead fails on the fetch), and each refusal at the record that spelled the
 // model, a caller's model the argument.
 //
-// An empty provider and a nameless agent model are the walk's fields: refused as such without the drop, the drop's
-// hint with them; dropped, the resolution fills the provider or settles the request's model, and the variant is
-// refused at the name that spelled it.
+// An empty provider and a nameless agent model are the walk's fields: refused as such without the drop; dropped,
+// the resolution fills the provider or settles the request's model, and the variant is refused at the name that
+// spelled it.
 test("a root whose only model is a user step's is validated under the provider that step's name resolves to before the profile is read, with the drop and without; the refusals name that step, a caller's model the argument", async () => {
   using cache = cacheScope();
   const registry = await unreachableRegistry();
