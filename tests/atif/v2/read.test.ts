@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AtifTrajectory, RuleSlug, Step } from "../../../src/atif/document/records.ts";
+import { hydrate } from "../../../src/atif/v2/hydrate.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
@@ -188,11 +189,18 @@ test("an integer field refuses a fractional spelling; float fields and opaque pa
     '"message_was_string":true}}}}\n{"type":"step"',
     '"message_was_string":true,"count":6.02214076e23}}}}\n{"type":"step"',
   );
+  const read = parseAtifV2(fractionalDuration);
 
   expect(refusal(() => parseAtifV2(fractionalStep)).message).toBe(
     "line 4: step_id is written as 1.00000000000000001, not an integer [schema-violation]",
   );
-  expect(atifText(parseAtifV2(fractionalDuration).document)).toBe(original);
+  // Read as 2000 at both records with no warning. The writer's rollup would fill a dropped field back in.
+  expect(read.warnings).toEqual([]);
+  expect([
+    read.document.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
+    read.document.sessions[0]?.session.final_metrics?.total_duration_ms,
+  ]).toEqual([2000, 2000]);
+  expect(atifText(read.document)).toBe(original);
   expect(
     parseAtifV2(avogadro).document.trajectories[0]?.steps[0]?.extensions?.["com.harborframework.v1"]
       ?.count,
@@ -871,31 +879,36 @@ test("a Delta grandchild resolves an enclosing action its retry declares again a
   expect(parseAtifV2(document).document.trajectories).toHaveLength(3);
 });
 
-// A Delta chain hundreds deep reads with its prefix, never as missing it, and the ancestor walk over a child-first
-// tree of thousands stays within the stack.
-test("a 400-deep Delta chain and a 5000-deep child-first tree both read", () => {
+// A Delta chain hundreds deep reads with its prefix, never as missing it, and a gap in it is refused where the
+// prefix lacks the step. The ancestor walk over a child-first tree of thousands stays within the stack and reaches
+// the root.
+test("a 400-deep Delta chain reads and a gap in it is refused; a 5000-deep child-first tree reads to its root", () => {
   const AGENT = { name: "example-agent" };
-  const deltaChain = edited("say-hello.atif.jsonl", (records) => {
-    let parent = "say-hello";
-    for (let depth = 1; depth <= 400; depth += 1) {
-      const id = `retry-${depth}`;
-      const trajectory = {
-        parent_trajectory_id: parent,
-        parent_steps_excluded: true,
-        agent: AGENT,
-        first_step_id: depth + 2,
-      };
-      records.push(
-        { type: "trajectory", trajectory_id: id, trajectory },
-        {
-          type: "step",
-          trajectory_id: id,
-          step: { step_id: depth + 2, source: "agent", content: [{ type: "text", text: "Hi." }] },
-        },
-      );
-      parent = id;
-    }
-  });
+  // Each retry omits its parent chain's steps and adds one. From the retry at `gap` on, each starts one step
+  // later, so that retry's prefix asks for a step no ancestor holds.
+  const deltaChain = (gap = Number.POSITIVE_INFINITY): string =>
+    edited("say-hello.atif.jsonl", (records) => {
+      let parent = "say-hello";
+      for (let depth = 1; depth <= 400; depth += 1) {
+        const id = `retry-${depth}`;
+        const stepId = depth + (depth < gap ? 2 : 3);
+        const trajectory = {
+          parent_trajectory_id: parent,
+          parent_steps_excluded: true,
+          agent: AGENT,
+          first_step_id: stepId,
+        };
+        records.push(
+          { type: "trajectory", trajectory_id: id, trajectory },
+          {
+            type: "step",
+            trajectory_id: id,
+            step: { step_id: stepId, source: "agent", content: [{ type: "text", text: "Hi." }] },
+          },
+        );
+        parent = id;
+      }
+    });
   const childFirst = edited("say-hello.atif.jsonl", (records) => {
     for (let depth = 5000; depth >= 1; depth -= 1) {
       const parent = depth === 1 ? "say-hello" : `child-${depth - 1}`;
@@ -907,8 +920,26 @@ test("a 400-deep Delta chain and a 5000-deep child-first tree both read", () => 
     }
   });
 
-  expect(parseAtifV2(deltaChain).document.trajectories).toHaveLength(401);
-  expect(parseAtifV2(childFirst).document.trajectories).toHaveLength(5001);
+  const chain = parseAtifV2(deltaChain());
+  const gap = refusal(() => parseAtifV2(deltaChain(200)));
+  const tree = parseAtifV2(childFirst);
+  const deepest = hydrate(tree.document).trajectories.find(
+    (entry) => entry.trajectory_id === "child-5000",
+  );
+
+  expect([chain.warnings, chain.document.trajectories.length]).toEqual([[], 401]);
+  // retry-200's trajectory record is line 403: the fixture's four lines, then two per retry.
+  expect([gap.rule, gap.line, gap.detail]).toEqual([
+    "non-contiguous-step-id",
+    403,
+    expect.stringMatching(/"retry-200" omits steps 1 to 202 .* no step 202/),
+  ]);
+  expect([tree.warnings, tree.document.trajectories.length]).toEqual([[], 5001]);
+  expect(deepest?.trajectory.trajectory_depth).toBe(5000);
+  expect(deepest?.trajectory.ancestor_trajectory_ids).toEqual([
+    "say-hello",
+    ...Array.from({ length: 4999 }, (_, index) => `child-${index + 1}`),
+  ]);
 });
 
 // The schema asks no uniqueness of a step's event_ids, so a list may repeat an id; a compaction range of that one
