@@ -192,15 +192,22 @@ test.each(FOUND)("finds %s", (_name, text, marked, slots) => {
 
 test("the rules name the values from the inputs, and a slot with no value is absent", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-slots-"));
+  // The host's own slots: node's platform name and kernel reading (no test host is Windows), and the zone TZ names,
+  // which the runtime resolves at the call; the variable is this case's alone.
+  onTestFinished(vi.unstubAllEnvs);
+  vi.stubEnv("TZ", "Pacific/Auckland");
+  const host = {
+    os: platform(),
+    "os-version": `${type()} ${release()}`,
+    timezone: "Pacific/Auckland",
+  };
 
   // An absent tree: git cannot run there, so the slot has no value.
   expect(slotValues({ ...INPUTS, tree: join(scratch.path, "absent") })).toEqual({
     ...VALUES,
     git: undefined,
     "git-user": undefined,
-    os: platform(),
-    "os-version": `${type()} ${release()}`,
-    timezone: expect.any(String),
+    ...host,
   });
   expect(
     slotValues({
@@ -215,13 +222,11 @@ test("the rules name the values from the inputs, and a slot with no value is abs
     home: "/tmp/probe/home",
     model: "probe-model-7",
     date: "2026-01-02",
-    os: platform(),
-    "os-version": `${type()} ${release()}`,
     git: "false",
     worktree: "false",
     project: scratch.path,
-    timezone: expect.any(String),
     temp: "/tmp/probe/temp",
+    ...host,
   });
 });
 
@@ -286,10 +291,10 @@ test("the git-user slot is the configured name under the user home, the reposito
   expect(user(repository)).toBeUndefined();
 });
 
-// Claude Code keys its auto-memory directory by this slot (GAPS claude-code `project`): measured two and three levels
-// under a main checkout, two under a linked worktree, under a bare repository's worktree, and under a submodule, the
-// slug was the main checkout's, the bare repository's, and the submodule's top level; a plain directory gave the
-// cwd's. A root is named as every path is (claimedPath): the tree's own as the claim, one outside the tree as it is.
+// Claude Code keys its auto-memory directory by this slot (GAPS claude-code `project`): the repository's main
+// checkout where the workspace sits in one, its subdirectories and linked worktrees included, the bare repository
+// under its worktree, the submodule under one, and the workspace itself under a plain directory. A root is named as
+// every path is (claimedPath): the tree's own as the claim, one outside the tree as it is.
 // A root ending in a space keeps it, since git prints the path as it is and only the line's terminator goes.
 test("the project slot is the main checkout under its subdirectories and linked worktrees, the bare repository under its worktree, the submodule under one, and the workspace under none or no git; the claim names a top level that is the tree", () => {
   using scratch = tempRoot("verbatim-slots-");
@@ -377,13 +382,14 @@ test("the git slot answers as the harness's git does: true in a repository, with
 test("filling a slot the request has no value for refuses, naming the rule and its remedy where it has one, the plug-in's own where it has one", () => {
   const prompt = { text: "Shell: {shell}", slots: ["shell"] as const };
 
-  // The shared rule's remedy is the instruction the build's refusal gives, so a caller without SHELL reads one at
-  // either site.
+  // The default rules are the shared ones, whose shell rule carries a remedy, so a caller without SHELL reads the
+  // instruction here as at the build's refusal; claude-code's rules swap in their own shell note and carry none. Each
+  // message is compared whole, the words the rule's own.
   expect(() => fillSlots(prompt, {})).toThrow(
-    /^no value for the shell slot: the login shell's name, from SHELL in the environment the harness starts from; set SHELL to the login shell's path$/,
+    new Error(`no value for the shell slot: ${SLOT_RULES.shell.note}; ${SLOT_RULES.shell.remedy}`),
   );
   expect(() => fillSlots(prompt, {}, undefined, rulesOf(claudeCode))).toThrow(
-    /^no value for the shell slot: the shell the harness picks[^;]*$/,
+    new Error(`no value for the shell slot: ${shellRule.note}`),
   );
 
   const remedied = {
@@ -394,7 +400,7 @@ test("filling a slot the request has no value for refuses, naming the rule and i
     },
   };
   expect(() => fillSlots(prompt, {}, undefined, rulesOf(remedied))).toThrow(
-    /^no value for the shell slot: custom shell; set EXAMPLE_SHELL$/,
+    new Error("no value for the shell slot: custom shell; set EXAMPLE_SHELL"),
   );
 });
 
@@ -1247,8 +1253,8 @@ test("a spelling inside one of the prompt's unstable spans is no site: the build
   ).toEqual([]);
 });
 
-// The harness prints a model it has no catalog name for as `You are powered by the model <id>.` (measured under the
-// probe name; the fixture profile carries the sentence), and a named one as `You are powered by the model named
+// The harness prints a model it has no catalog name for as `You are powered by the model <id>.` (GAPS claude-code
+// `model-row`; the fixture profile carries the sentence), and a named one as `You are powered by the model named
 // <name>. The exact model ID is <id>.`: both sentences are sites, the first bounded by its period, so the word
 // `named` of the second is never read as an id.
 test("claude-code declares the unknown-model sentence beside the named one: the probe name's sentence is marked and lists nothing; the named form marks the id alone, a model string equal to `named` included", () => {
