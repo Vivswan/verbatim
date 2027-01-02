@@ -107,6 +107,7 @@ import {
   compactionRetained,
   idleRow,
   recentRow,
+  sessionIdOf,
   sessionModelColumn,
   sessionModelSpelling,
   settledRow,
@@ -114,6 +115,13 @@ import {
   writtenProjectId,
 } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
+import {
+  dateNotice,
+  dateText,
+  type InstructionEpoch,
+  instructionEpochOf,
+  replaysNotice,
+} from "./epoch.ts";
 import { layoutOrigins } from "./layout.ts";
 import {
   agentBuilt,
@@ -123,6 +131,7 @@ import {
   type Replay,
   type Row,
   type RowDefaults,
+  rowsBuilt,
   switchedBuilt,
   type Takes,
   textBuilt,
@@ -274,17 +283,11 @@ const SKILL_ENTRY =
   /<skill>\s*<id>([\s\S]*?)<\/id>\s*<name>([\s\S]*?)<\/name>\s*<description>([\s\S]*?)<\/description>\s*<\/skill>/g;
 const SKILL_FILE = "SKILL.md";
 const DATE_PREFIX = "Today's date: ";
+// What the predicted date notice is rendered from: a block the harness puts in before the turn's prompt.
+const NOTICE_ORIGIN: Origin = { from: "injected", kind: "instructions-updated" };
 const WORKSPACE_ROOT_PREFIX = "Workspace root folder: ";
 // The role the Responses body carries the prompt under, as the dialect keeps it in a message's extras.
 const DEVELOPER = "developer";
-const DATE_VALUE = /^(?<year>\d{4})-\d{2}-(?<day>\d{2})$/;
-
-// The weekday and month named as the harness's `Date.toDateString()` spells them (en-US `Sep`, where en-GB has `Sept`).
-const DATE_NAMES = new Intl.DateTimeFormat("en-US", {
-  timeZone: "UTC",
-  weekday: "short",
-  month: "short",
-});
 
 const GIT_PREFIX = "Is directory a git repo: ";
 const OS_PREFIX = "Platform: ";
@@ -376,22 +379,6 @@ interface Regenerated {
   readonly dialect: DialectName;
   readonly policy: PermissionPolicy.Policy;
   readonly slots: SlotValues;
-}
-
-// The date-only form parses as UTC, so the local clock cannot move a day the zone skipped. The year prints as the
-// slot spells it, since Intl prints the era year (0099 as 99, 0000 as 1). The CLI refuses a day the calendar lacks
-// before it gets here.
-function dateText(value: string): string {
-  const groups = DATE_VALUE.exec(value)?.groups;
-  if (groups === undefined) {
-    throw new Error(`the date slot takes YYYY-MM-DD, not ${JSON.stringify(value)}`);
-  }
-
-  const parts = DATE_NAMES.formatToParts(Date.parse(value));
-  const part = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find((found) => found.type === type)?.value ?? "";
-
-  return `${part("weekday")} ${part("month")} ${groups.day} ${groups.year}`;
 }
 
 // The entry at `path`, a link itself and not its target; nothing where no entry is there or a directory on the way is
@@ -1055,6 +1042,8 @@ interface HistoryInput {
   readonly profile: Profile;
   /** The switch row the launch's move stores before the turn (movedRow), none for a session on the selection. */
   readonly moved: JsonObject | undefined;
+  /** The sequence the session's instruction epoch started at, before which no instruction notice replays (replaysNotice); none without an epoch. */
+  readonly epochStart: number | undefined;
 }
 
 /** The history as the harness builds it: the messages, each with its step, and the boundary they start from. */
@@ -1065,20 +1054,33 @@ interface History {
   readonly boundary: Boundary | undefined;
 }
 
-// A holder's switch list as the rows the harness stores for it (idleRow), in the list's order.
-function idleRowsOf(entries: unknown): Row[] {
-  return Array.isArray(entries) ? entries.filter(isJsonObject).map(idleRow) : [];
+// A holder's switch list as the rows the harness stores for it (idleRow), in the list's order, less an instruction
+// notice the history drops before the epoch's start (replaysNotice).
+function idleRowsOf(entries: unknown, epochStart: number | undefined): Row[] {
+  return Array.isArray(entries)
+    ? entries
+        .filter(isJsonObject)
+        .filter((entry) => replaysNotice(entry, epochStart))
+        .map(idleRow)
+    : [];
 }
 
-// The effort notes of a holder's switch rows (switchedBuilt), in the rows' order, each on `step` under `origin`.
+// The notes of a holder's turn rows as the package's own builder replays them (switchedBuilt), in the rows' order,
+// each on `step` under `origin`, the row's own where a rule names it: a switch within the model its effort note, a
+// notice row a system message of its text; an idle row and any other switch make none.
 function switchedNotes(
   rows: readonly Row[],
   input: HistoryInput,
   step: number,
-  origin: Origin,
+  origin: Origin | ((row: Row) => Origin),
 ): Rendered[] {
   return rows.flatMap((row): Rendered[] => {
-    const built = switchedBuilt(row, input.model, input.defaults.pinned, origin);
+    const built = switchedBuilt(
+      row,
+      input.model,
+      input.defaults.pinned,
+      typeof origin === "function" ? origin(row) : origin,
+    );
 
     return built === undefined ? [] : [{ step, built, kind: "note" }];
   });
@@ -1092,15 +1094,18 @@ export function renderHistory(input: HistoryInput): History {
   const header = verbatimExtension("trajectory", root.entry.trajectory)?.record;
   // The rows replay in the store's order (history.ts): the header's leading switch rows before every step, a
   // step's after its own messages.
-  let loaded: Row[] = idleRowsOf(isJsonObject(header) ? header.leading_idle : undefined);
-  let rendered: Rendered[] = switchedNotes(loaded, input, -1, {
+  let loaded: Row[] = idleRowsOf(
+    isJsonObject(header) ? header.leading_idle : undefined,
+    input.epochStart,
+  );
+  let rendered: Rendered[] = switchedNotes(loaded, input, -1, (row) => ({
     from: "injected",
-    kind: "model-switched",
-  });
+    kind: typeof row.type === "string" ? row.type : "idle",
+  }));
   let boundary: Boundary | undefined;
   root.steps.forEach((step, index) => {
     const stepId = stepIdAt(root.entry, index);
-    const idle = idleRowsOf(step.record.idle);
+    const idle = idleRowsOf(step.record.idle, input.epochStart);
     const notes = switchedNotes(idle, input, index, { from: "step", step: stepId });
     switch (step.kind) {
       case "compaction": {
@@ -1142,7 +1147,7 @@ export function renderHistory(input: HistoryInput): History {
   });
   // The move's switch is stored after every row, so its note ends the history at the turn's own index.
   if (input.moved !== undefined) {
-    const moved = idleRowsOf([input.moved]);
+    const moved = idleRowsOf([input.moved], input.epochStart);
     loaded.push(...moved);
     rendered.push(
       ...switchedNotes(moved, input, root.steps.length, {
@@ -1477,15 +1482,22 @@ function frameOf(live: Cloned): Frame {
   return { system: systemOf(live), tools: live.request.tools ?? [] };
 }
 
-// Every slot value for the request: the caller's, the trajectory's model, and the git line where the caller gave one.
+// Every slot value for the request: the caller's, the trajectory's model, the git line where the caller gave one,
+// and the date line the epoch's day where the placement's store copy holds one (instruction-state.ts initial).
 // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
 // a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
 // the fill refuses rather than the project decision guessing.
-function valuesOf(slots: SlotValues, model: string, project: ProjectRoot): SlotValues {
+function valuesOf(
+  slots: SlotValues,
+  model: string,
+  project: ProjectRoot,
+  epoch: InstructionEpoch,
+): SlotValues {
   return {
     ...slots,
     model,
     ...(slots.git === undefined ? {} : { git: String(project.vcs === "git") }),
+    ...(epoch.initial === undefined ? {} : { date: epoch.initial }),
   };
 }
 
@@ -1763,16 +1775,17 @@ export function deriveRequest(
   // The walk admits the document first, as the writer does: the history is built from the root as admitted, the
   // providers resolved under the same configuration.
   const { root } = admitted(document, configuration);
+  const { steps } = root;
   const rules = sessionRules(root.entry.trajectory);
   const policy = policyOf(rules);
   // The project is the discovery's (builtins.ts, location.project.directory): its root over the view names the
   // workspace root line, the claim itself where nothing is found above it.
   const project = discovered.project;
-  const values = valuesOf(slots, model, project);
+  const epoch = instructionEpochOf(placement.store, sessionIdOf(root.entry));
+  const values = valuesOf(slots, model, project, epoch);
   const filled = fillProfile(profile, values, slotSite);
   const profiles: FilledProfile = { marked: profile, filled };
   const harness = { name: HARNESS_NAME, version: filled.harness.version };
-  const { steps } = root;
   const { provider, under, built, entry, selection, languageModel, dialect } = entryUnder(
     document,
     model,
@@ -1792,6 +1805,7 @@ export function deriveRequest(
     defaults,
     profile: filled,
     moved: movedFor(root, turn, selection, configuration),
+    epochStart: epoch.start,
   });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
   const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
@@ -1806,6 +1820,7 @@ export function deriveRequest(
     matching: (from) => anchorMatches(steps, from, selection, defaults),
     profiles,
     slots: values,
+    notice: dateNotice(epoch, turn, slots.date),
   });
   const ids = sessionIdsOf(root.entry);
   const compiled = compile(
@@ -1818,7 +1833,7 @@ export function deriveRequest(
   const head = headOf(
     chosen.head,
     ids,
-    writtenProjectId(root.entry, project, placement.workspace),
+    writtenProjectId(root.entry, discovered.project, placement.workspace),
     compiledUnder(entry, languageModel, compiled, chosen.kind),
   );
   const { body } = compiled;
@@ -1849,6 +1864,8 @@ interface TurnInput {
   readonly matching: (from: number) => boolean;
   readonly profiles: FilledProfile;
   readonly slots: SlotValues;
+  /** The date notice row the runner stores before a user turn's prompt, where the turn's day is not the epoch's (dateNotice). */
+  readonly notice: JsonObject | undefined;
 }
 
 /** What a turn sends: the live body it clones, its messages within the media bound, and the output limit fitted to the prompt. */
@@ -1871,11 +1888,17 @@ function turnHistory(input: TurnInput): TurnPlan {
   // An empty turn text makes no canonical message, as an empty user row makes none (to-llm-message.ts userContent).
   const turnBuilt =
     turnText === undefined || turnText === "" ? undefined : textBuilt(turnText, { from: "turn" });
-  const context: readonly Rendered[] =
-    turnBuilt === undefined
-      ? rendered
-      : [...rendered, { step: rows.steps.length, built: turnBuilt, kind: "own" }];
-  const stored = turnText === undefined ? loaded : [...loaded, turnRow(turnText)];
+  const notice = idleRowsOf(input.notice === undefined ? [] : [input.notice], undefined);
+  const noted = rowsBuilt(notice, sizing.replay.model, sizing.replay.pinned, {
+    fixed: NOTICE_ORIGIN,
+  });
+  const own = rows.steps.length;
+  const context: readonly Rendered[] = [
+    ...rendered,
+    ...noted.map((built) => ({ step: own, built, kind: "note" }) as const),
+    ...(turnBuilt === undefined ? [] : [{ step: own, built: turnBuilt, kind: "own" } as const]),
+  ];
+  const stored = [...loaded, ...notice, ...(turnText === undefined ? [] : [turnRow(turnText)])];
   const size = promptSize(sizing, stored, frameOf(live), input.matching(from));
   // A replayed window counts as nothing the provider measured, so a compaction waits for a response counted after
   // it (compaction.ts due).

@@ -83,7 +83,7 @@ import {
   HARNESS_NAME,
   INLINE_PART,
   interruptedError,
-  isSwitchRowType,
+  isKindedTurnRowType,
   MESSAGE_ID_PREFIX,
   MESSAGES_USAGE,
   type MessageModel,
@@ -987,9 +987,9 @@ function compactionData(step: AdmittedCompactionStep, created: number): Record<s
   return rowData(stored, fresh, COMPACTION_KEYS);
 }
 
-// A switch row names its kind on the record; an idle row is the list's own kind.
+// A switch row and a notice row name their kind on the record; an idle row is the list's own kind.
 function idleKind(type: unknown): MessageType {
-  return isSwitchRowType(type) ? type : "idle";
+  return isKindedTurnRowType(type) ? type : "idle";
 }
 
 /** An entry of a holder's idle list as its row's data under the kind its row takes (idleKind). */

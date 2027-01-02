@@ -117,9 +117,9 @@ export function agentBuilt(row: Row, stepId: number, replay: Replay): AgentBuilt
 }
 
 /**
- * A switch row of a holder's idle list as the harness replays it (to-llm-message.ts modelSwitched): one effort note
- * for a model-switched row whose model and previous both name the request's model (`model` under the entry
- * `pinned`) with variants that ask an effort; nothing for any other row.
+ * A row of a holder's idle list as the harness replays it (to-llm-message.ts): one effort note for a model-switched
+ * row whose model and previous both name the request's model (`model` under the entry `pinned`) with variants that
+ * ask an effort (modelSwitched); a system message of its text for a `system` notice row; nothing for any other row.
  */
 export function switchedBuilt(
   row: Row,

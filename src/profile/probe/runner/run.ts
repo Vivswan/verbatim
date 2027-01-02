@@ -26,6 +26,7 @@ import type { LaidFile, SandboxRun, SlotReading } from "../../../sandbox/process
 import { openPickedSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import { type JsonObject, mapStrings } from "../../../shared/json.ts";
+import type { SlotValues } from "../../measure/slots.ts";
 import type { Fence } from "../../store/records.ts";
 import type { ModelStep, ProbeFile, ProbeSuite } from "./records.ts";
 import { materializeRepository } from "./repository.ts";
@@ -51,6 +52,7 @@ const EVIDENCE_SESSION_DIR = "session";
 const EVIDENCE_TREE_DIR = "tree";
 // Where a sandbox keeps the copies of its tree taken as each turn began, under its own root, so they go with it.
 const TREES_DIR = "trees";
+const HOMES_DIR = "homes";
 
 // The mode a suite's file is laid with: a plain file's.
 const TEXT_MODE = 0o644;
@@ -111,6 +113,12 @@ export interface CapturedTurn {
 
   /** The tree the turn is derived under: a copy of the workspace as the turn began for a resumed turn, the opening's copy for every turn of one process; a suite's model may edit a file between turns. */
   readonly tree: string;
+
+  /** The harness home the turn is derived under: a copy as the turn began, whose store holds the session as the harness held it then (its instruction epoch among it), where the home after the run holds the session as every later turn left it. */
+  readonly home: string;
+
+  /** The slot values the session's store fixed for the turn over the ones read where the harness ran (the plug-in's `pinned`), which the turn's live request is marked under; none for a store that fixes nothing. */
+  readonly pinned: SlotValues;
 
   /** The call the harness made at the turn, request and bytes; absent for a compaction it made no call for. */
   readonly first: ScriptedCall | undefined;
@@ -212,11 +220,31 @@ function isScripted(record: Recorded): record is ScriptedCall {
   return record.answer === "scripted";
 }
 
+/** Where a turn is derived: the tree and the harness home as the turn began, and the slot values the home's store fixed for it (the plug-in's `pinned`). */
+export interface TurnPaths {
+  readonly tree: string;
+  readonly home: string;
+  readonly pinned: SlotValues;
+}
+
+/** The paths a resumed turn is derived under, copied as the turn begins under the label the turn goes by, with the values the copied home's store fixes for the session. */
+export async function turnPaths(
+  plugin: Plugin,
+  sandbox: Sandbox,
+  sessionId: string,
+  label: string,
+): Promise<TurnPaths> {
+  const tree = await treeSnapshot(sandbox, label);
+  const home = await homeSnapshot(sandbox, label);
+
+  return { tree, home, pinned: plugin.session.pinned?.(home, sessionId) ?? {} };
+}
+
 /** One captured turn from its run's outcome: the first scripted call is the turn's own, absent for a turn that drew none. */
 export function capturedTurn(
   turn: Turn,
   before: SessionDocument,
-  tree: string,
+  paths: TurnPaths,
   outcome: TurnOutcome,
 ): CapturedTurn {
   const { scriptedCalls } = outcome;
@@ -224,7 +252,7 @@ export function capturedTurn(
   return {
     turn,
     before,
-    tree,
+    ...paths,
     first: scriptedCalls[0],
     scriptedCalls,
     slots: outcome.run.slots,
@@ -336,6 +364,14 @@ export function freshDocument(
 async function treeSnapshot(sandbox: Sandbox, label: string): Promise<string> {
   const copy = join(sandbox.root, TREES_DIR, label);
   await cp(sandbox.tree, copy, { recursive: true });
+
+  return copy;
+}
+
+/** The sandbox's harness home as it stands, copied under the sandbox's root for the turn `label` names to be derived under: the session's store as the harness holds it before the turn. */
+async function homeSnapshot(sandbox: Sandbox, label: string): Promise<string> {
+  const copy = join(sandbox.root, HOMES_DIR, label);
+  await cp(sandbox.home, copy, { recursive: true });
 
   return copy;
 }
@@ -496,12 +532,18 @@ export async function runContinuousProbe(
         tree,
       );
     }
+    // One process holds its home for every turn, so the home as the run left it is each turn's, which pins nothing.
     turns.push(
-      capturedTurn(substituteTurn(segment.turn, placement), before, tree, {
-        run,
-        scriptedCalls: calls.filter(isScripted),
-        sideCalls: calls.filter((record) => !isScripted(record)),
-      }),
+      capturedTurn(
+        substituteTurn(segment.turn, placement),
+        before,
+        { tree, home: sandbox.home, pinned: {} },
+        {
+          run,
+          scriptedCalls: calls.filter(isScripted),
+          sideCalls: calls.filter((record) => !isScripted(record)),
+        },
+      ),
     );
   }
 
@@ -568,7 +610,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
   for (const [index, segment] of segments.entries()) {
     const before = await sessionSnapshot(options.plugin, sandbox.home, sessionId, fresh);
     const turn = substituteTurn(segment.turn, placement);
-    const tree = await treeSnapshot(sandbox, `${index + 1}-${turn.type}`);
+    const paths = await turnPaths(options.plugin, sandbox, sessionId, `${index + 1}-${turn.type}`);
     const nextIsCompact = segments[index + 1]?.turn.type === "compact";
     const label = `${suite.name} segment ${index + 1}`;
 
@@ -586,11 +628,11 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
         `${suite.name}/${index + 1}-${turn.type}`,
         outcome.run.requestsLog,
         options.plugin.session.files(sandbox.home, sessionId),
-        tree,
+        paths.tree,
       );
     }
 
-    turns.push(capturedTurn(turn, before, tree, outcome));
+    turns.push(capturedTurn(turn, before, paths, outcome));
     sideCalls.push(...outcome.sideCalls);
     last = outcome;
   }

@@ -11,6 +11,7 @@ import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discov
 import { launch, launchVariables, runEnvironmentOf, startEnvironment } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
+import { instructionEpochOf } from "../request/epoch.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { dialectOf, languageModelOf } from "../request/wire.ts";
 import { exemplars } from "../session/exemplars.ts";
@@ -53,6 +54,12 @@ export const harness: Harness = {
     write,
     exemplars,
     underProviders,
+    // The epoch's day on the date line (GAPS `instruction-epoch`), where the store holds an epoch for the session.
+    pinned: (home, id) => {
+      const { initial } = instructionEpochOf(home, id);
+
+      return initial === undefined ? {} : { date: initial };
+    },
   },
   // What a fenced build runs: the catalog's entry, since a build lays no caller configuration; what a run under an
   // entry the caller configured speaks: that entry's package, read from the configuration under the user home, its

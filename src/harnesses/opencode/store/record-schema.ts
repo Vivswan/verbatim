@@ -198,8 +198,9 @@ export const RECORD_SCHEMA = {
       required: ["mime", "source", "data"],
       additionalProperties: false,
     },
-    // A turn row the reader hangs on the step before it: an idle row (how the turn ended), or a switch row 2.7.0
-    // stores on a resume under another model or another agent, which carries its kind.
+    // A turn row the reader hangs on the step before it: an idle row (how the turn ended), a switch row 2.7.0
+    // stores on a resume under another model or another agent, or the notice it stores before a turn whose
+    // instruction sources changed (session-message.ts System); a switch row and a notice carry their kind.
     IdleMessage: {
       oneOf: [
         {
@@ -240,6 +241,19 @@ export const RECORD_SCHEMA = {
             previous: STRING,
           },
           required: [...MESSAGE_IDENTITY.required, "type", "time", "agent"],
+          additionalProperties: false,
+        },
+        {
+          type: "object",
+          properties: {
+            ...MESSAGE_IDENTITY.properties,
+            type: { const: "system" },
+            metadata: OBJECT,
+            time: { $ref: "#/$defs/Created" },
+            text: STRING,
+            description: STRING,
+          },
+          required: [...MESSAGE_IDENTITY.required, "type", "time", "text"],
           additionalProperties: false,
         },
       ],

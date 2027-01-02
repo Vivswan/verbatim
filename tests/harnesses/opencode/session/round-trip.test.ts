@@ -50,7 +50,9 @@ import {
   editStep,
   expectSameRows,
   fixture,
+  instructionEpochRows,
   messageRow,
+  noticeRow,
   PROFILE,
   type RowsFixture,
   readStore,
@@ -98,6 +100,30 @@ test("to(from(s)) writes the fixture rows back byte for byte", async () => {
   expect(tableRows(files.paths[0] ?? "", "migration", "rowid").map((row) => row.id)).toEqual([
     ...fixture<SchemaFixture>("schema.json").migrations,
   ]);
+});
+
+// A notice row (2.7.0 instruction-state.ts commit) rides the step's turn rows and comes back as a row of its kind,
+// the sequence row counting it as the store did; the store's instruction epoch is not the document's, so a written
+// session holds none and starts one at its next turn (GAPS `instruction-epoch`).
+test("a notice row writes back as read, and the written store holds no instruction epoch", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-epoch-"));
+  const source = join(root.path, "source");
+  const target = join(root.path, "target");
+
+  const rows = fixture<RowsFixture>("session.json");
+  const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_message: [...(rows.session_message ?? []), noticeRow(ROOT, 52)],
+    event_sequence: (rows.event_sequence ?? []).map((row) =>
+      row.aggregate_id === ROOT ? { ...row, seq: 52 } : row,
+    ),
+    ...instructionEpochRows(ROOT),
+  });
+  const document = await readStore(source);
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
+  expectSameRows(sourceDb, files.paths[0] ?? "");
+  expect(tableRows(files.paths[0] ?? "", "instruction_state", "session_id")).toEqual([]);
+  expect(tableRows(files.paths[0] ?? "", "instruction_blob", "hash")).toEqual([]);
 });
 
 // The recorded project id is kept only while the destination holds no project row under it for another

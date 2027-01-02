@@ -42,6 +42,7 @@ import {
   type ProbeCapture,
   runTurn,
   sessionSnapshot,
+  turnPaths,
 } from "../probe/runner/run.ts";
 import type { SuiteTrajectory } from "../probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../probe/suite/trajectories.ts";
@@ -56,7 +57,14 @@ import {
   type ProfileFields,
   type UndeclaredSiteGap,
 } from "../store/records.ts";
-import { answered, type BuildInput, liveOf, openBuildSandbox, valuesOf } from "./capture.ts";
+import {
+  answered,
+  type BuildInput,
+  liveOf,
+  openBuildSandbox,
+  readOf,
+  valuesOf,
+} from "./capture.ts";
 import { type BuildFence, settledInOrder, underPermit } from "./pool.ts";
 import type { LabelledTurn, LeafLists, PairedTurn } from "./variation.ts";
 
@@ -198,8 +206,8 @@ async function turnGaps(
           document,
           { own: draft, named: new Map() },
           turn.turn,
-          { ...placement, tree: turn.tree },
-          values,
+          { ...placement, tree: turn.tree, store: turn.home },
+          readOf(turn, label),
           history,
           resultOrders,
         ),
@@ -434,11 +442,12 @@ async function memberGaps(
   const open: OpenGap[] = [];
   const requests: MemberRequest[] = [];
 
-  for (const turn of memberTurns(kind, entry)) {
+  for (const [index, turn] of memberTurns(kind, entry).entries()) {
     const before =
       turn.type === "user"
         ? given
         : await sessionSnapshot(input.plugin, sandbox.home, written.sessionId, given);
+    const paths = await turnPaths(input.plugin, sandbox, written.sessionId, String(index + 1));
     const label = `${MEMBER_LABELS[kind]} ${entry.name} ${turn.type} turn`;
     let outcome: Awaited<ReturnType<typeof runTurn>>;
     try {
@@ -461,7 +470,7 @@ async function memberGaps(
     }
 
     // A plug-in's own member gives the draft its live request before the derive is asked (`Harness.suite`).
-    const captured = capturedTurn(turn, before, sandbox.tree, outcome);
+    const captured = capturedTurn(turn, before, paths, outcome);
     const request =
       kind === "own"
         ? memberRequest(

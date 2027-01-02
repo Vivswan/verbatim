@@ -377,3 +377,62 @@ export function agentSwitchedRow(sessionId: string, seq: number): Record<string,
     data: { time: { created }, agent: "plan" },
   };
 }
+
+/** The date source's value at the fixture epoch's start and the one a later day reads, in the `Date.toDateString()` form the harness hashes (instructions/builtins.ts). */
+export const EPOCH_DATE = "Wed Jan 15 2025";
+export const NEXT_DATE = "Thu Jan 16 2025";
+
+/** The hash 2.7.0 stores an instruction source's value under: sha256 of its JSON (instructions/index.ts hash). */
+export function instructionHash(value: string): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+/**
+ * The `system` row 2.7.0 stores before a turn whose day differs from the epoch's, hand authored to the projector's
+ * shape (session/projector.ts, instructions.updated): the date source's `changed` text, the description naming the
+ * source, and the notice metadata with the source's new hash.
+ */
+export function noticeRow(sessionId: string, seq: number): Record<string, unknown> {
+  const created = 1736935200000 + seq * 1000;
+
+  return {
+    id: `msg_example00000000000000n${String(seq).padStart(3, "0")}`,
+    session_id: sessionId,
+    type: "system",
+    seq,
+    time_created: created,
+    time_updated: created,
+    data: {
+      time: { created },
+      text: `Today's date is now: ${NEXT_DATE}`,
+      description: "Instructions updated: core/date",
+      metadata: {
+        notice: "instructions",
+        instructionSources: ["core/date"],
+        instructionDelta: { "core/date": instructionHash(NEXT_DATE) },
+      },
+    },
+  };
+}
+
+/**
+ * The instruction epoch rows of a session whose date source read EPOCH_DATE at `epochStart` (instruction-state.ts):
+ * the state row with the date source alone, current through the same sequence, its values as JSON, and the blob
+ * row its hash names, as JSON.
+ */
+export function instructionEpochRows(sessionId: string, epochStart = 1): RowsFixture {
+  const hash = instructionHash(EPOCH_DATE);
+
+  return {
+    instruction_state: [
+      {
+        session_id: sessionId,
+        epoch_start: epochStart,
+        through_seq: epochStart,
+        initial_values: { "core/date": hash },
+        current_values: { "core/date": hash },
+      },
+    ],
+    instruction_blob: [{ hash, value: JSON.stringify(EPOCH_DATE) }],
+  };
+}

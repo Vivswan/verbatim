@@ -108,15 +108,25 @@ export function answered(turn: CapturedTurn): turn is AnsweredTurn {
 }
 
 /**
- * The slot values of a live turn, read inside the fence where the harness ran (its environment, its view of the
- * files, its call's day), never computed here; a rule that refused there fails the build by its words.
+ * The slot values of a live turn as read inside the fence where the harness ran (its environment, its view of the
+ * files, its call's day), never computed here; a rule that refused there fails the build by its words. The turn's
+ * own reading, which its derive takes.
  */
-export function valuesOf(turn: AnsweredTurn, where: string): SlotValues {
+export function readOf(turn: AnsweredTurn, where: string): SlotValues {
   if ("refusal" in turn.slots) {
     throw new Error(`${where}: a slot rule refused inside the fence: ${turn.slots.refusal}`);
   }
 
   return turn.slots.values;
+}
+
+/**
+ * The slot values a live turn's request printed: the fence's reading under the values the session's store fixed for
+ * the turn (`pinned`, a day the harness took when the session began and keeps printing), which every marking and
+ * fill of that request runs under.
+ */
+export function valuesOf(turn: AnsweredTurn, where: string): SlotValues {
+  return { ...readOf(turn, where), ...turn.pinned };
 }
 
 // A plug-in that declares one dialect under the model while the harness speaks another is refused at the first

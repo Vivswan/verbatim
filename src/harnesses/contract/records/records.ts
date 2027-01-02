@@ -83,6 +83,13 @@ export interface Placement extends Roots {
 
   /** For a sandbox's placement, the mounts the fence applies for it, which a derive there reads through; absent on this host's own placement and under a fence that binds nothing (`none`). */
   readonly mounts?: PlacementMounts;
+
+  /**
+   * For a build's derive of a turn over the session as the harness held it before the turn: a copy of the harness
+   * home taken then, whose store a plug-in that reads its store at derive time reads in place of `home`'s, the home
+   * itself keeping its identity and its paths; absent for a request, whose live side writes a fresh session.
+   */
+  readonly store?: string;
 }
 
 /** A tree bound at a path inside a fence: the directory or file it is read from on this host (its real path, or a spelling the kernel takes for it), and the path it stands at. */

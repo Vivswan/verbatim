@@ -14,7 +14,7 @@ import {
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { lay, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
-import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
+import { instructionEpoch, readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
@@ -22,8 +22,13 @@ import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import {
   A1,
   buildStore,
+  EPOCH_DATE,
   fixture,
   fixtureDocument,
+  instructionEpochRows,
+  instructionHash,
+  NEXT_DATE,
+  noticeRow,
   type RowsFixture,
   readStore,
   type SchemaFixture,
@@ -308,6 +313,77 @@ test("a message type this plug-in has no step for is refused by name", async () 
   });
   await expect(readStore(home.path)).rejects.toThrow(
     'type "shell", which this plug-in has no step for',
+  );
+});
+
+// 2.7.0 stores a `system` row before a turn whose instruction sources changed since the last one
+// (session/instruction-state.ts commit, session/projector.ts): the day it re-reads before every turn has passed the
+// zone's midnight, an agent's text changed. It replays as a system message of its text, so it is a turn row like the
+// switch rows, kept whole with its kind on the step before it.
+test("a system row, the notice of an instruction source that changed, is kept with its kind on the step before it", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-notice-"));
+
+  const rows = fixture<RowsFixture>("session.json");
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_message: [...(rows.session_message ?? []), noticeRow(ROOT, 52)],
+  });
+  const document = await readStore(home.path);
+  const idle = steps(document.trajectory, ROOT)
+    .map((step) => record(step).idle)
+    .at(-1) as Record<string, unknown>[];
+  expect(idle.map((row) => row.type ?? "idle")).toEqual(["idle", "system"]);
+  expect(idle[1]).toEqual({
+    id: "msg_example00000000000000n052",
+    seq: 52,
+    time_created: 1736935252000,
+    time_updated: 1736935252000,
+    type: "system",
+    time: { created: 1736935252000 },
+    text: `Today's date is now: ${NEXT_DATE}`,
+    description: "Instructions updated: core/date",
+    metadata: {
+      notice: "instructions",
+      instructionSources: ["core/date"],
+      instructionDelta: { "core/date": instructionHash(NEXT_DATE) },
+    },
+  });
+});
+
+// The system prompt's instruction sections render the values the session's epoch started with, not the turn's own
+// reading (instruction-state.ts initial), so the derive reads the epoch from the store in the placement it derives
+// for; a session the harness has not prompted has no row, a written session none either, and a home with no store
+// none.
+test("the instruction epoch is read from the store by session id, its values parsed and the blobs they name beside them; a session or home without one reads none", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-epoch-"));
+
+  expect(instructionEpoch(home.path, ROOT)).toBeUndefined();
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...fixture<RowsFixture>("session.json"),
+    ...instructionEpochRows(ROOT),
+  });
+  const hash = instructionHash(EPOCH_DATE);
+  expect(instructionEpoch(home.path, ROOT)).toEqual({
+    start: 1,
+    initial: { "core/date": hash },
+    current: { "core/date": hash },
+    blobs: { [hash]: EPOCH_DATE },
+  });
+  expect(instructionEpoch(home.path, "ses_example00000000000000000child")).toBeUndefined();
+});
+
+// A state naming a blob the store lacks is one the harness itself cannot render (instruction-state.ts loadBlobs
+// dies on it), so the read refuses by the hash rather than answering an epoch without its values.
+test("an instruction epoch naming a blob the store lacks is refused by the hash", async () => {
+  using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-epoch-blob-"));
+
+  const { instruction_state: state = [] } = instructionEpochRows(ROOT);
+  buildStore(home.path, fixture<SchemaFixture>("schema.json"), {
+    ...fixture<RowsFixture>("session.json"),
+    instruction_state: state,
+  });
+  expect(() => instructionEpoch(home.path, ROOT)).toThrow(
+    `the instruction epoch of ${ROOT} names a blob the store lacks: ${instructionHash(EPOCH_DATE)}`,
   );
 });
 

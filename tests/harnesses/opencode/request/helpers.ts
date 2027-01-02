@@ -111,6 +111,8 @@ export async function scratch(): Promise<Scratch> {
 export type Roots = Pick<Scratch, "home" | "userHome" | "workspace" | "temp"> & {
   readonly tree?: string;
   readonly mounts?: Placement["mounts"];
+  /** The harness home copy whose store the derive reads the session's epoch from (a build's pre-turn copy). */
+  readonly store?: string;
 };
 
 /** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them; `asWritten` keeps the document's providers as they stand (an entry the placement's configuration defines). */
@@ -128,6 +130,7 @@ export function derive(
     workspace: place.workspace,
     tree: place.tree ?? place.workspace,
     ...(place.mounts === undefined ? {} : { mounts: place.mounts }),
+    ...(place.store === undefined ? {} : { store: place.store }),
   };
   const model = slots.model ?? modelOf(document.trajectory) ?? "";
   const values: SlotValues = {
@@ -551,6 +554,29 @@ async function oracleRows(
   const database = files.paths[0] ?? "";
   const messages = tableRows(database, "session_message", "seq");
   const parts = tableRows(database, "session_part", "message_id, ordinal");
+  // The history the harness hands its builders drops an instructions notice whose sequence precedes the session's
+  // instruction epoch, every one where the store holds no epoch (session/history.ts messageEntries); a written
+  // store holds none, so the rows go in as the harness would read them on its resume.
+  const epochs = new Map(
+    tableRows(database, "instruction_state", "session_id").map((row) => [
+      String(row.session_id),
+      Number(row.epoch_start),
+    ]),
+  );
+  const replays = (row: Record<string, unknown>): boolean => {
+    const data = JSON.parse(String(row.data)) as JsonObject;
+    const metadata = data.metadata;
+    const notice =
+      row.type === "system" &&
+      typeof metadata === "object" &&
+      metadata !== null &&
+      !Array.isArray(metadata) &&
+      (metadata as JsonObject).notice === "instructions";
+
+    return !(
+      notice && Number(row.seq) < (epochs.get(String(row.session_id)) ?? Number.POSITIVE_INFINITY)
+    );
+  };
   // The settlement reaches the rows at or after the latest completed compaction (history.ts incompleteAssistants).
   const settledFrom = messages.findLastIndex(
     (row) =>
@@ -563,7 +589,7 @@ async function oracleRows(
       ...(JSON.parse(String(row.data)) as JsonObject),
       id: String(row.id),
     };
-    if (row.type === "compaction") continue;
+    if (row.type === "compaction" || !replays(row)) continue;
     const ownParts = parts
       .filter((part) => part.message_id === row.id)
       .map((part) => JSON.parse(String(part.data)) as JsonObject);
@@ -643,6 +669,7 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
       defaults: { agent: undefined, pinned: provider },
       profile: PROFILE,
       moved: undefined,
+      epochStart: undefined,
     });
 
     return prepared(

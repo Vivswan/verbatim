@@ -392,6 +392,15 @@ export interface SessionStore {
   ): SessionDocument;
 
   /**
+   * The slot values the session's store under `home` fixes for the next turn of `id`, which the harness prints in
+   * place of the turn's own reading: a value it took when the session began and keeps printing (a date line that
+   * shows the day the session's instructions were first read). A build marks a turn's live request under these over
+   * the values read where the harness ran; the derive of that turn still gets the turn's own reading. None for a
+   * store that fixes nothing, a session it does not hold, or a plug-in without one.
+   */
+  pinned?(home: string, id: string): SlotValues;
+
+  /**
    * Admits the document for `write` under `target` with the profile's exemplars, or throws what `write` throws
    * before it creates anything: its refusal, every field at once, or the document no drop makes writable. `write`
    * runs it first, and `reduceSession` runs it alone, so a derived request learns the document as written with

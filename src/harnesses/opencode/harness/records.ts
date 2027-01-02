@@ -99,8 +99,15 @@ export const ABORTED_TYPE = "aborted";
 /** The states a compaction row holds (2.7.0): running with the summary so far, completed, or failed with its error. */
 const COMPACTION_STATES = ["running", "completed", "failed"] as const;
 
-/** The turn rows that carry their kind on the record, where an idle row is the list's own kind: the rows 2.7.0 stores on a resume under another model or another agent. */
-const SWITCH_ROW_TYPES = ["model-switched", "agent-switched"] as const;
+/**
+ * The turn rows that carry their kind on the record, where an idle row is the list's own kind: the switch rows 2.7.0
+ * stores on a resume under another model or another agent, and the notice it stores before a turn whose instruction
+ * sources changed since the last (session/instruction-state.ts commit: the day, the environment, an agent's text).
+ */
+const KINDED_TURN_ROW_TYPES = ["model-switched", "agent-switched", "system"] as const;
+
+/** The instruction source whose notice the derive predicts: the day, re-read before every turn (instructions/builtins.ts). */
+export const DATE_SOURCE = "core/date";
 
 /** Why an errored flag without an error has no row. */
 export const FLAG_WITHOUT_ERROR =
@@ -257,6 +264,14 @@ export const TABLE_COLUMNS = {
     "data",
   ],
   event_sequence: ["aggregate_id", "seq", "owner_id"],
+  instruction_state: [
+    "session_id",
+    "epoch_start",
+    "through_seq",
+    "initial_values",
+    "current_values",
+  ],
+  instruction_blob: ["hash", "value"],
 } as const satisfies Readonly<Record<string, readonly string[]>>;
 
 /** A table the plug-in reads or writes. */
@@ -325,20 +340,21 @@ export interface SessionRow {
   readonly doorbell: number;
 }
 
-/** A switch row's kind, which its record carries as `type`. */
-export type SwitchRowType = (typeof SWITCH_ROW_TYPES)[number];
+/** A kinded turn row's kind, which its record carries as `type`. */
+export type KindedTurnRowType = (typeof KINDED_TURN_ROW_TYPES)[number];
 
-/** Whether a stored row type is a switch row's. */
-export const isSwitchRowType: (type: unknown) => type is SwitchRowType = Schema.is(
-  Schema.Literals(SWITCH_ROW_TYPES),
+/** Whether a stored row type is a kinded turn row's: a switch row's or the instruction notice's. */
+export const isKindedTurnRowType: (type: unknown) => type is KindedTurnRowType = Schema.is(
+  Schema.Literals(KINDED_TURN_ROW_TYPES),
 );
 
 /**
  * The message kinds a session holds that the reader maps: `idle` closes each turn, `compaction` records a summary
- * or its failure, and a switch row marks a resume under another model, another variant of it, or another agent;
- * the reader keeps the idle and switch rows as turn rows on the step before them, every switch among them.
+ * or its failure, a switch row marks a resume under another model, another variant of it, or another agent, and a
+ * `system` row is the notice of an instruction source that changed between turns; the reader keeps the idle, switch
+ * and notice rows as turn rows on the step before them, every one among them.
  */
-export type MessageType = "user" | "assistant" | "compaction" | "idle" | SwitchRowType;
+export type MessageType = "user" | "assistant" | "compaction" | "idle" | KindedTurnRowType;
 
 /** A `session_message` row; `seq` orders messages and parts together from the session's event sequence. */
 export interface MessageRow {
@@ -349,6 +365,25 @@ export interface MessageRow {
   readonly time_created: number;
   readonly time_updated: number;
   readonly data: string;
+}
+
+/**
+ * A session's `instruction_state` row (2.7.0): the epoch the system prompt's instruction sections render from, by the
+ * sequence it started at, the sequence the values are current through, and each source's value by its blob hash at
+ * the epoch's start and now; a completed compaction starts a new epoch at the current values (advanceEpoch).
+ */
+export interface InstructionStateRow {
+  readonly session_id: string;
+  readonly epoch_start: number;
+  readonly through_seq: number;
+  readonly initial_values: string;
+  readonly current_values: string;
+}
+
+/** An `instruction_blob` row: one source's value, as JSON, under its hash. */
+export interface InstructionBlobRow {
+  readonly hash: string;
+  readonly value: string;
 }
 
 /** A `session_part` row; `call_id` is set on tool parts only and `ordinal` orders parts within a message. */

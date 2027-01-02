@@ -58,6 +58,7 @@ import {
   shellPrefix,
   slotSite,
 } from "../../../../src/harnesses/opencode/request/derive.ts";
+import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import { findSlots, localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
@@ -95,10 +96,17 @@ import {
   PARENTED_ROOT,
 } from "../harness/refusals.ts";
 import {
+  buildStore,
   CHAT_PROFILE,
+  EPOCH_DATE,
+  fixture,
+  instructionEpochRows,
+  NEXT_DATE,
   PROFILE,
   RESPONSES_PROFILE,
+  type RowsFixture,
   readStore,
+  type SchemaFixture,
   SECOND_PIXEL,
   tableRows,
 } from "../harness/store.ts";
@@ -3932,4 +3940,141 @@ test("the notes the derive builds equal toLLMMessages over the written rows for 
   };
   await expectOracle(entry, place.workspace);
   expectLaidOut(entry, place);
+});
+
+// A notice row as the reader keeps one (read.ts turnRowRecord): 2.7.0's system row of an instruction update.
+function noticeRecord(seq: number, text: string): JsonObject {
+  const created = ROW_TIME + seq;
+
+  return {
+    id: `msg_example00000000000000n${String(seq).padStart(3, "0")}`,
+    seq,
+    time_created: created,
+    time_updated: created,
+    type: "system",
+    time: { created },
+    text,
+    description: "Instructions updated: core/date",
+    metadata: { notice: "instructions" },
+  };
+}
+
+// The placement with a copy of the harness home whose store holds the fixture session with an instruction epoch
+// started at `epochStart`, as a build hands a turn the home as the harness held it before the turn (`store`); the
+// copy is the placement's own home here, so the same home read as a request's (no `store`) is the control.
+function withEpoch(
+  place: Roots & { readonly document: SessionDocument },
+  epochStart: number,
+): Roots & { readonly store: string } {
+  const root = place.document.trajectory.trajectories[0]?.trajectory_id ?? "";
+  rmSync(dirname(databasePath(place.home)), { recursive: true, force: true });
+  buildStore(place.home, fixture<SchemaFixture>("schema.json"), {
+    ...fixture<RowsFixture>("session.json"),
+    ...instructionEpochRows(root, epochStart),
+  });
+
+  return { ...place, store: place.home };
+}
+
+// 2.7.0 replays a stored system row as a system message of its text (runner/to-llm-message.ts) from the epoch's
+// start on alone: the history drops an instructions notice whose sequence precedes the epoch, and every one where
+// the store holds no epoch (history.ts messageEntries), as a written session's resume does. The compilers lower a
+// replayed one as a text update: under Messages held and sent as a system message after the person's message where
+// the model takes one natively, else wrapped in `<system-update>` tags as a user message of its own after a response
+// (anthropic-messages.ts appendToUserTurn). The derive replays the row through the package's own builder (render.ts
+// switchedBuilt); the oracle holds the history to that builder over the written rows as the harness reads them.
+test("a stored notice row replays as a system message of its text where it stands, from the epoch's start on, lowered by the model's text-update rule; before the epoch or on a home without one it replays as nothing", async () => {
+  using place = await scratch();
+  const text = `Today's date is now: ${NEXT_DATE}`;
+  const turn = { type: "user", text: "More." } as const;
+  const noted = withSwitches(place.document, [{ index: 3, row: noticeRecord(29, text) }]);
+  const unnoted = shapes(
+    DIALECTS.anthropic.render(derive(withSwitches(place.document, []), turn, place))
+      .messages as JsonObject[],
+  );
+
+  // No epoch in the placement's store: the row replays as nothing, as the harness reads a written session.
+  const fresh = DIALECTS.anthropic.render(derive(noted, turn, place));
+  expect(shapes(fresh.messages as JsonObject[])).toEqual(unnoted);
+  const entry: OracleCase = { name: "a notice row", document: noted, model: "example-model" };
+  await expectOracle(entry, place.workspace);
+  expectLaidOut(entry, place);
+
+  // An epoch started before the row: it replays where it stands (the turn on the epoch's own day, so no notice of
+  // the turn's own arises beside it).
+  const early = withEpoch(place, 1);
+  const onDay = { date: "2025-01-15" };
+  const opus = DIALECTS.anthropic.render(
+    derive(noted, turn, early, { ...onDay, model: "claude-opus-5" }),
+  );
+  const held = opus.messages as JsonObject[];
+  expect(shapes(held).slice(5, 9)).toEqual([
+    "assistant:text",
+    "user:text+image",
+    "system:text",
+    "assistant:text",
+  ]);
+  expect(held[7]?.content).toEqual([{ type: "text", text }]);
+  const example = DIALECTS.anthropic.render(derive(noted, turn, early, onDay));
+  const appended = example.messages as JsonObject[];
+  expect(shapes(appended).slice(5, 9)).toEqual([
+    "assistant:text",
+    "user:text",
+    "user:text+image",
+    "assistant:text",
+  ]);
+  expect(appended[6]?.content).toEqual([
+    { type: "text", text: `<system-update>\n${text}\n</system-update>` },
+  ]);
+
+  // An epoch started after the row: it replays as nothing.
+  const late = withEpoch(place, 30);
+  const later = DIALECTS.anthropic.render(derive(noted, turn, late, onDay));
+  expect(shapes(later.messages as JsonObject[])).toEqual(unnoted);
+});
+
+// The system prompt prints the epoch's date (instruction-state.ts initial), and the runner, preparing a user turn's
+// context before it promotes the prompt (runner/llm.ts advanceToStep), observes the day again and stores the date
+// source's `changed` text as a notice before the prompt where it differs; a manual compaction previews the observed
+// values and neither commits nor sends an update. The epoch is read from the store copy a build hands the turn
+// (`store`), the home as the harness held the session before the turn; a request names none, since its live side
+// writes a fresh session, which starts its epoch at the turn and prints the turn's own day: the same home read
+// without `store` prints the turn's day and no notice, as the written session does.
+test("the date line prints the instruction epoch's day from the placement's store copy; a user turn on a later day carries the date notice before its prompt as the model takes a text update, a compaction none; a request over the same home prints the turn's day", async () => {
+  using place = await scratch();
+  const turn = { type: "user", text: "x" } as const;
+  const notice = `Today's date is now: ${NEXT_DATE}`;
+  const wrapped = `<system-update>\n${notice}\n</system-update>`;
+
+  const fresh = wire(place.document, turn, place, { date: "2025-01-16" });
+  expect(systemText(fresh, 2)).toContain(`Today's date: ${NEXT_DATE}\n`);
+  expect(shapes(fresh.messages as JsonObject[]).at(-1)).toBe("user:text");
+  expect(JSON.stringify(fresh.messages)).not.toContain("Today's date is now");
+
+  const dated = withEpoch(place, 1);
+  const request = wire(place.document, turn, place, { date: "2025-01-16" });
+  expect(systemText(request, 2)).toContain(`Today's date: ${NEXT_DATE}\n`);
+  expect(shapes(request.messages as JsonObject[]).at(-1)).toBe("user:text");
+  expect(JSON.stringify(request.messages)).not.toContain("Today's date is now");
+
+  const same = wire(place.document, turn, dated, { date: "2025-01-15" });
+  expect(systemText(same, 2)).toContain(`Today's date: ${EPOCH_DATE}\n`);
+  expect(shapes(same.messages as JsonObject[]).slice(-2)).toEqual(["assistant:text", "user:text"]);
+
+  const later = wire(place.document, turn, dated, { date: "2025-01-16" });
+  expect(systemText(later, 2)).toContain(`Today's date: ${EPOCH_DATE}\n`);
+  const tail = (later.messages as JsonObject[]).slice(-2);
+  expect(shapes(tail)).toEqual(["user:text", "user:text"]);
+  expect(tail.map((message) => (message.content as JsonObject[])[0]?.text)).toEqual([wrapped, "x"]);
+
+  const opus = wire(place.document, turn, dated, { date: "2025-01-16", model: "claude-opus-5" });
+  expect(systemText(opus, 2)).toContain(`Today's date: ${EPOCH_DATE}\n`);
+  expect(shapes(opus.messages as JsonObject[]).slice(-2)).toEqual(["user:text", "system:text"]);
+  expect((opus.messages as JsonObject[]).at(-1)?.content).toMatchObject([
+    { type: "text", text: notice },
+  ]);
+
+  const compact = wire(place.document, { type: "compact" }, dated, { date: "2025-01-16" });
+  expect(systemText(compact, 2)).toContain(`Today's date: ${EPOCH_DATE}\n`);
+  expect(JSON.stringify(compact.messages)).not.toContain("Today's date is now");
 });

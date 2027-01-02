@@ -37,7 +37,9 @@ import {
   type EventSequenceRow,
   HARNESS_NAME,
   INLINE_PART,
-  isSwitchRowType,
+  type InstructionBlobRow,
+  type InstructionStateRow,
+  isKindedTurnRowType,
   MEDIA_PREFIX,
   MEDIA_REF,
   MESSAGES_USAGE,
@@ -65,6 +67,8 @@ interface StoreReader {
   readonly sequence: (id: string) => EventSequenceRow | undefined;
   readonly messages: (sessionId: string) => MessageRow[];
   readonly parts: (messageId: string) => PartRow[];
+  readonly instructionState: (sessionId: string) => InstructionStateRow | undefined;
+  readonly instructionBlobs: (hashes: readonly string[]) => InstructionBlobRow[];
   readonly blobFile: (hash: string) => string;
 }
 
@@ -93,6 +97,8 @@ function reader(db: DatabaseSync, dataDir: string): StoreReader {
   const sequence = db.prepare("SELECT * FROM event_sequence WHERE aggregate_id = ?");
   const messages = db.prepare("SELECT * FROM session_message WHERE session_id = ? ORDER BY seq");
   const parts = db.prepare("SELECT * FROM session_part WHERE message_id = ? ORDER BY ordinal");
+  const instructionState = db.prepare("SELECT * FROM instruction_state WHERE session_id = ?");
+  const instructionBlob = db.prepare("SELECT * FROM instruction_blob WHERE hash = ?");
   const rows = <T>(statement: StatementSync, key: string): T[] =>
     statement.all(key) as unknown as T[];
 
@@ -102,6 +108,9 @@ function reader(db: DatabaseSync, dataDir: string): StoreReader {
     sequence: (id) => rows<EventSequenceRow>(sequence, id)[0],
     messages: (sessionId) => rows<MessageRow>(messages, sessionId),
     parts: (messageId) => rows<PartRow>(parts, messageId),
+    instructionState: (sessionId) => rows<InstructionStateRow>(instructionState, sessionId)[0],
+    instructionBlobs: (hashes) =>
+      hashes.flatMap((hash) => rows<InstructionBlobRow>(instructionBlob, hash)),
     blobFile: (hash) => join(dataDir, BLOBS_DIR, hash),
   };
 }
@@ -408,12 +417,13 @@ function messagesUsage(rows: readonly MessageRow[]): JsonObject {
   return total;
 }
 
-// A turn row's record: the row's identity and data; a switch row carries its type, since an idle row is the kind
-// the list is named for. Every switch row is kept: 2.7.0 replays a switch of provider, model or agent as nothing
-// and one within a model as an effort note the derive builds (render.ts switchedBuilt).
+// A turn row's record: the row's identity and data; a switch row and a notice row carry their type, since an idle
+// row is the kind the list is named for. Every switch row is kept: 2.7.0 replays a switch of provider, model or
+// agent as nothing and one within a model as an effort note, and a notice row as a system message of its text,
+// as the derive replays them through the package's own builder (render.ts switchedBuilt).
 function turnRowRecord(row: MessageRow): JsonObject {
   const data = JSON.parse(row.data) as JsonObject;
-  if (!isSwitchRowType(row.type)) return { ...rowIdentity(row), ...data };
+  if (!isKindedTurnRowType(row.type)) return { ...rowIdentity(row), ...data };
 
   return { ...rowIdentity(row), type: row.type, ...data };
 }
@@ -441,7 +451,7 @@ function stepsOf(
       steps.push(assistantStep(row, store.parts(row.id)));
     } else if (row.type === "compaction") {
       steps.push(compactionStep(row));
-    } else if (row.type === "idle" || isSwitchRowType(row.type)) {
+    } else if (row.type === "idle" || isKindedTurnRowType(row.type)) {
       const last = steps.pop();
       if (last === undefined) {
         leadingIdle.push(turnRowRecord(row));
@@ -552,6 +562,46 @@ function documentOf(
   } as const;
 
   return { trajectory, blobs: blobs as Blobs, writtenBy };
+}
+
+/** A session's instruction epoch as the store holds it: the sequence it started at, each source's value by blob hash at the start and now, and the blobs those hashes name, parsed. */
+export interface StoredInstructionEpoch {
+  readonly start: number;
+  readonly initial: Readonly<Record<string, string>>;
+  readonly current: Readonly<Record<string, string>>;
+  readonly blobs: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The instruction epoch of the session `id` in the store under `home` (2.7.0 instruction-state.ts), the values the
+ * system prompt's instruction sections render from and the next turn's observation compares to; nothing where
+ * the home holds no store, or the store no epoch for the session (one the harness has not prompted yet, or a
+ * written one, which starts its epoch at the next turn). The epoch is the store's, not the document's: the writer
+ * gives none back, since its blobs name the home and temp directory the epoch was taken under.
+ *
+ * @throws {Error} the state names a blob the store lacks, which the harness refuses too (instruction-state.ts loadBlobs)
+ */
+export function instructionEpoch(home: string, id: string): StoredInstructionEpoch | undefined {
+  const database = databasePath(home);
+  if (!isPresent(database)) return undefined;
+
+  using store = openStoreCopy(database);
+  const rows = reader(store.db, dirname(database));
+  const state = rows.instructionState(id);
+  if (state === undefined) return undefined;
+
+  const initial = JSON.parse(state.initial_values) as Record<string, string>;
+  const current = JSON.parse(state.current_values) as Record<string, string>;
+  const hashes = [...new Set([...Object.values(initial), ...Object.values(current)])];
+  const blobs = new Map(
+    rows.instructionBlobs(hashes).map((row) => [row.hash, JSON.parse(row.value)]),
+  );
+  const missing = hashes.find((hash) => !blobs.has(hash));
+  if (missing !== undefined) {
+    throw new Error(`the instruction epoch of ${id} names a blob the store lacks: ${missing}`);
+  }
+
+  return { start: state.epoch_start, initial, current, blobs: Object.fromEntries(blobs) };
 }
 
 /**
