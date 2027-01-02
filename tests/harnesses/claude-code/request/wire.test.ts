@@ -1730,14 +1730,25 @@ test("a text after a result the boundary preserves derives after the compaction,
     const back = await readSession(written.paths[0] ?? "");
     const fromRows = derive(given);
     const fromWritten = derive(back);
-    const answered = (request: Request) =>
-      (request.messages ?? []).find((message) =>
-        message.parts.some((part) => part.type === "tool_result" && part.call_id === "toolu_004"),
-      );
+    const messages = fromRows.messages ?? [];
+    const call = messages.findIndex((message) =>
+      message.parts.some((part) => part.type === "tool_call" && part.id === "toolu_004"),
+    );
+    const result = messages.findIndex((message) =>
+      message.parts.some((part) => part.type === "tool_result" && part.call_id === "toolu_004"),
+    );
+    // The request restarts at the summary as the anchor row spells it, the preserved call right after it and then
+    // its result with the text, the only result sent.
+    const summary = [
+      "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion of the conversation.",
+      "The notes say: probe notes; the folder is missing.",
+    ].join("\n\n");
 
-    expect(resultMessages(fromRows)).toContainEqual(["toolu_004", "text"]);
-    expect(texts(answered(fromRows))).toEqual(["Keep this instruction."]);
-    expect(texts(answered(fromWritten))).toEqual(["Keep this instruction."]);
+    expect(texts(messages[0])).toEqual([summary]);
+    expect([call, result]).toEqual([1, 2]);
+    expect(resultMessages(fromRows)).toEqual([["toolu_004", "text"]]);
+    expect(texts(messages[result])).toEqual(["Keep this instruction."]);
+    expect(texts(fromWritten.messages?.[result])).toEqual(["Keep this instruction."]);
     expect(fromWritten).toEqual(fromRows);
   });
 });
