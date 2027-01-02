@@ -15,6 +15,7 @@ import {
   sessionPath,
 } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { readById, readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
+import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
@@ -31,19 +32,21 @@ test("mint gives a session id in the file name's grammar", () => {
   expect(version(id)).toBe(4);
 });
 
-test("an unwritten session beside the written one reads as none yet with no files; the written session reads by id and names its file and the subagent files beside it", async () => {
+// A document's trajectory ids in its order: the session's, then each sidechain's.
+function trajectoryIds(document: SessionDocument): string[] {
+  return document.trajectory.trajectories.map((trajectory) => trajectory.trajectory_id);
+}
+
+test("an unwritten session beside the written one reads as none yet with no files; the written session reads by id as the trajectories written, in their order, and names its file and the subagent files beside it", async () => {
+  const source = await readSession(FULL_SESSION);
   await withScratch(async (home) => {
-    const written = await writeUnder(
-      await readSession(FULL_SESSION),
-      profile(),
-      placedAt(home, WORKSPACE),
-    );
+    const written = await writeUnder(source, profile(), placedAt(home, WORKSPACE));
 
     expect(await readById(home, OTHER)).toBeUndefined();
     expect(files(home, OTHER)).toEqual([]);
-    expect(
-      (await documentRead(harness.session, home, written.sessionId)).trajectory.trajectories.length,
-    ).toBe((await readSession(FULL_SESSION)).trajectory.trajectories.length);
+    expect(trajectoryIds(await documentRead(harness.session, home, written.sessionId))).toEqual(
+      trajectoryIds(source),
+    );
     expect(files(home, written.sessionId)).toEqual([...written.paths].sort());
     expect(pick(home)).toBe(written.sessionId);
   });
