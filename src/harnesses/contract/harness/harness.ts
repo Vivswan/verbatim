@@ -392,9 +392,10 @@ export interface SessionStore {
   ): SessionDocument;
 
   /**
-   * The slot values the session's store under `home` fixes for the next turn of `id`, which the harness prints in
-   * place of the turn's own reading: a value it took when the session began and keeps printing (a date line that
-   * shows the day the session's instructions were first read). A build marks a turn's live request under these over
+   * The slot values the session's store under `home` fixes for the next turn of `id`, which the harness prints
+   * where the prompt prints the slot in place of the turn's own reading: a value it took when the session began
+   * and keeps printing (a date line that shows the day the session's instructions were first read), while the
+   * reading stands where the turn announces the change. A build marks a turn's live request under these beside
    * the values read where the harness ran; the derive of that turn still gets the turn's own reading. None for a
    * store that fixes nothing, a session it does not hold, or a plug-in without one.
    */

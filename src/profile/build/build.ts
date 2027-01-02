@@ -34,6 +34,8 @@ import {
   type SlotRules,
   type SlotValues,
   slotsMarkedIn,
+  type TurnValues,
+  UNPRINTED,
   unmarkedPrintedSlots,
   unvaluedPrintedSlots,
 } from "../measure/slots.ts";
@@ -72,6 +74,7 @@ import {
   lastUserTurn,
   listingsOf,
   liveOf,
+  printedOf,
   type Run,
   sideCallsOf,
   userTextOf,
@@ -240,28 +243,28 @@ export function markedDraft<T extends MeasuredFields>(
   return fields;
 }
 
-/** What the continuous run gives the draft: the session its process wrote, the slot values of its last user turn, and that turn's live request; nothing where no process ran. */
+/** What the continuous run gives the draft: the session its process wrote, the slot values its last user turn printed, and that turn's live request; nothing where no process ran. */
 interface ProcessDraft {
   readonly session: string | null;
-  readonly values: SlotValues;
+  readonly values: TurnValues;
   readonly live: LiveRequest | null;
 }
 
 function processOf(continuous: readonly ProbeCapture[]): ProcessDraft {
   const [base] = continuous;
-  if (base === undefined) return { session: null, values: {}, live: null };
+  if (base === undefined) return { session: null, values: UNPRINTED, live: null };
   const last = lastUserTurn(base);
 
   return {
     session: base.files.sessionId,
-    values: valuesOf(last, base.suite),
+    values: printedOf(last, base.suite),
     live: liveOf(last.first),
   };
 }
 
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
-// own turn, so each is marked with the day of the call it came from, and a base suite whose turns straddle midnight
-// keeps every day a slot.
+// own turn, so each is marked with the days of the call it came from (the turn's own and the one its store pinned,
+// `printedOf`), and a base suite whose turns straddle midnight keeps every day a slot.
 async function draftFields(measured: Measurement): Promise<DraftFields> {
   const { input, first, second, continuous, compaction, reading, lists, render, labels, catalog } =
     measured;
@@ -301,8 +304,9 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
   const lastUser = lastUserTurn(first.base);
   const values: MarkingValues = {
     prompt: valuesOf(firstAnswered(first.base), first.base.suite),
-    turn: valuesOf(lastUser, first.base.suite),
-    compact: compaction === undefined ? {} : valuesOf(compaction.turn, compaction.capture.suite),
+    turn: printedOf(lastUser, first.base.suite),
+    compact:
+      compaction === undefined ? UNPRINTED : printedOf(compaction.turn, compaction.capture.suite),
     members: {},
     process: process.values,
   };

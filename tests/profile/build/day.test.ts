@@ -1,13 +1,30 @@
 // The day a build fills is the day the harness printed: each live call's instant formatted in the build's resolved
-// zone, the one the sandbox hands the harness as TZ, never the build's own clock.
+// zone, the one the sandbox hands the harness as TZ, never the build's own clock; and a turn that prints two days,
+// its session's epoch's and its own, keeps both as the slot.
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
+import { tmpdir } from "node:os";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
+import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
-import { localDate, processZone } from "../../../src/profile/measure/slots.ts";
+import { type Drift, profileDrift } from "../../../src/profile/build/check.ts";
+import {
+  fillProfile,
+  localDate,
+  markLive,
+  processZone,
+  rendererOf,
+  type SlotRenderer,
+  type SlotValues,
+  type TurnValues,
+} from "../../../src/profile/measure/slots.ts";
+import { type LiveRequest, PROBE_MODEL, type Profile } from "../../../src/profile/store/records.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
+import { unpinned } from "../../helpers/profile/census.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, datedBinary } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -17,10 +34,31 @@ const DATED_PROMPT_END = "\nToday: {date}";
 /** Two zones whose calendar dates differ at every instant, so one is on another date than this process's zone. */
 const FAR_ZONES = ["Pacific/Kiritimati", "Etc/GMT+12"] as const;
 
+const EPOCH: Day = { slot: "2025-01-15", printed: "Wed Jan 15 2025" };
+const NEXT: Day = { slot: "2025-01-16", printed: "Thu Jan 16 2025" };
+const OTHER_EPOCH: Day = { slot: "2026-03-01", printed: "Sun Mar 01 2026" };
+const OTHER_NEXT: Day = { slot: "2026-03-02", printed: "Mon Mar 02 2026" };
+
+/** The slot values the opencode fixture profile is filled under, the day apart. */
+const PLACED: SlotValues = {
+  cwd: "/home/user/project",
+  home: "/home/user/.config/opencode",
+  model: PROBE_MODEL,
+  os: "linux",
+  git: "true",
+  temp: tmpdir(),
+};
+
 /** The example whose build a case bends: its plug-in, and what the case undoes after the build. */
 interface Bent {
   readonly plugin: Harness;
   readonly restore: () => void;
+}
+
+/** A calendar day as the date slot takes it and as the harness prints it, in `Date.toDateString()` form. */
+interface Day {
+  readonly slot: string;
+  readonly printed: string;
 }
 
 // The calendar day after `from` at the same wall time, a DST night included, where 24 hours may not change the day.
@@ -73,6 +111,39 @@ function farZone(): Bent {
   return { plugin: example, restore };
 }
 
+// The notice the runner stores before a user turn on a later day than the epoch's, as the compiler folds it into the
+// user message before the prompt, the checkpoint's after a completed compaction: a text block of its own, wrapped as
+// a text update (the opencode derive test pins the wrapping).
+function noticeBlock(printed: string): JsonObject {
+  return {
+    type: "text",
+    text: `<system-update>\nToday's date is now: ${printed}\n</system-update>`,
+  };
+}
+
+// The blocks of a turn body's first message, where a notice before the prompt is folded.
+function firstBlocks(live: LiveRequest): readonly JsonObject[] {
+  const [first] = live.body.messages as JsonObject[];
+  if (first === undefined || !Array.isArray(first.content)) {
+    throw new Error("the turn body's first message holds no blocks");
+  }
+
+  return first.content as JsonObject[];
+}
+
+// The fixture's turn body as the harness sent it on a turn whose session's epoch started on `epoch` and which ran on
+// `turn`: the date line prints the epoch's day, and the notice of the turn's own day stands in the first message
+// where the days differ.
+function captured(stored: Profile, render: SlotRenderer, epoch: Day, turn: Day): LiveRequest {
+  const live = fillProfile(stored, { ...PLACED, date: epoch.slot }, render).request.turn;
+  if (epoch.slot === turn.slot) return live;
+
+  const [first, ...rest] = live.body.messages as JsonObject[];
+  const noted = { ...first, content: [...firstBlocks(live), noticeBlock(turn.printed)] };
+
+  return { ...live, body: { ...live.body, messages: [noted, ...rest] } };
+}
+
 // Each case builds the dated example exact with its day a slot of the prompt and of the stored body: inside one day
 // (the control), with the derive a day after the live runs, and under a zone whose day is not the machine's.
 test.each([
@@ -97,3 +168,42 @@ test.each([
   },
   BUILD_CAP,
 );
+
+// A turn on a later day than its session's instruction epoch prints two days: the epoch's on the prompt's date line,
+// which the store pins, and its own in the notice the harness stores before the prompt. The build marks the body
+// under both, so each is the date slot, and a profile built across one midnight is no drift against one built
+// across another; a turn on the epoch's own day, which prints one day, is the control. Marked under the pinned day
+// alone, as a build once did, the notice keeps its day and drifts.
+test("a captured date notice is the date slot: a turn body printing the epoch's day and its own marks both, and two such bodies on other nights are no drift", () => {
+  const render = rendererOf(opencode);
+  const stored = fixtureProfile(opencode);
+  const profileWith = (turn: LiveRequest): Profile => ({
+    ...stored,
+    request: { ...stored.request, turn },
+  });
+  const marked = (epoch: Day, turn: Day, values: TurnValues): Profile =>
+    profileWith(markLive(captured(stored, render, epoch, turn), values, render, ["turn"]));
+  const crossing = (epoch: Day, turn: Day): Profile =>
+    marked(epoch, turn, { read: { ...PLACED, date: turn.slot }, pinned: { date: epoch.slot } });
+  const pinnedAlone = (epoch: Day, turn: Day): Profile =>
+    marked(epoch, turn, unpinned({ ...PLACED, date: epoch.slot }));
+  const paths = (drift: Drift): string[] => drift.entries.map((entry) => entry.path);
+  const body = JSON.stringify(crossing(EPOCH, NEXT).request.turn.body);
+
+  expect(firstBlocks(crossing(EPOCH, NEXT).request.turn)).toEqual([
+    ...firstBlocks(stored.request.turn),
+    noticeBlock("{date}"),
+  ]);
+  expect(body).toContain("Today's date: {date}");
+  expect(body).not.toContain(EPOCH.printed);
+  expect(body).not.toContain(NEXT.printed);
+  expect(
+    paths(profileDrift(crossing(EPOCH, NEXT), crossing(OTHER_EPOCH, OTHER_NEXT), opencode)),
+  ).toEqual([]);
+  expect(
+    paths(profileDrift(crossing(EPOCH, EPOCH), crossing(OTHER_EPOCH, OTHER_EPOCH), opencode)),
+  ).toEqual([]);
+  expect(
+    paths(profileDrift(pinnedAlone(EPOCH, NEXT), pinnedAlone(OTHER_EPOCH, OTHER_NEXT), opencode)),
+  ).toEqual(["request.turn.body.messages[0].content[1].text"]);
+});

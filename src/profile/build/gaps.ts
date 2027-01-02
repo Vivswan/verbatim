@@ -29,7 +29,7 @@ import {
   rendererOf,
   rulesOf,
   type SlotRenderer,
-  type SlotValues,
+  type TurnValues,
   undeclaredSiteGap,
   undeclaredSites,
   type Varying,
@@ -62,6 +62,7 @@ import {
   type BuildInput,
   liveOf,
   openBuildSandbox,
+  printedOf,
   readOf,
   valuesOf,
 } from "./capture.ts";
@@ -90,8 +91,8 @@ interface MemberRequest {
   readonly name: MemberName;
   readonly live: LiveRequest;
   readonly session: string;
-  /** The slot values of the member's call, which its request was marked with. */
-  readonly values: SlotValues;
+  /** The slot values the member's call printed, which its request was marked with. */
+  readonly values: TurnValues;
 }
 
 /** What one suite member leaves in the profile: its open gaps, the paths dropped from it, settled, and a plug-in's own member's live request. */
@@ -346,7 +347,7 @@ function memberRequest(
 ): MemberRequest | undefined {
   if (!answered(captured)) return undefined;
 
-  const values = valuesOf(captured, `${MEMBER_LABELS.own} ${name}`);
+  const values = printedOf(captured, `${MEMBER_LABELS.own} ${name}`);
   const live = markLive(liveOf(captured.first), values, rendererOf(input.plugin), [
     "members",
     name,

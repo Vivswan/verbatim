@@ -3,6 +3,7 @@
 // grammar owns throughout apart from one it does not, a reorder set aside.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import {
   framingVariation,
@@ -13,6 +14,7 @@ import {
   type VariedLeaf,
   variedLeaves,
 } from "../../../src/profile/build/variation.ts";
+import type { TurnValues } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer, UUID_PATTERN } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
 import type { FirstTurnFraming, Variation } from "../../../src/profile/store/records.ts";
@@ -25,6 +27,7 @@ import {
   SECOND_RESULT,
   type ToolResult,
 } from "../../helpers/profile/batch.ts";
+import { unpinned } from "../../helpers/profile/census.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -157,7 +160,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   });
   const run = (text: string, workspace: string, sessionId = ""): RunRequest => ({
     live: { query: "", headers: {}, body: body(text) },
-    values: { cwd: workspace },
+    values: unpinned({ cwd: workspace }),
     sessionId,
   });
   const one = "/tmp/verbatim-sandbox-a1/workspace";
@@ -244,7 +247,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
         ],
       },
     },
-    values: { cwd: workspace },
+    values: unpinned({ cwd: workspace }),
     sessionId: "",
   });
 
@@ -310,7 +313,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
   expect(
     variedLeaves(asIs, run("id-abc /tmp/run1 end", "/tmp/run1"), {
       live: { query: "", headers: {}, body: body("id-abc /tmp/run22 end") },
-      values: { home: "/tmp/run22" },
+      values: unpinned({ home: "/tmp/run22" }),
       sessionId: "",
     }),
   ).toEqual([
@@ -363,7 +366,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
 test("two runs' heads vary like bodies: an owned token in a header is its leaf, a changed query is an unnamed one, and a session id in a header is no variation", () => {
   const request = (headers: Record<string, string>, query = "", sessionId = ""): RunRequest => ({
     live: { query, headers, body: { model: "m" } },
-    values: {},
+    values: unpinned({}),
     sessionId,
   });
   const first = request({ "x-request-id": "req=10:00:07" });
@@ -404,7 +407,7 @@ test("a number leaf the two runs disagree in is a varied leaf by its decimal spe
       headers: {},
       body: { input: [{ role: "user", passthrough: { create_time: createTime } }] },
     },
-    values: {},
+    values: unpinned({}),
     sessionId: "",
   });
 
@@ -435,7 +438,7 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
         messages: [{ role: "user", content: texts.map((text) => ({ type: "text", text })) }],
       },
     },
-    values: {},
+    values: unpinned({}),
     sessionId: "",
   });
   const note = (file: string): string =>
@@ -490,7 +493,7 @@ test("the build's three leaf lists: grammar-named leaves (reorders among them) f
 test("a batch swapped between the two runs with the folded piece on each run's last result is a reorder: its four leaves stay out of every list", () => {
   const results = (blocks: readonly ToolResult[]): RunRequest => ({
     live: { query: "", headers: {}, body: { messages: [{ role: "user", content: [...blocks] }] } },
-    values: {},
+    values: unpinned({}),
     sessionId: "",
   });
   const reminders = {
@@ -533,7 +536,7 @@ test("a declared leaf's run-to-run variation is named at build time by its decla
       headers: {},
       body: { messages: [{ content: `by ${id(last)} at 2026-03-04T09:00:${clock}Z` }] },
     },
-    values: {},
+    values: unpinned({}),
     sessionId: "",
   });
   const byId = variedLeaves(declaring, stamped("1", "07"), stamped("2", "07"));
@@ -548,4 +551,47 @@ test("a declared leaf's run-to-run variation is named at build time by its decla
     owned: [],
     varied: ["body.messages[*].content"],
   });
+});
+
+// A turn on a later day than its session's epoch prints the epoch's day where the prompt prints the slot and its
+// own in the notice before the prompt, and the build marks such a body under both (printedOf); the two-run
+// comparison masks both as the date's placement, or two runs crossing different nights would read the notice's day
+// as a leaf no rule names.
+test("two runs' bodies printing the pinned day and the read day are masked under both: the notice's day is the date slot's placement, never an unowned varied leaf; under the read day alone the pinned line is one", () => {
+  const twoSites: Harness["slotSite"] = (name, value) =>
+    name === "date"
+      ? [
+          { before: "day ", text: value },
+          { before: "now ", text: value },
+        ]
+      : example.slotSite(name, value);
+  const dated = {
+    slots: ["date"] as const,
+    slotSite: twoSites,
+    unstableSpan: clockNaming.unstableSpan,
+  };
+  const crossing = (epoch: string, turn: string, values: TurnValues): RunRequest => ({
+    live: {
+      query: "",
+      headers: {},
+      body: { system: `day ${epoch}`, messages: [{ role: "user", content: `now ${turn}` }] },
+    },
+    values,
+    sessionId: "",
+  });
+  const printed = (epoch: string, turn: string): RunRequest =>
+    crossing(epoch, turn, { read: { date: turn }, pinned: { date: epoch } });
+  const readAlone = (epoch: string, turn: string): RunRequest =>
+    crossing(epoch, turn, unpinned({ date: turn }));
+
+  expect(
+    variedLeaves(dated, printed("2025-01-15", "2025-01-16"), printed("2026-03-01", "2026-03-02")),
+  ).toEqual([]);
+  expect(
+    variedLeaves(
+      dated,
+      readAlone("2025-01-15", "2025-01-16"),
+      readAlone("2026-03-01", "2026-03-02"),
+    ).map((leaf) => [leaf.path, leaf.owned, leaf.named]),
+  ).toEqual([["body.system", false, []]]);
 });

@@ -73,6 +73,7 @@ import {
 } from "../../harnesses/example/launch/minting.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
+import { markingOf } from "../../helpers/profile/census.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { buildInput, exampleBinary } from "../../helpers/profile/example.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
@@ -1056,13 +1057,6 @@ test("a draft is held to the printed slots once its live bodies are marked: the 
     shell: "zsh",
     git: "true",
   };
-  const markingOf = (slots: SlotValues) => ({
-    prompt: slots,
-    turn: slots,
-    compact: slots,
-    members: {},
-    process: slots,
-  });
   const marking = markingOf(values);
   // The draft as the build holds it before the live bodies are marked: the live texts, an empty request.
   const unmarked = (live: Profile): Profile => ({

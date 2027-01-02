@@ -57,6 +57,7 @@ import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
+import { unpinned } from "../../../helpers/profile/census.ts";
 import { planted } from "../../census/record-contract.ts";
 import {
   bareGenericRecord,
@@ -602,7 +603,7 @@ test("the model is marked at the settings change where agy printed the asked str
   expect(
     markLive(
       { query: "", headers: {}, body: { model: "probe-model" } },
-      { model: "probe-model" },
+      unpinned({ model: "probe-model" }),
       render,
       ["turn"],
     ),
@@ -630,10 +631,10 @@ test("the os slot is marked in the user-agent header's os_type beside its two pr
     `antigravity/cli/1.6.6 (aidev_client; os_type=${platform}; arch=amd64; cl=1054886655; auth_method=gateway)`;
   const head = (agent: string) => ({ query: "", headers: { "user-agent": agent }, body: {} });
 
-  expect(markLive(head(agent("linux")), { os: "linux" }, render, ["turn"])).toEqual(
+  expect(markLive(head(agent("linux")), unpinned({ os: "linux" }), render, ["turn"])).toEqual(
     head(agent("{os}")),
   );
-  expect(markLive(head(agent("linux")), { os: "linux" }, render, ["compact"])).toEqual(
+  expect(markLive(head(agent("linux")), unpinned({ os: "linux" }), render, ["compact"])).toEqual(
     head(agent("{os}")),
   );
   expect(fillSlots({ text: agent("{os}"), slots: ["os"] }, { os: "linux" }, render)).toBe(

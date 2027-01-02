@@ -40,6 +40,7 @@ import {
   slotIdentity,
   slotsMarkedIn,
   slotValues,
+  type TurnValues,
   undeclaredSiteGap,
   undeclaredSites,
   unmarkedPrintedSlots,
@@ -51,7 +52,7 @@ import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { git, initRepository, scratchRepositories } from "../../helpers/host/git.ts";
-import { censusNotes, markingOf } from "../../helpers/profile/census.ts";
+import { censusNotes, markingOf, unpinned } from "../../helpers/profile/census.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
@@ -534,7 +535,7 @@ test("an empty slot value stands: kept by slotValues, marked after its site's be
   );
   expect(fillSlots(marked, { timezone: "" }, render)).toBe(element);
   expect(censusNotes(planted("", { timezone: "" }), { timezone: "" }, render)).toEqual([]);
-  expect(markLive(live({ model: "" }), { model: "" }, MODEL_ONLY, ["turn"])).toEqual(
+  expect(markLive(live({ model: "" }), unpinned({ model: "" }), MODEL_ONLY, ["turn"])).toEqual(
     live({ model: "{model}" }),
   );
   // One empty match per start: two spellings rendered empty after one tag mark once, and fill once.
@@ -814,7 +815,7 @@ test("a site at a wire leaf marks the value in that leaf of a live body alone: a
     metadata: { turn: '{"model":"message","kind":"message"}' },
   };
 
-  expect(markLive(live(body), values, render, ["turn"])).toEqual(
+  expect(markLive(live(body), unpinned(values), render, ["turn"])).toEqual(
     live({
       model: "{model}",
       input: [{ type: "message", content: [{ type: "input_text", text: "a message from {cwd}" }] }],
@@ -977,7 +978,7 @@ test("the census names a process request's row as the process request's", () => 
   );
   const rows = undeclaredSites(
     fixed,
-    { ...markingOf({ model: "probe" }), process: { model: "probe" } },
+    { ...markingOf({ model: "probe" }), process: unpinned({ model: "probe" }) },
     declared,
   );
 
@@ -1017,10 +1018,12 @@ test("the census reads a member's live request under the member's own values and
   const declared = MODEL_ONLY;
   const session = "0193b4c2-abcd-7000-8000-000000000002";
   const member = (model: string): LiveRequest =>
-    markLive(live({ model, note: `${model} again`, thread: session }), { model }, declared, [
-      "members",
-      memberNameOf("echo", "the test's members"),
-    ]);
+    markLive(
+      live({ model, note: `${model} again`, thread: session }),
+      unpinned({ model }),
+      declared,
+      ["members", memberNameOf("echo", "the test's members")],
+    );
   // The fixed fields are marked first, as a build marks them, and the member's marked request joins after.
   const fixed = markMeasured(
     {
@@ -1044,7 +1047,7 @@ test("the census reads a member's live request under the member's own values and
       marked(model),
       {
         ...markingOf({ model: "probe" }),
-        members: { [memberNameOf("echo", "the test's members")]: { model } },
+        members: { [memberNameOf("echo", "the test's members")]: unpinned({ model }) },
       },
       declared,
       {
@@ -1135,13 +1138,15 @@ test.each([
 
 // The compaction body comes from the suite that compacts, marked under its own placement's values, whose day is
 // read from the clock again: a build across midnight marks the two bodies under two days, and the census reads each
-// against the values that marked it, or the compaction's bare day is missed.
-test("the census reads each live body against the values that marked it: a compaction body marked under its own day lists that day's bare spelling, which the turn's values alone would miss", () => {
+// against the values that marked it, or the compaction's bare day is missed. A body whose store pinned a day over
+// the reading printed both days, so the census reads both, or the pinned day's bare spelling is missed.
+test("the census reads each live body against the values that marked it: a compaction body lists its own day's bare spelling, which the turn's values would miss; a body under a pinned day lists that day's beside the read day's", () => {
   const dated: Spelling = (name, value) =>
     name === "date" ? [{ before: "day ", text: value }] : [{ before: "", text: value }];
   const declared = rendererOf({ slots: ["date"], slotSite: dated });
-  const turn = { date: "2026-01-02" };
-  const compact = { date: "2026-01-03" };
+  const turn = unpinned({ date: "2026-01-02" });
+  const compact = unpinned({ date: "2026-01-03" });
+  const crossing: TurnValues = { read: { date: "2026-01-05" }, pinned: { date: "2026-01-04" } };
   const marked: MeasuredFields = {
     ...planted("", {}),
     request: {
@@ -1155,18 +1160,34 @@ test("the census reads each live body against the values that marked it: a compa
         ["compact"],
       ),
       members: {},
-      process: null,
+      process: markLive(
+        live({ system: "day 2026-01-04, now 2026-01-05, and 2026-01-04 again" }),
+        crossing,
+        declared,
+        ["process"],
+      ),
     },
   };
   const rows = (values: MarkingValues): string[] =>
     undeclaredSites(marked, values, declared).map((site) => undeclaredSiteGap(site).note);
+  const bodies = { prompt: turn.read, turn, compact, members: {} };
 
   expect(marked.request.compact).toEqual(live({ system: "day {date} and 2026-01-03 again" }));
-  expect(rows({ prompt: turn, turn, compact, members: {}, process: compact })).toEqual([
+  expect(marked.request.process).toEqual(
+    live({ system: "day {date}, now 2026-01-05, and 2026-01-04 again" }),
+  );
+  expect(rows({ ...bodies, process: crossing })).toEqual([
     'date "2026-01-02" at request.turn.body.system',
     'date "2026-01-03" at request.compact.body.system',
+    'date "2026-01-04" at request.process.body.system',
+    'date "2026-01-05" at request.process.body.system',
   ]);
-  expect(rows(markingOf(turn))).toEqual(['date "2026-01-02" at request.turn.body.system']);
+  expect(rows({ ...bodies, process: unpinned(crossing.read) })).toEqual([
+    'date "2026-01-02" at request.turn.body.system',
+    'date "2026-01-03" at request.compact.body.system',
+    'date "2026-01-05" at request.process.body.system',
+  ]);
+  expect(rows(markingOf(turn.read))).toEqual(['date "2026-01-02" at request.turn.body.system']);
 });
 
 // A value's own edge that is no word character is a boundary itself: `# Environment` after `foo` and `claude[1m]`

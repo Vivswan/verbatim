@@ -2180,6 +2180,7 @@ test("a caller's fixed slot values win over the rules, and today's date is the d
 test("the date slot spells every weekday and month as toDateString does, keeps a year under 100 and a day the zone skipped, which the local clock would move; the git slot takes true or false alone", () => {
   expect(slotSite("date", "2026-12-27")).toEqual([
     { before: "Today's date: ", text: "Sun Dec 27 2026" },
+    { before: "Today's date is now: ", text: "Sun Dec 27 2026" },
   ]);
   // The harness prints `Date.toDateString()`, whose English names nothing in the repository pins: en-US spells them
   // all as it does (CLDR's en-GB moved September to `Sept`).

@@ -59,7 +59,7 @@ import type { Request } from "../../../../src/request/records.ts";
 import { type JsonObject, type JsonValue, mapStrings } from "../../../../src/shared/json.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { censusNotes } from "../../../helpers/profile/census.ts";
+import { censusNotes, unpinned } from "../../../helpers/profile/census.ts";
 import { withoutOrigins } from "../../../request/fixtures.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
@@ -1389,10 +1389,12 @@ test("the turn metadata's model site spells a non-ASCII id as Codex's ASCII JSON
 
   const live = (wire: JsonObject): LiveRequest => ({ query: "", headers: {}, body: wire });
   expect(
-    markLive(live(body(accented, "probe-\\u00e9")), { model: accented }, render, ["turn"]),
+    markLive(live(body(accented, "probe-\\u00e9")), unpinned({ model: accented }), render, [
+      "turn",
+    ]),
   ).toEqual(live(body("{model}", "{model:json}")));
   expect(
-    markLive(live(body("probe-e", "probe-e")), { model: "probe-e" }, render, ["turn"]),
+    markLive(live(body("probe-e", "probe-e")), unpinned({ model: "probe-e" }), render, ["turn"]),
   ).toEqual(live(body("{model}", "{model:json}")));
   expect(
     fillSlots({ text: '{"model":"{model:json}"}', slots: ["model"] }, { model: accented }, render),

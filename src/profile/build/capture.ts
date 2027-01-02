@@ -16,7 +16,7 @@ import { harnessEnvironment, recorderEndpoint } from "../../sandbox/process/envi
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../../sandbox/process/run.ts";
 import type { JsonObject } from "../../shared/json.ts";
-import { processZone, type SlotValues } from "../measure/slots.ts";
+import { processZone, type SlotValues, type TurnValues } from "../measure/slots.ts";
 import type { ProbeSuite } from "../probe/runner/records.ts";
 import {
   type CapturedTurn,
@@ -121,12 +121,22 @@ export function readOf(turn: AnsweredTurn, where: string): SlotValues {
 }
 
 /**
- * The slot values a live turn's request printed: the fence's reading under the values the session's store fixed for
- * the turn (`pinned`, a day the harness took when the session began and keeps printing), which every marking and
- * fill of that request runs under.
+ * The slot values a live turn's request is filled under: the fence's reading with the values the session's store
+ * fixed for the turn laid over it (`pinned`, a day the harness took when the session began and keeps printing where
+ * the prompt prints the slot).
  */
 export function valuesOf(turn: AnsweredTurn, where: string): SlotValues {
   return { ...readOf(turn, where), ...turn.pinned };
+}
+
+/**
+ * The slot values a live turn's request printed, which its body is marked under and the census reads: the fence's
+ * reading, and the values the store pinned for the turn beside it, since the harness prints a pinned value where
+ * the prompt prints the slot and the turn's own reading where it announces the change (a date notice on a later
+ * day than the epoch's).
+ */
+export function printedOf(turn: AnsweredTurn, where: string): TurnValues {
+  return { read: readOf(turn, where), pinned: turn.pinned };
 }
 
 // A plug-in that declares one dialect under the model while the harness speaks another is refused at the first

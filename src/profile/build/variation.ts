@@ -7,7 +7,7 @@ import type { Harness as Plugin } from "../../harnesses/contract/harness/harness
 import type { NamedSpan } from "../../request/records.ts";
 import { withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
-import { rendererOf, type SlotRenderer, type SlotValues, slotMatches } from "../measure/slots.ts";
+import { rendererOf, type SlotRenderer, slotMatches, type TurnValues } from "../measure/slots.ts";
 import {
   leafPattern,
   leafText,
@@ -32,8 +32,8 @@ import {
   answered,
   type BuildInput,
   liveOf,
+  printedOf,
   type Run,
-  valuesOf,
 } from "./capture.ts";
 
 // How much of a span's text its row keeps as the excerpt.
@@ -44,10 +44,10 @@ const WRAPPING_KIND = "wrapping";
 
 const NO_FRAMING_VARIATION: FramingVariation = { rows: [], unverified: [] };
 
-/** One run's live request, with what reads as placement in it, not variation: its slot values and its session id. */
+/** One run's live request, with what reads as placement in it, not variation: the slot values it printed and its session id. */
 export interface RunRequest {
   readonly live: LiveRequest;
-  readonly values: SlotValues;
+  readonly values: TurnValues;
   readonly sessionId: string;
 }
 
@@ -382,13 +382,13 @@ export function leafLists(leaves: readonly VariedLeaf[]): LeafLists {
   };
 }
 
-// One turn's live request as the harness sent it, with the placement's slot values and the session the run
-// continued; the values under the requested string, as `request` fills (the wire's model may be the harness's
-// rewriting of it).
+// One turn's live request as the harness sent it, with the slot values it printed (the reading and the store's
+// pinned values, as the body is marked) and the session the run continued; the values under the requested string,
+// as `request` fills (the wire's model may be the harness's rewriting of it).
 function runRequest(turn: AnsweredTurn, capture: ProbeCapture): RunRequest {
   return {
     live: liveOf(turn.first),
-    values: valuesOf(turn, capture.suite),
+    values: printedOf(turn, capture.suite),
     sessionId: capture.files.sessionId,
   };
 }

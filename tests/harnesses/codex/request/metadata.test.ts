@@ -31,6 +31,7 @@ import {
   REWRITTEN_ORIGIN,
   rewrittenRepository,
 } from "../../../helpers/host/git.ts";
+import { unpinned } from "../../../helpers/profile/census.ts";
 import { planted, without } from "../../census/record-contract.ts";
 import {
   keptRecordIndex,
@@ -1171,6 +1172,6 @@ test("a codex draft marks no git site: false in a tool description and the metad
     },
   };
   for (const values of [{ git: "false" }, { git: "true" }, {}] satisfies SlotValues[]) {
-    expect(markLive(live, values, render, ["turn"])).toEqual(live);
+    expect(markLive(live, unpinned(values), render, ["turn"])).toEqual(live);
   }
 });

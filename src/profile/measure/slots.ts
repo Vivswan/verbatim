@@ -226,6 +226,8 @@ const DIGEST_VALUES: Readonly<Record<SlotName, string>> = {
   "token-budget": "1",
   timezone: "UTC",
 };
+/** The values of a live request no call drew: nothing read and nothing pinned, as a body the build leaves empty is marked under. */
+export const UNPRINTED: TurnValues = { read: {}, pinned: {} };
 
 /**
  * What a slot's value is like, which decides where a plug-in may declare it and what a spelling outside its sites
@@ -247,6 +249,17 @@ export type SlotRules = Readonly<Record<SlotName, SlotRule>>;
 
 /** The value of each slot a request has one for. */
 export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
+
+/**
+ * The slot values a live request printed: the ones read where the harness ran, and the ones the session's store
+ * fixed for the turn (`Harness.session.pinned`), which the request prints where the prompt prints the slot while
+ * the reading stands where the turn announces a change (a date notice on a later day). A body is marked under
+ * both, and filled under the pinned values over the read ones.
+ */
+export interface TurnValues {
+  readonly read: SlotValues;
+  readonly pinned: SlotValues;
+}
 
 /**
  * Where and how a harness prints a slot's value, every spelling, or none for one it never prints: a plug-in's
@@ -317,16 +330,16 @@ export interface Varying {
 
 /**
  * The slot values each measured field was marked with: the first call's for the prompt, the tools, and the
- * wrapping, the last user call's for the turn body, and the compacting suite's own for the compaction body, each
- * under its placement and the day of its call.
+ * wrapping, and what each live body printed its slots under (`TurnValues`), the last user call's for the turn body
+ * and the compacting suite's own for the compaction body, each under its placement and the days of its call.
  */
 export interface MarkingValues {
   readonly prompt: SlotValues;
-  readonly turn: SlotValues;
-  readonly compact: SlotValues;
-  readonly process: SlotValues;
+  readonly turn: TurnValues;
+  readonly compact: TurnValues;
+  readonly process: TurnValues;
   /** Each plug-in member's live request's own, by the member's name (`Harness.suite`). */
-  readonly members: Readonly<Record<string, SlotValues>>;
+  readonly members: Readonly<Record<string, TurnValues>>;
 }
 
 /** A name slot's value standing outside every declared site: the slot, the spelling found, the leaf pattern, and the text around it, which a build reports and never stores. */
@@ -648,6 +661,16 @@ function sitesOf(values: SlotValues, render: SlotRenderer): PlacedSite[] {
   );
 }
 
+// The sites of every value a request printed a slot under: the reading's, and a pinned value's where it is another
+// value than the reading (the epoch's day on the date line, beside the turn's own in the notice).
+function printedSites(values: TurnValues, render: SlotRenderer): PlacedSite[] {
+  const pinned = Object.fromEntries(
+    slotEntries(values.pinned).filter(([name, value]) => values.read[name] !== value),
+  );
+
+  return [...sitesOf(values.read, render), ...sitesOf(pinned, render)];
+}
+
 // The wire path of a leaf under a live request, which a site's `at` names: the keys past `request` and the
 // request's own (`turn`, `compact`, or `members` and the member's name); a leaf of the prompt, the tools, or the
 // wrapping has none.
@@ -668,19 +691,20 @@ function matchesOf(
 }
 
 /**
- * Every slot value a text carries where the harness prints it, in text order and disjoint: earlier first, the
- * longer value at one start, so a home that prefixes the workspace loses to it.
+ * Every value a live body printed a slot under that a text carries where the harness prints it (`TurnValues`), in
+ * text order and disjoint: earlier first, the longer value at one start, so a home that prefixes the workspace
+ * loses to it.
  *
  * @param leaf - the wire path of the text's leaf, which a site at a wire leaf is held to; absent for a text that is
  *   no leaf of a live body, or whose path the caller does not have, where such a site is not matched
  */
 export function slotMatches(
   text: string,
-  values: SlotValues,
+  values: TurnValues,
   render: SlotRenderer = sameText,
   leaf?: string,
 ): SlotMatch[] {
-  return matchesOf(text, sitesOf(values, render), leaf);
+  return matchesOf(text, printedSites(values, render), leaf);
 }
 
 // The marked text and the slots found, for sites prepared once per walk.
@@ -788,10 +812,19 @@ function straddled(prompt: Prompt): string | undefined {
   return undefined;
 }
 
+// Every string leaf of a JSON-shaped value marked at the prepared sites, in one pass; a site at a wire leaf is held
+// to the leaf's path under a live request. The walk keeps the value's shape, each string leaf rewritten, which the
+// one cast here says of its result.
+function markSites<T extends JsonValue>(value: T, sites: readonly PlacedSite[], root: JsonKeys): T {
+  return mapStrings(
+    value,
+    (text, keys) => markWith(text, sites, pathOf(keys), wirePathOf(keys)).text,
+    root,
+  ) as T;
+}
+
 /**
- * Every string leaf of a JSON-shaped value marked where the harness prints a slot value, in one pass; a site at a
- * wire leaf is held to the leaf's path under a live request. The walk keeps the value's shape, each string leaf
- * rewritten, which the one cast here says of its result.
+ * Every string leaf of a JSON-shaped value marked where the harness prints a slot value, in one pass.
  *
  * @throws {Error} a string already spells a marker, named by its path under the keys the caller's root names
  */
@@ -801,13 +834,7 @@ export function markStrings<T extends JsonValue>(
   render: SlotRenderer,
   root: JsonKeys,
 ): T {
-  const sites = sitesOf(values, render);
-
-  return mapStrings(
-    value,
-    (text, keys) => markWith(text, sites, pathOf(keys), wirePathOf(keys)).text,
-    root,
-  ) as T;
+  return markSites(value, sitesOf(values, render), root);
 }
 
 /**
@@ -945,18 +972,20 @@ export function markMeasured<T extends MeasuredFields>(
 }
 
 /**
- * One live request, head and body, marked with the slot values of the placement it was captured in; `keys` is the
- * request's place in the profile, which a refusal names and a site at a wire leaf is read under.
+ * One live request, head and body, marked under every value it printed its slots under: the reading of the
+ * placement it was captured in, and the values the session's store pinned for the turn where they are other values
+ * (`TurnValues`); `keys` is the request's place in the profile, which a refusal names and a site at a wire leaf is
+ * read under.
  *
  * @throws {Error} a string of the request already spells a marker
  */
 export function markLive(
   live: LiveRequest,
-  values: SlotValues,
+  values: TurnValues,
   render: SlotRenderer,
   keys: RequestKeys,
 ): LiveRequest {
-  return markStrings(live, values, render, ["request", ...keys]);
+  return markSites(live, printedSites(values, render), ["request", ...keys]);
 }
 
 // A leaf's text around a spelling, cut where the excerpt's reach ends.
@@ -1041,6 +1070,18 @@ function nameSpellings(
   });
 }
 
+// Each name slot's spellings under every value a live body printed it under, the reading's and the pinned ones',
+// once each.
+function printedSpellings(
+  values: TurnValues,
+  render: SlotRenderer,
+): Pick<UndeclaredSite, "name" | "spelling">[] {
+  return uniqBy(
+    [...nameSpellings(values.read, render), ...nameSpellings(values.pinned, render)],
+    (row) => JSON.stringify([row.name, row.spelling]),
+  );
+}
+
 /**
  * Where a name slot's value stands in the marked fields outside every declared site, once per slot, spelling, and
  * leaf pattern, in rule order then by spelling and leaf: a site the plug-in has not declared, or a literal the value
@@ -1063,11 +1104,11 @@ export function undeclaredSites(
 ): UndeclaredSite[] {
   const spellings = {
     prompt: nameSpellings(values.prompt, render),
-    turn: nameSpellings(values.turn, render),
-    compact: nameSpellings(values.compact, render),
-    process: nameSpellings(values.process, render),
+    turn: printedSpellings(values.turn, render),
+    compact: printedSpellings(values.compact, render),
+    process: printedSpellings(values.process, render),
     members: new Map(
-      Object.entries(values.members).map(([name, own]) => [name, nameSpellings(own, render)]),
+      Object.entries(values.members).map(([name, own]) => [name, printedSpellings(own, render)]),
     ),
   };
   const spellingsAt = (keys: JsonKeys): readonly Pick<UndeclaredSite, "name" | "spelling">[] => {

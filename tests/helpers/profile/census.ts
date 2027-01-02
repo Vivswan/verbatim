@@ -7,13 +7,21 @@ import {
   type MeasuredFields,
   type SlotRenderer,
   type SlotValues,
+  type TurnValues,
   undeclaredSiteGap,
   undeclaredSites,
 } from "../../../src/profile/measure/slots.ts";
 
+/** A live body's values with nothing pinned over its reading, as every plug-in whose store fixes no value prints them. */
+export function unpinned(values: SlotValues): TurnValues {
+  return { read: values, pinned: {} };
+}
+
 /** One set of values for every measured field, as a build whose calls share a placement and a day has. */
 export function markingOf(values: SlotValues): MarkingValues {
-  return { prompt: values, turn: values, compact: values, members: {}, process: values };
+  const body = unpinned(values);
+
+  return { prompt: values, turn: body, compact: body, members: {}, process: body };
 }
 
 /** The stored rows of a census under one set of values: the slot, its spelling, and the leaf, as the profile keeps them; `prose` as the plug-in declares it. */

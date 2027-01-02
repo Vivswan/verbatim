@@ -116,6 +116,7 @@ import {
 } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
 import {
+  DATE_NOW_PREFIX,
   dateNotice,
   dateText,
   type InstructionEpoch,
@@ -426,8 +427,9 @@ export function shellPrefix(os: string): string {
 
 /**
  * Where and how the harness prints a slot, as the probe measured it: the model in the body's `model` and on the
- * model block's `Name:` and `Model ID:` lines, the date in `Date.toDateString()` form on the `Today's date:` line,
- * the git state as `yes` or `no` on the `Is directory a git repo:` line, the platform on the `Platform:` line, the
+ * model block's `Name:` and `Model ID:` lines, the date in `Date.toDateString()` form on the `Today's date:` line
+ * and in the `Today's date is now:` notice of a turn on a later day than its epoch's (dateNotice), the git state
+ * as `yes` or `no` on the `Is directory a git repo:` line, the platform on the `Platform:` line, the
  * shell's name after `Commands run on <Platform> using` in the shell tool's description, the temp directory's
  * `opencode` child after `Prefer `, spelled as the kernel will once the harness makes it, and a path as it is
  * wherever the harness refers to it.
@@ -443,7 +445,14 @@ export function slotSite(name: SlotName, value: string): SlotSites {
       { before: MODEL_ID_PREFIX, text: value },
     ];
   }
-  if (name === "date") return [{ before: DATE_PREFIX, text: dateText(value) }];
+  if (name === "date") {
+    const text = dateText(value);
+
+    return [
+      { before: DATE_PREFIX, text },
+      { before: DATE_NOW_PREFIX, text },
+    ];
+  }
   if (name === "os") return [{ before: OS_PREFIX, text: value }];
   if (name === "shell") return [{ before: shellPrefix(platform()), text: value }];
   if (name === "temp") return [{ before: TEMP_PREFIX, text: tempChildOf(value) }];

@@ -24,6 +24,7 @@ import type { FieldKey } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { unpinned } from "../../../helpers/profile/census.ts";
 import {
   at,
   edited,
@@ -229,8 +230,8 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     });
     const leaves = variedLeaves(
       harness,
-      { live: liveOf(derived), values, sessionId: "" },
-      { live: liveOf(live), values, sessionId: "" },
+      { live: liveOf(derived), values: unpinned(values), sessionId: "" },
+      { live: liveOf(live), values: unpinned(values), sessionId: "" },
     );
     expect(leaves.map((leaf) => leaf.named.map((span) => span.kind))).toEqual([["timestamp"]]);
     const known = {

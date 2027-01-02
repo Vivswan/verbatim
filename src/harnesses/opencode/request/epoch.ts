@@ -10,9 +10,8 @@ const DATE_VALUE = /^(?<year>\d{4})-\d{2}-(?<day>\d{2})$/;
 // The day of a `Date.toDateString()` text, the form the epoch's date blob holds.
 const DATE_TEXT = /^[A-Z][a-z]{2} (?<month>[A-Z][a-z]{2}) (?<day>\d{2}) (?<year>\d{4})$/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-// The notice the harness stores before a turn on another day than the epoch's (instructions/builtins.ts, the date
-// source's `changed`), which it replays as a system message.
-const DATE_NOW_PREFIX = "Today's date is now: ";
+/** The text before the day in the notice the harness stores before a turn on another day than the epoch's (instructions/builtins.ts, the date source's `changed`), which it replays as a system message: a site of the date slot (derive.ts slotSite). */
+export const DATE_NOW_PREFIX = "Today's date is now: ";
 // The weekday and month named as the harness's `Date.toDateString()` spells them (en-US `Sep`, where en-GB has `Sept`).
 const DATE_NAMES = new Intl.DateTimeFormat("en-US", {
   timeZone: "UTC",
