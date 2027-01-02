@@ -4,12 +4,17 @@
 // (scripts/smoke_executable.ts: the version, a session read, the one laid-out copy) runs here under the unit tier's
 // scratch cache; a profile built for a version the example fetches proves the lay-out serves the fences, and the
 // fetched launcher, script.mjs, run through the executable by its path proves the dispatch, which a .js-only rule
-// once sent into the cli.
+// once sent into the cli. The asset names are a contract with the release workflow, whose legs check the built file
+// against them, and with the README, which lists them.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
-import { executableName } from "../../../scripts/build_executable.ts";
+import { join, resolve } from "node:path";
+import type { InlineCode, Nodes } from "mdast";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { findAll } from "tree-visit";
+import { parse } from "yaml";
+import { executableName, TRIPLES } from "../../../scripts/build_executable.ts";
 import { PROGRAMS } from "../../../scripts/bundle_entries.ts";
 import {
   LAYOUT_DIR,
@@ -28,6 +33,8 @@ setDefaultTimeout(scaled(2 * PACKAGE_BUILD_MS));
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "build_executable.ts");
 const SMOKE = join(REPO_ROOT, "scripts", "smoke_executable.ts");
+const WORKFLOW = join(REPO_ROOT, ".github", "workflows", "executables.yml");
+const README = join(REPO_ROOT, "README.md");
 const FIXTURE_HOME = join(REPO_ROOT, "tests", "fixtures", "sessions", "example", "home");
 const SAY_HELLO = join(REPO_ROOT, "tests", "fixtures", "atif", "say-hello.atif.jsonl");
 const SESSION = join(FIXTURE_HOME, ".example", "sessions", "say-hello.json");
@@ -59,6 +66,32 @@ function run(file: string, args: readonly string[], cache: string): Promise<Coll
   });
 }
 
+// What drifts silently: an asset name the script changes while the workflow's matrix and the README keep the old
+// one, which this host's build and smoke pass under any name; the release leg's own check is the first to see it.
+test("the script names one release asset per platform: the names the release workflow's matrix builds and the README lists", () => {
+  const workflow = parse(readFileSync(WORKFLOW, "utf8")) as {
+    jobs: { build: { strategy: { matrix: { include: { asset: string }[] } } } };
+  };
+  const readme = readFileSync(README, "utf8");
+  const named = Object.keys(TRIPLES).map((key) => {
+    const [platform = "", arch = ""] = key.split("/");
+
+    return executableName(platform, arch);
+  });
+
+  expect(named.toSorted()).toEqual(
+    workflow.jobs.build.strategy.matrix.include.map((leg) => leg.asset).toSorted(),
+  );
+  // Every asset a code span of the README names, so a dropped platform's stale name fails here too.
+  const listed = findAll<Nodes, InlineCode>(fromMarkdown(readme), {
+    getChildren: (node) => ("children" in node ? node.children : []),
+    predicate: (node): node is InlineCode => node.type === "inlineCode",
+  })
+    .map((node) => node.value)
+    .filter((value) => value.startsWith("verbatim-"));
+  expect(named.toSorted()).toEqual(listed.toSorted());
+});
+
 test("the executable lays the package out once, passes the release legs' smoke, runs the example's fetched launcher, and writes a session under the profile built through it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-executable-"));
   const file = await build(join(scratch.path, "out"));
@@ -66,8 +99,6 @@ test("the executable lays the package out once, passes the release legs' smoke, 
   const layouts = join(cache, "verbatim", LAYOUT_DIR);
   // The session as the writer spells it, which the fixture holds and a read gives back.
   const expected: string = JSON.parse(readFileSync(SESSION, "utf8")).atif;
-
-  expect(basename(file)).toBe(executableName(process.platform, process.arch) ?? "");
 
   const smoked = await runCollected([process.execPath, SMOKE], {
     cwd: REPO_ROOT,

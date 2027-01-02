@@ -35,7 +35,8 @@ const CONFIG = "sea-config.json";
 const PRODUCT = "verbatim";
 // What a CommonJS main cannot hold: an `import.meta` a bundled import carries, which Bun's CommonJS output leaves in place.
 const FORBIDDEN_IN_MAIN = "import.meta";
-const TRIPLES: Readonly<Record<string, string>> = {
+/** The target triple of each release platform, keyed `<platform>/<arch>` as node reports them. */
+export const TRIPLES: Readonly<Record<string, string>> = {
   "linux/x64": "x86_64-unknown-linux-gnu",
   "linux/arm64": "aarch64-unknown-linux-gnu",
   "darwin/x64": "x86_64-apple-darwin",
