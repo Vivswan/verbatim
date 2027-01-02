@@ -63,8 +63,8 @@ jobs:
   # pinned harnesses the sources of its cross member, their binaries fetched beside the subject's; a harness under a
   # string builds under it and checks the long member, under the provider identity the cell names where it names one
   # (a cell without the key reads it as the empty string, the launcher's own route). Ten run at a time. The fence is
-  # named: the container backend on the hosted runner, whose profile build pulls node:24 itself. The binaries and the
-  # profile cache sit under the runner's temp, where the provider step finds them after the test.
+  # named: the container backend on the hosted runner, whose image the job pulls once before the tier. The binaries
+  # and the profile cache sit under the runner's temp, where the provider step finds them after the test.
   e2e:
     needs: [matrix]
     strategy:
@@ -144,6 +144,11 @@ jobs:
         with:
           path: ${{ steps.profile.outputs.path }}
           key: ${{ steps.profile.outputs.key }}
+
+      # The image the container fence runs, pulled once per job so the tier measures the newest node:24: verbatim
+      # pulls it only when the runtime's store lacks it, so none of the tier's many processes reaches the registry.
+      - name: The container image, at its newest
+        run: docker pull node:24
 
       # A binary the test cannot have ends the harness by its cause: the plug-in's own refusal fails it, a network
       # failure fails it here and skips it locally, a version the vendor does not serve fails it but for the latest
