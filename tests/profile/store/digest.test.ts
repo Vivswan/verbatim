@@ -31,8 +31,10 @@ const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
 // declaration, how it spells a slot, and its own reading of one, and the leaves its rules declare under their
-// grammar, which every comparison of the profile reads; the slot declaration's order is no fact, so a reordered
-// one keeps every stored profile current; a record's key order is the plug-in's spelling, no fact of the probe digest.
+// grammar, which every comparison of the profile reads.
+//
+// The slot declaration's order and a record's key order are the plug-in's spelling, no fact of the probe digest; a
+// reordered declaration still moves the rules digest, which reads its tokens.
 test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, its prose, a declared leaf, and a launcher-owned leaf, not with the slot declaration's order or a record's key order", () => {
   const digest = probeDigest(example, PROBE_MODEL);
 
