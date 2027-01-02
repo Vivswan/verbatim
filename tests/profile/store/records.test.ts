@@ -80,6 +80,10 @@ const INEXACT: InexactProfile = { ...FIELDS, derived_exact: false, gaps: OPEN };
 export const OPEN_EXACT: Profile = { ...FIELDS, derived_exact: true, gaps: OPEN };
 // @ts-expect-error an empty open list beside derived_exact: false has no profile type
 export const CLOSED_INEXACT: Profile = { ...FIELDS, derived_exact: false, gaps: CLOSED };
+// @ts-expect-error a bare string is not a CacheRoot, so no caller can hand the path functions a relative root
+export const bareRootProfilePath = (): string => profilePath("/cache/verbatim", KEY);
+// @ts-expect-error the same for the kept dir
+export const bareRootKeptDir = (): string => keptDir("/cache/verbatim", KEY);
 const LOCAL = "C:\\Users\\user\\AppData\\Local";
 // Hand-authored environments per platform, each variable absent, empty, relative or absolute: XDG_CACHE_HOME wins
 // everywhere when absolute, macOS keeps the POSIX default, and Windows reads LOCALAPPDATA, never HOME.
@@ -117,10 +121,6 @@ test("the profile file and the kept dir sit in the documented layout, one per ve
 
   expect(profilePath(root, KEY)).toBe("/cache/verbatim/profiles/example@0.1.0/example-model.json");
   expect(keptDir(root, KEY)).toBe("/cache/verbatim/kept/example@0.1.0/example-model");
-  // @ts-expect-error a bare string is not a CacheRoot, so no caller can hand the path functions a relative root
-  expect(profilePath("/cache/verbatim", KEY)).toBe(profilePath(root, KEY));
-  // @ts-expect-error the same for the kept dir
-  expect(keptDir("/cache/verbatim", KEY)).toBe(keptDir(root, KEY));
 });
 
 // A profile built under a harness's own provider identity sits beside the launcher's own, the provider after the
