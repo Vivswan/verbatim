@@ -6,6 +6,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import { isEmptyObject, omit, pickBy, takeWhile } from "es-toolkit";
+import { base64 } from "rfc4648";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
 import { markedContent } from "../../../atif/document/model.ts";
 import {
@@ -99,7 +100,9 @@ function mediaPartOf(
   if (source.type !== BASE64_SOURCE) return undefined;
   if (typeof source.data !== "string" || typeof source.media_type !== "string") return undefined;
 
-  const bytes = new Uint8Array(Buffer.from(source.data, "base64"));
+  // rfc4648's strict parse, the spelling `blockOfPart` writes back: Node's decoder takes a missing pad, a line break
+  // and the URL-safe alphabet, and such a source would write back as another text than the row's.
+  const bytes = base64.parse(source.data);
   const digest = sha256Urn(bytes);
   const part: ContentPart = {
     type,

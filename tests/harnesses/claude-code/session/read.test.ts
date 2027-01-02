@@ -292,6 +292,21 @@ test("an image source's other keys survive the trip through the part and back", 
   expect(blockOfPart(read.part, [], blobs)).toEqual(block);
 });
 
+// Node's decoder takes a missing pad, a line break, and the URL-safe alphabet, so a hand-edited source would read as
+// some blob and write back as another text than the row's. rfc4648's strict parse refuses each, the fault named.
+test.each([
+  ["a missing pad", "aGVsbG8", "Invalid padding"],
+  ["a line break inside", "aGVs\nbG8=", "Invalid padding"],
+  ["the URL-safe alphabet", "aGVsbG8_", "Invalid character _"],
+])(
+  "an image source spelled with %s refuses, where the platform's decoder reads bytes",
+  (_name, data, fault) => {
+    const block = { type: "image", source: { type: "base64", media_type: "image/png", data } };
+
+    expect(() => partsOfContent([block])).toThrow(fault);
+  },
+);
+
 test("a document block reads as a document part by digest and writes back with its bytes; audio has no block", () => {
   const block = {
     type: "document",
