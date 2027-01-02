@@ -635,7 +635,11 @@ test("overlapping calls settle in the order their bodies arrived, so the log ord
     const lines = await readLog(recorder.log);
     const [stampOne, stampTwo] = await stamps(recorder);
 
-    expect(lines.map((line) => line.request?.model)).toEqual(["first-model", "second-model"]);
+    expect(current.overtaken).toBe(false);
+    expect(lines.map((line) => [line.serial, line.request?.model])).toEqual([
+      [1, "first-model"],
+      [2, "second-model"],
+    ]);
     expect(await one.json()).toStrictEqual(
       anthropicVoice.message(FIRST, anthropic.parse(first, HARNESS, HEAD), stampOne as Stamp),
     );
