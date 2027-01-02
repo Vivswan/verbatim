@@ -371,3 +371,10 @@ export function claiming(document: SessionDocument, placement: Placement): Sessi
     trajectory: { ...own.trajectory, environments: [{ cwd: placement.workspace }] },
   }));
 }
+
+/** The items a derive injects between the history and the turn: each role with its texts' openings. */
+export function injectedOf(request: ReturnType<typeof deriveRequest>): string[][] {
+  return inputOf(request)
+    .slice(5, -1)
+    .map((item) => [String(item.role), ...texts(item).map((text) => text.slice(0, 21))]);
+}

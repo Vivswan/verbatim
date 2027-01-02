@@ -6,26 +6,28 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { getInUnsafe, setInUnsafe } from "@thi.ng/paths";
+import { getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import type { StepExtension } from "../../../../src/harnesses/codex/harness/records.ts";
 import type { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { unreportedItems } from "../../../../src/harnesses/codex/resumed/replay.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
-import { threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
+import { extensionOf, threadIdOf } from "../../../../src/harnesses/codex/store/util.ts";
 import type { SessionDocument, Turn } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted } from "../../census/record-contract.ts";
-import { PROFILE, withSteps } from "../harness/fixtures.ts";
+import { PROFILE, readFixtureDocument, withSteps } from "../harness/fixtures.ts";
 import {
   FIXTURES,
   firstText,
   fresh,
   GO_ON,
   inputOf,
+  isUuid,
   keptRollout,
   PASSTHROUGH,
   PLACEMENT,
@@ -966,4 +968,230 @@ test("a trailing tool search output counts its tools' compact JSON bytes over fo
   const bytes = Buffer.byteLength(JSON.stringify(integral), "utf8");
 
   expect(unreportedItems(history(integral)).tokens).toBe(BigInt(Math.ceil(bytes / 4)));
+});
+
+// The fixture's last token_count event counts 128 tokens of context; Codex compacts at the start of the resumed turn
+// only once that count reaches config.toml's limit, else the turn runs plain under the compaction turn's text. The
+// home is laid for its config.toml, which moves the system skills root: a compacting turn still carries no block,
+// since the compaction runs before the context updates are recorded; the workspace stays the recorded one.
+test("a compaction turn past the limit: the live compaction body with the prompt item as it is, no tools, no parallel calls", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 128\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const request = await requestFor(document, PROFILE, { type: "compact" }, placement, RECORDED);
+      const input = inputOf(request);
+
+      expect(input).toHaveLength(6);
+      expect(input.at(-1)).toEqual({
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: PROFILE.wrapping.compaction_prompt }],
+      });
+      expect(request.tools).toEqual([]);
+      expect(request.params.extras).toMatchObject({ parallel_tool_calls: false });
+    },
+  );
+});
+
+// The fixture's count is 128 and the compact turn's own text, `Continue.`, counts three tokens toward the limit.
+test("a compaction turn under the limit runs plain: the turn body with the tools, parallel calls, and the compaction turn's text under a fresh id", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 132\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const request = await requestFor(document, PROFILE, { type: "compact" }, placement, RECORDED);
+      const input = inputOf(request);
+
+      expect(input.at(-1)).toMatchObject({
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "Continue." }],
+      });
+      expect(isUuid(input.at(-1)?.id, 7, "msg_")).toBe(true);
+      expect(request.tools).toHaveLength(2);
+      expect(request.params.extras).toMatchObject({ parallel_tool_calls: true });
+    },
+  );
+});
+
+// A trajectory from elsewhere writes its last response's count into the token_count event Codex reads on resume,
+// so that count decides the compact turn on both sides.
+test("a fresh last response decides the compact turn by its own count: the compaction body past the limit, the plain turn under it", async () => {
+  const exchange = (input: number): SessionDocument =>
+    withSteps(fresh(), () => [
+      { source: "user", content: [{ type: "text", text: "Hi." }] },
+      {
+        source: "agent",
+        content: [{ type: "text", text: "Hello." }],
+        metrics: { input_tokens: input, output_tokens: 40 },
+      },
+    ]);
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 20000\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const over = await requestFor(
+        exchange(95000),
+        PROFILE,
+        { type: "compact" },
+        placement,
+        RECORDED,
+      );
+      const under = await requestFor(
+        exchange(100),
+        PROFILE,
+        { type: "compact" },
+        placement,
+        RECORDED,
+      );
+
+      expect(over.tools).toEqual([]);
+      expect(firstText(inputOf(over).at(-1))).toBe(PROFILE.wrapping.compaction_prompt);
+      expect(under.tools).toHaveLength(2);
+      expect(firstText(inputOf(under).at(-1))).toBe("Continue.");
+    },
+  );
+});
+
+// A home with no config.toml has run Codex only under the launcher, whose config sets the limit a live run compacts
+// at, so a compact turn there is judged at that limit, the fixture's 128 counted tokens under it; a config.toml the
+// home holds without the key leaves the limit to nine tenths of the catalog window the profile's exemplar names.
+test("a compaction turn in a home with no config.toml is judged at the launcher's limit: the plain turn under it", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  const request = await requestFor(document, PROFILE, { type: "compact" }, PLACEMENT, RECORDED);
+
+  expect(firstText(inputOf(request).at(-1))).toBe("Continue.");
+  expect(request.tools).toHaveLength(2);
+});
+
+test("a compaction turn in a home whose config.toml sets no limit is judged at nine tenths of the catalog window the profile's exemplar names: the plain turn under it", async () => {
+  const document = await readFixtureDocument("text-turn.jsonl");
+  await withPlacement({ "home/config.toml": 'model = "example"\n' }, async (laid) => {
+    const placement = { ...PLACEMENT, home: laid.home };
+    const request = await requestFor(document, PROFILE, { type: "compact" }, placement, RECORDED);
+
+    expect(firstText(inputOf(request).at(-1))).toBe("Continue.");
+    expect(request.tools).toHaveLength(2);
+  });
+});
+
+// Codex restores the history before it seeds the count and chooses the turn (`apply_rollout_reconstruction`, then
+// `last_token_info_from_rollout`, session/mod.rs L2043-2070), and counts retained reasoning before the last
+// instruction boundary of that history (history.rs L1358-1382): a reasoning item of the first turn counts once a
+// second user turn stands behind it, and counts for nothing again once a rollback drops that turn. The fixture's
+// only usage is a kept record, so the count is the retained reasoning alone; a 4000-character signature is 588
+// tokens by Codex's estimate against a limit of 500.
+test("a rolled-back second turn leaves the first turn's reasoning uncounted: the asked user turn runs, where the standing second turn compacts", async () => {
+  const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
+  const { path, lines } = keptRollout(document);
+  const steps = rootTrajectory(document.trajectory).steps;
+  const reasoned = steps.findIndex((step) =>
+    (step.content ?? []).some((part) => part.type === "reasoning"),
+  );
+  const user = steps.find((step) => step.source === "user");
+  const kept = user === undefined ? undefined : extensionOf<StepExtension>(user)?.items[0];
+  if (reasoned < 0 || kept === undefined)
+    throw new Error("the fixture has a reasoning step and a kept user item");
+  const signed = (signature: string): SessionDocument =>
+    withSteps(document, (all) =>
+      updateInUnsafe(all, [reasoned], (step: Step) => {
+        const record = extensionOf<StepExtension>(step);
+        if (record === undefined) throw new Error("the reasoning step keeps no record");
+
+        return {
+          ...step,
+          content: (step.content ?? []).map((part) =>
+            part.type === "reasoning"
+              ? { ...part, reasoning: { ...part.reasoning, signature } }
+              : part,
+          ),
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: {
+              ...record,
+              items: record.items.map((item) =>
+                item.item.type === "reasoning"
+                  ? { ...item, item: { ...item.item, encrypted_content: signature } }
+                  : item,
+              ),
+            } as unknown as JsonObject,
+          },
+        };
+      }),
+    );
+  // A second user turn kept at ordinals 13 and 14, and a rollback of one turn at 15 where asked.
+  const secondTurn = (target: SessionDocument, rolledBack: boolean): SessionDocument => {
+    const second: Step = {
+      source: "user",
+      content: [{ type: "text", text: "Second." }],
+      extensions: {
+        [VERBATIM_EXTENSION_NAMESPACE]: {
+          items: [
+            {
+              line: { ...kept.line, timestamp: "2026-03-04T15:02:00.000Z", ordinal: 14 },
+              item: {
+                type: "message",
+                role: "user",
+                content: [{ type: "input_text", text: "Second." }],
+                id: "msg_user_2",
+              },
+            },
+          ],
+        } as unknown as JsonObject,
+      },
+    };
+    const events = [
+      {
+        timestamp: "2026-03-04T15:01:59.000Z",
+        ordinal: 13,
+        type: "event_msg",
+        payload: { type: "task_started", turn_id: "00000000-0000-4000-8000-0000000000c2" },
+      },
+      ...(rolledBack
+        ? [
+            {
+              timestamp: "2026-03-04T15:02:01.000Z",
+              ordinal: 15,
+              type: "event_msg",
+              payload: { type: "thread_rolled_back", num_turns: 1 },
+            },
+          ]
+        : []),
+    ];
+
+    return withSteps(planted(target, [...path, "lines"], [...lines, ...events]), (all) => [
+      ...all,
+      second,
+    ]);
+  };
+  const long = "s".repeat(4000);
+  await withPlacement(
+    { "home/config.toml": "model_auto_compact_token_limit = 500\n" },
+    async (laid) => {
+      const placement = { ...PLACEMENT, home: laid.home };
+      const lastText = async (target: SessionDocument) =>
+        firstText(
+          inputOf(
+            await requestFor(
+              target,
+              PROFILE,
+              { type: "user", text: "Go on." },
+              placement,
+              RECORDED,
+            ),
+          ).at(-1),
+        );
+
+      expect(await lastText(secondTurn(signed(long), true))).toBe("Go on.");
+      expect(await lastText(signed(long))).toBe("Go on.");
+      expect(await lastText(secondTurn(signed("short"), true))).toBe("Go on.");
+      expect(
+        (await lastText(secondTurn(signed(long), false)))?.startsWith(
+          "You are performing a CONTEXT",
+        ),
+      ).toBe(true);
+    },
+  );
 });
