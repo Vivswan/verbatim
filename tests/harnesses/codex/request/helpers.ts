@@ -28,7 +28,7 @@ import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
-import { withRoot } from "../harness/fixtures.ts";
+import { withRoot, withSteps } from "../harness/fixtures.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 
@@ -377,4 +377,16 @@ export function injectedOf(request: ReturnType<typeof deriveRequest>): string[][
   return inputOf(request)
     .slice(5, -1)
     .map((item) => [String(item.role), ...texts(item).map((text) => text.slice(0, 21))]);
+}
+
+/** A fresh thread's one exchange: a greeting and a reply whose usage counts `input` prompt tokens and forty output tokens. */
+export function exchangeOf(input: number): SessionDocument {
+  return withSteps(fresh(), () => [
+    { source: "user", content: [{ type: "text", text: "Hi." }] },
+    {
+      source: "agent",
+      content: [{ type: "text", text: "Hello." }],
+      metrics: { input_tokens: input, output_tokens: 40 },
+    },
+  ]);
 }

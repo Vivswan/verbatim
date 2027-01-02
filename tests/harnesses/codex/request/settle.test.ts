@@ -22,6 +22,7 @@ import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { planted } from "../../census/record-contract.ts";
 import { PROFILE, readFixtureDocument, withSteps } from "../harness/fixtures.ts";
 import {
+  exchangeOf,
   FIXTURES,
   firstText,
   fresh,
@@ -1020,28 +1021,19 @@ test("a compaction turn under the limit runs plain: the turn body with the tools
 // A trajectory from elsewhere writes its last response's count into the token_count event Codex reads on resume,
 // so that count decides the compact turn on both sides.
 test("a fresh last response decides the compact turn by its own count: the compaction body past the limit, the plain turn under it", async () => {
-  const exchange = (input: number): SessionDocument =>
-    withSteps(fresh(), () => [
-      { source: "user", content: [{ type: "text", text: "Hi." }] },
-      {
-        source: "agent",
-        content: [{ type: "text", text: "Hello." }],
-        metrics: { input_tokens: input, output_tokens: 40 },
-      },
-    ]);
   await withPlacement(
     { "home/config.toml": "model_auto_compact_token_limit = 20000\n" },
     async (laid) => {
       const placement = { ...PLACEMENT, home: laid.home };
       const over = await requestFor(
-        exchange(95000),
+        exchangeOf(95000),
         PROFILE,
         { type: "compact" },
         placement,
         RECORDED,
       );
       const under = await requestFor(
-        exchange(100),
+        exchangeOf(100),
         PROFILE,
         { type: "compact" },
         placement,
@@ -1170,25 +1162,11 @@ test("a rolled-back second turn leaves the first turn's reasoning uncounted: the
   await withPlacement(
     { "home/config.toml": "model_auto_compact_token_limit = 500\n" },
     async (laid) => {
-      const placement = { ...PLACEMENT, home: laid.home };
-      const lastText = async (target: SessionDocument) =>
-        firstText(
-          inputOf(
-            await requestFor(
-              target,
-              PROFILE,
-              { type: "user", text: "Go on." },
-              placement,
-              RECORDED,
-            ),
-          ).at(-1),
-        );
-
-      expect(await lastText(secondTurn(signed(long), true))).toBe("Go on.");
-      expect(await lastText(signed(long))).toBe("Go on.");
-      expect(await lastText(secondTurn(signed("short"), true))).toBe("Go on.");
+      expect(await lastText(secondTurn(signed(long), true), laid.home)).toBe("Go on.");
+      expect(await lastText(signed(long), laid.home)).toBe("Go on.");
+      expect(await lastText(secondTurn(signed("short"), true), laid.home)).toBe("Go on.");
       expect(
-        (await lastText(secondTurn(signed(long), false)))?.startsWith(
+        (await lastText(secondTurn(signed(long), false), laid.home))?.startsWith(
           "You are performing a CONTEXT",
         ),
       ).toBe(true);

@@ -55,6 +55,10 @@ import {
 
 setDefaultTimeout(STORE_CAP);
 
+function parsedMetadata(request: Request): JsonObject {
+  return JSON.parse(String(metadataOf(request)["x-codex-turn-metadata"])) as JsonObject;
+}
+
 /** The world state the fixture's rollout stored, to move a value of it before a derive. */
 function worldStateOf(document: SessionDocument): Record<string, unknown> {
   const [record] = document.trajectory.extensions;
@@ -115,9 +119,7 @@ test("the context window id is the header's when it is a UUIDv7 and a fresh UUID
       PLACEMENT,
       RECORDED,
     );
-    const turnMetadata = JSON.parse(
-      String(metadataOf(request)["x-codex-turn-metadata"]),
-    ) as JsonObject;
+    const turnMetadata = parsedMetadata(request);
 
     return String(turnMetadata.context_window_id);
   };
@@ -575,7 +577,7 @@ test("the derived turn metadata header leaves out the keys the live body carries
     PLACEMENT,
     RECORDED,
   );
-  const body = JSON.parse(String(metadataOf(request)["x-codex-turn-metadata"])) as JsonObject;
+  const body = parsedMetadata(request);
 
   expect([isUuid(body.sampling_request_id, 4), body.predecessor_response_ids]).toEqual([true, []]);
   expect(request.headers["x-codex-turn-metadata"]).toBe(
@@ -755,10 +757,6 @@ test.each([
 const GIT_SLOTS: SlotValues = { ...RECORDED, git: "true" };
 
 const USER_TURN: Turn = { type: "user", text: "x" };
-
-function parsedMetadata(request: Request): JsonObject {
-  return JSON.parse(String(metadataOf(request)["x-codex-turn-metadata"])) as JsonObject;
-}
 
 // The placement's own workspace made a repository naming the spelled origin, the user home carrying the rewrite.
 function withRepository<T>(run: (laid: Placement, sha: string) => Promise<T>): Promise<T> {

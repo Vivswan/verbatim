@@ -80,6 +80,7 @@ import {
 } from "../harness/fixtures.ts";
 import {
   bodyOf,
+  exchangeOf,
   FIXTURES,
   FRESH_THREAD,
   firstText,
@@ -1662,17 +1663,8 @@ test("under a lite profile a trajectory with no step opens the window: the decla
 test("under a lite profile a history holding no declaration resumes a legacy window: the pair under the ids Codex derives from the thread and their content, then the steps, the blocks, the turn; the compaction body the same way", async () => {
   // The user turn's exchange counts under the launcher's limit, which a home with no config.toml is judged at; the
   // compaction's counts past the limit its config sets.
-  const exchange = (input: number): SessionDocument =>
-    withSteps(fresh(), () => [
-      { source: "user", content: [{ type: "text", text: "Hi." }] },
-      {
-        source: "agent",
-        content: [{ type: "text", text: "Hello." }],
-        metrics: { input_tokens: input, output_tokens: 40 },
-      },
-    ]);
   const request = await requestFor(
-    exchange(100),
+    exchangeOf(100),
     PROFILE_LITE,
     { type: "user", text: "Again." },
     PLACEMENT,
@@ -1713,7 +1705,7 @@ test("under a lite profile a history holding no declaration resumes a legacy win
     { "home/config.toml": "model_auto_compact_token_limit = 20000\n" },
     async (laid) => {
       const compact = await requestFor(
-        exchange(95000),
+        exchangeOf(95000),
         PROFILE_LITE,
         { type: "compact" },
         { ...PLACEMENT, home: laid.home },
