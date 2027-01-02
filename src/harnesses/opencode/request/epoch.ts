@@ -88,17 +88,22 @@ export function instructionEpochOf(home: string | undefined, sessionId: string):
 /**
  * Whether a turn row replays at all, as the harness reads its history (session/history.ts messageEntries): an
  * instruction notice, a `system` row whose metadata names the `instructions` notice, replays only from the epoch's
- * start on, and never on a store holding no epoch, where the start reads as infinity; every other row replays.
+ * start on, and never on a store holding no epoch, where the start reads as infinity; every other row replays. The
+ * harness's other filter there, a `system` row before a native compaction, needs no rule here: a completed
+ * compaction's checkpoint resets the history, so no row before it renders.
+ *
+ * @throws {Error} an instruction notice row without a sequence, which the store never holds (its `seq` column is
+ *   not null): a row the epoch cannot place
  */
 export function replaysNotice(row: JsonObject, epochStart: number | undefined): boolean {
   const notice =
     row.type === "system" && isJsonObject(row.metadata) && row.metadata.notice === "instructions";
+  if (!notice) return true;
+  if (typeof row.seq !== "number") {
+    throw new Error(`an instruction notice row has no sequence: ${JSON.stringify(row)}`);
+  }
 
-  return !(
-    notice &&
-    typeof row.seq === "number" &&
-    row.seq < (epochStart ?? Number.POSITIVE_INFINITY)
-  );
+  return row.seq >= (epochStart ?? Number.POSITIVE_INFINITY);
 }
 
 // The notice row the runner stores before a user turn's prompt where the day it observes differs from the epoch's
