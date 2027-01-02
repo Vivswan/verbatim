@@ -10,7 +10,7 @@
   },
   "homepage": "https://github.com/Vivswan/verbatim#readme",
   "engines": {
-    "node": ">=24"
+    "node": ">=24.4"
   },
   "bin": {
     "verbatim": "dist/cli.js"
