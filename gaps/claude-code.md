@@ -50,6 +50,8 @@ A profile is built under the exact model string a request names (`request --mode
 - `file-reference` the reminders a compaction leaves for the files read before it (`Note: the file ... was read or changed before this conversation was summarized`), which the two builds gave in different orders; a build whose two runs run at once records the reorder where a sequential pair agreed by chance, and a named row one build alone holds is the harness's own variation
 - `result-order` the two parallel results of one turn land as they finish, in either order between one build's two runs and between builds (`claude-sonnet-4-5` and `claude-opus-4-6` at 2.1.358); under the wrapped-block strings that draw the budget (`layout`) the reminder rides inside the last result, so `profile check` lifts it off that result at its blank-line seam and reads the swapped batch as a reorder, never as drift
   - a build and `request --check` read a swapped batch by deriving once more with the live response's result order and comparing the bytes, so a one-process turn whose two parallel results the harness sent in the other order leaves no open row; a batch that still differs, or results exchanged across two messages, is the real gap
+- `skill-listing` a skill described anew mid-session is announced again on a later turn of one process where, under load, the skills rescan lands before the request goes out: its own `system` message after the user's text, the cache mark moved onto it, or its text joined to the budget turn's; a build lists it here, every check lifts it off the live side, and the derive renders none
+  - unmeasured: a later turn of the same process, which re-sends the `skill_listing` row, and the reminders layout, which wraps its pieces into the first user message
 
 ### open
 
@@ -84,6 +86,7 @@ A profile is built under the exact model string a request names (`request --mode
 - `shell-notice` the stopped-task notice for a background shell command (`resume-announcements`) is measured with one command and no unfinished agent per session, so these stay unmeasured, each composed by the assumption named
   - beside an unfinished agent: the agents' one reminder first, then the shells', which the derive's test pins; two or more commands: one reminder per result row in file order; a launch before a compaction boundary: the whole file is read, as for the agents
   - a TaskStop call left without its result row: counted as stopping; the output file's presence: the derive reads no file and says `stopped`
+- `turn-two-text` the cell `after-compaction user turn 2 as one process` under `claude-sonnet-5-6` read once, and not again, the open kind `messages` at the assistant's final text block of turn 1 (`body.messages[14].content[0]`, its `citations` and `text`), not at the user's second turn; what the harness sent there is unmeasured
 
 ### settled
 
