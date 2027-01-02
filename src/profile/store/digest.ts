@@ -1,6 +1,6 @@
 // The digests a profile is built under, the probe digest of what the build read of the plug-in beside the rules
-// digest of its derive's sources, and the stored profile under a key as the keep rule reads it: absent, standing,
-// stale by a digest that moved, or unreadable by its shape.
+// digest of its derive's and its build's sources, and the stored profile under a key as the keep rule reads it:
+// absent, standing, stale by a digest that moved, or unreadable by its shape.
 
 import { createHash } from "node:crypto";
 import stableStringify from "json-stable-stringify";

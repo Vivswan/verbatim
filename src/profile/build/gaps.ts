@@ -84,6 +84,13 @@ const ATIF_FIELDS_KIND = "atif-fields";
 // The compaction gap's note where the suite's shape gives no other.
 const NO_COMPACT_STEP = "the suite has no compact step";
 
+// The compaction gap's note under a route that compacts remotely, one for every suite whose compaction is passed over.
+const REMOTE_COMPACTION =
+  "the compact step is passed over under a provider that compacts remotely, which the recorder cannot answer";
+
+// How the compaction row names the writer's suite as a whole, beside each probe suite's own name.
+const WRITER_SUITE = "writer suite";
+
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
 
@@ -106,7 +113,7 @@ interface MemberGaps {
   readonly requests: readonly MemberRequest[];
 }
 
-/** Whose member a trajectory is: the writer's suite's, run on its turn and a compaction, or the plug-in's own (`Harness.suite`), run on its turn alone. */
+/** Whose member a trajectory is: the writer's suite's, run on its turn and a compaction (its turn alone under a route that compacts remotely), or the plug-in's own (`Harness.suite`), run on its turn alone. */
 type MemberKind = "writer" | "own";
 
 /** How a member's gaps and settled rows name it, by its kind: the writer's suite's as `writer <name>`, the plug-in's own as `member <name>`. */
@@ -118,16 +125,16 @@ export const MEMBER_LABELS: Readonly<Record<MemberKind, string>> = {
 /** Why a suite's compaction goes unmeasured on the suite's shape alone, before any run: no compact step scripted, or a route that compacts remotely (`remote`) passing the step over; undefined where the route measures the step it scripts. */
 export function unmeasuredCompaction(suite: ProbeSuite, remote: boolean): string | undefined {
   if (!suite.steps.some((step) => step.type === "compact")) return NO_COMPACT_STEP;
-  if (remote) {
-    return "the compact step is passed over under a provider that compacts remotely, which the recorder cannot answer";
-  }
+  if (remote) return REMOTE_COMPACTION;
 
   return undefined;
 }
 
 /**
  * A capture without a compact turn is the suite's shape speaking (unmeasuredCompaction), read as a suite without the
- * step where the shape says nothing; a compact turn without a model call is the run's own fact.
+ * step where the shape says nothing; a compact turn without a model call is the run's own fact. Under a route that
+ * compacts remotely the writer members' compact turns are passed over too, their user turns still run
+ * (memberTurns), and the suite is named once.
  */
 export function compactionGaps(
   captures: readonly ProbeCapture[],
@@ -148,6 +155,8 @@ export function compactionGaps(
       });
     }
   }
+
+  if (remote) gaps.push({ kind: COMPACTION_KIND, note: `${WRITER_SUITE}: ${REMOTE_COMPACTION}` });
 
   return gaps;
 }
@@ -324,9 +333,10 @@ function resumedFailure(note: string): OpenGap {
 }
 
 // The turns a member is judged on: the writer's suite's on its turn and a compaction, a plug-in's own on its turn
-// alone.
-function memberTurns(kind: MemberKind, entry: SuiteTrajectory): readonly Turn[] {
-  return kind === "writer" ? [entry.turn, { type: "compact" }] : [entry.turn];
+// alone. Under a route that compacts remotely (`remote`) the writer's too: its compaction is passed over as the
+// probe's compact step is (runProbe), the recorder answering neither, and compactionGaps names the suite for it.
+function memberTurns(kind: MemberKind, entry: SuiteTrajectory, remote: boolean): readonly Turn[] {
+  return kind === "writer" && !remote ? [entry.turn, { type: "compact" }] : [entry.turn];
 }
 
 // A plug-in's own member's live request as the harness sent it on the member's turn, marked under that call's own
@@ -388,18 +398,20 @@ export function withMembers<T extends ProfileFields>(
 }
 
 // One suite member: its trajectory, naming the build's model, written through the plug-in, continued live by its
-// turn (and, for the writer's suite, a compaction), the recorder answering each as it answers a live request's
-// (`liveTurns`), and derived from the trajectory as written for the turn and as the harness then holds it for the
-// compaction, which is what `request` and `to` do. The paths the writer refused are dropped first and settled once
-// per member, so the turns and the derive judge what was written; any other throw from the writer is this member's
-// open gap, not the build's failure. A member whose field the writer refuses under this profile (a compaction where
-// the profile holds no compacted record) is written less that field, the refusal its settled gap.
+// turn (and, for the writer's suite under a route that compacts locally, a compaction), the recorder answering each
+// as it answers a live request's (`liveTurns`), and derived from the trajectory as written for the turn and as the
+// harness then holds it for the compaction, which is what `request` and `to` do. The paths the writer refused are
+// dropped first and settled once per member, so the turns and the derive judge what was written; any other throw
+// from the writer is this member's open gap, not the build's failure. A member whose field the writer refuses under
+// this profile (a compaction where the profile holds no compacted record) is written less that field, the refusal
+// its settled gap.
 async function memberGaps(
   input: BuildInput,
   picked: PickedFence,
   draft: Profile,
   entry: SuiteTrajectory,
   kind: MemberKind,
+  remote: boolean,
 ): Promise<MemberGaps> {
   await using sandbox = await openBuildSandbox(input, picked);
   const placement = sandboxPlacement(sandbox);
@@ -433,10 +445,11 @@ async function memberGaps(
             note: `${MEMBER_LABELS[kind]} ${entry.name}: ${dropped.join(", ")}`,
           },
         ];
+  const turns = memberTurns(kind, entry, remote);
   const open: OpenGap[] = [];
   const requests: MemberRequest[] = [];
 
-  for (const [index, turn] of memberTurns(kind, entry).entries()) {
+  for (const [index, turn] of turns.entries()) {
     const before =
       turn.type === "user"
         ? given
@@ -492,20 +505,24 @@ async function memberGaps(
 
 /**
  * The members run at once, as many as the permits admit, the writer's suite then the plug-in's own, and their gaps
- * and live requests come back in that order.
+ * and live requests come back in that order; under a route that compacts remotely (`remote`, the reading
+ * compactionGaps took) the writer's members run their turn alone.
  */
 export async function suiteGaps(
   input: BuildInput,
   draft: Profile,
   fenced: BuildFence,
+  remote: boolean,
 ): Promise<MemberGaps> {
   const members = await settledInOrder([
     ...SUITE_TRAJECTORIES.map((entry) =>
-      underPermit(fenced.pool, () => memberGaps(input, fenced.picked, draft, entry, "writer")),
+      underPermit(fenced.pool, () =>
+        memberGaps(input, fenced.picked, draft, entry, "writer", remote),
+      ),
     ),
     ...Object.entries(input.plugin.suite ?? {}).map(([name, member]) =>
       underPermit(fenced.pool, () =>
-        memberGaps(input, fenced.picked, draft, { name, ...member }, "own"),
+        memberGaps(input, fenced.picked, draft, { name, ...member }, "own", remote),
       ),
     ),
   ]);

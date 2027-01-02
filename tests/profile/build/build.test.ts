@@ -91,6 +91,10 @@ const REFUSAL = "trajectory.status is not a field this store carries";
 
 const DERIVE_REFUSAL = "a compaction that keeps nothing is unmeasured";
 
+// The compaction row's note under a provider route that compacts remotely, the same for every suite passed over.
+const REMOTE_COMPACTION =
+  "the compact step is passed over under a provider that compacts remotely, which the recorder cannot answer";
+
 // The one path the example refuses of the suite, after-compaction's count, which every build of it settles.
 const COUNT_PATH = "steps[7].compaction.tokens_before";
 
@@ -966,10 +970,13 @@ test(
 // A profile under a declared provider is the same build under that identity: the written suite names it on every
 // trajectory so the harness resumes under it (the launcher's environment hears it inside the fence, which the
 // codex launcher test pins), the profile carries it as its key's other half, and a provider that compacts remotely
-// leaves no compaction body, the compact step passed over and said so.
+// leaves no compaction body. The probe's compact steps and the writer's compact turns are passed over under one
+// reading, each suite named unverified once, so the profile is exact on what the recorder answered: a compact
+// turn derived there would refuse (no compaction request to clone) and open one row per member.
 test(
-  "a build under a declared provider names it on every written trajectory and in the profile, and passes the probe's remote compaction over",
+  "a build under a declared provider names it on every written trajectory and in the profile, and passes the remote compaction over in both suites, each named once",
   async () => {
+    const model = "other-model";
     const written: (string | undefined)[][] = [];
     const plugin: Harness = {
       ...example,
@@ -988,13 +995,19 @@ test(
       },
     };
 
-    const profile = await buildProfile({ ...input(plugin, "other-model"), provider: "remote" });
+    const profile = await buildProfile({ ...input(plugin, model), provider: "remote" });
 
     expect(profile.provider).toBe("remote");
-    expect(profile.model).toBe("other-model");
+    expect(profile.model).toBe(model);
     expect(profile.request.compact).toBeNull();
-    expect(profile.gaps.unverified.map((gap) => gap.kind)).toContain("compaction");
-    expect(profile.gaps.unverified.map((gap) => gap.note).join("\n")).toContain("passed over");
+    expect(profile.gaps.open).toEqual([]);
+    expect(profile.derived_exact).toBe(true);
+    expect(
+      profile.gaps.unverified.filter((gap) => gap.kind === "compaction").map((gap) => gap.note),
+    ).toEqual([
+      ...example.probe(model).map((suite) => `${suite.name}: ${REMOTE_COMPACTION}`),
+      `writer suite: ${REMOTE_COMPACTION}`,
+    ]);
     // Every member reached the writer under the provider, the compacting one twice: whole, refused at its planted
     // field, then less it, the refusal settled.
     expect(profile.gaps.settled).toContainEqual(SETTLED);

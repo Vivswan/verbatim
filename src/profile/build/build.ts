@@ -387,6 +387,8 @@ export async function measureProfile(asked: BuildInput): Promise<Measured> {
   const rules = rulesOf(input.plugin);
   const slotRows = (marked: ProfileFields): Gap[] =>
     profileSlots(marked).map((name) => ({ kind: name, note: rules[name].note }));
+  // The route's one reading for both suites: the probe's compact steps and the writer's compact turns alike.
+  const remote = compactsRemotely(input.plugin, input.provider);
   const known: Gaps = {
     slots: slotRows(fields),
     unstable: [
@@ -398,16 +400,12 @@ export async function measureProfile(asked: BuildInput): Promise<Measured> {
     unverified: [
       ...reading.unverified,
       ...framing.unverified,
-      ...compactionGaps(
-        first.captures,
-        input.plugin.probe(input.model),
-        compactsRemotely(input.plugin, input.provider),
-      ),
+      ...compactionGaps(first.captures, input.plugin.probe(input.model), remote),
     ],
     settled: [],
   };
   const draft = profileOf(fields, known);
-  const members = await suiteGaps(input, draft, fenced);
+  const members = await suiteGaps(input, draft, fenced, remote);
   // The undeclared-site census reads the members' live requests too, each under its own values and session.
   const whole = withMembers(fields, members.requests);
   const undeclared = undeclaredGaps(

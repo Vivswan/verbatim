@@ -1,9 +1,11 @@
-// The derive rules' identity: a digest of the repository sources a derive runs, which every profile records as
-// `rules_digest`, so an edited rule rebuilds a stored profile on first use or refuses it (store/digest.ts, staleDigests).
+// The derive rules' identity: a digest of the repository sources a derive runs and the build judges a profile by,
+// which every profile records as `rules_digest`, so an edited rule rebuilds a stored profile on first use or refuses
+// it (store/digest.ts, staleDigests).
 //
 // The sources are the entries and what they import, transitively: the plug-in's harness.ts (the plug-in as it runs,
-// its launch included, since the profile was measured under that launch) and every module under profile/measure and
-// profile/probe.
+// its launch included, since the profile was measured under that launch) and every module under profile/build,
+// profile/measure and profile/probe. The build decides what a profile holds and whether it is exact, so a moved
+// judgment rebuilds a stored profile as a moved rule does.
 //
 // A .ts file's edges are the module specifiers its parse tree collects (an import, a re-export, an `import()` of a
 // literal), a type-only form passed over. A relative specifier resolves as written (every one here carries its
@@ -48,15 +50,16 @@ import { isFileSync, pathsUnder, within } from "../../../shared/fs.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = dirname(dirname(dirname(HERE)));
-// The modules every derive runs beside its plug-in's: the measurement that fills a profile's slots, and the probe.
-const SHARED_FOLDERS = ["profile/measure", "profile/probe"];
+// The modules every derive runs beside its plug-in's, and the build that judges its profile: the build, the
+// measurement that fills a profile's slots, and the probe.
+const SHARED_FOLDERS = ["profile/build", "profile/measure", "profile/probe"];
 const MODULE_EXTENSION = ".ts";
 // The files TypeScript's parser reads, hashed as their parse tree; any other file is hashed as its bytes.
 const PARSED_EXTENSIONS = [MODULE_EXTENSION, ".json"];
 
 /**
  * The entries under `src` plug-in `name`'s derive runs from, by path under src/: its harness.ts, then every module
- * under profile/measure and profile/probe.
+ * under profile/build, profile/measure and profile/probe.
  *
  * @throws {Error} the plug-in has no harness.ts under src/harnesses, or a shared folder is not there
  */

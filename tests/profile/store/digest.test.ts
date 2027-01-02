@@ -122,8 +122,8 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
   );
 });
 
-// The derive digest covers what a derive imports, read from the plug-in's harness.ts and the measure and probe
-// modules off each file's parse tree: a module a derive reaches outside the request, session and store folders
+// The derive digest covers what a derive imports, read from the plug-in's harness.ts and the build, measure and
+// probe modules off each file's parse tree: a module a derive reaches outside the request, session and store folders
 // (codex's resumed/ catalog, claude-code's shell slot, the slot filling every derive shares) once changed derive
 // output under a standing digest.
 //
@@ -148,6 +148,7 @@ const TOY_SOURCES: Readonly<Record<string, string>> = {
   "harnesses/toy/launch/launch.ts": "export const launch = 1;\n",
   "harnesses/toy/store/record.schema.json": "{}\n",
   "harnesses/toy/session/write.ts": "export const w = 1;\n",
+  "profile/build/gaps.ts": "export const gaps = 1;\n",
   "profile/measure/slots.ts": "export const fill = 1;\n",
   "profile/probe/suite/fresh.ts": "export const fresh = 1;\n",
   "request/anthropic.ts": "export const render = 1;\n",
@@ -224,6 +225,7 @@ const TOY_EDITS: readonly [
   ],
   ["a byte of the shared renderer", { "request/anthropic.ts": "export const render = 2;\n" }, true],
   ["a byte of the slot filling", { "profile/measure/slots.ts": "export const fill = 2;\n" }, true],
+  ["a byte of the build's gap rows", { "profile/build/gaps.ts": "export const gaps = 2;\n" }, true],
   [
     "a byte of a probe suite",
     { "profile/probe/suite/fresh.ts": "export const fresh = 2;\n" },
@@ -310,6 +312,7 @@ test("the derive digest moves with a token, a statement-ending line break or a r
     "harnesses/toy/launch/launch.ts",
     "harnesses/toy/request/derive.ts",
     "harnesses/toy/store/record.schema.json",
+    "profile/build/gaps.ts",
     "profile/measure/slots.ts",
     "profile/probe/suite/fresh.ts",
     "request/anthropic.ts",
@@ -363,7 +366,7 @@ test("the derive closure follows the import forms bun's transpiler keeps and pas
 });
 
 // The named gaps of the folder rule: each a module a derive imports from outside request/, session/ and store/.
-test("the derive closure of each shipped plug-in reaches its harness records, the slot filling and its dialect's renderer, codex's its resumed modules, claude-code's its shell slot, and none the CLI", async () => {
+test("the derive closure of each shipped plug-in reaches its harness records, the slot filling, the build's gap rows and its dialect's renderer, codex's its resumed modules, claude-code's its shell slot, and none the CLI", async () => {
   const closures = new Map<string, string[]>();
   for (const plugin of HARNESSES) {
     closures.set(plugin.name, await rulesClosure(SRC, rulesEntries(SRC, plugin.name)));
@@ -373,6 +376,7 @@ test("the derive closure of each shipped plug-in reaches its harness records, th
     const files = closures.get(plugin.name) ?? [];
     expect(files, plugin.name).toContain(`harnesses/${plugin.name}/harness/records.ts`);
     expect(files, plugin.name).toContain("profile/measure/slots.ts");
+    expect(files, plugin.name).toContain("profile/build/gaps.ts");
     expect(files, plugin.name).toContain(`request/${plugin.dialect(PROBE_MODEL)}.ts`);
     expect(
       files.some((file) => file.startsWith("cli/")),

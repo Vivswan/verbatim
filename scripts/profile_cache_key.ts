@@ -8,8 +8,8 @@
 // probeDigest (src/profile/store/digest.ts) hashes, under the model: the probe suites, the dialect, the suite
 // trajectories and members, the slot rules' identity, the unstable-span leaves, the declared providers and the
 // continuous-history derivations.
-// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes every source the plug-in's harness.ts and the measure
-// and probe modules import, as the parser reads it: a comment or the space between tokens moves nothing.
+// rulesDigest (src/harnesses/contract/harness/rules.ts) hashes every source the plug-in's harness.ts and the build,
+// measure and probe modules import, as the parser reads it: a comment or the space between tokens moves nothing.
 // The key carries both since one alone restores a profile the build refuses as stale, and a hit never re-saves.
 // The fence is in the key since a profile records the fence it was built in.
 // The model is in the key since each matrix job builds one model's profile.
