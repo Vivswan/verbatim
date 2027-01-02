@@ -164,13 +164,13 @@ test.each(ATTEMPTS)(
   },
 );
 
-// The drop before a later failure rides on the error itself, as WriteAfterDropError carries its own: an Error takes it
-// once and keeps the first list, a WriteAfterDropError keeps the list it has, and a value that is no Error, or an
-// empty drop, passes as given; `droppedBefore` reads the list back, none where there is none.
+// The drop before a later failure rides on the error itself, as WriteAfterDropError carries its own. `droppedBefore`
+// reads none off an empty list as off no list, so the empty drop is pinned on the object: the same error, nothing on it.
 test("withDropped puts the dropped fields on an error once and leaves one carrying its own, a non-error, or an empty drop as given", () => {
   const dropped = [{ path: "agent.model", why: "planted" }];
   const again = [{ path: "agent.version", why: "again" }];
   const plain = new Error("the turn failed");
+  const none = new Error("none");
 
   expect(withDropped(plain, dropped)).toBe(plain);
   expect(droppedBefore(withDropped(plain, again))).toEqual(dropped);
@@ -178,7 +178,9 @@ test("withDropped puts the dropped fields on an error once and leaves one carryi
     droppedBefore(withDropped(new WriteAfterDropError(dropped, plain, "failed"), again)),
   ).toEqual(dropped);
   expect(withDropped("text", dropped)).toBe("text");
-  expect(droppedBefore(withDropped(new Error("none"), []))).toEqual([]);
+  expect(withDropped(none, [])).toBe(none);
+  expect(Object.hasOwn(none, "dropped")).toBe(false);
+  expect(droppedBefore(none)).toEqual([]);
   expect(droppedBefore("text")).toEqual([]);
 });
 

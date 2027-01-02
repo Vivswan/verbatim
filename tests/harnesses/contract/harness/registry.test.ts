@@ -52,12 +52,12 @@ import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { REAL_ENDPOINT } from "../../../helpers/launch/endpoints.ts";
 import { authoredProfilePaths, FIXTURES_PATH } from "../../../helpers/repo/authored.ts";
 import {
-  gapRows,
   gapsPage,
   gapsPagePath,
   gapsPagesUnder,
   gatedModels,
   rowKindsUnder,
+  rowsUnder,
   settledRowOf,
   settledRows,
   settledSpans,
@@ -987,42 +987,83 @@ test("the controls: a malformed path, a path outside the live request, a repeate
   ]);
 });
 
+// The row kind every plug-in's page carries once, where its derive's answer puts it.
+const CONTINUOUS_HISTORY_KIND = "continuous-history";
+
+// A page holding the row once under open and twice under settled, the control for the count over every list.
+const SPREAD_HISTORY_GAPS = [
+  "## alpha",
+  "",
+  "### open",
+  "",
+  "- `continuous-history` composed from the first step, in question",
+  "",
+  "### settled",
+  "",
+  "- `continuous-history` composed from the first step",
+  "- `continuous-history` composed from the first step, said again",
+  "",
+].join("\n");
+
+// How many continuous-history rows a page holds under each list that has one, in page order, on one line: counted
+// as rows, so a row repeated under a list reads as two where a set of kinds reads as one, and a row under a second
+// list shows beside the first.
+function continuousHistoryCounts(markdown: string, harness: string): string {
+  const counts = [...(rowsUnder(markdown, harness) ?? [])].flatMap(([list, rows]) => {
+    const count = rows.filter((row) => row.kind === CONTINUOUS_HISTORY_KIND).length;
+
+    return count === 0 ? [] : [`${count} under ${list}`];
+  });
+
+  return counts.length === 0 ? "none" : counts.join(", ");
+}
+
 // Every plug-in says how it meets the continuous history (the derived request's two histories): its page
 // (gaps/<name>.md) carries one `continuous-history` row, under settled where its derive composes that history and under
 // unverified where it refuses with its why; a plug-in that flips `continuousHistory` moves the row, and a new
 // plug-in without the row fails here before the end-to-end tier builds it.
 test("every plug-in's page (gaps/<name>.md) carries one continuous-history row, under settled where it derives the history and under unverified where it refuses", () => {
-  const placed = HARNESSES.map((plugin) => {
-    const own = plugin.continuousHistory.derived ? "settled" : "unverified";
-    const other = plugin.continuousHistory.derived ? "unverified" : "settled";
-    const where = [own, other].filter((list) =>
-      gapRows(plugin.name, list).has("continuous-history"),
-    );
-
-    return `${plugin.name}: under ${where.join(" and ") || "no list"}`;
-  });
+  const placed = HARNESSES.map(
+    (plugin) => `${plugin.name}: ${continuousHistoryCounts(gapsPage(plugin.name), plugin.name)}`,
+  );
 
   expect(placed).toEqual(
     HARNESSES.map(
       (plugin) =>
-        `${plugin.name}: under ${plugin.continuousHistory.derived ? "settled" : "unverified"}`,
+        `${plugin.name}: 1 under ${plugin.continuousHistory.derived ? "settled" : "unverified"}`,
     ),
   );
 });
 
+test("the control: a page holding the continuous-history row under open and twice under settled counts each list", () => {
+  expect(continuousHistoryCounts(SPREAD_HISTORY_GAPS, "alpha")).toBe(
+    "1 under open, 2 under settled",
+  );
+});
+
+// The row kind whose variables env() fills with the key.
 const KEY_HEADER_KIND = "key-header";
+
 // A page whose one harness's row names the x-api-key variable and not the bearer one.
-const PLANTED_GAPS = [
-  "## alpha",
-  "",
-  "### settled",
-  "",
+const [, PLANTED_GAPS] = settledPage(
+  "alpha",
   "- `key-header` the key goes as `x-api-key` under `ALPHA_API_KEY`, and as a bearer token under a variable the row forgets",
-  "",
-].join("\n");
+);
+
+// A page whose one harness's row names each form's variable under the other form.
+const [, SWAPPED_GAPS] = settledPage(
+  "alpha",
+  "- `key-header` the key goes as `x-api-key` under `ALPHA_AUTH_TOKEN` and as `authorization` under `ALPHA_API_KEY`",
+);
 
 /** The variables env() fills with the key, under each form the plug-in declares. */
 type KeyVariables = ReadonlyMap<KeyHeader, readonly string[]>;
+
+// The variables a plug-in of the two planted pages fills, one per form.
+const ALPHA_VARIABLES: KeyVariables = new Map([
+  ["x-api-key", ["ALPHA_API_KEY"]],
+  ["authorization", ["ALPHA_AUTH_TOKEN"]],
+]);
 
 // The variables env() fills with the key under `keyHeader`, for a plug-in that declares that form.
 async function keyVariables(
@@ -1058,18 +1099,45 @@ async function declaredKeyVariables(plugin: Harness, userHome: string): Promise<
   return new Map(entries);
 }
 
-// Where the harness's key-header row in `gaps` names no variable env() fills with the key, one line each.
+// The form a row's code span names: `x-api-key`, or `authorization` as the page spells it (`authorization`,
+// `Authorization: Bearer`); any other span is none.
+function formOf(span: string): KeyHeader | undefined {
+  return KEY_HEADERS.find((form) => span.toLowerCase().startsWith(form));
+}
+
+// The spans a key-header row names under one form: those before the row's first form span (one variable serving
+// every form, named once) and those after the form's own span up to the next form's ("as `x-api-key` under
+// `ANTHROPIC_API_KEY`").
+function spansUnder(spans: readonly string[], form: KeyHeader): string[] {
+  const under: string[] = [];
+  let current: KeyHeader | undefined;
+  for (const span of spans) {
+    const named = formOf(span);
+    if (named !== undefined) {
+      current = named;
+    } else if (current === undefined || current === form) {
+      under.push(span);
+    }
+  }
+
+  return under;
+}
+
+// Where the harness's key-header row in `gaps` names no variable env() fills with the key under a form, one line
+// each; a variable named under the other form alone is named here.
 function keyHeaderRowGaps(gaps: string, harness: string, variables: KeyVariables): string[] {
   const row = settledRowOf(gaps, harness, KEY_HEADER_KIND);
 
-  return [...variables].flatMap(([keyHeader, names]) =>
-    names
-      .filter((name) => !row.spans.includes(name))
+  return [...variables].flatMap(([keyHeader, names]) => {
+    const under = spansUnder(row.spans, keyHeader);
+
+    return names
+      .filter((name) => !under.includes(name))
       .map(
         (name) =>
-          `${harness}: the key-header row names no ${name}, which env() fills with the key under ${keyHeader}`,
-      ),
-  );
+          `${harness}: the key-header row names no ${name} under ${keyHeader}, which env() fills with the key under that form`,
+      );
+  });
 }
 
 test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
@@ -1102,16 +1170,28 @@ test.each(HARNESSES.map((plugin) => [plugin.name, plugin] as const))(
   },
 );
 
-test("the control: a key-header row that forgets the bearer variable while naming the x-api-key one is named for the one it forgets", () => {
-  const variables: KeyVariables = new Map([
-    ["x-api-key", ["ALPHA_API_KEY"]],
-    ["authorization", ["ALPHA_AUTH_TOKEN"]],
-  ]);
-
-  expect(keyHeaderRowGaps(PLANTED_GAPS, "alpha", variables)).toEqual([
-    "alpha: the key-header row names no ALPHA_AUTH_TOKEN, which env() fills with the key under authorization",
-  ]);
-});
+test.each([
+  [
+    "forgets the bearer variable while naming the x-api-key one",
+    PLANTED_GAPS,
+    [
+      "alpha: the key-header row names no ALPHA_AUTH_TOKEN under authorization, which env() fills with the key under that form",
+    ],
+  ],
+  [
+    "names each form's variable under the other form",
+    SWAPPED_GAPS,
+    [
+      "alpha: the key-header row names no ALPHA_API_KEY under x-api-key, which env() fills with the key under that form",
+      "alpha: the key-header row names no ALPHA_AUTH_TOKEN under authorization, which env() fills with the key under that form",
+    ],
+  ],
+])(
+  "the control: a key-header row that %s is named for each variable it misplaces",
+  (_name, gaps, named) => {
+    expect(keyHeaderRowGaps(gaps, "alpha", ALPHA_VARIABLES)).toEqual(named);
+  },
+);
 
 // The versions a plug-in reads: its line and the behaviors declared on it. A behavior's rules are semver ranges, so
 // a gap or an overlap between two rules shows at a version no author tried, and a rule left behind a raised floor

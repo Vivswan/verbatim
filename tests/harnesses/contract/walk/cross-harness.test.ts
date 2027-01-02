@@ -21,11 +21,11 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cartesianProduct, omit } from "es-toolkit";
+import { cartesianProduct, omit, pick } from "es-toolkit";
 import { ATIF_SPEC_CACHE } from "../../../../scripts/fetch_atif_conformance.ts";
 import { HARNESS_GROUPS } from "../../../../scripts/run_tests.ts";
 import { workspaceOf } from "../../../../src/api/session/to.ts";
-import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
+import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import { AtifError } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
 import { harness as antigravity } from "../../../../src/harnesses/antigravity/harness/harness.ts";
@@ -112,29 +112,26 @@ const STORE_PAGES = STORES.map(
   (store) => [store.plugin.name, gapsPagePath(store.plugin.name)] as const,
 );
 
+/** A document refusal as the writer typed it: the store, the path it cannot write, the reason, and the whole message. */
+type Refusal = Pick<UnwritableDocumentError, "harness" | "path" | "why" | "message">;
+
 /**
- * The pairs that cannot convert, the receiving store then the source, each with the exact message the write
- * throws: antigravity's reader records no provider and its fixture's model is in no catalog row, which the opencode
- * writer refuses by name. A pair here that converts fails below, as does a refusal of a pair not here.
+ * The pairs that cannot convert, the receiving store then the source, each with the store and the path its writer
+ * refuses: antigravity's reader records a model and no provider, so the opencode writer looks that model up in its
+ * provider table, finds no entry, and refuses the provider path naming the model. A pair here that converts fails
+ * below, as does a refusal of a pair not here.
  */
-const PINNED_REFUSALS: Readonly<Record<string, string>> = {
-  "opencode from antigravity":
-    'opencode cannot write agent.model.provider: no provider entry lists "probe-model"; name the provider the session runs under',
+const PINNED_REFUSALS: Readonly<Record<string, Pick<Refusal, "harness" | "path">>> = {
+  "opencode from antigravity": { harness: "opencode", path: "agent.model.provider" },
 };
 
 /**
- * What one conversion came to: the paths the receiving writer dropped and the read-back's defects, or the message
+ * What one conversion came to: the paths the receiving writer dropped and the read-back's defects, or the refusal
  * the write threw.
  */
 type Conversion =
   | { readonly dropped: string[]; readonly defects: string | undefined; readonly refusal?: never }
   | { readonly dropped?: never; readonly defects?: never; readonly refusal: Refusal };
-
-/** A document refusal as the writer typed it: its whole message, and the reason apart from the harness and path. */
-interface Refusal {
-  readonly message: string;
-  readonly why: string;
-}
 
 function pairKey(to: string, from: string): string {
   return `${to} from ${from}`;
@@ -163,7 +160,7 @@ async function convert(given: SessionDocument, to: Store, home: string): Promise
   } catch (error) {
     if (!(error instanceof UnwritableDocumentError)) throw error;
 
-    return { refusal: { message: error.message, why: error.why } };
+    return { refusal: pick(error, ["harness", "path", "why", "message"]) };
   }
 
   const back = await documentRead(to.plugin.session, home, outcome.written.sessionId);
@@ -243,7 +240,13 @@ test.each(PAIRS.map(([to, from]) => [to.plugin.name, from.plugin.name]))(
   "%s writes %s's fixture, which reads back contained less the paths its writer named, or refuses as pinned",
   (to, from) => {
     const conversion = conversionOf(to, from);
-    expect(conversion.refusal?.message).toBe(PINNED_REFUSALS[pairKey(to, from)]);
+    const pinned = PINNED_REFUSALS[pairKey(to, from)];
+    if (pinned === undefined) {
+      expect(conversion.refusal).toBeUndefined();
+    } else {
+      expect(conversion.refusal).toMatchObject(pinned);
+      expect(conversion.refusal?.why).toContain(`"${modelOf(fixtureOf(from).trajectory)}"`);
+    }
     expect(conversion.defects).toBeUndefined();
   },
 );
