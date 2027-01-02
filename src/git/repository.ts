@@ -687,7 +687,9 @@ function symrefTarget(repository: Repository, ref: string): string | undefined {
 }
 
 // The ref a symbolic chain from `ref` ends at, as refs_resolve_ref_unsafe follows it: `ref` itself where it is no
-// symref; refused past git's own depth.
+// symref; refused past git's own depth. Not isomorphic-git's resolveRef: it answers a Promise, where the derive reads
+// synchronously (src/git/sync.ts), and a name with no file falls through `refs/`, `refs/tags/`, `refs/heads/` and
+// `refs/remotes/` in turn, so HEAD on an unborn branch is not found, where git's chain ends at the branch's name.
 function resolvedSymref(repository: Repository, ref: string): string {
   let current = ref;
   for (let depth = 0; depth < SYMREF_DEPTH; depth += 1) {

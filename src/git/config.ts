@@ -1052,6 +1052,7 @@ function fileEntries(path: string, unreadableAsAbsent = false): ConfigEntry[] | 
  * @throws {ConfigError} the path names another user's home, which this reader does not expand, or git's
  *   installation prefix, which no file tells it
  */
+// untildify expands `~` against os.homedir(), the running user's, never the caller's userHome.
 export function expandedPath(path: string, base: string, userHome: string): string | undefined {
   if (path.startsWith(INSTALL_PREFIX)) {
     throw new ConfigError(
