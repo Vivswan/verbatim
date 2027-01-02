@@ -295,6 +295,6 @@ test("a v1 subagent reference with an empty trajectory_id is refused as naming n
 
   expect(refused(text)).toEqual([
     "v1-invalid-subagent-ref",
-    expect.stringMatching(/names neither trajectory_id nor trajectory_path/),
+    "the document.steps[1].observation.results[0].subagent_trajectory_ref[0]: names neither trajectory_id nor trajectory_path",
   ]);
 });
