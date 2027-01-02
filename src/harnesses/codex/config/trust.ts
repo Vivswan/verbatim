@@ -138,7 +138,8 @@ function namedBeside(placement: Placement, file: string, target: string): string
 }
 
 // The directory a `.git` file names (`read_gitdir_file`): its text opens with `gitdir:`, the rest, trimmed and not
-// empty, resolved beside the file; nothing for any other text.
+// empty, resolved beside the file. src/git/repository.ts's `gitfileOf` reads as git does, `gitdir: ` with the space
+// and no trim, so `gitdir:/x` names a target to Codex and no gitfile to git.
 function gitDirOf(placement: Placement, dotGit: string): string | undefined {
   const text = gitMetadata(dotGit);
   if (text === undefined || !text.startsWith(GITDIR_PREFIX)) return undefined;
