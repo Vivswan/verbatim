@@ -13,6 +13,7 @@ import { base64 } from "rfc4648";
 import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
 import { type Mutable, parseTimestamp } from "../../../atif/document/util.ts";
 import { byUtf8Bytes, isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { ceilBoundary, floorBoundary } from "../../../shared/utf8.ts";
 import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
 
 // The seconds RFC 3339 can spell, years 0000 through 9999, and the nanos in one of them.
@@ -141,27 +142,6 @@ export function tokensOf(metrics: StepMetrics | undefined): UsageCounts<number> 
   }
 
   return counts;
-}
-
-// A UTF-8 continuation byte is no character boundary; the end of the text is one.
-function isBoundary(bytes: Buffer, index: number): boolean {
-  return index >= bytes.length || ((bytes[index] as number) & 0xc0) !== 0x80;
-}
-
-// The nearest character boundary at or below `index`, where a head ends.
-function floorBoundary(bytes: Buffer, index: number): number {
-  let at = index;
-  while (!isBoundary(bytes, at)) at -= 1;
-
-  return at;
-}
-
-// The nearest character boundary at or above `index`, where a tail starts.
-function ceilBoundary(bytes: Buffer, index: number): number {
-  let at = index;
-  while (!isBoundary(bytes, at)) at += 1;
-
-  return at;
 }
 
 function middleLine(removed: number, total: number): string {

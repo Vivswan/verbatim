@@ -5,34 +5,13 @@
 // a token over the UTF-8 bytes), so every count here is in bytes, and every cut lands on a character boundary.
 
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import { ceilBoundary, floorBoundary } from "../../../shared/utf8.ts";
 import { approximateTokens, BYTES_PER_TOKEN, textTokens } from "../request/listing.ts";
 
 // The ellipsis around a removed middle's notice is U+2026, as Codex writes it (`plan_token_truncation`).
 const ELLIPSIS = "\u2026";
 
 const INPUT_TEXT = "input_text";
-
-// A UTF-8 continuation byte is no character boundary; the end of the text is one.
-function isBoundary(bytes: Buffer, index: number): boolean {
-  return index >= bytes.length || ((bytes[index] as number) & 0xc0) !== 0x80;
-}
-
-// `str::floor_char_boundary`: the nearest boundary at or below `index`.
-// truncate-utf8-bytes cuts a prefix alone, so the tail's ceil boundary below has no counterpart.
-function floorBoundary(bytes: Buffer, index: number): number {
-  let at = Math.min(index, bytes.length);
-  while (!isBoundary(bytes, at)) at -= 1;
-
-  return at;
-}
-
-// `str::ceil_char_boundary`: the nearest boundary at or above `index`.
-function ceilBoundary(bytes: Buffer, index: number): number {
-  let at = Math.min(index, bytes.length);
-  while (!isBoundary(bytes, at)) at += 1;
-
-  return at;
-}
 
 /**
  * `truncate_text` under a token policy (`plan_token_truncation` applied): the text whole within the budget's
