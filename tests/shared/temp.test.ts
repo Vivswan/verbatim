@@ -449,11 +449,15 @@ test("dispose, sync or async, removes the root, a throw inside its scope too, an
   expect(isPresent(underPath)).toBe(false);
 });
 
-// A root made anywhere else would be removed by dispose alone, the leak this module closes.
-test("src reads the OS temp directory in src/shared/temp.ts alone", () => {
-  const readers = pathsUnder(SRC, (entry) => entry.isFile() && entry.name.endsWith(".ts")).filter(
-    (file) => /\btmpdir\b/.test(readFileSync(join(SRC, file), "utf8")),
-  );
+// A root made anywhere else would be removed by dispose alone, the leak this module closes: the OS temp directory is
+// read here alone, and the one other maker of a temp directory, the binary store's staging sibling, registers it
+// through stagedPath (its own test holds the sibling gone after a failed fetch). Every mkdtemp form is a maker, the
+// disposable ones included: their root goes on dispose alone, not on a signal.
+test("src reads the OS temp directory in src/shared/temp.ts alone, and makes a temp directory there and in the binary store alone", () => {
+  const sources = pathsUnder(SRC, (entry) => entry.isFile() && entry.name.endsWith(".ts"));
+  const matching = (pattern: RegExp): string[] =>
+    sources.filter((file) => pattern.test(readFileSync(join(SRC, file), "utf8"))).toSorted();
 
-  expect(readers).toEqual([TEMP_MODULE]);
+  expect(matching(/\btmpdir\b/)).toEqual([TEMP_MODULE]);
+  expect(matching(/\bmkdtemp\w*\(/)).toEqual(["profile/store/binaries.ts", TEMP_MODULE]);
 });
