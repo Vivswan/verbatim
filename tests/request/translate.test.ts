@@ -446,7 +446,7 @@ test("a retained arguments text lists every number the object form sends otherwi
     HEAD,
   );
 
-  const { dropped } = translate(parsed, "openai-chat");
+  const { request, dropped } = translate(parsed, "openai-chat");
 
   expect(dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].extras.arguments"]);
   // Every number listed as `<written> as <sent>`, and no other: 42, 1.50 and 9007199254740992 lose nothing.
@@ -458,6 +458,23 @@ test("a retained arguments text lists every number the object form sends otherwi
     "9007199254740993.0 as 9007199254740992",
     "-0 as 0",
   ]);
+  // The object form as the chat shape sends it: each listed number as the list says, the rest keeping their
+  // values (1.50 as 1.5, its value whole).
+  expect(DIALECTS["openai-chat"].render(request)).toMatchObject({
+    messages: [
+      {
+        tool_calls: [
+          {
+            function: {
+              arguments:
+                '{"a":1000000000000000100,"b":9007199254740992,"c":null,"d":42,"e":1.5,"f":0,"g":9007199254740992,"h":9007199254740992,"i":0}',
+            },
+          },
+        ],
+      },
+      { role: "tool" },
+    ],
+  });
 });
 
 test("a tool choice is held to the tools that stand: a named tool that went is listed, and any choice where no tool stands goes with the tools", () => {
@@ -2012,7 +2029,9 @@ test.each([
     const { request, dropped } = translate(parsed, "openai-chat");
 
     expect(dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].extras.arguments"]);
-    expect(dropped[0]?.why).toContain('"id"');
+    expect(dropped[0]?.why).toBe(
+      'the text the model wrote, which repeats the key "id" (the last kept) in the object form the openai-chat shape sends',
+    );
     expect(DIALECTS["openai-chat"].render(request)).toMatchObject({
       messages: [{ tool_calls: [{ function: { arguments: sent } }] }, { role: "tool" }],
     });
