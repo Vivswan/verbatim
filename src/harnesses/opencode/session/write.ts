@@ -50,6 +50,7 @@ import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import {
+  type ProfilesUnder,
   type RequestModel,
   type ResolvedSession,
   recordedRoot,
@@ -102,10 +103,12 @@ import {
   type ProjectRow,
   recordedIdOf,
   recordedUsageOf,
+  requestSpelling,
   SESSION_TITLE,
   SESSION_USAGE_COLUMNS,
   type SessionRow,
   type SpelledModel,
+  spelledProvider,
   TABLE_COLUMNS,
   type Table,
   type ToolError,
@@ -1422,19 +1425,30 @@ function writeSession(
 export function admitted(
   document: SessionDocument,
   configuration?: Configuration,
+  named?: string,
 ): AdmittedDocument {
   return admitWalk(HARNESS_NAME, document.trajectory, (reduced) =>
-    admission(reduced, document.blobs, configuration),
+    admission(reduced, document.blobs, configuration, named),
   );
 }
 
 /**
- * Admit the document for `write`, nothing created: the store's refusal, whole.
+ * Admit the document for `write`, nothing created: the store's refusal, whole; `model` is the request's, whose
+ * spelled provider the rows naming none take (requestSpelling).
  *
  * @throws as `admitted`
  */
-export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
-  admitted(document, configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())));
+export function admit(
+  document: SessionDocument,
+  _profile: Profile,
+  target: SessionTarget,
+  model?: RequestModel,
+): void {
+  admitted(
+    document,
+    configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+    spelledProvider(model),
+  );
 }
 
 /**
@@ -1468,18 +1482,24 @@ function namesRootModel(
 
 /**
  * The document with its trajectories under the providers the store writes them under, as the launcher would
- * launch it, and the root's provider with its source: every walked trajectory resolved as the writer resolves it
- * (withProvider), and a root lending no provider given the request's `model` on its agent under the provider it
- * resolves to (settledProvider), the one source of a provider such a document has.
+ * launch it, the root's provider with its source, and the model string the request runs under: every walked
+ * trajectory resolved as the writer resolves it (withProvider), and a root lending no provider given the request's
+ * `model` on its agent under the provider it resolves to (settledProvider), the one source of a provider such a
+ * document has.
+ *
+ * A request's model spelled `<provider>/<id>[#variant]` (requestSpelling) names the entry the request runs under,
+ * as the harness resumes a session under another model: a record naming no provider takes it, one naming its own
+ * keeps it, and the root's provider is the spelled one with the model as its source, so a refusal of it is the
+ * argument's.
  *
  * A workspace whose project file sets any key but `$schema` is refused before any of it.
  *
  * @throws {UnsupportedFieldsError} the store's refusal, whole (refusalOf), where the walk names the root's agent
  *   model or the record lending the root its provider and nothing dropped it
  * @throws {UnwritableDocumentError} as the walk throws it on the document as given
- * @throws as `withProvider` and `settledProvider`; as `refusedProvider` from the root's source: a provider the
- *   launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no package picks
- *   its wire)
+ * @throws as `requestSpelling`, `withProvider` and `settledProvider`; as `refusedProvider` from the root's source: a
+ *   provider the launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no
+ *   package picks its wire)
  * @throws {Error} as `refuseProjectOverrides`
  */
 export function underProviders(
@@ -1494,33 +1514,42 @@ export function underProviders(
   if (target.tree !== undefined) {
     refuseProjectOverrides(projectConfigurationsOf({ ...target, tree: target.tree }, environment));
   }
+  const spelled = model === undefined ? undefined : requestSpelling(model);
   const rootAt = rootIndex(document.trajectory);
   const configuration = configurationOf(target.userHome, environment);
   // Every trajectory the walk would write is resolved, as the walk resolves them, so a derive beside a live run
   // reads the caller's resolution for a child too, not the pin's; a model naming no provider that no entry lists
   // is that model's own refusal, here and in the walk alike, and no provider is read off another response for it.
   const { walked } = reachable(document.trajectory);
-  let resolved = withProvider(document, configuration, (index) => walked.has(index));
+  let resolved = withProvider(
+    document,
+    configuration,
+    (index) => walked.has(index),
+    spelled?.provider,
+  );
   // A provider is read off a model record the walk admits alone. Where the walk names the root's agent model or
   // the record lending the root its provider, whole or by a field, the store's refusal stands whole before any
-  // profile is read, every field at once, as `to` gives it.
+  // profile is read, every field at once, as `to` gives it; the walk reads the spelled provider as the rows do.
   const recorded = rootModelProvider(resolved.trajectory);
   const refusal = refusalOf(HARNESS_NAME, resolved.trajectory, (reduced) =>
-    unsupportedFields(reduced, document.blobs, configuration),
+    unsupportedFields(reduced, document.blobs, configuration, spelled?.provider),
   );
   if (refusal !== undefined && namesRootModel(refusal, recorded)) throw refusal;
 
   let root = recordedRoot(recorded);
   // A root lending no provider runs under the request's model: a step of another source naming a model lends
-  // none, so its name is settled and validated like the argument's.
-  if (root === undefined && model !== undefined) {
-    const provider = settledProvider(model, configuration);
+  // none, so its name is settled and validated like the argument's; a spelled provider is the one it runs under.
+  if (root === undefined && model !== undefined && spelled !== undefined) {
+    const provider = spelled.provider ?? settledProvider(model, configuration);
     resolved = setIn(
       resolved,
       ["trajectory", "trajectories", rootAt, "trajectory", "agent", "model"],
-      { name: model.name, provider },
+      { name: spelled.model, provider },
     );
     root = { provider, source: { kind: "model", model } };
+  }
+  if (model !== undefined && spelled?.provider !== undefined) {
+    root = { provider: spelled.provider, source: { kind: "model", model } };
   }
   if (root !== undefined && !launchable(root.provider, configuration)) {
     const where = configuration?.path ?? "the configuration under the user home";
@@ -1528,11 +1557,11 @@ export function underProviders(
       HARNESS_NAME,
       root.source,
       `opencode cannot launch under ${root.provider}: neither the catalog OpenCode ${OPENCODE_VERSION} carries nor ${where} names such an entry,` +
-        " so no package picks its wire; name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home",
+        " so no package picks its wire; name one the launcher can launch under on the agent's model or in the request's model string, or lay a configuration naming it under the user home",
     );
   }
 
-  return { document: resolved, root };
+  return { document: resolved, root, model: spelled?.model };
 }
 
 /**
@@ -1546,12 +1575,15 @@ export async function write(
   document: SessionDocument,
   profile: Profile,
   target: Placement,
+  _under?: ProfilesUnder,
+  model?: RequestModel,
 ): Promise<SessionFiles> {
-  // The rows spell the providers the walk resolves under the user home's configuration, the launch's and the
-  // derive's reading alike.
+  // The rows spell the providers the walk resolves under the user home's configuration and the request's spelled
+  // provider, the launch's and the derive's reading alike.
   const walked = admitted(
     document,
     configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+    spelledProvider(model),
   );
 
   const { trajectory } = document;

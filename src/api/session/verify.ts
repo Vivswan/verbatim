@@ -372,10 +372,17 @@ function providerOf(run: StepRun, claim: StepClaim, model: string | undefined): 
     userHome: options.userHome ?? layout.target.userHome,
     workspace,
   };
-  const reduced = reducedForProvider(plugin, session, target, options.dropUnsupported === true);
+  const settled = requestModelOf(model, session.trajectory);
+  const reduced = reducedForProvider(
+    plugin,
+    session,
+    target,
+    options.dropUnsupported === true,
+    settled,
+  );
 
   return underCaller(session, reduced, () =>
-    sessionProvider(plugin, reduced.document, target, requestModelOf(model, session.trajectory)),
+    sessionProvider(plugin, reduced.document, target, settled),
   );
 }
 
@@ -469,7 +476,8 @@ interface DerivedVerdict {
 }
 
 // The request's profile is under the provider the document resolves to with the `--model` override (`providerOf`,
-// the request's own reading, so a provider it cannot launch under is this row's refusal). The launch model is the id
+// the request's own reading, so a provider it cannot launch under is this row's refusal), keyed by the string the
+// plug-in reads the override as (a spelling's model past its provider). The launch model is the id
 // the asked string resolves to. With a stored table for the version, the id is settled before the build, so a build
 // that fails leaves it standing for the result and the field run. With none stored, the label resolves through the
 // build's own listing, so a failed probe leaves the asked string standing. A label no one id stands for leaves none,
@@ -482,16 +490,18 @@ async function derivedVerdict(
   notice: Notice,
   inputs: RequestInputs,
   model: string | undefined,
-  providerOf: () => string | undefined,
+  providerOf: () => SessionProvider,
 ): Promise<DerivedVerdict> {
   let launchModel = model;
   try {
-    const provider = providerOf();
+    const { provider, model: spelled } = providerOf();
     if (model !== undefined) {
+      // The string a field run resumes under is the one past a spelled provider, whatever the lookup below does.
+      launchModel = spelled ?? model;
       launchModel = await storedModel(
         cacheRoot(process.env),
         harnessId(bound.resolved),
-        model,
+        launchModel,
         notice,
         "run",
         provider,
@@ -740,7 +750,7 @@ export async function verify(given: VerifyOptions): Promise<VerifyResult> {
     model: override,
   };
   const made = await derivedVerdict(bound, options, notice, inputs, model, () =>
-    providerUnder(run, requestClaim(run, document), override),
+    providerOf(run, requestClaim(run, document), override),
   );
   launchModel = made.launchModel;
   const { derived } = made;

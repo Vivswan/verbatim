@@ -188,10 +188,16 @@ export async function binaryFor(harness: BoundHarness, notice: Notice): Promise<
   }
 }
 
-/** A session's provider as a request reads it: the one the plug-in resolves the root under, and the profile key's (none for the launcher's own, or an identity the plug-in builds no profile under). */
+/**
+ * A session's provider as a request reads it: the one the plug-in resolves the root under, the profile key's (none
+ * for the launcher's own, or an identity the plug-in builds no profile under), and the string the request runs
+ * under as the plug-in reads the request's model (ResolvedSession.model; the model as settled for a plug-in without
+ * the hook), none where the request names none.
+ */
 export interface SessionProvider {
   readonly resolved: string | undefined;
   readonly provider: string | undefined;
+  readonly model: string | undefined;
 }
 
 /**
@@ -207,11 +213,12 @@ export function reducedForProvider(
   session: SessionDocument,
   target: SessionTarget,
   drop: boolean,
+  model?: RequestModel,
 ): Reduced {
   const { trajectory } = session;
   const refusal = drop
     ? refusalOf(plugin.name, trajectory, (reduced) =>
-        plugin.session.walk({ ...session, trajectory: reduced }, target),
+        plugin.session.walk({ ...session, trajectory: reduced }, target, model),
       )
     : undefined;
   if (refusal === undefined) return { document: session, dropped: [], removed: new Map() };
@@ -299,10 +306,11 @@ export function sessionProvider(
   target: SessionTarget & { readonly tree?: string },
   model: RequestModel | undefined,
 ): SessionProvider {
+  const resolution = plugin.session.underProviders?.(session, target, model);
   const root =
-    plugin.session.underProviders === undefined
+    resolution === undefined
       ? recordedRoot(rootModelProvider(session.trajectory))
-      : plugin.session.underProviders(session, target, model).root;
+      : resolution.root;
   const served =
     root === undefined
       ? undefined
@@ -326,6 +334,7 @@ export function sessionProvider(
   return {
     resolved: root === undefined || root.provider === "" ? undefined : root.provider,
     provider,
+    model: resolution === undefined ? model?.name : resolution.model,
   };
 }
 

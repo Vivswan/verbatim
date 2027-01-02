@@ -145,6 +145,7 @@ import {
   buildStore,
   PROFILE as OPENCODE_PROFILE,
   fixture as opencodeFixture,
+  profileUnder,
 } from "../../harnesses/opencode/harness/store.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
@@ -217,6 +218,32 @@ function tokenCounts(document: AtifTrajectory): number[] {
 let fx: SuiteFixture;
 let example: ResolvedHarness;
 let exact: Profile;
+
+// An opencode root written as `name`: the steps under the agent `header` gives, naming `model` where given, every
+// step's end_time left off (the store has no field for a user step's). The agent is set past the type, since some
+// cases name one the walk refuses.
+async function opencodeRoot(
+  name: string,
+  steps: readonly Step[],
+  model?: ModelMetadata,
+  header: { readonly name?: string; readonly version?: string } = {
+    name: "verbatim-probe",
+    version: "0",
+  },
+): Promise<string> {
+  const atif = join(fx.work, `${name}.atif.jsonl`);
+  const agent = { ...header, ...(model === undefined ? {} : { model }) };
+  const built = document(name, steps);
+  const untimed = setInUnsafe(
+    built,
+    ["trajectories", 0, "steps"],
+    (built.trajectories[0]?.steps ?? []).map((step) => omit(step, ["end_time"])),
+  );
+  const trajectory = setInUnsafe(untimed, ["trajectories", 0, "trajectory", "agent"], agent);
+  await writeFile(atif, atifText(trajectory));
+
+  return atif;
+}
 
 beforeAll(async () => {
   fx = await builtExample();
@@ -1471,30 +1498,6 @@ test("a root whose only model is a user step's is validated under the provider t
   const registry = await unreachableRegistry();
   const notices: string[] = [];
   const naming = (model: string) => ({ ...userStep("Hi."), model: { name: model } });
-  const spelled = async (
-    name: string,
-    steps: Parameters<typeof document>[1],
-    model?: ModelMetadata,
-    header: { readonly name: string; readonly version?: string } = {
-      name: "verbatim-probe",
-      version: "0",
-    },
-  ) => {
-    const atif = join(fx.work, `${name}.atif.jsonl`);
-    const agent = { ...header, ...(model === undefined ? {} : { model }) };
-    // The store has no field for a user step's end time, and the refusals pinned here name the document's own
-    // fields, so the helper's stamp goes.
-    const built = document(name, steps);
-    const untimed = setInUnsafe(
-      built,
-      ["trajectories", 0, "steps"],
-      (built.trajectories[0]?.steps ?? []).map((step) => omit(step, ["end_time"])),
-    );
-    const trajectory = setInUnsafe(untimed, ["trajectories", 0, "trajectory", "agent"], agent);
-    await writeFile(atif, atifText(trajectory));
-
-    return atif;
-  };
   // A user home whose configuration keys an entry by a string that is no provider id, the one entry listing only-here.
   const home = join(fx.work, "step-home");
   await outputJson(join(home, CONFIG_PATH), {
@@ -1534,23 +1537,27 @@ test("a root whose only model is a user step's is validated under the provider t
     );
     await expect(refusal).rejects.toThrow(kind);
   };
-  const noProfile = "kitani, which opencode builds no profile under";
+  const noProfile = (under: string) => `${under}, which opencode builds no profile under`;
   const unservedVariant = "no selection the github-copilot entry serves";
   const unservedBogus = `"mai-code-2#bogus" is ${unservedVariant}`;
 
-  const variant = await spelled("step-variant", [naming("mai-code-2#bogus")]);
-  const identity = await spelled("step-identity", [naming("google/gemma-4-12b-it")]);
-  const emptied = await spelled("step-empty-provider", [userStep("Hi.")], {
+  const variant = await opencodeRoot("step-variant", [naming("mai-code-2#bogus")]);
+  const identity = await opencodeRoot("step-identity", [naming("google/gemma-4-12b-it")]);
+  const emptied = await opencodeRoot("step-empty-provider", [userStep("Hi.")], {
     name: "mai-code-2#bogus",
     provider: "",
   });
-  const shifted = await spelled("step-shifted", [
+  const shifted = await opencodeRoot("step-shifted", [
     { source: "system", content: [{ type: "text", text: "Rules." }] },
     naming("only-here"),
   ]);
   for (const dropUnsupported of [false, true]) {
     await rejected(refused(variant, { dropUnsupported }), "steps[0].model.name", unservedBogus);
-    await rejected(refused(identity, { dropUnsupported }), "steps[0].model.provider", noProfile);
+    await rejected(
+      refused(identity, { dropUnsupported }),
+      "steps[0].model.provider",
+      noProfile("kitani"),
+    );
     await rejected(
       refused(shifted, { dropUnsupported, userHome: home }),
       "steps[1].model.provider",
@@ -1562,13 +1569,15 @@ test("a root whose only model is a user step's is validated under the provider t
     path: "agent.model",
     why: "the store spells a model by its name and provider; this one would have no name",
   };
-  const unnamed = await spelled("agent-unnamed", [naming("mai-code-2#bogus")], { version: "1" });
+  const unnamed = await opencodeRoot("agent-unnamed", [naming("mai-code-2#bogus")], {
+    version: "1",
+  });
   await unsupported(refused(unnamed, { dropUnsupported: false }), [
     nameless,
     { path: "steps[0].model" },
   ]);
   await rejected(refused(unnamed, { dropUnsupported: true }), "steps[0].model.name", unservedBogus);
-  const unnamedBare = await spelled("agent-unnamed-bare", [userStep("Hi.")], { version: "1" });
+  const unnamedBare = await opencodeRoot("agent-unnamed-bare", [userStep("Hi.")], { version: "1" });
   await unsupported(refused(unnamedBare, { dropUnsupported: false, model: "mai-code-2#bogus" }), [
     nameless,
   ]);
@@ -1579,7 +1588,7 @@ test("a root whose only model is a user step's is validated under the provider t
   );
   // The refusal is the store's whole, every field at once; dropped, the reply lends the root its provider and the
   // settled variant is refused at the step that spelled it.
-  const compacted = await spelled(
+  const compacted = await opencodeRoot(
     "agent-unnamed-compacted",
     [
       {
@@ -1604,7 +1613,7 @@ test("a root whose only model is a user step's is validated under the provider t
   );
   // A root agent model the walk refuses whole for another reason lends no provider either: a name no encoding
   // gives back as given, under a provider the catalog carries, with a served model as the argument.
-  const surrogate = await spelled("agent-surrogate", [userStep("Hi.")], {
+  const surrogate = await opencodeRoot("agent-surrogate", [userStep("Hi.")], {
     name: "\ud800",
     provider: "openai",
   });
@@ -1613,7 +1622,7 @@ test("a root whose only model is a user step's is validated under the provider t
   ]);
   // An agent whose every field the walk names keeps its record through the drops, so the refusal is the
   // document's, never a read of a field of nothing.
-  const agentless = await spelled(
+  const agentless = await opencodeRoot(
     "agent-agentless",
     [userStep("Hi.")],
     { provider: "" },
@@ -1631,13 +1640,13 @@ test("a root whose only model is a user step's is validated under the provider t
   ]);
   await rejected(refused(emptied, { dropUnsupported: true }), "agent.model.name", unservedBogus);
 
-  const named = await spelled("step-named", [naming("mai-code-2")]);
+  const named = await opencodeRoot("step-named", [naming("mai-code-2")]);
   await argued(
     refused(named, { dropUnsupported: false, model: "mai-code-2#bogus" }),
     "mai-code-2#bogus",
     unservedVariant,
   );
-  const bare = await spelled("step-bare", [userStep("Hi.")]);
+  const bare = await opencodeRoot("step-bare", [userStep("Hi.")]);
   await argued(
     refused(bare, { dropUnsupported: true, model: "unknown-model-xyz" }),
     "unknown-model-xyz",
@@ -1646,10 +1655,131 @@ test("a root whose only model is a user step's is validated under the provider t
   await argued(
     refused(bare, { dropUnsupported: true, model: "google/gemma-4-12b-it" }),
     "google/gemma-4-12b-it",
-    noProfile,
+    noProfile("google"),
   );
   expect(existsSync(cache.root)).toBe(false);
   expect(notices.filter((line) => line.startsWith("building the profile"))).toEqual([]);
+});
+
+// The entries (provider.ts), the api's provider read, the profile key and the dialect agree on the caller's model,
+// which no one of them says: the one entry listing a bare string, or the provider a spelling names, is the entry
+// the request compiles under, whatever the root records. The registry is closed, so a read past the resolution
+// fails on the fetch. The argument is the harness's reference, its first segment the provider (the google row's
+// gemma-4-12b-it above, where the same text on a step is an id, the kitani row's).
+test("opencode's entry follows the caller's model, bare on a root lending no provider or spelled <provider>/<id> on any root, the request in that entry's dialect; several entries or a malformed spelling refuse as the argument's usage error", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, profileUnder("gpt-6.3-astra"));
+  await writeProfile(cache.root, profileUnder("gpt-6.3-astra", "profile-responses"));
+  const registry = await unreachableRegistry();
+  const bare = await opencodeRoot("entry-bare", [userStep("Say hello.")]);
+  const recorded = await opencodeRoot(
+    "entry-recorded",
+    [userStep("Say hello."), agentStep("Hello.")],
+    { name: "claude-opus-5" },
+  );
+  const named = await opencodeRoot("entry-named", [userStep("Say hello."), agentStep("Hello.")], {
+    name: "claude-opus-5",
+    provider: "anthropic",
+  });
+  const homeListing = async (name: string, providers: readonly string[]) => {
+    const home = join(fx.work, `entry-home-${name}`);
+    await mkdir(home, { recursive: true });
+    if (providers.length > 0) {
+      await outputJson(join(home, CONFIG_PATH), {
+        providers: Object.fromEntries(
+          providers.map((provider) => [provider, { models: { "gpt-6.3-astra": {} } }]),
+        ),
+      });
+    }
+
+    return home;
+  };
+  const anthropicHome = await homeListing("anthropic", ["anthropic"]);
+  const openaiHome = await homeListing("openai", ["openai"]);
+  const bothHome = await homeListing("both", ["anthropic", "openai"]);
+  const emptyHome = await homeListing("none", []);
+  const derived = (
+    atif: string,
+    options: { model: string; userHome: string; dropUnsupported?: boolean },
+  ) =>
+    withVariable(NPM_REGISTRY_VARIABLE, registry, () =>
+      request({ harness: OPENCODE, atif, turn: TURN, ...options }),
+    );
+  // The dialect, the model the body names, and whether the anthropic betas ride on the head.
+  const served = async (atif: string, options: Parameters<typeof derived>[1]) => {
+    const made = await derived(atif, options);
+
+    return [made.request.dialect, made.request.model, "anthropic-beta" in made.request.headers];
+  };
+  // A caller's model is refused as the argument, the message naming the rule's kind, never the document's fault;
+  // an entry's ambiguity names the spelling to name the provider with.
+  const usageError = async (refusal: Promise<unknown>, kind: string | RegExp) => {
+    await expect(refusal).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refusal).rejects.toThrow(kind);
+  };
+  const namesSpelling = (refusal: Promise<unknown>) =>
+    expect(refusal).rejects.toThrow("--model <provider>/<id>[#variant]");
+
+  expect(await served(bare, { model: "gpt-6.3-astra", userHome: anthropicHome })).toEqual([
+    "anthropic",
+    "gpt-6.3-astra",
+    true,
+  ]);
+  expect(await served(bare, { model: "gpt-6.3-astra", userHome: openaiHome })).toEqual([
+    "openai-responses",
+    "gpt-6.3-astra",
+    false,
+  ]);
+  const both = derived(bare, { model: "gpt-6.3-astra", userHome: bothHome });
+  await usageError(both, '2 provider entries list "gpt-6.3-astra" (anthropic, openai)');
+  await namesSpelling(both);
+  const catalog = derived(bare, { model: "gpt-6.3-astra", userHome: emptyHome });
+  await usageError(catalog, /\d+ provider entries list "gpt-6.3-astra" \([^)]*\bopenai\b[^)]*\)/);
+  await namesSpelling(catalog);
+  // A recorded model naming none takes the spelled provider, so the walk refuses nothing with the drop and without.
+  for (const dropUnsupported of [false, true]) {
+    expect(
+      await served(recorded, {
+        model: "openai/gpt-6.3-astra",
+        userHome: emptyHome,
+        dropUnsupported,
+      }),
+    ).toEqual(["openai-responses", "gpt-6.3-astra", false]);
+    expect(
+      await served(recorded, {
+        model: "anthropic/gpt-6.3-astra",
+        userHome: emptyHome,
+        dropUnsupported,
+      }),
+    ).toEqual(["anthropic", "gpt-6.3-astra", true]);
+  }
+  // A root naming its own provider keeps its rows; the request goes under the spelled entry, a bare string under
+  // the root's.
+  expect(await served(named, { model: "openai/gpt-6.3-astra", userHome: emptyHome })).toEqual([
+    "openai-responses",
+    "gpt-6.3-astra",
+    false,
+  ]);
+  expect(await served(named, { model: "gpt-6.3-astra", userHome: emptyHome })).toEqual([
+    "anthropic",
+    "gpt-6.3-astra",
+    true,
+  ]);
+  // The recorded model naming none under a bare string is the record's own refusal, naming the spelling.
+  const ambiguous = derived(recorded, { model: "gpt-6.3-astra", userHome: emptyHome });
+  await expect(ambiguous).rejects.toBeInstanceOf(UnwritableDocumentError);
+  await expect(ambiguous).rejects.toMatchObject({
+    path: "agent.model.provider",
+    why: expect.stringContaining('provider entries list "claude-opus-5" ('),
+  });
+  await expect(ambiguous).rejects.toMatchObject({
+    why: expect.stringContaining("--model <provider>/<id>[#variant]"),
+  });
+  // A malformed spelling is refused by the grammar, the provider before the first slash, the selection past it.
+  await usageError(
+    derived(bare, { model: "openai/", userHome: emptyHome }),
+    'the model "openai/" given for the request is no model reference the harness reads: <provider>/<id>[#variant]',
+  );
 });
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a

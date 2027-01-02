@@ -200,8 +200,9 @@ async function written(
     session,
     placement,
     options.dropUnsupported === true,
+    model,
   );
-  const { provider } = underCaller(session, reduced, () =>
+  const { provider, model: spelled } = underCaller(session, reduced, () =>
     sessionProvider(
       harness.plugin,
       reduced.document,
@@ -211,7 +212,7 @@ async function written(
   );
   const profile = await profileFor(
     harness,
-    model?.name ?? PROBE_MODEL,
+    spelled ?? PROBE_MODEL,
     fence,
     notice,
     "record",
@@ -224,7 +225,7 @@ async function written(
     profile,
     placement,
     under,
-    options.dropUnsupported === true,
+    { drop: options.dropUnsupported === true, model },
   );
 
   return {

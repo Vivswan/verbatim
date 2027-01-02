@@ -1668,18 +1668,20 @@ function namedForEntry(cloned: Cloned, from: Identity, to: Identity): Cloned {
   };
 }
 
-// The entry the request runs under: the document's provider, else the one `model` resolves to, served under the
-// profile's identity and held to that identity's catalog package (builtEntry), never parsed with the profile's
-// dialect under another.
+// The entry the request runs under: the one the request resolved (`requested`, a provider its model spelled, the
+// launch's pin, whatever the root records), else the document's provider, else the one `model` resolves to; served
+// under the profile's identity and held to that identity's catalog package (builtEntry), never parsed with the
+// profile's dialect under another.
 function entryUnder(
   document: SessionDocument,
   model: string,
   profile: Profile,
   configuration: Configuration | undefined,
+  requested: string | undefined,
 ): EntryUnder {
   const named = rootModelProvider(document.trajectory);
   const provider =
-    named?.provider ?? providerFor(model, fieldPath("agent", "model"), configuration);
+    requested ?? named?.provider ?? providerFor(model, fieldPath("agent", "model"), configuration);
   const under = profile.provider ?? OWN_PROVIDER;
   const served = builtEntry(provider, model, configuration);
   if (served.under !== under) {
@@ -1770,7 +1772,7 @@ function requestRoot(
  */
 export function deriveRequest(
   given: SessionDocument,
-  { own: profile }: RequestProfiles,
+  { own: profile, entry: requested }: RequestProfiles,
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
@@ -1795,12 +1797,8 @@ export function deriveRequest(
   const filled = fillProfile(profile, values, slotSite);
   const profiles: FilledProfile = { marked: profile, filled };
   const harness = { name: HARNESS_NAME, version: filled.harness.version };
-  const { provider, under, built, entry, selection, languageModel, dialect } = entryUnder(
-    document,
-    model,
-    profile,
-    configuration,
-  );
+  const served = entryUnder(document, model, profile, configuration, requested);
+  const { provider, under, built, entry, selection, languageModel, dialect } = served;
   // The identity block as the profile printed it and as the run prints it.
   const printed: Identity = { name: built.name, provider: under };
   const running: Identity = { name: entry.name, provider };

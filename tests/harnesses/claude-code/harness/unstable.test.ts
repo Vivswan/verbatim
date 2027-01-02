@@ -332,7 +332,7 @@ test.each([
         fixture,
         placement,
         underProfile(fixture),
-        true,
+        { drop: true },
       );
       const derived = deriveRequest(
         document,

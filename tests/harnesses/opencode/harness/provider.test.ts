@@ -61,7 +61,11 @@ import {
   UNFELT_KEYS,
   withProvider,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { CONTEXT_LIMIT, OUTPUT_LIMIT } from "../../../../src/harnesses/opencode/harness/records.ts";
+import {
+  CONTEXT_LIMIT,
+  OUTPUT_LIMIT,
+  PROVIDER_SPELLING,
+} from "../../../../src/harnesses/opencode/harness/records.ts";
 import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { underProviders } from "../../../../src/harnesses/opencode/session/write.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
@@ -338,7 +342,7 @@ test("underProviders resolves the document as the launcher would launch it, refu
   const argued = thrown(() => underProviders(documentOf(undefined), target, given("probe-model")));
   expect(argued).not.toBeInstanceOf(UnwritableDocumentError);
   expect(argued.message).toBe(
-    'the model "probe-model" given for the request resolves to no entry a request derives under: no provider entry lists "probe-model"; name the provider the session runs under',
+    `the model "probe-model" given for the request resolves to no entry a request derives under: no provider entry lists "probe-model"; name the provider the session runs under ${PROVIDER_SPELLING}`,
   );
   // A root agent model the walk refuses whole lends no provider and is settled beside none, whatever else it
   // carries and however the request's model is spelled: the store's refusal stands, whole, before the settlement.
@@ -413,6 +417,72 @@ test("underProviders resolves the document as the launcher would launch it, refu
   );
   expect(compacted).toBeInstanceOf(UnsupportedFieldsError);
   expect(compacted).toMatchObject({ paths: ["agent.model", "steps[1].compaction"] });
+  // A request's model spelled `<provider>/<id>[#variant]` names the entry the request runs under, as the harness
+  // reads a reference, whatever the records name; the root's source is the argument, so a refusal of it is the caller's.
+  const spelledBare = underProviders(
+    documentOf(undefined),
+    target,
+    given("openai/gpt-6.3-astra#high"),
+  );
+  expect(rootModel(spelledBare)).toEqual({ name: "gpt-6.3-astra#high", provider: "openai" });
+  expect(spelledBare.root).toEqual({
+    provider: "openai",
+    source: { kind: "model", model: { source: "given", name: "openai/gpt-6.3-astra#high" } },
+  });
+  expect(spelledBare.model).toBe("gpt-6.3-astra#high");
+  const filled = underProviders(
+    documentOf({ name: "claude-opus-5" }, { name: "example-child" }),
+    target,
+    given("openai/gpt-6.3-astra"),
+  );
+  expect(rootModel(filled)).toEqual({ name: "claude-opus-5", provider: "openai" });
+  expect(filled.document.trajectory.trajectories[1]?.trajectory.agent.model).toEqual({
+    name: "example-child",
+    provider: "openai",
+  });
+  expect(filled.root).toEqual({
+    provider: "openai",
+    source: { kind: "model", model: { source: "given", name: "openai/gpt-6.3-astra" } },
+  });
+  const kept = underProviders(
+    documentOf({ name: "claude-opus-5", provider: OWN_PROVIDER }),
+    target,
+    given("openai/gpt-6.3-astra"),
+  );
+  expect(rootModel(kept)).toEqual({ name: "claude-opus-5", provider: OWN_PROVIDER });
+  expect([kept.root?.provider, kept.model]).toEqual(["openai", "gpt-6.3-astra"]);
+  // A spelling without a provider is the string alone under the session's provider; the document's own name
+  // holding a `/` is an id, the kitani row's, where the argument's first segment is always the provider.
+  expect(
+    underProviders(
+      documentOf({ name: "claude-opus-5", provider: OWN_PROVIDER }),
+      target,
+      given("gpt-6.3-astra"),
+    ).model,
+  ).toBe("gpt-6.3-astra");
+  expect(
+    underProviders(documentOf(undefined), target, given("kitani/google/gemma-4-12b-it")).root
+      ?.provider,
+  ).toBe("kitani");
+  expect(underProviders(documentOf({ name: "google/gemma-4-12b-it" }), target).root?.provider).toBe(
+    "kitani",
+  );
+  // A spelled provider the launcher cannot launch under, and a spelling that is no reference, are the argument's
+  // usage errors, before any record is read.
+  const unlaunchable = thrown(() =>
+    underProviders(documentOf(undefined), target, given("example-nope/gpt-6.3-astra")),
+  );
+  expect(unlaunchable).not.toBeInstanceOf(UnwritableDocumentError);
+  expect(unlaunchable.message).toStartWith(
+    'the model "example-nope/gpt-6.3-astra" given for the request resolves to no entry a request derives under: opencode cannot launch under example-nope:',
+  );
+  for (const spelling of ["openai/", "/gpt-6.3-astra", "a#b/c", "openai/gpt-6.3-astra#high#low"]) {
+    const malformed = thrown(() => underProviders(documentOf(undefined), target, given(spelling)));
+    expect(malformed).not.toBeInstanceOf(UnwritableDocumentError);
+    expect(malformed.message).toBe(
+      `the model ${JSON.stringify(spelling)} given for the request is no model reference the harness reads: <provider>/<id>[#variant], the provider before the first /, or <id>[#variant] alone under the session's provider`,
+    );
+  }
   // A model naming no provider that no entry lists is its own refusal, here as in the walk.
   expect(() => underProviders(documentOf({ name: "probe-model" }), target)).toThrow(
     'agent.model.provider: no provider entry lists "probe-model"',
@@ -1763,6 +1833,17 @@ test("withProvider fills an agent model naming no provider by its trajectory's p
   expect(rootModelProvider(stepped.trajectory)).toBeUndefined();
 
   const unlisted = documentOf({ name: "mai-code-2" }, { name: "probe-model" });
+  // The request's spelled provider fills every record naming none with no search, a named one kept.
+  expect(
+    withProvider(unlisted, undefined, () => true, "openai").trajectory.trajectories.map(
+      (entry) => entry.trajectory.agent.model,
+    ),
+  ).toEqual([
+    { name: "mai-code-2", provider: "openai" },
+    { name: "probe-model", provider: "openai" },
+  ]);
+  const own = documentOf({ name: "mai-code-2", provider: COPILOT_PROVIDER });
+  expect(withProvider(own, undefined, () => true, "openai").trajectory).toEqual(own.trajectory);
   expect(() => withProvider(unlisted, undefined)).toThrow(UnwritableDocumentError);
   expect(() => withProvider(unlisted, undefined)).toThrow(
     'trajectories[1].agent.model.provider: no provider entry lists "probe-model"',
@@ -1903,7 +1984,31 @@ test("profileProvider names the identity serving the root's entry: a catalog row
   expect(() =>
     under({ name: "example-model", provider: OWN_PROVIDER }, "example-model#a#b"),
   ).toThrow(
-    'the model "example-model#a#b" given for the request is no model reference the harness reads: an id, then at most one #variant',
+    `the model "example-model#a#b" given for the request is no model reference the harness reads: <provider>/<id>[#variant], the provider before the first /, or <id>[#variant] alone under the session's provider`,
+  );
+  // The request's model spelled with its provider: the selection is the string past the provider, under the root
+  // underProviders made of it, a selection the entry serves no request from, or an entry no identity speaks,
+  // refused quoting the argument.
+  const spelledUnder = (document: SessionDocument, asked: string) => {
+    const { root: settled } = underProviders(document, target, given(asked));
+    if (settled === undefined) throw new Error("the document lends its root no provider");
+
+    return harness.profileProvider?.(settled, target, given(asked));
+  };
+  expect(spelledUnder(documentOf(undefined), "openai/gpt-6.3-astra")).toBe("openai");
+  expect(
+    spelledUnder(
+      documentOf({ name: "claude-opus-5", provider: OWN_PROVIDER }),
+      "openai/gpt-6.3-astra#high",
+    ),
+  ).toBe("openai");
+  expect(spelledUnder(documentOf(undefined), "example-gateway/example-model")).toBe(OWN_PROVIDER);
+  expect(() => spelledUnder(documentOf(undefined), "openai/text-embedding-3-small")).toThrow(
+    'the model "openai/text-embedding-3-small" given for the request is no selection the openai entry serves: openai/text-embedding-3-small is typed embedding there, which no session\'s request takes',
+  );
+  expect(() => spelledUnder(documentOf(undefined), "example-chat/example-model")).toThrow(
+    'the model "example-chat/example-model" given for the request resolves to no entry a request derives under: ' +
+      `the example-chat entry is ${join(root.path, CONFIG_PATH)}'s alone and speaks ${PACKAGES.compatible} for example-model, which no profile identity speaks`,
   );
   // A model given for the request is the argument as given, one spelled as the document's own name included: the
   // caller's none reaches here as none, and the document's name stands in.
@@ -1994,10 +2099,12 @@ test("the provider resolution takes the request's settled model over the reduced
   expect(sessionProvider(harness, reduced.document, target, settled)).toEqual({
     resolved: COPILOT_PROVIDER,
     provider: COPILOT_PROVIDER,
+    model: "mai-code-2",
   });
   expect(sessionProvider(harness, reduced.document, target, undefined)).toEqual({
     resolved: undefined,
     provider: undefined,
+    model: undefined,
   });
 });
 
@@ -2028,7 +2135,7 @@ test("a settled model is refused at the record that spelled it through the reduc
   const resolution =
     (document: SessionDocument, drop = true, model = own(document)) =>
     () => {
-      const reduced = reducedForProvider(harness, document, target, drop);
+      const reduced = reducedForProvider(harness, document, target, drop, model);
 
       return underCaller(document, reduced, () =>
         sessionProvider(harness, reduced.document, target, model),
@@ -2118,24 +2225,33 @@ test("a settled model is refused at the record that spelled it through the reduc
   // An identity the settled provider resolves to with no profile of its own is refused at that step's provider,
   // the record the input has, not moved by a dropped step before it (it once named agent.model.provider, the
   // record the resolution put the model on, which the input never had); the argument's is the argument's usage
-  // error (it once was that document fault too).
+  // error (it once was that document fault too). The document's own name holding a `/` is an id, the kitani
+  // row's; the argument is the harness's reference, its first segment the provider, so the same text names the
+  // google row's gemma-4-12b-it, and kitani's id is spelled under kitani.
   const identity = "google/gemma-4-12b-it";
-  const noProfile =
-    "the session runs under kitani, which opencode builds no profile under; the request has no shape to derive";
+  const noProfile = (under: string) =>
+    `the session runs under ${under}, which opencode builds no profile under; the request has no shape to derive`;
   for (const drop of [false, true]) {
     expect(resolution(documentOf(undefined, undefined, [said({ name: identity })]), drop)).toThrow(
-      `steps[0].model.provider: ${noProfile}`,
+      `steps[0].model.provider: ${noProfile("kitani")}`,
     );
   }
   expect(resolution(documentOf(undefined, undefined, [rules, said({ name: identity })]))).toThrow(
-    `steps[1].model.provider: ${noProfile}`,
+    `steps[1].model.provider: ${noProfile("kitani")}`,
   );
   const claimed = thrown(
     resolution(documentOf(undefined, undefined, [said()]), true, given(identity)),
   );
   expect(claimed).not.toBeInstanceOf(UnwritableDocumentError);
   expect(claimed.message).toBe(
-    `the model "google/gemma-4-12b-it" given for the request resolves to no entry a request derives under: ${noProfile}`,
+    `the model "google/gemma-4-12b-it" given for the request resolves to no entry a request derives under: ${noProfile("google")}`,
+  );
+  expect(
+    thrown(
+      resolution(documentOf(undefined, undefined, [said()]), true, given(`kitani/${identity}`)),
+    ).message,
+  ).toBe(
+    `the model "kitani/google/gemma-4-12b-it" given for the request resolves to no entry a request derives under: ${noProfile("kitani")}`,
   );
 
   // A settled provider that is no provider id (an entry the configuration keys so) is refused at the step that
@@ -2196,6 +2312,6 @@ test("a settled model is refused at the record that spelled it through the reduc
   );
   expect(unlisted).not.toBeInstanceOf(UnwritableDocumentError);
   expect(unlisted.message).toBe(
-    'the model "unknown-model-xyz" given for the request resolves to no entry a request derives under: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+    `the model "unknown-model-xyz" given for the request resolves to no entry a request derives under: no provider entry lists "unknown-model-xyz"; name the provider the session runs under ${PROVIDER_SPELLING}`,
   );
 });

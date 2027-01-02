@@ -500,14 +500,33 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     workspace: placement.workspace,
     tree: placement.tree,
   };
-  const reduced = reducedForProvider(harness.plugin, settings.session, target, settings.drop);
-  const { resolved, provider } = underCaller(settings.session, reduced, () =>
+  const reduced = reducedForProvider(
+    harness.plugin,
+    settings.session,
+    target,
+    settings.drop,
+    settings.model,
+  );
+  const {
+    resolved,
+    provider,
+    model: spelled,
+  } = underCaller(settings.session, reduced, () =>
     sessionProvider(harness.plugin, reduced.document, target, settings.model),
   );
-  // The profile's own `model` is the string the request runs under: a label the harness shows an id under reads
-  // the id's profile, the session having recorded the label of the id it ran under, so the derive serves from it
-  // and the live run launches under it (`profileFor`, `modelUnder`, GAPS model-labels).
-  const profile = await profileFor(harness, settings.model.name, fence, notice, "run", provider);
+  // The profile's own `model` is the string the request runs under, which the slot, the launch and the dialect
+  // read while the store hooks keep the model as the caller settled it: the model as the plug-in reads the caller's
+  // spelling, and a label the harness shows an id under reads the id's profile, the session having recorded the
+  // label of the id it ran under, so the derive serves from it and the live run launches under it (`profileFor`,
+  // `modelUnder`, GAPS model-labels).
+  const profile = await profileFor(
+    harness,
+    spelled ?? settings.model.name,
+    fence,
+    notice,
+    "run",
+    provider,
+  );
 
   const kept = stack.move();
 
@@ -515,7 +534,7 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     harness,
     placement,
     profile,
-    settings: { ...settings, model: { ...settings.model, name: profile.model } },
+    settings,
     provider,
     // The launch goes under the entry the session resolves to where the plug-in resolves one, the key's otherwise.
     launchProvider: harness.plugin.session.underProviders === undefined ? provider : resolved,
@@ -537,7 +556,7 @@ function valuesIn(run: Prepared, placement: Placement, environment: SlotInputs["
     {
       ...placement,
       temp: osTempDir(),
-      model: settings.model.name,
+      model: run.profile.model,
       date: settings.date,
       env: environment,
     },
@@ -755,7 +774,7 @@ async function derive(
   try {
     return plugin.deriveRequest(
       document,
-      { own: run.profile, named },
+      { own: run.profile, named, entry: run.launchProvider },
       run.settings.turn,
       placement,
       values,
@@ -856,7 +875,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       harness: plugin,
       homeLayout: layoutOf(plugin, given),
       binary,
-      model: settings.model.name,
+      model: profile.model,
       ...(run.launchProvider === undefined ? {} : { provider: run.launchProvider }),
       configured,
       fence,
@@ -871,7 +890,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
     profile,
     placement,
     under,
-    settings.drop,
+    { drop: settings.drop, model: settings.model },
   );
   const { dropped } = reduced;
   const outcome = await afterDrop(dropped, () =>
@@ -879,7 +898,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
       sandbox,
       settings.turn,
       written.sessionId,
-      liveTurns(plugin, settings.model.name),
+      liveTurns(plugin, profile.model),
       "the live request",
     ),
   );
@@ -960,6 +979,7 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
       run.profile,
       { home: placement.home, userHome: placement.userHome, workspace: placement.workspace },
       settings.drop,
+      settings.model,
     ),
   );
   const request = await afterDrop(reduced.dropped, async () => {
@@ -1096,7 +1116,7 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       (resultOrders) => derive(checked, reduced, placement, values, "resumed", resultOrders),
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
-      DIALECTS[plugin.dialect(checked.settings.model.name, run.provider)],
+      DIALECTS[plugin.dialect(run.profile.model, run.provider)],
       { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
       (derived) =>
         callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),

@@ -48,7 +48,10 @@ import {
   type SessionDocument,
 } from "../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
-import { OPENCODE_VERSION } from "../../../src/harnesses/opencode/harness/records.ts";
+import {
+  OPENCODE_VERSION,
+  PROVIDER_SPELLING,
+} from "../../../src/harnesses/opencode/harness/records.ts";
 import { fetchForFence } from "../../../src/profile/build/build.ts";
 import { checkProfile } from "../../../src/profile/build/check.ts";
 import { renderDiff } from "../../../src/profile/measure/diff.ts";
@@ -166,13 +169,13 @@ const HELLO: ScriptedTurn = {
 const PINNED_REFUSALS: ReadonlyMap<string, string> = new Map([
   [
     "opencode from antigravity",
-    'opencode cannot write agent.model.provider: no provider entry lists "probe-model"; name the provider the session runs under',
+    `opencode cannot write agent.model.provider: no provider entry lists "probe-model"; name the provider the session runs under ${PROVIDER_SPELLING}`,
   ],
   [
     "opencode from codex",
     `opencode cannot write agent.model.provider: opencode cannot launch under verbatim: neither the catalog OpenCode ${OPENCODE_VERSION} ` +
       "carries nor the configuration under the user home names such an entry, so no package picks its wire; " +
-      "name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home",
+      "name one the launcher can launch under on the agent's model or in the request's model string, or lay a configuration naming it under the user home",
   ],
 ]);
 

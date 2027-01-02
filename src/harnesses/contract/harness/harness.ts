@@ -68,9 +68,15 @@ export type TokensBeforeCompact = number & { readonly [BEFORE_COMPACT]: true };
 /**
  * A plug-in's walk over the document bound for `target`, with the blobs and the placement its rules read: one
  * raw pass, its paths as the walk spells them; `refusalOf` folds each pass (foldEmptied) and repeats it on the
- * document less what it named, so the writer's refusal is the passes' fixed point.
+ * document less what it named, so the writer's refusal is the passes' fixed point. `model` is the request's model
+ * as the request settled it, where the walk runs for one: a store whose rows take a provider from the request's
+ * spelling resolves a record naming none under it; none under a build, where the document's own stands.
  */
-export type SessionWalk = (document: SessionDocument, target: SessionTarget) => UnsupportedField[];
+export type SessionWalk = (
+  document: SessionDocument,
+  target: SessionTarget,
+  model?: RequestModel,
+) => UnsupportedField[];
 
 /** What a run of the sandbox's binary left: its exit code and what it printed; the sandbox's record of a command run extends it with the fence facts. */
 export interface CommandOutput {
@@ -112,11 +118,15 @@ export type ProfilesUnder = (models: readonly string[]) => Promise<RecordedProfi
  * or the id a label resolved to, the model slot's value), its slots marked; `named`, by
  * string, one under each other string `Harness.namedModels` gave for the document, read before the derive runs and
  * held to its own exactness where the derive composes from it. The build hands none, so a derive composing under
- * a named string refuses by name there, into that member's gap.
+ * a named string refuses by name there, into that member's gap. `entry` is the provider entry the request runs
+ * under as the plug-in's `underProviders` resolved it, the one the launch pins: a plug-in whose session may run
+ * under an entry the caller configured compiles under it where the document's root names another (a resume under
+ * another model); none where the request resolved none, the build included.
  */
 export interface RequestProfiles {
   readonly own: Profile;
   readonly named: RecordedProfiles;
+  readonly entry?: string;
 }
 
 /**
@@ -424,21 +434,27 @@ export interface SessionStore {
    * Admits the document for `write` under `target` with the profile's exemplars, or throws what `write` throws
    * before it creates anything: its refusal, every field at once, or the document no drop makes writable. `write`
    * runs it first, and `reduceSession` runs it alone, so a derived request learns the document as written with
-   * nothing on disk.
+   * nothing on disk. `model` is the request's model as the walk takes it (SessionWalk).
    */
-  admit(document: SessionDocument, profile: Profile, target: SessionTarget): void;
+  admit(
+    document: SessionDocument,
+    profile: Profile,
+    target: SessionTarget,
+    model?: RequestModel,
+  ): void;
 
   /**
    * Writes the document as a session under `placement.home` claiming `placement.workspace`, cloning the profile's
    * exemplars, a writer that inspects the workspace's files reading them under `placement.tree`; `profilesUnder` reads the profile under each model string the store's records say a request went out
    * under, asked once the document is admitted, so a store composing the document's request index composes each
-   * request under the string it records.
+   * request under the string it records. `model` is the request's model as the walk takes it (SessionWalk).
    */
   write(
     document: SessionDocument,
     profile: Profile,
     placement: Placement,
     profilesUnder: ProfilesUnder,
+    model?: RequestModel,
   ): Promise<SessionFiles>;
 
   /**
@@ -490,12 +506,15 @@ export interface SettledRoot {
 
 /**
  * A document resolved under its providers (`underProviders`): the provider-resolved view the derive reads (the
- * store writes the document as given and resolves its records itself), and the root's provider with its source,
- * none where the root names none.
+ * store writes the document as given and resolves its records itself), the root's provider with its source, none
+ * where the root names none, and the string the request runs under as the plug-in reads the request's `model`,
+ * the profile key's model: what follows the provider where the plug-in's reference grammar puts one before it,
+ * the model's name otherwise, none where the request names none.
  */
 export interface ResolvedSession {
   readonly document: SessionDocument;
   readonly root: SettledRoot | undefined;
+  readonly model: string | undefined;
 }
 
 /** The root's provider as the document's own record names it (rootModelProvider), none where none does. */
@@ -1096,8 +1115,10 @@ export async function reduceSession(
   profile: Profile,
   target: SessionTarget,
   drop: boolean,
+  model?: RequestModel,
 ): Promise<Reduced> {
-  const admit = async (reduced: SessionDocument) => plugin.session.admit(reduced, profile, target);
+  const admit = async (reduced: SessionDocument) =>
+    plugin.session.admit(reduced, profile, target, model);
   if (!drop) {
     await admit(document);
 
@@ -1121,17 +1142,24 @@ export async function writeLessRefused(
   profile: Profile,
   placement: Placement,
   profilesUnder: ProfilesUnder,
+  model?: RequestModel,
 ): Promise<DroppedWrite> {
   const { outcome: written, ...reduced } = await lessRefused(plugin, document, (reduced) =>
-    plugin.session.write(reduced, profile, placement, profilesUnder),
+    plugin.session.write(reduced, profile, placement, profilesUnder, model),
   );
 
   return { ...reduced, written };
 }
 
+/** What a caller asks of a write: whether the writer's refusal is dropped through the one drop, and the request's model as settled (SessionWalk), the document's own under `to`, where no caller overrides it. */
+export interface WriteAsk {
+  readonly drop: boolean;
+  readonly model?: RequestModel;
+}
+
 /**
  * The session written as `to` writes it, the one rule `to` and `request` share: the writer's own refusal, or with
- * `drop` the fields it refused dropped first, through `writeLessRefused`.
+ * `ask.drop` the fields it refused dropped first, through `writeLessRefused`.
  *
  * @throws {UnsupportedFieldsError} the writer refused and dropping was not asked for; nothing is written
  * @throws as `writeLessRefused` otherwise
@@ -1142,11 +1170,12 @@ export async function writeSession(
   profile: Profile,
   placement: Placement,
   profilesUnder: ProfilesUnder,
-  drop: boolean,
+  ask: WriteAsk,
 ): Promise<DroppedWrite> {
-  if (drop) return writeLessRefused(plugin, document, profile, placement, profilesUnder);
+  const { drop, model } = ask;
+  if (drop) return writeLessRefused(plugin, document, profile, placement, profilesUnder, model);
 
-  const written = await plugin.session.write(document, profile, placement, profilesUnder);
+  const written = await plugin.session.write(document, profile, placement, profilesUnder, model);
 
   return { ...whole(document), written };
 }

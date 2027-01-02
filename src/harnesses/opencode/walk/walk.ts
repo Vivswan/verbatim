@@ -93,6 +93,7 @@ import {
   recordedMessageIds,
   refusal,
   responseModel,
+  spelledProvider,
   stepKindOf,
   storedErrorOf,
   storedToolState,
@@ -1281,8 +1282,9 @@ export function unsupportedFields(
   given: AtifTrajectory,
   blobs: Blobs,
   configuration?: Configuration,
+  named?: string,
 ): UnsupportedField[] {
-  return walkPass(given, blobs, configuration).fields;
+  return walkPass(given, blobs, configuration, named).fields;
 }
 
 /** One pass of the rules: the fields named, and the document as the pass resolved it (the providers the writer resolves), the one the admission reads where the pass names nothing. */
@@ -1291,7 +1293,12 @@ interface WalkPass {
   readonly resolved: AtifTrajectory;
 }
 
-function walkPass(given: AtifTrajectory, blobs: Blobs, configuration?: Configuration): WalkPass {
+function walkPass(
+  given: AtifTrajectory,
+  blobs: Blobs,
+  configuration?: Configuration,
+  named?: string,
+): WalkPass {
   const out: Out = [];
   const reach = reachable(given);
   const { root, walked } = reach;
@@ -1307,14 +1314,18 @@ function walkPass(given: AtifTrajectory, blobs: Blobs, configuration?: Configura
   const places: Out = [];
   knownPartPlaces(places, shaped, walked);
   out.push(...places);
-  const named = withoutFields(
+  const shapedNamed = withoutFields(
     shaped,
     places.map((field) => field.path),
   );
   // The providers the writer resolves (withProvider), over the walked trajectories alone: a model no entry lists
-  // is the writer's own error before anything is named, as a nameless model is.
-  const document = withProvider({ trajectory: named, blobs }, configuration, (index) =>
-    walked.has(index),
+  // is the writer's own error before anything is named, as a nameless model is; the request's spelled provider,
+  // where one is named, fills a record naming none.
+  const document = withProvider(
+    { trajectory: shapedNamed, blobs },
+    configuration,
+    (index) => walked.has(index),
+    named,
   ).trajectory;
   for (const [index, entry] of document.trajectories.entries()) {
     const at = trajectoryKeys(document, index);
@@ -1570,18 +1581,20 @@ export function admission(
   document: AtifTrajectory,
   blobs: Blobs,
   configuration?: Configuration,
+  named?: string,
 ): Admission {
-  const { fields, resolved } = walkPass(document, blobs, configuration);
+  const { fields, resolved } = walkPass(document, blobs, configuration, named);
 
   // The rules' own resolution is the rows': the providers the writer resolves, read once, settled where the pass
   // names nothing.
   return { fields, settle: () => admittedOf(resolved, blobs) };
 }
 
-/** The store's walk: this plug-in's rules over the document and its blobs, the providers resolved under the user home's configuration (the launch and the derive read the same). */
-export const walk: SessionWalk = (document, target) =>
+/** The store's walk: this plug-in's rules over the document and its blobs, the providers resolved under the user home's configuration and the request's spelled provider (the launch and the derive read the same). */
+export const walk: SessionWalk = (document, target, model) =>
   unsupportedFields(
     document.trajectory,
     document.blobs,
     configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+    spelledProvider(model),
   );

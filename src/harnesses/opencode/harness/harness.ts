@@ -33,6 +33,7 @@ import {
   isProviderId,
   NO_PROVIDER_ID,
   notReferenceRequested,
+  requestSpelling,
   unservedRequested,
 } from "./records.ts";
 
@@ -89,7 +90,8 @@ export const harness: Harness = {
   ownProvider: OWN_PROVIDER,
   // A configured entry is served by the catalog identity speaking its package (provider.ts servedUnder); a catalog
   // row is its own. Every refusal of the provider or its entry is built from the root's source (the contract's
-  // refusedProvider); the model is the request's as settled, none where the document names none.
+  // refusedProvider); the model is the request's as settled, none where the document names none, its selection the
+  // model string past a spelled provider (requestSpelling), which `underProviders` made the root's.
   profileProvider(root, target, model) {
     if (!isProviderId(root.provider)) {
       throw refusedProvider(
@@ -100,8 +102,9 @@ export const harness: Harness = {
     }
 
     if (model === undefined) return root.provider;
+    const { model: spelled } = requestSpelling(model);
     // A settled name that is no reference tail is its own refusal, before the entry's resolution names the provider.
-    const [, selection] = attempt(() => selectionOf(root.provider, model.name));
+    const [, selection] = attempt(() => selectionOf(root.provider, spelled));
     if (selection === null) throw notReferenceRequested(model);
 
     const configuration = configurationOf(target.userHome, runEnvironmentOf(target, osTempDir()));
@@ -116,7 +119,7 @@ export const harness: Harness = {
       throw refusedProvider(HARNESS_NAME, root.source, resolution.why);
 
     try {
-      return servedUnder(root.provider, model.name, resolution.selected, configuration);
+      return servedUnder(root.provider, spelled, resolution.selected, configuration);
     } catch (error) {
       throw refusedProvider(HARNESS_NAME, root.source, messageOf(error));
     }

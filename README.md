@@ -276,6 +276,8 @@ The switch from the recorded model is each harness's own: antigravity announces 
 
 OpenCode's request follows the model string too, and the wire follows the provider entry the session runs under (GAPS `wire`): the entry's package, from the user's configuration over the catalog the binary carries, picks Anthropic Messages, OpenAI Responses, or Chat Completions, and the prompt file and tool list follow the model id (GAPS `model-string`).
 
+Name the provider in the model string, `--model <provider>/<id>[#variant]`, as opencode spells a model reference: the provider before the first `/` is the one the request runs under (a recorded model naming none takes it, one naming its own keeps it) and the string past it the model under test; `--model <id>[#variant]` runs under the session's provider, a gpt id under `anthropic` in Messages, the harness's own.
+
 An entry of the user's own (a gateway under a name of their choosing) derives through the profile of the catalog row speaking its package, its configured headers on the head, its base URL and key never in the request.
 
 A session under another catalog entry than the launcher's own (`anthropic`) is refused by name at the request until the plug-in declares a profile under it; an entry of the user's own is served through the catalog row speaking its package, and refused by name where no profile identity speaks it (GAPS `wire`).

@@ -11,6 +11,7 @@ import { type Model, Ref } from "@opencode/schema/model";
 import { ToolStateRunning, ToolStateStreaming } from "@opencode/schema/session-message";
 import { TokenUsage } from "@opencode/schema/token-usage";
 import { Schema } from "effect";
+import { attempt } from "es-toolkit";
 import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
   type Action,
@@ -65,6 +66,14 @@ export const DEFAULT_VARIANT = "default";
 
 // What every refusal of a model string that is no reference tail says of the spelling.
 const NO_REFERENCE = "is no model reference the harness reads: an id, then at most one #variant";
+
+// What every refusal of a request's model string that is no reference says of the spelling.
+const NO_REQUEST_REFERENCE =
+  "is no model reference the harness reads: <provider>/<id>[#variant], the provider before the first /, or <id>[#variant] alone under the session's provider";
+
+/** How a request names the provider it runs under, the harness's own model reference: what every refusal of a provider's resolution points at. */
+export const PROVIDER_SPELLING =
+  "on the record's provider, or for a request as --model <provider>/<id>[#variant], as opencode spells a model reference";
 
 /** What a provider that is no provider id is refused as, after the spelling (isProviderId). */
 export const NO_PROVIDER_ID = "is no provider id the harness reads: one without / or #";
@@ -1067,31 +1076,49 @@ export function referenceOf(provider: string, model: string): string {
   return `${provider}${MODEL_SEPARATOR}${model}`;
 }
 
-/**
- * A model reference read as the harness reads one (schema/model.ts Ref.parse): the provider before the first `/`,
- * the variant after the one `#` past it, as spelled (`default` stays, which namedVariant reads as none).
- *
- * @throws {Error} the vendor's own refusal of a text that is no reference: an empty provider or id, a provider
- *   carrying `#`, an empty variant or a second `#`
- */
-export function modelReference(text: string): MessageModel {
-  const reference = Ref.parse(text);
-
-  return {
-    id: reference.id,
-    providerID: reference.providerID,
-    ...(reference.variant === undefined ? {} : { variant: reference.variant }),
-  };
+/** The request's model as the harness reads a `--model`: the provider it names, where the caller's spelling holds a `/`, and the model string past it, `<id>[#variant]`. */
+export interface RequestSpelling {
+  readonly provider: string | undefined;
+  readonly model: string;
 }
 
-/** The refusal of a model string that is no reference tail (modelReference), at the name of the record `holder` that spells it. */
+/**
+ * The request's model as the harness reads a `--model` (schema/model.ts Ref.parse): a caller's spelling holding a
+ * `/` names the provider before the first one and the model string past it, the entry the request runs under
+ * whatever the records name, as a resume under another model; a spelling without one, and the document's own
+ * name, is the model string alone under the session's provider, its `#variant` read where the selection is made
+ * (selectionOf).
+ *
+ * @throws {Error} a caller's spelling holding a `/` that is no reference (an empty provider or id, a `#` in the
+ *   provider, an empty or a second variant), as the request's usage error (refusedRequested)
+ */
+export function requestSpelling(model: RequestModel): RequestSpelling {
+  const at = model.name.indexOf(MODEL_SEPARATOR);
+  if (model.source !== "given" || at < 0) return { provider: undefined, model: model.name };
+
+  const [, reference] = attempt(() => Ref.parse(model.name));
+  if (reference === null) throw refusedRequested(HARNESS_NAME, model, NO_REQUEST_REFERENCE);
+
+  return { provider: reference.providerID, model: model.name.slice(at + 1) };
+}
+
+/** The provider the request's model names (requestSpelling), none where it names none or the request names no model. */
+export function spelledProvider(model: RequestModel | undefined): string | undefined {
+  return model === undefined ? undefined : requestSpelling(model).provider;
+}
+
+/** The refusal of a model string that is no reference tail (Ref.parse), at the name of the record `holder` that spells it. */
 export function notReference(holder: string, model: string): UnwritableDocumentError {
   return refusal(`${holder}.name`, `${JSON.stringify(model)} ${NO_REFERENCE}`);
 }
 
-/** The refusal of the request's settled model that is no reference tail (the contract's refusedRequested). */
+/** The refusal of the request's settled model that is no reference (the contract's refusedRequested): a caller's under the request's grammar, the document's own as a reference tail. */
 export function notReferenceRequested(model: RequestModel): Error {
-  return refusedRequested(HARNESS_NAME, model, NO_REFERENCE);
+  return refusedRequested(
+    HARNESS_NAME,
+    model,
+    model.source === "given" ? NO_REQUEST_REFERENCE : NO_REFERENCE,
+  );
 }
 
 /** The refusal of the request's settled model as a selection the `provider` entry serves no request from (a variant the row lacks, a model typed outside chat or disabled), `why` the resolution's own words (the contract's refusedRequested). */
@@ -1124,7 +1151,7 @@ export function sameReference(left: MessageModel, right: MessageModel): boolean 
 
 /**
  * A model as the store spells it: the name under the provider named, read as the harness reads a reference's tail
- * (modelReference), so a `#variant` suffix lands on `variant` and the bare id on `id`, the row's key; the writer
+ * (schema/model.ts Ref.parse), so a `#variant` suffix lands on `variant` and the bare id on `id`, the row's key; the writer
  * resolves a document naming no provider before any row is spelled (withProvider), so none is resolved here.
  * `holder` is the path of the record the name came from, `providerHolder` that of the provider's, the same record
  * unless a step borrowed the agent's provider.
@@ -1153,7 +1180,7 @@ export function modelSpelling(
   if (!isProviderId(provider)) throw notProviderId(`${providerHolder}.model.provider`, provider);
 
   try {
-    return modelReference(referenceOf(provider, spelled));
+    return Ref.parse(referenceOf(provider, spelled));
   } catch {
     throw notReference(`${holder}.model`, spelled);
   }

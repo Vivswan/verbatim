@@ -527,14 +527,9 @@ test.each(STORES.map((store) => [store.plugin.name, store] as const))(
       );
       const written = await outcomeOf(async () =>
         omit(
-          await writeSession(
-            to.plugin,
-            document,
-            to.profile,
-            target,
-            underProfile(to.profile),
+          await writeSession(to.plugin, document, to.profile, target, underProfile(to.profile), {
             drop,
-          ),
+          }),
           ["written"],
         ),
       );

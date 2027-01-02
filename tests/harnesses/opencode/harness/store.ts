@@ -126,9 +126,11 @@ export function buildStore(home: string, schema: SchemaFixture, rows: RowsFixtur
   return database;
 }
 
-/** The fixture profile keyed under `model`, its probe digest restamped, so a cache planted with it serves the fixture session with nothing built. */
-export function profileUnder(model: string): Profile {
-  return { ...PROFILE, model, probe_digest: probeDigest(harness, model) };
+/** The fixture profile of `stem` keyed under `model`, its probe digest restamped under the profile's own identity, so a cache planted with it serves with nothing built. */
+export function profileUnder(model: string, stem = "profile"): Profile {
+  const profile = fixtureProfile(harness, stem);
+
+  return { ...profile, model, probe_digest: probeDigest(harness, model, profile.provider) };
 }
 
 /** The fixture store built at `dir` from the fixture schema and rows; the database path. */

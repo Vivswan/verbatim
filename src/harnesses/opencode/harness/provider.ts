@@ -21,7 +21,7 @@ import { builtinPackages } from "@opencode/core/provider";
 import type { DeepMutable } from "@opencode/core/schema";
 import { Selection } from "@opencode/schema/config/model";
 import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
-import { ID as ModelID, Info as ModelInfo, VariantID } from "@opencode/schema/model";
+import { ID as ModelID, Info as ModelInfo, Ref, VariantID } from "@opencode/schema/model";
 import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provider";
 import { FSUtil } from "@opencode/util/fs-util";
 import { setIn } from "@thi.ng/paths";
@@ -43,11 +43,11 @@ import {
   CONTEXT_LIMIT,
   isProviderId,
   type MessageModel,
-  modelReference,
   NO_PROVIDER_ID,
   notReference,
   OPENCODE_VERSION,
   OUTPUT_LIMIT,
+  PROVIDER_SPELLING,
   referenceOf,
   refusal,
 } from "./records.ts";
@@ -498,7 +498,7 @@ function pinnedFile(text: string): boolean {
   if (typeof selection !== "string") return false;
 
   // The selection as the vendor's parser reads a model reference; a text that is none is no pin.
-  const [, reference] = attempt(() => modelReference(selection));
+  const [, reference] = attempt(() => Ref.parse(selection));
   const providers = isJsonObject(written.providers) ? written.providers : {};
   const entry = reference === null ? undefined : providers[reference.providerID];
   if (reference === null || !isJsonObject(entry)) return false;
@@ -1120,13 +1120,13 @@ function entryOf(provider: string, selected: SelectedListing): ProviderEntry {
 
 /**
  * A model string as a selection spells it past its entry, `<id>[#variant]`, read as the harness reads a model
- * reference (modelReference): the id keys the row, the variant is applied from that row's `variants`
+ * reference (schema/model.ts Ref.parse): the id keys the row, the variant is applied from that row's `variants`
  * (providerEntryOf), and the derive compares every stored model to it.
  *
  * @throws {Error} the model is no reference tail, in the vendor's words
  */
 export function selectionOf(provider: string, model: string): MessageModel {
-  return modelReference(referenceOf(provider, model));
+  return Ref.parse(referenceOf(provider, model));
 }
 
 /**
@@ -1240,8 +1240,8 @@ export function resolveProvider(model: string, configuration?: Configuration): P
     kind: "unresolved",
     why:
       candidates.length === 0
-        ? `no provider entry lists ${JSON.stringify(model)}; name the provider the session runs under`
-        : `${candidates.length} provider entries list ${JSON.stringify(model)} (${candidates.join(", ")}); name the one the session runs under`,
+        ? `no provider entry lists ${JSON.stringify(model)}; name the provider the session runs under ${PROVIDER_SPELLING}`
+        : `${candidates.length} provider entries list ${JSON.stringify(model)} (${candidates.join(", ")}); name the one the session runs under ${PROVIDER_SPELLING}`,
   };
 }
 
@@ -1261,10 +1261,11 @@ export function providerFor(model: string, holder: string, configuration?: Confi
 }
 
 /**
- * The document with every model under a provider: a trajectory's agent model names one, else takes the one
- * `providerFor` resolves for its name; where the agent names no model, each agent step's model does the same,
- * since nothing else could lend the step one. An empty name or an empty provider is left for the walk to refuse
- * by its path; a trajectory `reachable` leaves out is left as given. The document itself where no model needs one.
+ * The document with every model under a provider: a trajectory's agent model names one, else takes `named`, the
+ * provider the request's spelling names (the session runs under it, so its rows do), else the one `providerFor`
+ * resolves for its name; where the agent names no model, each agent step's model does the same, since nothing
+ * else could lend the step one. An empty name or an empty provider is left for the walk to refuse by its path; a
+ * trajectory `reachable` leaves out is left as given. The document itself where no model needs one.
  *
  * @throws as `providerFor`
  */
@@ -1272,6 +1273,7 @@ export function withProvider(
   document: SessionDocument,
   configuration: Configuration | undefined,
   reachable: (index: number) => boolean = () => true,
+  named?: string,
 ): SessionDocument {
   const { trajectory } = document;
   let resolved = false;
@@ -1285,7 +1287,7 @@ export function withProvider(
     if (needs(agent.model)) {
       resolved = true;
       const holder = fieldPath(...keys, "agent", "model");
-      const provider = providerFor(agent.model.name, holder, configuration);
+      const provider = named ?? providerFor(agent.model.name, holder, configuration);
       const filled = setIn(entry, ["trajectory", "agent", "model", "provider"], provider);
 
       return filled;
@@ -1300,7 +1302,7 @@ export function withProvider(
       const filled = setIn(
         step,
         ["model", "provider"],
-        providerFor(step.model.name, holder, configuration),
+        named ?? providerFor(step.model.name, holder, configuration),
       );
 
       return filled;
@@ -1403,7 +1405,7 @@ export function builtEntry(
   return { entry, under, built };
 }
 
-/** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (modelReference) beside the text itself; the variant as spelled, `default` naming none (namedVariant). */
+/** The `<provider>/<model>[#variant]` a laid configuration pins as its `model`, read as the vendor reads a model reference (schema/model.ts Ref.parse) beside the text itself; the variant as spelled, `default` naming none (namedVariant). */
 export interface PinnedModel extends MessageModel {
   readonly spelled: string;
 }
@@ -1419,7 +1421,7 @@ export function pinnedModel(file: string): PinnedModel {
     throw new Error(`${file} pins no <provider>/<model>; env() writes it before a turn`);
   }
 
-  return { spelled: model, ...modelReference(model) };
+  return { spelled: model, ...Ref.parse(model) };
 }
 
 /** Whether the launcher can launch under `provider`: the catalog carries its row (the canonical one where the configuration names it), or the configuration names the entry. */
