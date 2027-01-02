@@ -598,6 +598,41 @@ test("a refused post rejects with the answer's status and text after the one sen
   expect(readFileSync(session, "utf8")).toBe(before);
 });
 
+const MALFORMED_REPLIES: readonly [name: string, content: unknown, message: string][] = [
+  [
+    "a tool_use block with no id",
+    [{ type: "tool_use", name: "read_file", input: {} }],
+    "reply/content/0 must have required property 'id'",
+  ],
+  [
+    "a tool_use block with an empty id",
+    [{ type: "tool_use", id: "", name: "read_file", input: { path: "notes.txt" } }],
+    'reply/content/0/id must match pattern "^[a-zA-Z0-9_-]+$"',
+  ],
+  [
+    "a block of a type the script does not record",
+    [{ type: "thinking", thinking: "Milk." }],
+    'reply/content/0 value of tag "type" must be in oneOf',
+  ],
+];
+
+test.each(MALFORMED_REPLIES)(
+  "%s in a reply is refused by its path after the one send, and leaves the session file as it was",
+  async (_name, content, message) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
+    const { workspace, session, before } = await writtenSession(scratch.path);
+    const answering = mock<Send>(async () => ({
+      status: 200,
+      text: JSON.stringify({ content, stop_reason: "end_turn" }),
+    }));
+
+    await expect(runThrough(session, workspace, ASK, answering)).rejects.toThrow(message);
+
+    expect(answering).toHaveBeenCalledTimes(1);
+    expect(readFileSync(session, "utf8")).toBe(before);
+  },
+);
+
 const EMPTY_VALUES: readonly [
   name: string,
   argv: readonly string[],

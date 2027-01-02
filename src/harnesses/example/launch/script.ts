@@ -15,6 +15,7 @@ import { parseArgs } from "node:util";
 import Ajv2020 from "ajv/dist/2020.js";
 import Ajv from "ajv/dist/jtd.js";
 import addFormats from "ajv-formats";
+import { partition } from "es-toolkit";
 import writeFileAtomic from "write-file-atomic";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import {
@@ -23,6 +24,7 @@ import {
   type AtifTrajectory,
   type Step,
 } from "../../../atif/document/records.ts";
+import { textOf } from "../../../atif/document/util.ts";
 import profileSchema from "../../../profile/store/profile.schema.json" with { type: "json" };
 import { anthropic } from "../../../request/anthropic.ts";
 import {
@@ -37,7 +39,6 @@ import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import { isJsonObject } from "../../../shared/json.ts";
 import { lines } from "../../../shared/lines.ts";
 import type { Turn } from "../../contract/records/records.ts";
 import { realInside } from "../../contract/view/resolve.ts";
@@ -103,6 +104,37 @@ const TOOLS_SCHEMA = {
     ],
   },
 } as const;
+
+// Text and tool-use blocks held to their fields: a block the script cannot record is refused, never dropped in silence.
+const TOOL_USE_ID = "^[a-zA-Z0-9_-]+$";
+const REPLY_SCHEMA = {
+  type: "object",
+  required: ["content", "stop_reason"],
+  properties: {
+    content: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["type"],
+        discriminator: { propertyName: "type" },
+        oneOf: [
+          { required: ["text"], properties: { type: { const: "text" }, text: { type: "string" } } },
+          {
+            required: ["id", "name", "input"],
+            properties: {
+              type: { const: TOOL_USE_STOP },
+              id: { type: "string", pattern: TOOL_USE_ID },
+              name: { type: "string", minLength: 1 },
+              input: { type: "object" },
+            },
+          },
+        ],
+      },
+    },
+    stop_reason: { type: "string" },
+  },
+} as const;
+
 // The draft's own schemas, by the ids Ajv registers them under as its meta-schemas.
 const DRAFT_SCHEMA_IDS = [
   META_SCHEMA,
@@ -121,6 +153,8 @@ const profileAjv = new Ajv2020({ allErrors: false, discriminator: true }).addSch
   PROFILE_SCHEMA_KEY,
 );
 const validTools = profileAjv.compile<FunctionTool[]>(TOOLS_SCHEMA);
+const validReply = profileAjv.compile<ReplyMessage>(REPLY_SCHEMA);
+
 // The draft's schemas as Ajv ships them, read off the instance that registered them as its meta-schemas; one
 // missing leaves a reference the compile below cannot resolve, which names it.
 const DRAFT_SCHEMAS = DRAFT_SCHEMA_IDS.flatMap((id) => profileAjv.getSchema(id)?.schema ?? []);
@@ -186,6 +220,21 @@ interface ToolUse {
   readonly id: string;
   readonly name: string;
   readonly input: JsonObject;
+}
+
+interface TextBlock {
+  readonly type: "text";
+  readonly text: string;
+}
+
+interface ToolUseBlock extends ToolUse {
+  readonly type: typeof TOOL_USE_STOP;
+}
+
+// What the script reads of a reply: the blocks it records, and the stop that decides whether it posts again.
+interface ReplyMessage {
+  readonly content: readonly (TextBlock | ToolUseBlock)[];
+  readonly stop_reason: string;
 }
 
 interface Reply {
@@ -283,30 +332,16 @@ function framingOf(home: string, workspace: string, version: string): Framing {
   };
 }
 
-function recordOf(value: unknown, what: string): JsonObject {
-  if (!isJsonObject(value)) throw new Error(`${what}: expected an object`);
-
-  return value;
-}
-
 function parseReply(body: unknown): Reply {
-  const message = recordOf(body, "reply");
-  const content = Array.isArray(message.content) ? message.content : [];
-  const texts: string[] = [];
-  const calls: ToolUse[] = [];
-  for (const block of content.map((item) => recordOf(item, "content block"))) {
-    if (block.type === "text" && typeof block.text === "string") texts.push(block.text);
+  if (!validReply(body)) {
+    const fault = deepestError(validReply.errors);
 
-    if (block.type !== TOOL_USE_STOP) continue;
-    if (typeof block.id !== "string" || typeof block.name !== "string") continue;
-
-    const input = recordOf(block.input, "tool input");
-    calls.push({ id: block.id, name: block.name, input });
+    throw new Error(`reply${fault?.instancePath ?? ""} ${fault?.message ?? "is not a message"}`);
   }
 
-  const stop = typeof message.stop_reason === "string" ? message.stop_reason : "";
+  const [texts, calls] = partition(body.content, (block) => block.type === "text");
 
-  return { text: texts.join(""), calls, stop };
+  return { text: textOf(texts), calls, stop: body.stop_reason };
 }
 
 function responseOf(
