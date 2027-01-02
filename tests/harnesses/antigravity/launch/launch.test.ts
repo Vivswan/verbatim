@@ -210,7 +210,7 @@ test("a resume whose harness home is not its user home is refused by name before
   });
 });
 
-test("agy output that is not one JSON result refuses by name without echoing it, and a failed exit by its code and stderr's first line", async () => {
+test("agy output that is not one JSON result refuses by name without echoing it, and a failed exit by its code and stderr's first non-blank line", async () => {
   await withScratch(async (dir) => {
     const fake = join(dir, "agy");
     writeFileSync(fake, "#!/bin/sh\necho 'Updating...'\necho 'not json'\n", { mode: 0o755 });
@@ -232,24 +232,32 @@ test("agy output that is not one JSON result refuses by name without echoing it,
       /^agy --conversation e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0 printed no JSON result$/,
     );
 
-    // stderr's first non-blank line alone is the diagnostic: the rest of stderr and all of stdout stay out of it.
-    writeFileSync(
-      fake,
-      "#!/bin/sh\necho 'not json'\necho 'gateway down' >&2\necho 'token secret' >&2\nexit 3\n",
-      { mode: 0o755 },
-    );
-    await expect(
-      launch.resume({
-        home,
-        userHome: home,
-        workspace,
-        sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
-        text: "Hi.",
-        binary: { path: fake, version: "0.0.0" },
-      }),
-    ).rejects.toThrow(
-      /^agy --conversation e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0 exited 3: gateway down$/,
-    );
+    // stderr's first non-blank line alone is the diagnostic, on stderr's first line or after a blank one: the rest
+    // of stderr and all of stdout stay out of it.
+    const leads = [
+      ["the diagnostic on the first line", ""],
+      ["the diagnostic after a blank line", "echo '' >&2\n"],
+    ] as const;
+    for (const [name, lead] of leads) {
+      writeFileSync(
+        fake,
+        `#!/bin/sh\necho 'not json'\n${lead}echo 'gateway down' >&2\necho 'token secret' >&2\nexit 3\n`,
+        { mode: 0o755 },
+      );
+      await expect(
+        launch.resume({
+          home,
+          userHome: home,
+          workspace,
+          sessionId: "e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0",
+          text: "Hi.",
+          binary: { path: fake, version: "0.0.0" },
+        }),
+        name,
+      ).rejects.toThrow(
+        /^agy --conversation e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0 exited 3: gateway down$/,
+      );
+    }
   });
 });
 
