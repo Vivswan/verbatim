@@ -712,9 +712,7 @@ test("an unknown key in a kept item line's metadata survives write and read; a h
     }),
   );
   await withHome(async (home) => {
-    await runCase(join(home, "metadata"), withMetadata, []);
-    const written = await writeInto(join(home, "metadata-again"), withMetadata);
-    const back = await read(written.path);
+    const back = await runCase(join(home, "metadata"), withMetadata, []);
     const line = extensionOf<StepExtension>(stepsOf(back)[user] as Step)?.items[0]?.line;
 
     expect(line?.metadata).toMatchObject({ extra: 1 });
@@ -846,13 +844,10 @@ test("an unknown key of a kept message item is carried while the message stands,
     ),
   }));
   await withHome(async (home) => {
-    await runCase(join(home, "kept"), withExtra, []);
-    const written = await writeInto(join(home, "kept-again"), withExtra);
-    const back = await read(written.path);
+    const back = await runCase(join(home, "kept"), withExtra, []);
 
     expect(extensionOf<StepExtension>(stepsOf(back)[user] as Step)?.items[0]?.item.extra).toBe(1);
-    await runCase(join(home, "edited"), edited, []);
-    const again = await read((await writeInto(join(home, "edited-again"), edited)).path);
+    const again = await runCase(join(home, "edited"), edited, []);
 
     expect(extensionOf<StepExtension>(stepsOf(again)[user] as Step)?.items[0]?.item.extra).toBe(1);
   });
@@ -943,8 +938,7 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
     setInUnsafe(step, ["content", 0, "text"], "Hello again."),
   );
   await withHome(async (home) => {
-    await runCase(join(home, "message"), message, []);
-    const messageBack = await read((await writeInto(join(home, "message-again"), message)).path);
+    const messageBack = await runCase(join(home, "message"), message, []);
     const item = extensionOf<StepExtension>(stepsOf(messageBack)[response] as Step)?.items[0]?.item;
     const elements = Array.isArray(item?.content) ? (item.content as JsonObject[]) : [];
 
@@ -952,8 +946,7 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
     expect(item?.internal_chat_message_metadata_passthrough).toBeDefined();
     expect(elements[0]?.mark).toBe(7);
 
-    await runCase(join(home, "output"), output, []);
-    const outputBack = await read((await writeInto(join(home, "output-again"), output)).path);
+    const outputBack = await runCase(join(home, "output"), output, []);
     const action = (stepsOf(outputBack)[listed] as Step).actions?.find((own) =>
       Array.isArray(extensionOf<ActionExtension>(own)?.output?.item.output),
     );
@@ -963,8 +956,7 @@ test("a kept message and a kept output rendered anew keep their keys and the ele
 
     expect(first?.mark).toBe(7);
 
-    await runCase(join(home, "edited"), edited, []);
-    const editedBack = await read((await writeInto(join(home, "edited-again"), edited)).path);
+    const editedBack = await runCase(join(home, "edited"), edited, []);
     const editedItem = extensionOf<StepExtension>(stepsOf(editedBack)[response] as Step)?.items[0]
       ?.item;
     const editedElements = Array.isArray(editedItem?.content)
@@ -1099,15 +1091,13 @@ test("an element replaced by one of another kind renders from the ATIF alone, in
     ),
   }));
   await withHome(async (home) => {
-    await runCase(join(home, "imaged"), imaged, []);
-    const imagedBack = await read((await writeInto(join(home, "imaged-again"), imaged)).path);
+    const imagedBack = await runCase(join(home, "imaged"), imaged, []);
     const item = extensionOf<StepExtension>(stepsOf(imagedBack)[user] as Step)?.items[0]?.item;
     const [element] = Array.isArray(item?.content) ? (item.content as JsonObject[]) : [];
 
     expect(element).toEqual({ type: "input_image", image_url: "https://example.com/a.png" });
 
-    await runCase(join(home, "texted"), texted, []);
-    const textedBack = await read((await writeInto(join(home, "texted-again"), texted)).path);
+    const textedBack = await runCase(join(home, "texted"), texted, []);
     const action = (stepsOf(textedBack)[listed] as Step).actions?.find((own) =>
       Array.isArray(extensionOf<ActionExtension>(own)?.output?.item.output),
     );
@@ -1188,8 +1178,7 @@ test("an element edited in place among equals keeps its own keys, the next its o
   );
   await withHome(async (home) => {
     await runCase(join(home, "same"), twoTexts, []);
-    await runCase(join(home, "edited"), edited, []);
-    const back = await read((await writeInto(join(home, "edited-again"), edited)).path);
+    const back = await runCase(join(home, "edited"), edited, []);
     const item = extensionOf<StepExtension>(stepsOf(back)[user] as Step)?.items[0]?.item;
 
     expect(item?.content).toEqual([
