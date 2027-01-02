@@ -3,7 +3,7 @@
 // back shows the document as reduced, carries its blobs, and derives the same next-turn request. Apart from
 // differential.test.ts and write-records.test.ts, which hold the edits, so that each file stays readable at its size.
 import { expect } from "bun:test";
-import { escapeRegExp } from "es-toolkit";
+import { escapeRegExp, mapValues } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory } from "../../../../src/atif/document/model.ts";
 import type { Sha256Urn } from "../../../../src/atif/document/records.ts";
@@ -16,6 +16,7 @@ import type {
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { PAGINATED } from "../../../../src/harnesses/codex/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
+import { TURN_METADATA } from "../../../../src/harnesses/codex/request/metadata.ts";
 import { restoredRuntime } from "../../../../src/harnesses/codex/resumed/home.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { admitted, laidHeaders } from "../../../../src/harnesses/codex/session/write.ts";
@@ -33,7 +34,12 @@ import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { openaiResponses } from "../../../../src/request/openai-responses.ts";
 import { dataUrlOf } from "../../../../src/shared/data-url.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
+import {
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+  parsedObject,
+} from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import {
@@ -55,13 +61,18 @@ const KNOWN_REFUSALS = [
   /; the listing Codex then sends, closing on the line that none remain, is unmeasured, so use --live$/,
   /^an incremental window with a turn reference and no world baseline; Codex re-sends its tools declaration and base instructions there in items the derivation has no measured copy of, so use --live$/,
 ];
-// The metadata keys the derivation mints per call, as Codex mints them per turn: the turn's ids, its metadata
-// string, and the installation id of a home Codex has not written one into (the fixture placement has none).
-const MINTED_METADATA = [
+// The metadata keys the derivation mints per call, as Codex mints them per turn, in the body's client metadata and
+// in the head alike: the turn's ids, and the installation id of a home Codex has not written one into (the fixture
+// placement has none).
+const MINTED_KEYS = ["turn_id", "root_turn_id", "x-codex-installation-id"];
+// The leaves of the turn metadata string minted per call; every other leaf of it is the thread's, the context
+// window's id among them where the thread has a window to replay (runCase tells the two apart).
+const MINTED_LEAVES = [
   "turn_id",
   "root_turn_id",
-  "x-codex-installation-id",
-  "x-codex-turn-metadata",
+  "installation_id",
+  "turn_started_at_unix_ms",
+  "sampling_request_id",
 ];
 
 /**
@@ -94,9 +105,16 @@ export function profileFor(document: SessionDocument): Profile {
   throw new Error(`no fixture profile measures the ${version} runtime`);
 }
 
-/** What a document derives: the next-turn request, or the documented refusal it draws. */
+/** What a document derives: the next-turn request, its head and its rendered body, or the documented refusal it draws. */
 type Derived =
-  | { readonly kind: "request"; readonly request: Record<string, unknown> }
+  | {
+      readonly kind: "request";
+      readonly request: {
+        readonly query: string;
+        readonly headers: Readonly<Record<string, JsonValue>>;
+        readonly body: JsonObject;
+      };
+    }
   | { readonly kind: "refusal"; readonly refusal: string };
 
 /** A stored item's id; a configuration update carries none. */
@@ -121,16 +139,67 @@ function keptIdsOf(document: SessionDocument): Set<string> {
   return ids;
 }
 
+// The context window's id a derived request's turn metadata string carries; none for a refusal.
+function contextWindowOf(derived: Derived): JsonValue | undefined {
+  if (derived.kind !== "request") return undefined;
+
+  const metadata = derived.request.body.client_metadata;
+  const text = isJsonObject(metadata) ? metadata[TURN_METADATA] : undefined;
+
+  return typeof text === "string" ? parsedObject(text)?.context_window_id : undefined;
+}
+
+// A head or client metadata value with what is minted per call marked: a minted key's value whole, the turn
+// metadata string as the object it spells with the minted `leaves` marked, any other value as it is.
+function unminted(key: string, value: JsonValue, leaves: readonly string[]): JsonValue {
+  if (MINTED_KEYS.includes(key)) return "(minted)";
+  const payload =
+    key === TURN_METADATA && typeof value === "string" ? parsedObject(value) : undefined;
+  if (payload === undefined) return value;
+
+  return mapValues(payload, (leaf, name) => (leaves.includes(String(name)) ? "(minted)" : leaf));
+}
+
 /**
- * The next-turn request a document derives, or the documented refusal; the document less what the store refuses
- * (reduceSession), as the CLI's one drop leaves it for the derivation. The `id` of an input item the edited
- * document does not keep is a minted one (a fresh item's, an injected block's, the turn item's); only those, at
- * those positions, and the minted metadata keys are reduced to a marker. A kept id must come through as it is,
- * and nothing else in the body is touched, so a retained id the writer changed shows.
+ * A derivation with its minted parts marked: the `id` of an input item the edited document does not keep (a fresh
+ * item's, an injected block's, the turn item's), the minted metadata keys, and the minted `leaves` of the turn
+ * metadata string, each reduced to a marker at its position.
+ *
+ * Everything else in the head and the body stands as derived, so a kept id the writer changed, or a thread header
+ * or metadata leaf the read-back moved, shows.
+ */
+function marked(
+  derived: Derived,
+  keptIds: ReadonlySet<string>,
+  leaves: readonly string[],
+): Derived {
+  if (derived.kind === "refusal") return derived;
+
+  const { query, headers, body } = derived.request;
+  const input = Array.isArray(body.input) ? body.input : [];
+  const items = input.map((item) =>
+    isJsonObject(item) && typeof item.id === "string" && !keptIds.has(item.id)
+      ? { ...item, id: "(minted)" }
+      : item,
+  );
+  const marks = (record: JsonObject): JsonObject =>
+    mapValues(record, (value, key) => unminted(String(key), value, leaves));
+  const metadata: JsonObject = isJsonObject(body.client_metadata)
+    ? { client_metadata: marks(body.client_metadata) }
+    : {};
+
+  return {
+    kind: "request",
+    request: { query, headers: marks(headers), body: { ...body, input: items, ...metadata } },
+  };
+}
+
+/**
+ * The next-turn request a document derives, head and body, or the documented refusal; the document less what the
+ * store refuses (reduceSession), as the CLI's one drop leaves it for the derivation.
  */
 async function derivation(
   document: SessionDocument,
-  keptIds: ReadonlySet<string>,
   refusal: string | undefined,
   profile: Profile,
 ): Promise<Derived> {
@@ -143,22 +212,8 @@ async function derivation(
     const { document: reduced } = await reduceSession(harness, document, profile, target, true);
     const request = deriveRequest(reduced, ownProfile(profile), NEXT_TURN, PLACEMENT, RECORDED);
     const body = JSON.parse(JSON.stringify(openaiResponses.render(request))) as JsonObject;
-    const input = Array.isArray(body.input) ? body.input : [];
-    const items = input.map((item) =>
-      isJsonObject(item) && typeof item.id === "string" && !keptIds.has(item.id)
-        ? { ...item, id: "(minted)" }
-        : item,
-    );
-    const metadata = isJsonObject(body.client_metadata)
-      ? Object.fromEntries(
-          Object.entries(body.client_metadata).map(([key, value]) => [
-            key,
-            MINTED_METADATA.includes(key) ? "(minted)" : value,
-          ]),
-        )
-      : body.client_metadata;
 
-    return { kind: "request", request: { ...body, input: items, client_metadata: metadata } };
+    return { kind: "request", request: { query: request.query, headers: request.headers, body } };
   } catch (error) {
     const message = (error as Error).message;
     const documented =
@@ -212,9 +267,16 @@ export async function runCase(
   expectReadsBackAs(back, document);
   expect([...back.blobs.keys()].toSorted()).toEqual(expectedBlobs(document));
   const keptIds = keptIdsOf(document);
-  const derived = await derivation(back, keptIds, refusal, profile);
+  const own = await derivation(document, refusal, profile);
+  // The context window's id is the replay's where the thread has a window and minted otherwise (derive.ts
+  // turnIds), which a second derivation of the same document tells: a minted id moves, a replayed one stands and
+  // must come through the read-back as it is.
+  const windowMinted =
+    contextWindowOf(own) !== contextWindowOf(await derivation(document, refusal, profile));
+  const leaves = windowMinted ? [...MINTED_LEAVES, "context_window_id"] : MINTED_LEAVES;
+  const derived = marked(await derivation(back, refusal, profile), keptIds, leaves);
 
-  expect(derived).toEqual(await derivation(document, keptIds, refusal, profile));
+  expect(derived).toEqual(marked(own, keptIds, leaves));
   if (refusal !== undefined) {
     expect(derived).toEqual({
       kind: "refusal",
