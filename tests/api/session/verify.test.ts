@@ -9,7 +9,7 @@
 // back after every test, so the build, the plant, and every run share the one test.
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { outputFileSync, readJsonSync, writeJsonSync } from "fs-extra/esm";
 import {
   resolveHarness,
@@ -272,6 +272,43 @@ test("verify says a project configuration the harness drops as malformed once pe
     fetching(example),
     expect.stringContaining("fence: none"),
   ]);
+});
+
+// The provider a step reads is resolved under the placement that step runs in, the one value `to` and `request`
+// resolve for themselves (`toPlacement`: the cwd the session records, else the workspace asked as the kernel
+// resolves it; `requestPlacement`: the roots as named, else an empty temp directory each, the claim the session
+// records), never under the workspace as spelled: with no workspace named, and with one spelled relative, each step
+// reads the session's provider as it does under an absolute one. Before, the reader met the spelling as a claim and
+// refused it before any configuration was read, so every provider step failed.
+test("verify resolves each step's provider under the step's own placement: no workspace and a relative one read as an absolute one does", async () => {
+  using cache = cacheScope();
+  using root = tempRoot("verbatim-verify-placement-");
+  const unreachable = await unreachableRegistry();
+  await writeProfile(cache.root, profileUnder(SESSION_MODEL));
+  const file = fixtureStore(join(root.path, "store"));
+  const given = join(root.path, "given");
+  mkdirSync(given);
+  const runOf = (workspace: string | undefined): Promise<VerifyResult> =>
+    withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
+      verify({
+        harness: { ...OPENCODE_PROFILE.harness, binary: undefined },
+        file,
+        ...(workspace === undefined ? {} : { workspace }),
+      }),
+    );
+
+  const absolute = await runOf(given);
+  const unnamed = await runOf(undefined);
+  const spelled = await runOf(relative(process.cwd(), given));
+
+  expect(absolute.launchRefusal).toBeUndefined();
+  expect(absolute.launchProvider).toBeDefined();
+  for (const run of [absolute, unnamed, spelled]) {
+    expect(run.launchRefusal).toBeUndefined();
+    expect(run.launchProvider).toBe(absolute.launchProvider);
+    expect(run.steps.to.outcome).toBe("ok");
+    expect(run.steps.derived.outcome).toBe("ok");
+  }
 });
 
 // A session-only document (a session record, no trajectory) reads back through `from` and names no model to derive

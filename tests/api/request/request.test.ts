@@ -2191,10 +2191,13 @@ test.each(["plain", "linked and `..`"] as const)(
 
     expect(systemText(result.request)).toContain("Answer in one line.");
     expect(admit).toHaveBeenCalledTimes(1);
-    expect(admit.mock.calls[0]?.[2]).toEqual({
+    // The placement the request runs in, whole (its disposer beside the roots), handed to the admission as to
+    // every stage.
+    expect(admit.mock.calls[0]?.[2]).toMatchObject({
       home: expect.any(String),
       userHome: expect.any(String),
       workspace: await realpath(physical),
+      tree: await realpath(physical),
     });
   },
   BUILD_CAP,

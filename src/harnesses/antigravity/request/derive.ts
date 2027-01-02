@@ -42,7 +42,8 @@ import {
 import { joinedText, splitExtras } from "../../../request/util.ts";
 import { isJsonObject } from "../../../shared/json.ts";
 import type { RequestProfiles } from "../../contract/harness/harness.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import { type View, viewOf } from "../../contract/placement/view.ts";
+import type { Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   COMPACT_TURN,
   compactCommandOf,
@@ -55,14 +56,8 @@ import { type Identity, RENDERING_IDENTITY } from "../session/render.ts";
 import { exemplarRecord } from "../session/retained.ts";
 import { OUTPUT_LIMIT } from "../session/util.ts";
 import { admitted, conversationIdOf } from "../session/write.ts";
-import { CONFIG_PATHS, refuseExternalRuns } from "./config.ts";
-import {
-  HOME_PATHS,
-  placementSkills,
-  rulesBlock,
-  type Skill,
-  skillRoots,
-} from "./customizations.ts";
+import { placementPaths, refuseExternalRuns } from "./config.ts";
+import { placementSkills, rulesBlock, type Skill, skillRoots } from "./customizations.ts";
 import {
   type CallExtras,
   fourDigitYears,
@@ -366,16 +361,17 @@ function withConversation(text: string, conversation: ConversationName | undefin
 function systemBlocks(
   marked: readonly SystemBlock[],
   placement: Placement,
+  view: View,
   conversation: ConversationName | undefined,
   slots: SlotValues,
 ): SystemBlock[] {
   // The prompt's own lines are the probe placement's, which lists its standard folders alone: those go, and a
   // manifest's root, which may stand above the home's built-in lines, removes nothing.
-  const roots = skillRoots(placement);
+  const roots = skillRoots(placement, view);
   const content: PlacementContent = {
     roots: roots.flatMap((root) => (root.kind === "folder" && root.standard ? [root.named] : [])),
     skills: placementSkills(roots),
-    rules: rulesBlock(placement),
+    rules: rulesBlock(placement, view),
   };
 
   return marked.map((block) => ({
@@ -606,7 +602,9 @@ export function deriveRequest(
   const trajectory = admitted(document);
   // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
   const home = homeOf(placement);
-  refuseExternalRuns(placement);
+  // The placement's view, read once for the external runs, the skills and the rules.
+  const view = viewOf(placement, placementPaths());
+  refuseExternalRuns(placement, view);
   const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) {
     throw new Error("the trajectory names no model, so there is no model to ask for");
@@ -663,15 +661,10 @@ export function deriveRequest(
   // the id agy sent under the string the build asked for (`model-labels`).
   const request = {
     ...base,
-    system: systemBlocks(marked.system ?? [], placement, conversation, slots),
+    system: systemBlocks(marked.system ?? [], placement, view, conversation, slots),
     messages,
   };
 
   // The same gate every derivation passes: every block and message names what it renders, or the derive is wrong.
   return withOrigins(request, originsOf(request));
-}
-
-/** What agy reads under its home for a request: its rule files and folder, its skill roots, and its hooks and MCP files; the workspace's own are read whole. */
-export function placementPaths(): readonly HomePath[] {
-  return [...HOME_PATHS, ...CONFIG_PATHS];
 }

@@ -12,7 +12,6 @@
 // identifier spells quoted in brackets) and read back, which every writer spells a refusal in, the walk's drop reads,
 // and a validator's fault is spelled in; its reader, compiled per grammar, serves the profile's leaf patterns too.
 import { Buffer } from "node:buffer";
-import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { attempt, union, zipWith } from "es-toolkit";
 import pointer from "json-pointer";
@@ -20,7 +19,6 @@ import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
 import { messageOf } from "./error.ts";
-import { errorCode, isMissing } from "./paths.ts";
 
 // How deep a wire body may nest. A parse with a reviver meets an engine limit some thousands of levels in (V8
 // recurses through its internalization and runs out about two thousand levels in, JavaScriptCore guards its
@@ -483,58 +481,12 @@ export function isFieldPath(text: string): boolean {
   return attempt(() => fieldKeys(text))[0] === null;
 }
 
-// A failed call's errno code, or its message where it has none.
-function codeOf(error: unknown): string {
-  return errorCode(error) ?? messageOf(error);
-}
-
 /**
- * The text the file at `path` holds as UTF-8, or nothing where `absent` takes the read's failure as no file (a
- * missing one, unless the caller says what else counts); any other failure refuses by `named`, the path the harness
- * names it by, with the errno or the message, the cause kept.
- */
-export function textFileOf(
-  path: string,
-  named = path,
-  absent: (error: unknown) => boolean = isMissing,
-): string | undefined {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    if (absent(error)) return undefined;
-
-    throw new Error(`${named} cannot be read (${codeOf(error)})`, { cause: error });
-  }
-}
-
-/**
- * The JSON object the file at `path` holds, or nothing where the harness loads nothing from it: a read `absent` takes
- * as no file (a missing one, unless the caller says what else counts), or a text that is empty or no JSON object;
- * any other read failure refuses by `named` (`textFileOf`). The reader for a file the harness skips when it cannot
- * load it, where `jsonFileOf` is the one for a file it refuses.
- */
-export function loadedJson(
-  path: string,
-  named = path,
-  absent: (error: unknown) => boolean = isMissing,
-): JsonObject | undefined {
-  const text = textFileOf(path, named, absent);
-
-  return text === undefined ? undefined : parsedObject(text);
-}
-
-/**
- * The JSON object the file at `path` holds, or nothing for a file that is not there, as a harness reads one of its
- * settings or configuration files; a refusal names the file `named`, the path the harness names it by (a laid
- * tree's file under the claimed workspace), the read path when none is given.
+ * The JSON object `text` spells, as a harness parses one of its settings or configuration files.
  *
- * @throws {Error} the read fails for any reason but absence (by its code, the cause kept), or the text is not a
- *   JSON object, by `named`
+ * @throws {Error} the text is not a JSON object, by `named`
  */
-export function jsonFileOf(path: string, named = path): JsonObject | undefined {
-  const text = textFileOf(path, named);
-  if (text === undefined) return undefined;
-
+export function jsonObjectOf(text: string, named: string): JsonObject {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

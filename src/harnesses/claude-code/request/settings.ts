@@ -25,12 +25,14 @@ import {
   childrenOf,
   fieldPath,
   isJsonObject,
-  jsonFileOf,
+  type JsonObject,
+  jsonObjectOf,
   spelledField,
 } from "../../../shared/json.ts";
-import { within } from "../../../shared/paths.ts";
+import { errorCode, isMissing, within } from "../../../shared/paths.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
-import { claimedHostPath, type Placement } from "../../contract/records/records.ts";
+import { homeViewOf, readTextAt, type View } from "../../contract/placement/view.ts";
+import type { Placement } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
 import { configFileOf, SETTINGS_FILE } from "../harness/records.ts";
 import { errorFault, faultText } from "../store/schema.ts";
@@ -604,6 +606,26 @@ export function refusedBy(setting: Pick<Setting, "file" | "name">): string {
   return `${setting.file} sets ${setting.name}`;
 }
 
+/**
+ * The JSON object the file at `path` of the view holds, or nothing for a file that is not there, as the request
+ * reads a settings file through the placement's view; a refusal names the path, which is the harness's own.
+ *
+ * @throws {Error} a read that fails for any reason but absence (by its code, the cause kept), or a text that is
+ *   not a JSON object, by its path
+ */
+export function jsonFileAt(view: View, path: string): JsonObject | undefined {
+  let text: string;
+  try {
+    text = readTextAt(view, path);
+  } catch (error) {
+    if (isMissing(error)) return undefined;
+
+    throw new Error(`${path} cannot be read (${errorCode(error)})`, { cause: error });
+  }
+
+  return jsonObjectOf(text, path);
+}
+
 // `settings` held to the shape read, or the refusal. A key or variable outside the list is refused by its name: the
 // deepest fault names it, since the validator reports an unknown key before its value. Any other fault is refused
 // by its field, the value being outside the measured set.
@@ -703,10 +725,10 @@ function pluginRuns(files: readonly FileSettings[]): ExternalRun[] {
     }));
 }
 
-// What the settings file at `path` holds of the shape read, every setting and refusal naming it `file`, the path
-// the harness names it by (a workspace file under the claimed workspace); nothing for a missing file.
-function settingsOf(path: string, file: string): FileSettings | undefined {
-  const parsed = jsonFileOf(path, file);
+// What the settings file at `file` of the view holds of the shape read, every setting and refusal naming that path,
+// the harness's own (a workspace file under the claimed workspace); nothing for a missing file.
+function settingsOf(view: View, file: string): FileSettings | undefined {
+  const parsed = jsonFileAt(view, file);
   if (parsed === undefined) return undefined;
 
   const settings = checkShape(file, parsed);
@@ -742,10 +764,10 @@ function settingsOf(path: string, file: string): FileSettings | undefined {
 // The config file as a request reads it, in one read: the device id, and the MCP servers the file names at the
 // user scope (GAPS `mcp-row-tool`), which the session's rows stand for; the local scope's entry for the workspace
 // and the workspace's project file, unmeasured and starting servers no row stands for, come back as external runs.
-function configOf(placement: Placement): ConfigFile {
+function configOf(view: View, placement: Placement): ConfigFile {
   const { root, path } = configFileOf(placement);
   const file = join(placement[root], path);
-  const config = jsonFileOf(file);
+  const config = jsonFileAt(homeViewOf(view, placement), file);
   const servers = config?.[MCP_SERVERS_KEY];
   if (servers !== undefined && !isJsonObject(servers)) {
     throw new Error(
@@ -781,12 +803,11 @@ function configOf(placement: Placement): ConfigFile {
     });
   }
 
-  const projectFile = join(placement.tree, PROJECT_MCP_FILE);
-  const projectNamed = claimedHostPath(placement, projectFile);
-  if (childrenOf(jsonFileOf(projectFile, projectNamed)?.[MCP_SERVERS_KEY] ?? null).length > 0) {
+  const projectFile = join(view.claim, PROJECT_MCP_FILE);
+  if (childrenOf(jsonFileAt(view, projectFile)?.[MCP_SERVERS_KEY] ?? null).length > 0) {
     runs.push({
       kind: "server",
-      file: projectNamed,
+      file: projectFile,
       key: MCP_SERVERS_KEY,
       effect:
         "the project scope, which the harness loads without asking under -p (the MCP page) and no capture measured",
@@ -803,12 +824,31 @@ function configOf(placement: Placement): ConfigFile {
   };
 }
 
-// The settings files the request reads, as the placement holds them.
-function settingsFiles(placement: Placement): SettingsFiles<string> {
+/**
+ * The reads of the workspace's settings files and its `.mcp.json` the derive makes over `view`, refusing nothing and
+ * parsing nothing, so the launch declares for the fence what the reads reached (`reachedBinds`): the target of a link
+ * one of them makes out of the workspace. The user file is the laid home's and reaches nothing.
+ */
+export function settingsReaches(view: View, placement: Placement): void {
+  const { project, local } = settingsFiles(view, placement);
+  for (const file of [project, local, join(view.claim, PROJECT_MCP_FILE)]) {
+    try {
+      readTextAt(view, file);
+    } catch (cause) {
+      // Any failure of the kernel's (a missing file, a file where a directory was needed, a directory in the file's
+      // place, a denied lookup) is the live run's to meet where it stands; the derive refuses on its own side.
+      if (errorCode(cause) === undefined) throw cause;
+    }
+  }
+}
+
+// The settings files the request reads, as the placement holds them: the workspace's under the claim, where the
+// view shows the tree.
+function settingsFiles(view: View, placement: Placement): SettingsFiles<string> {
   return {
     user: join(placement.home, SETTINGS_FILE),
-    project: join(placement.tree, WORKSPACE_SETTINGS_DIR, SETTINGS_FILE),
-    local: join(placement.tree, WORKSPACE_SETTINGS_DIR, LOCAL_SETTINGS_FILE),
+    project: join(view.claim, WORKSPACE_SETTINGS_DIR, SETTINGS_FILE),
+    local: join(view.claim, WORKSPACE_SETTINGS_DIR, LOCAL_SETTINGS_FILE),
   };
 }
 
@@ -987,17 +1027,18 @@ function unrenderableOf(
  *   thrown here,
  *   since the launch's shell rule reads through this function too.
  */
-export function requestSettings(placement: Placement, model?: string): RequestSettings {
-  // The user file is the home's and keeps its path; the two workspace files are named under the claimed workspace.
-  const read = mapValues(settingsFiles(placement), (path, kind) =>
-    settingsOf(path, kind === "user" ? path : claimedHostPath(placement, path)),
+export function requestSettings(view: View, placement: Placement, model?: string): RequestSettings {
+  // The user file is the home's, read as the home is; the two workspace files are the tree's at the claim.
+  const homes = homeViewOf(view, placement);
+  const read = mapValues(settingsFiles(view, placement), (file, kind) =>
+    settingsOf(kind === "user" ? homes : view, file),
   );
   const files = compact([read.user, read.project, read.local]);
   const merged = mergedEnvironment(files);
   const todoTools = merged[TODO_TOOLS_VARIABLE];
   const tasksOff = merged[TASKS_VARIABLE];
   const rules = files.flatMap((file) => file.denied);
-  const config = configOf(placement);
+  const config = configOf(view, placement);
   const attribution = singleOf(files, (file) => file.attribution);
   const workflows = singleOf(files, (file) => file.workflows);
 

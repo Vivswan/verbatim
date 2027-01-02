@@ -64,6 +64,7 @@ import {
   type RequestProfiles,
   type SlotProse,
 } from "../../contract/harness/harness.ts";
+import { type View, viewOf } from "../../contract/placement/view.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   type Block,
@@ -507,6 +508,9 @@ interface TurnInputs {
   readonly switched: boolean;
   readonly exemplars: LiveRequests;
   readonly placement: Placement;
+
+  /** The placement's view, made once for the request: every file the derive reads, it reads through it. */
+  readonly view: View;
   readonly slots: SlotValues;
   readonly added: readonly string[];
   readonly settings: RequestSettings;
@@ -787,7 +791,7 @@ function skillsAnnouncementOf(
     return { kind: "whole" };
   }
 
-  const { pieces, placement, settings } = inputs;
+  const { pieces, placement, view, settings } = inputs;
   const piece = pieces.find((candidate) => candidate.kind === "skills");
   if (piece === undefined) return undefined;
 
@@ -800,7 +804,7 @@ function skillsAnnouncementOf(
     }
     for (const entry of entriesOf(row.content.split("\n"))) stored.set(nameOfEntry(entry), entry);
   }
-  const { placed, bundled } = listingParts(piece.text, placement, hiddenSkillsOf(settings));
+  const { placed, bundled } = listingParts(piece.text, view, placement, hiddenSkillsOf(settings));
   if (opening === "rows") {
     const unnamed = bundled.filter((entry) => !stored.has(nameOfEntry(entry)));
     if (unnamed.length > 0) {
@@ -970,7 +974,8 @@ function projectRootOf(slots: SlotValues, placement: Placement): string {
 // written file never heard back from, the agents' one row first (fenced resumes under fable on hand-authored
 // sessions, one and two agents, the fixture's reopening too; a fenced live resume at 2.1.358 for a shell command).
 function resumedOf(inputs: TurnInputs): Resumed {
-  const { trajectory, written, situation, placement, slots, settings, since, switched } = inputs;
+  const { trajectory, written, situation, placement, view, slots, settings, since, switched } =
+    inputs;
   if (situation === "opening") return NOTHING_RESUMED;
 
   const { steps } = trajectory;
@@ -1009,6 +1014,7 @@ function resumedOf(inputs: TurnInputs): Resumed {
           kind: "changed",
           changed: resumedInstructions(
             latestInstructions(since),
+            view,
             placement,
             projectRootOf(slots, placement),
           ),
@@ -1318,10 +1324,16 @@ function deferredListingOf(
 
 // The agents listing recomputed for the placement from the profile's agents piece, once per user turn; an empty
 // one with no types where the profile has no such piece.
-function placementAgentListing(pieces: readonly SystemPiece[], placement: Placement): AgentListing {
+function placementAgentListing(
+  pieces: readonly SystemPiece[],
+  view: View,
+  placement: Placement,
+): AgentListing {
   const piece = pieces.find((candidate) => candidate.kind === "agents");
 
-  return piece === undefined ? { text: "", types: [] } : agentListingOf(piece.text, placement);
+  return piece === undefined
+    ? { text: "", types: [] }
+    : agentListingOf(piece.text, view, placement);
 }
 
 /** The rows a changed placement adds to a continuing turn, each where it goes: the environment's among the system-side lead, the instruction files' where the files go, the date line's where the date goes. */
@@ -1346,10 +1358,10 @@ function userRowOf(texts: readonly (readonly [string | undefined, string])[]): T
 
 // The instruction and memory reminders regenerated from the placement as one user-side row: the instructions row
 // renders the memory reminder as its second fragment, so no newline parts the two.
-function fileReminders(placement: Placement, project: string): TurnAttachment[] {
+function fileReminders(view: View, placement: Placement, project: string): TurnAttachment[] {
   return userRowOf([
-    [instructionsText(placement), INSTRUCTIONS_KIND],
-    [memoryText(placement, project), MEMORY_KIND],
+    [instructionsText(view, placement), INSTRUCTIONS_KIND],
+    [memoryText(view, placement, project), MEMORY_KIND],
   ]);
 }
 
@@ -1492,6 +1504,7 @@ function withdrawalsOf({
 // working directories (GAPS `resume-announcements`, `settings-files`).
 function contextPieces(
   pieces: readonly SystemPiece[],
+  view: View,
   placement: Placement,
   { listing, agents, announced, hiddenSkills, written, compacted }: TurnPieces,
 ): SystemPiece[] {
@@ -1507,7 +1520,7 @@ function contextPieces(
     if (piece.kind === "skills") {
       const added = announced?.skills?.kind === "added" ? announced.skills.entries : undefined;
 
-      return { ...piece, text: withSkillListing(piece.text, placement, hiddenSkills, added) };
+      return { ...piece, text: withSkillListing(piece.text, view, placement, hiddenSkills, added) };
     }
     if (piece.kind === "agents") return { ...piece, text: agents.text };
 
@@ -1559,12 +1572,13 @@ function contextPieces(
 function openingAttachments(
   situation: Situation,
   pieces: readonly SystemPiece[],
+  view: View,
   placement: Placement,
   turnPieces: TurnPieces,
 ): TurnAttachment[] {
   const { task, added, announced, resumed, reminders, gitStatus, project } = turnPieces;
   const ofKind = (kind: PieceKind): SystemPiece[] => pieces.filter((piece) => piece.kind === kind);
-  const context = contextPieces(pieces, placement, turnPieces);
+  const context = contextPieces(pieces, view, placement, turnPieces);
   const taskRows =
     task === undefined ? [] : rowsOn("system", [{ type: TEXT, text: task }], TASK_KIND);
   // The budget rides with every turn of the person's, the note with an opening, or on a later turn where no
@@ -1599,7 +1613,9 @@ function openingAttachments(
     // After a boundary the file reminders and the date go out whole where no row of theirs stands since it, the
     // git status with them, as the opening lays them.
     const files =
-      resumed.instructions.kind === "afresh" ? fileReminders(placement, project) : changed.files;
+      resumed.instructions.kind === "afresh"
+        ? fileReminders(view, placement, project)
+        : changed.files;
     const date =
       resumed.date.kind === "afresh"
         ? rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND)
@@ -1610,7 +1626,7 @@ function openingAttachments(
 
   return [
     ...lead,
-    ...fileReminders(placement, project),
+    ...fileReminders(view, placement, project),
     ...gitStatus,
     ...rowsOn("system", asBlocks(ofKind("date")), SYSTEM_TURN_KIND),
     ...rowsOn("prompt", reminders, REMINDER_KIND),
@@ -1803,13 +1819,13 @@ function refuseUnansweredCompaction(history: HistoryFacts): void {
 // the prompt joins a tool result, the file reminders folding into it. No placement file is read for a turn that
 // sends no reminder.
 function compactionAttachments(inputs: TurnInputs): TurnAttachment[] {
-  const { since, placement, pieces, slots } = inputs;
+  const { since, placement, view, pieces, slots } = inputs;
   const moment: GitStatusMoment = compactedOf(inputs) ? "compacted" : "start";
   const files =
     attachmentsOf(since, INSTRUCTIONS_ROW_KIND).length > 0
       ? []
       : [
-          ...fileReminders(placement, projectRootOf(slots, placement)),
+          ...fileReminders(view, placement, projectRootOf(slots, placement)),
           ...gitStatusRows(placement, slots, moment, "prompt"),
         ];
   const dates = pieces.filter((piece) => piece.kind === "date");
@@ -1834,7 +1850,7 @@ function gitStatusAt(inputs: TurnInputs): TurnAttachment[] {
 // The turn as the harness adds it: a user turn's text, and with it the reminders the situation calls for, the
 // listings recomputed for the placement; a compaction's prompt with the pieces its history calls for.
 function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
-  const { turn, situation, trajectory, exemplars, messages, placement, opened } = inputs;
+  const { turn, situation, trajectory, exemplars, messages, placement, view, opened } = inputs;
   const { settings, pieces, deferred, fires } = inputs;
 
   refuseUnmeasured(settings, situation, opened, turn, deferred);
@@ -1858,7 +1874,7 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
 
   const task =
     due && text !== undefined ? taskTextAt(trajectory, text, trajectory.steps.length) : undefined;
-  const agents = placementAgentListing(pieces, placement);
+  const agents = placementAgentListing(pieces, view, placement);
   // The opening's user-side reminders as the settings leave them, read once for the announcement and the rows.
   const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
   // One process opened at the first step announces nothing at a later turn: it listed everything there, and its
@@ -1877,7 +1893,7 @@ function turnItemsOf(inputs: TurnInputs, history: HistoryFacts): TurnItems {
     kind: "user",
     text: turn.text,
     queued: resumed.tasks,
-    attachments: openingAttachments(situation, pieces, placement, {
+    attachments: openingAttachments(situation, pieces, view, placement, {
       task,
       listing: deferred.listing,
       agents,
@@ -1910,7 +1926,8 @@ function budgetAfter(piece: SystemPiece, trajectory: TrajectoryWithSteps, index:
   const [, open, full, close] = match;
   if (used > Number(full)) {
     throw new Error(
-      `the turn's responses through step ${stepIdAt(trajectory, index)} used ${used} tokens over the turn's prompt, more than the ${full} the profile's budget opens with, so the budget after that step's results has no count (GAPS token-budget); run under the resumed history`,
+      `the turn's responses through step ${stepIdAt(trajectory, index)} used ${used} tokens over the turn's prompt, more than the ${full} the profile's budget opens with, \
+so the budget after that step's results has no count (GAPS token-budget); run under the resumed history`,
     );
   }
 
@@ -1940,11 +1957,11 @@ function resultRowsAt(
 // reminder where due and the budget less the context's growth since the turn's prompt, each where the string
 // draws it.
 function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachment[] {
-  const { trajectory, messages, pieces, deferred, placement, fires, settings } = inputs;
+  const { trajectory, messages, pieces, deferred, placement, view, fires, settings } = inputs;
   const first = trajectory.steps.findIndex(isPersonsTurn);
   const text = taskReminderText(messages);
   const budget = pieces.find((piece) => piece.kind === "budget");
-  const agents = placementAgentListing(pieces, placement);
+  const agents = placementAgentListing(pieces, view, placement);
   const reminders = withAttribution(otherReminders(messages[0]), settings.attribution);
   // The status row as the turn at that place would carry it, by the one rule the resumed turn reads (`gitStatusAt`):
   // the first person's turn opens, so it reads the start; a later one continues, so none.
@@ -1992,7 +2009,7 @@ function historyRowsOf(inputs: TurnInputs): (place: HistoryPlace) => TurnAttachm
     task: string | undefined,
     announced: Announced | undefined,
   ): TurnAttachment[] =>
-    openingAttachments(situation, pieces, placement, turnPieces(task, announced, situation));
+    openingAttachments(situation, pieces, view, placement, turnPieces(task, announced, situation));
 
   return (place) => {
     if (place.at === "results") return resultRowsAt(inputs, budget, taskAt(place), place);
@@ -2431,7 +2448,8 @@ function composeRequest(
   const answers = firstAnswers(written.rows);
   const opened = openedAt(main, history);
 
-  const settings = requestSettings(placement, filled.model);
+  const view = viewOf(placement, placementPaths(placement));
+  const settings = requestSettings(view, placement, filled.model);
   refuseSettings(settings);
 
   const since = sinceCompaction(main.steps);
@@ -2478,6 +2496,7 @@ function composeRequest(
     pieces: inline === undefined ? pieces : pieces.filter((piece) => piece.kind !== "deferred"),
     deferred,
     placement,
+    view,
     slots,
     added: resume.added,
     settings,

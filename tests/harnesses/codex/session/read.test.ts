@@ -1321,6 +1321,7 @@ test("a rollout written by another version reads, carries that version, and is n
       home: "/home/example/.codex",
       userHome: "/home/example",
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     }),
   ).toEqual([]);
 });
@@ -1351,6 +1352,7 @@ test("a legacy-mode rollout with no ordinal on any line reads, each kept line pl
       home: "/home/example/.codex",
       userHome: "/home/example",
       workspace: WORKSPACE,
+      tree: WORKSPACE,
     }),
   ).toEqual([]);
 });

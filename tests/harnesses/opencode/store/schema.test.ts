@@ -81,6 +81,7 @@ test("rows other versions wrote read, each trajectory carrying its row's, named 
       home: "/home/example",
       userHome: "/home/example",
       workspace: "/home/example/project",
+      tree: "/home/example/project",
     }),
   ).toEqual([]);
 });

@@ -3,7 +3,14 @@
 // environment names, or one labelled a version it does not report itself, would fail every pinned probe with the
 // harness's own error and no pointer here.
 import { aroundAll, describe, expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -150,4 +157,32 @@ test("the one process takes a turn whose text holds a newline as one turn: one m
   const requests = await scriptedRequests(join(log, "requests.jsonl"));
   expect(requests).toHaveLength(1);
   expect(JSON.stringify(requests[0]?.messages?.at(-1))).toContain(JSON.stringify(text));
+});
+
+// The example's one read is the workspace's AGENTS.md. A link there pointing out of the workspace is the one path
+// its walk reaches that a fence's fresh entry would hide, so it is declared from its real place, and the fence shows
+// it there read-only; a regular file under the workspace, or none, declares nothing (GAPS symlink-out).
+test("configuredPaths declares the target of a linked AGENTS.md outside the workspace, from its real place; a regular AGENTS.md, or none, declares nothing", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-example-configured-"));
+  const root = realpathSync(scratch.path);
+  const workspace = join(root, "workspace");
+  mkdirSync(workspace);
+  const placement = {
+    home: join(root, "home"),
+    userHome: join(root, "os-home"),
+    workspace,
+    tree: workspace,
+  };
+
+  expect(launch.configuredPaths(placement)).toEqual([]);
+
+  writeFileSync(join(workspace, "AGENTS.md"), "Keep it short.\n");
+  expect(launch.configuredPaths(placement)).toEqual([]);
+
+  rmSync(join(workspace, "AGENTS.md"));
+  writeFileSync(join(root, "shared.md"), "Shared rule.\n");
+  symlinkSync(join("..", "shared.md"), join(workspace, "AGENTS.md"));
+  expect(launch.configuredPaths(placement)).toEqual([
+    { at: join(root, "shared.md"), from: join(root, "shared.md") },
+  ]);
 });

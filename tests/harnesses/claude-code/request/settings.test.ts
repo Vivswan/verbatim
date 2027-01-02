@@ -23,6 +23,7 @@ import { PINNED_AT_ANY_STRING } from "../../../../src/harnesses/claude-code/laun
 import { requestSettings } from "../../../../src/harnesses/claude-code/request/settings.ts";
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { ExternalRunError } from "../../../../src/harnesses/contract/harness/harness.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import type { SessionDocument, Turn } from "../../../../src/harnesses/contract/records/records.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { anthropic } from "../../../../src/request/anthropic.ts";
@@ -845,14 +846,15 @@ test("every top-level key the index names is read or refused by name as the cens
     for (const [key, values] of READ_KEYS) {
       for (const value of values) {
         set(files.user, { [key]: value });
-        expect(requestSettings(placement).unrenderable, `${key} ${JSON.stringify(value)}`).toEqual(
-          [],
-        );
+        expect(
+          requestSettings(viewOf(placement), placement).unrenderable,
+          `${key} ${JSON.stringify(value)}`,
+        ).toEqual([]);
       }
     }
     for (const [key, value, name, effect] of EXTERNAL_RUN_KEYS) {
       set(files.user, { [key]: value });
-      const settings = requestSettings(placement);
+      const settings = requestSettings(viewOf(placement), placement);
       expect(settings.unrenderable, key).toEqual([]);
       expect(settings.externalRuns, key).toEqual([
         {
@@ -866,10 +868,12 @@ test("every top-level key the index names is read or refused by name as the cens
     }
     for (const key of REFUSED_KEYS) {
       set(files.user, { [key]: key === "sandbox" ? {} : "x" });
-      expect(() => requestSettings(placement), key).toThrow(`${files.user} sets ${key}`);
+      expect(() => requestSettings(viewOf(placement), placement), key).toThrow(
+        `${files.user} sets ${key}`,
+      );
     }
     set(files.user, { aKeyThePagesDoNotName: 1 });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       `${files.user} sets aKeyThePagesDoNotName, which is outside the measured settings`,
     );
   });
@@ -882,38 +886,48 @@ test("every sub-key the settings index names refuses with its parent or is read 
       const [parent, ...rest] = path.split(".");
       const value = rest.reduceRight<JsonValue>((inner, key) => ({ [key]: inner }), true);
       set(files.user, { [String(parent)]: value });
-      expect(() => requestSettings(placement), path).toThrow(`${files.user} sets ${parent}`);
+      expect(() => requestSettings(viewOf(placement), placement), path).toThrow(
+        `${files.user} sets ${parent}`,
+      );
     }
     for (const key of READ_PERMISSION_KEYS) {
       set(files.user, { permissions: { [key]: key === "defaultMode" ? "acceptEdits" : [] } });
-      expect(() => requestSettings(placement), key).not.toThrow();
+      expect(() => requestSettings(viewOf(placement), placement), key).not.toThrow();
     }
     for (const key of REFUSED_PERMISSION_KEYS) {
       set(files.user, { permissions: { [key]: [] } });
-      expect(() => requestSettings(placement), key).toThrow(
+      expect(() => requestSettings(viewOf(placement), placement), key).toThrow(
         `${files.user} sets permissions.${key}`,
       );
     }
     set(files.user, { permissions: { defaultMode: "plan" } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       'permissions.defaultMode: must be one of ["acceptEdits","bypassPermissions"], a value outside the measured settings',
     );
     set(files.user, { modelSettings: { "claude-fable-5-1": { maxEffortLevel: "low" } } });
-    expect(() => requestSettings(placement)).toThrow(/modelSettings.*maxEffortLevel/);
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      /modelSettings.*maxEffortLevel/,
+    );
     set(files.user, { modelSettings: { "claude-fable-5-1": { effortLevel: "max" } } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       'modelSettings["claude-fable-5-1"].effortLevel: must be one of',
     );
     set(files.user, { effortLevel: "max" });
-    expect(() => requestSettings(placement)).toThrow("effortLevel: must be one of");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "effortLevel: must be one of",
+    );
     set(files.user, { hooks: { SessionStart: [{ matcher: "resume", hooks: [] }] } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       `${files.user} sets hooks.SessionStart[0].matcher`,
     );
     set(files.user, { hooks: { PreToolUse: [] } });
-    expect(() => requestSettings(placement)).toThrow(`${files.user} sets hooks.PreToolUse`);
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      `${files.user} sets hooks.PreToolUse`,
+    );
     set(files.user, { attribution: { commit: "", pr: "", sessionUrl: false } });
-    expect(() => requestSettings(placement)).toThrow(`${files.user} sets attribution.sessionUrl`);
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      `${files.user} sets attribution.sessionUrl`,
+    );
   });
 });
 
@@ -925,7 +939,7 @@ test("every variable the launcher pins at any string is accepted by the reader a
     const { placement, files, set } = settingsPlacement(scratch);
     for (const name of PINNED_AT_ANY_STRING) {
       set(files.user, { env: { [name]: "any string the file names" } });
-      expect(requestSettings(placement).unrenderable, name).toEqual([]);
+      expect(requestSettings(viewOf(placement), placement).unrenderable, name).toEqual([]);
     }
     expect([...PINNED_AT_ANY_STRING].sort()).toEqual(
       PASSED_VARIABLES.map(([name]) => name)
@@ -947,16 +961,19 @@ test("every documented variable is read or refused by name as the census says; a
     };
     for (const name of READ_VARIABLES) {
       set(files.user, { env: { [name]: measured[name] ?? "1" } });
-      expect(() => requestSettings(placement), name).not.toThrow();
+      expect(() => requestSettings(viewOf(placement), placement), name).not.toThrow();
     }
     for (const [name, words] of PASSED_VARIABLES) {
       for (const word of words) {
         set(files.user, { env: { [name]: word } });
-        expect(requestSettings(placement).unrenderable, `${name}=${word}`).toEqual([]);
+        expect(
+          requestSettings(viewOf(placement), placement).unrenderable,
+          `${name}=${word}`,
+        ).toEqual([]);
       }
     }
     set(files.user, { env: { [TEAMS_VARIABLE]: "1" } });
-    expect(requestSettings(placement).unrenderable).toEqual([
+    expect(requestSettings(viewOf(placement), placement).unrenderable).toEqual([
       {
         name: TEAMS_VARIABLE,
         value: "1",
@@ -966,7 +983,9 @@ test("every documented variable is read or refused by name as the census says; a
     ]);
     for (const name of [...REFUSED_VARIABLES, "CLAUDE_CODE_A_VARIABLE_THE_PAGE_DOES_NOT_NAME"]) {
       set(files.user, { env: { [name]: "1" } });
-      expect(() => requestSettings(placement), name).toThrow(`${files.user} sets env.${name}`);
+      expect(() => requestSettings(viewOf(placement), placement), name).toThrow(
+        `${files.user} sets env.${name}`,
+      );
     }
     for (const [name, word] of [
       ["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "yes"],
@@ -979,10 +998,12 @@ test("every documented variable is read or refused by name as the census says; a
       ["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "0"],
     ] as const) {
       set(files.user, { env: { [name]: word } });
-      expect(() => requestSettings(placement), name).toThrow(`env.${name}: must be one of`);
+      expect(() => requestSettings(viewOf(placement), placement), name).toThrow(
+        `env.${name}: must be one of`,
+      );
     }
     set(files.user, { env: { FOO: "1", MY_APP_URL: "https://example.com" } });
-    expect(requestSettings(placement)).toEqual({
+    expect(requestSettings(viewOf(placement), placement)).toEqual({
       environment: { FOO: "1", MY_APP_URL: "https://example.com" },
       effort: undefined,
       cap: undefined,
@@ -1017,10 +1038,10 @@ test("an additional directory under a harness home nested in the workspace is re
       JSON.stringify({ permissions: { additionalDirectories: [docs] } }),
     );
 
-    expect(requestSettings(placement).directories).toEqual([]);
+    expect(requestSettings(viewOf(placement), placement).directories).toEqual([]);
 
     mkdirSync(join(tree, ".cfg", "docs"), { recursive: true });
-    expect(requestSettings(placement).directories).toEqual([docs]);
+    expect(requestSettings(viewOf(placement), placement).directories).toEqual([docs]);
 
     // A link into the workspace whose place neither tree holds dangles inside, and is refused by name as a
     // dangling link is, never dropped in silence.
@@ -1030,7 +1051,7 @@ test("an additional directory under a harness home nested in the workspace is re
       join(home, "settings.json"),
       JSON.stringify({ permissions: { additionalDirectories: [gone] } }),
     );
-    expect(() => requestSettings(placement)).toThrow("a dangling link");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow("a dangling link");
 
     // A child missing after a link's target that both trees hold is a missing path, as the kernel has it: listed by
     // nothing, refused by nothing.
@@ -1042,7 +1063,7 @@ test("an additional directory under a harness home nested in the workspace is re
         JSON.stringify({ permissions: { additionalDirectories: entries } }),
       );
 
-      return requestSettings(placement).directories;
+      return requestSettings(viewOf(placement), placement).directories;
     };
     expect(listed([join(docsLink, "missing")])).toEqual([]);
 
@@ -1074,10 +1095,8 @@ test("an additional directory under a harness home nested in the workspace is re
       join(home, "settings.json"),
       JSON.stringify({ permissions: { additionalDirectories: [alias] } }),
     );
-    expect(
-      requestSettings({ ...placement, workspace: join(scratch, "gone", "work", "deep") })
-        .directories,
-    ).toEqual([alias]);
+    const deep = { ...placement, workspace: join(scratch, "gone", "work", "deep") };
+    expect(requestSettings(viewOf(deep), deep).directories).toEqual([alias]);
   });
 });
 
@@ -1094,12 +1113,15 @@ test("the config file names its MCP servers in their tool-name form and the devi
     const projectFile = join(placement.tree, ".mcp.json");
     const server = { type: "stdio", command: "node", args: ["server.mjs"] };
 
-    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    expect(requestSettings(viewOf(placement), placement).mcpServers).toEqual({
+      file: files.config,
+      names: new Map(),
+    });
     set(files.config, {
       userID: "0123",
       mcpServers: { example: server, "my.server": server, "a b": server },
     });
-    expect(requestSettings(placement)).toMatchObject({
+    expect(requestSettings(viewOf(placement), placement)).toMatchObject({
       mcpServers: {
         file: files.config,
         names: new Map([
@@ -1111,22 +1133,25 @@ test("the config file names its MCP servers in their tool-name form and the devi
       deviceId: "0123",
     });
     set(files.config, { mcpServers: { "my.server": server, my_server: server } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       `${files.config} names the MCP servers my.server and my_server, whose tools would share the name form my_server`,
     );
 
     set(files.config, { mcpServers: ["example"] });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       `${files.config} sets mcpServers to no object`,
     );
 
     const other = { [join(scratch, "elsewhere")]: { mcpServers: { example: server } } };
     set(files.config, { mcpServers: {}, projects: { ...other, [placement.workspace]: {} } });
-    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    expect(requestSettings(viewOf(placement), placement).mcpServers).toEqual({
+      file: files.config,
+      names: new Map(),
+    });
     for (const key of ["mcpServers", "disabledMcpServers", "enabledMcpServers"]) {
       const entry = key === "mcpServers" ? { example: server } : ["example"];
       set(files.config, { projects: { [placement.workspace]: { [key]: entry } } });
-      expect(requestSettings(placement).externalRuns, key).toEqual([
+      expect(requestSettings(viewOf(placement), placement).externalRuns, key).toEqual([
         {
           kind: "server",
           file: files.config,
@@ -1139,9 +1164,12 @@ test("the config file names its MCP servers in their tool-name form and the devi
 
     set(files.config, undefined);
     set(projectFile, { mcpServers: {} });
-    expect(requestSettings(placement).mcpServers).toEqual({ file: files.config, names: new Map() });
+    expect(requestSettings(viewOf(placement), placement).mcpServers).toEqual({
+      file: files.config,
+      names: new Map(),
+    });
     set(projectFile, { mcpServers: { shared: server } });
-    expect(requestSettings(placement).externalRuns).toEqual([
+    expect(requestSettings(viewOf(placement), placement).externalRuns).toEqual([
       {
         kind: "server",
         file: projectFile,
@@ -1161,51 +1189,71 @@ test("a fault names its field in the record grammar, an object key of digits as 
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.project, { env: { "001": 3 } });
-    expect(() => requestSettings(placement)).toThrow('env["001"]: must be string');
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      'env["001"]: must be string',
+    );
     set(files.project, { permissions: { deny: ["Bash", 1] } });
-    expect(() => requestSettings(placement)).toThrow("permissions.deny[1]: must be string");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "permissions.deny[1]: must be string",
+    );
     set(files.project, { env: "low" });
-    expect(() => requestSettings(placement)).toThrow("env: must be object");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow("env: must be object");
     set(files.project, { modelSettings: { "provider/foo~bar": 3 } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       'modelSettings["provider/foo~bar"]: must be object',
     );
     set(files.project, { env: { CLAUDE_CODE_EFFORT_LEVEL: "auto" } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       "env.CLAUDE_CODE_EFFORT_LEVEL: must be one of",
     );
     set(files.project, { theme: "no-such-theme" });
-    expect(() => requestSettings(placement)).toThrow('theme: must be one of ["dark","light"]');
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      'theme: must be one of ["dark","light"]',
+    );
     set(files.project, { cleanupPeriodDays: 0 });
-    expect(() => requestSettings(placement)).toThrow("cleanupPeriodDays: must be one of [20,3650]");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "cleanupPeriodDays: must be one of [20,3650]",
+    );
     set(files.project, { cleanupPeriodDays: "20" });
-    expect(() => requestSettings(placement)).toThrow("cleanupPeriodDays: must be number");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "cleanupPeriodDays: must be number",
+    );
     set(files.project, { statusLine: { type: "command", command: "echo", padding: 3 } });
-    expect(() => requestSettings(placement)).toThrow("statusLine.padding: must be one of [2]");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "statusLine.padding: must be one of [2]",
+    );
     set(files.project, { statusLine: {} });
-    expect(() => requestSettings(placement)).toThrow("statusLine.type: a required property");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "statusLine.type: a required property",
+    );
     set(files.project, { apiKeyHelper: "" });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       "apiKeyHelper: must NOT have fewer than 1 characters",
     );
     set(files.project, { statusLine: { type: "command", command: "" } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       "statusLine.command: must NOT have fewer than 1 characters",
     );
     set(files.project, { attribution: { commit: "" } });
-    expect(() => requestSettings(placement)).toThrow("attribution.pr: a required property");
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      "attribution.pr: a required property",
+    );
     set(files.project, { hooks: { SessionStart: [{}] } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       "hooks.SessionStart[0].hooks: a required property",
     );
     set(files.project, { hooks: { SessionStart: [{ hooks: ["echo probe"] }] } });
-    expect(() => requestSettings(placement)).toThrow(
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
       "hooks.SessionStart[0].hooks[0]: must be object",
     );
     set(files.project, "{");
-    expect(() => requestSettings(placement)).toThrow(`${files.project} is not JSON`);
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      `${files.project} is not JSON`,
+    );
     set(files.project, "[]");
-    expect(() => requestSettings(placement)).toThrow(`${files.project} is not a JSON object`);
+    expect(() => requestSettings(viewOf(placement), placement)).toThrow(
+      `${files.project} is not a JSON object`,
+    );
   });
 });
 
@@ -1227,7 +1275,7 @@ test("the three files merge in order for a variable, the user file first, and th
       permissions: { deny: ["Bash(rm -rf *)", "WebFetch(domain:example.com)"] },
     });
     set(files.local, { env: { CLAUDE_CODE_ENABLE_TASKS: "0" }, permissions: { deny: ["Read"] } });
-    const settings = requestSettings(placement);
+    const settings = requestSettings(viewOf(placement), placement);
     expect(settings.effort).toEqual({
       name: "CLAUDE_CODE_EFFORT_LEVEL",
       value: "high",
@@ -1247,7 +1295,7 @@ test("the three files merge in order for a variable, the user file first, and th
     set(files.local, {
       permissions: { deny: ["mcp__docs__lookup", "mcp__server__tool(x)"] },
     });
-    expect(requestSettings(placement).denied).toEqual({
+    expect(requestSettings(viewOf(placement), placement).denied).toEqual({
       rules: [{ name: "permissions.deny", value: "WebFetch", file: files.user }],
       names: new Set(["WebFetch"]),
       mcp: ["mcp__docs__lookup", "mcp__server__tool(x)"].map((value) => ({
@@ -1291,7 +1339,9 @@ test("the three files merge in order for a variable, the user file first, and th
       ["", "a rule in neither documented form"],
     ] as const) {
       set(files.local, { permissions: { deny: [rule] } });
-      expect(() => requestSettings(placement), rule).toThrow(`${JSON.stringify(rule)}, ${form}`);
+      expect(() => requestSettings(viewOf(placement), placement), rule).toThrow(
+        `${JSON.stringify(rule)}, ${form}`,
+      );
     }
   });
 });
@@ -1323,9 +1373,15 @@ test("a hook handler under a context-adding event comes back as each file's exte
       },
     });
     const names = (): (readonly [string, string])[] =>
-      requestSettings(placement).unrenderable.map(({ name, file }) => [name, file]);
+      requestSettings(viewOf(placement), placement).unrenderable.map(({ name, file }) => [
+        name,
+        file,
+      ]);
     const runs = (): (readonly [string | undefined, string])[] =>
-      requestSettings(placement).externalRuns.map(({ key, file }) => [key, file]);
+      requestSettings(viewOf(placement), placement).externalRuns.map(({ key, file }) => [
+        key,
+        file,
+      ]);
     expect(runs()).toEqual([
       ["hooks.SessionStart", files.user],
       ["hooks.PostModelSwitch", files.user],
@@ -1333,7 +1389,7 @@ test("a hook handler under a context-adding event comes back as each file's exte
       ["hooks.SessionStart", files.local],
       ["hooks.UserPromptExpansion", files.local],
     ]);
-    expect(requestSettings(placement).externalRuns[0]).toEqual({
+    expect(requestSettings(viewOf(placement), placement).externalRuns[0]).toEqual({
       kind: "hook",
       file: files.user,
       key: "hooks.SessionStart",
@@ -1351,8 +1407,8 @@ test("a hook handler under a context-adding event comes back as each file's exte
     set(files.user, { hooks: { SessionStart: [{ hooks: [] }] } });
     set(files.project, undefined);
     set(files.local, undefined);
-    expect(requestSettings(placement).unrenderable).toEqual([]);
-    expect(requestSettings(placement).externalRuns).toEqual([]);
+    expect(requestSettings(viewOf(placement), placement).unrenderable).toEqual([]);
+    expect(requestSettings(viewOf(placement), placement).externalRuns).toEqual([]);
   });
 });
 
@@ -1363,7 +1419,7 @@ test("attribution or enableWorkflows in several files comes back as the last fil
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.user, { enableWorkflows: false, attribution: { commit: "", pr: "" } });
     set(files.local, { enableWorkflows: true, attribution: { commit: "x", pr: "y" } });
-    const several = requestSettings(placement);
+    const several = requestSettings(viewOf(placement), placement);
     expect(several.attribution).toBeUndefined();
     expect(several.workflowsOff).toBeUndefined();
     expect(several.unrenderable).toMatchObject([
@@ -1382,12 +1438,12 @@ test("attribution or enableWorkflows in several files comes back as the last fil
     ]);
     set(files.user, undefined);
     set(files.local, { enableWorkflows: true });
-    expect(requestSettings(placement).unrenderable).toEqual([]);
+    expect(requestSettings(viewOf(placement), placement).unrenderable).toEqual([]);
 
     set(files.user, { enableWorkflows: false });
     set(files.project, { enableWorkflows: true });
     set(files.local, { enableWorkflows: false });
-    expect(requestSettings(placement).unrenderable).toEqual([
+    expect(requestSettings(viewOf(placement), placement).unrenderable).toEqual([
       {
         name: "enableWorkflows",
         value: "false",
@@ -1405,8 +1461,10 @@ test("an alias target variable is quiet under a request naming a full model id a
   await withScratch((scratch) => {
     const { placement, files, set } = settingsPlacement(scratch);
     set(files.user, { env: { ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5" } });
-    expect(requestSettings(placement, "claude-fable-5-1").unrenderable).toEqual([]);
-    expect(requestSettings(placement).unrenderable).toEqual([]);
+    expect(requestSettings(viewOf(placement), placement, "claude-fable-5-1").unrenderable).toEqual(
+      [],
+    );
+    expect(requestSettings(viewOf(placement), placement).unrenderable).toEqual([]);
     const entry = (effect: string) => ({
       name: "ANTHROPIC_DEFAULT_SONNET_MODEL",
       value: "claude-sonnet-5-5",
@@ -1414,17 +1472,17 @@ test("an alias target variable is quiet under a request naming a full model id a
       effect: expect.stringContaining(effect),
     });
     for (const alias of ["sonnet", "sonnet[1m]", "Sonnet"]) {
-      expect(requestSettings(placement, alias).unrenderable, alias).toEqual([
+      expect(requestSettings(viewOf(placement), placement, alias).unrenderable, alias).toEqual([
         entry(`alias ${alias} resolves to`),
       ]);
     }
     for (const alias of ["opusplan", "default", "haiku"]) {
-      expect(requestSettings(placement, alias).unrenderable, alias).toEqual([
+      expect(requestSettings(viewOf(placement), placement, alias).unrenderable, alias).toEqual([
         entry(`alias ${alias}, a pair no capture measured`),
       ]);
     }
     set(files.user, { env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "2" } });
-    expect(requestSettings(placement, "sonnet").unrenderable).toEqual([]);
+    expect(requestSettings(viewOf(placement), placement, "sonnet").unrenderable).toEqual([]);
   });
 });
 

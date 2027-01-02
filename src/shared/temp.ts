@@ -11,6 +11,9 @@ import { join } from "node:path";
 import { resolvedDirectory } from "./fs.ts";
 import { errorCode } from "./paths.ts";
 
+// The way out of a temp parent whose resolved name is no UTF-8, said by the refusal.
+const TEMP_REMEDY = "set TMPDIR, or XDG_RUNTIME_DIR, to a directory whose resolved path is UTF-8";
+
 // The signals the handler is on for while a root or a writer is live.
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
@@ -298,10 +301,7 @@ export function tempRootUnder(parent: string, prefix: string): TempRoot {
   // The parent as the kernel resolves it, so the root's path holds no link and no `..` for a consumer's join to
   // collapse; join over it, since under `/` itself a joined prefix spells with one slash, where a concatenated one
   // spelled `//` and a consumer's within() read the root as another directory.
-  const directory = resolvedDirectory(
-    parent,
-    "set TMPDIR, or XDG_RUNTIME_DIR, to a directory whose resolved path is UTF-8",
-  );
+  const directory = resolvedDirectory(parent, TEMP_REMEDY);
   // node's disposable maker: its remove is the sync dispose, over the path it keeps absolute. The signal and exit
   // handlers remove the root too (live), which no maker's dispose reaches, and the promise maker's remove comes only
   // with a directory of its own, so the async dispose removes through rm.
@@ -332,6 +332,11 @@ export function tempRootUnder(parent: string, prefix: string): TempRoot {
  */
 export function tempRoot(prefix: string): TempRoot {
   return tempRootUnder(tmpdir(), prefix);
+}
+
+/** Where `tempRoot` makes a root: the OS temp directory as the kernel resolves it, under which a root's path is its prefix and the name mkdtemp chose. */
+export function tempParent(): string {
+  return resolvedDirectory(tmpdir(), TEMP_REMEDY);
 }
 
 /** The OS temp directory as node reads it (TMPDIR, else TMP, else TEMP, else /tmp on POSIX, a trailing separator dropped): what a derived request fills the temp slot with; a harness that resolves it does so at its own site. */

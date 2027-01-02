@@ -1748,3 +1748,36 @@ test(
   },
   CLI_CAP,
 );
+// A workspace file linking out of the workspace: this host's derive follows the link, so the fenced live run must
+// see the target too, which the launch declares and the fence binds read-only at its real place (GAPS symlink-out).
+// The claim is the workspace's own path, where the link's target stands on this host as the harness has it.
+test("--check on a workspace whose AGENTS.md links out of it, claimed at its own path: the derived prompt carries the target's text and the check is empty, or is refused naming the claim and every fence's failure", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-linked-agents-"));
+  const root = await realpath(scratch.path);
+  const workspace = join(root, "checkout");
+  await mkdir(workspace);
+  await writeFile(join(root, "shared.md"), "Answer in one line.\n");
+  await symlink(join("..", "shared.md"), join(workspace, "AGENTS.md"));
+  // An explicit --workspace is bound at the claim under the run's upper, so the measurement asks for the overlay.
+  const claiming = await measuredClaim(workspace, await exampleBinary(), {
+    kind: "overlay",
+    lower: workspace,
+  });
+  const flags = ["--atif", fx.atif("fresh"), "--turn", "Next.", "--workspace", workspace];
+
+  const check = await verbatim("request", "example", ...flags, "--check");
+  const derived = await verbatim("request", "example", ...flags, "--as", "wire");
+
+  expect(JSON.parse(derived.stdout).system).toContain("Answer in one line.");
+  if (!claiming.placed) {
+    expect(check.code).toBe(2);
+    expect(check.stderr).toContain(`no fence shows the workspace at ${workspace}: `);
+    return;
+  }
+
+  expect(check).toMatchObject({ code: 0, stdout: "" });
+  // The fenced run itself quotes the target through the bind the launch declared: the check derives against the
+  // sandbox's placement, so a link lost on both fenced sides would still read as an empty check.
+  const live = await verbatim("request", "example", ...flags, "--as", "wire", "--live");
+  expect(JSON.parse(live.stdout).system).toContain("Answer in one line.");
+});

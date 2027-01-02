@@ -2,38 +2,43 @@
 // the rule and skill reader (customizations.ts): the folder spellings, the markers of the repository root, the
 // repository's personal folder, and the discovery manifests (plugins.json, rules.json, skills.json), read as one
 // shape and their entries resolved as the discovery page says (read 2026-12-31; the rule and skill manifests
-// measured on 1.6.7 in the fence). Every path is agy's own spelling, placed in the view a fenced run reads
-// (`fencedView`: the laid tree at the claim, a home laid apart at its own path, this host's and the fence's fresh
-// directories above) and read on this host where the view says it stands; the home's own files are read in this
-// host's view, under the home, whatever the claim (records.ts's `claimedPath`: the root a file is read under decides).
+// measured on 1.6.7 in the fence). Every path is agy's own spelling, placed in the placement's view
+// (src/harnesses/contract/placement/view.ts: the tree bound at the claim, the homes through a view of their own, this
+// host's ancestors as far as they lead and the fence's fresh directories, or a fence's own table) and read on this
+// host where the view says it stands, what a read reached outside the tree kept for the launch to declare; the
+// home's own files are read in the home view, under the home, whatever the claim (records.ts's `claimedPath`: the
+// root a file is read under decides).
 
-import { statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import type { ErrorObject, SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
-import { up } from "empathic/walk";
-import { memoize, trimEnd, uniq } from "es-toolkit";
+import { memoize, trimEnd } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
-import { type JsonObject, loadedJson, spelledField } from "../../../shared/json.ts";
+import { type JsonObject, parsedObject, spelledField } from "../../../shared/json.ts";
 import {
+  errorCode,
   GIT_MARKER,
-  isMissing,
-  isUnderFile,
+  isDenied,
   type RepositoryMarker,
   within,
 } from "../../../shared/paths.ts";
 import { callerUser } from "../../contract/harness/launch.ts";
-import { type Placement, spelledUnder } from "../../contract/records/records.ts";
 import {
-  fencedView,
-  HOST_VIEW,
-  isStanding,
-  namesIn,
-  type ResolvedPath,
-  realOrSpelled,
-  resolvePath,
+  FRESH,
+  holdsIn,
+  homeViewOf,
+  isMissingCode,
+  isUnresolved,
+  lookupAt,
+  lstatOf,
+  readdirAt,
+  readTextAt,
+  repositoryDirectoriesIn,
+  statOf,
   type View,
-} from "../../contract/view/resolve.ts";
+  viewOf,
+} from "../../contract/placement/view.ts";
+import { type Placement, spelledUnder } from "../../contract/records/records.ts";
 
 /** What marks the repository root agy walks up to: a `.git` entry (a directory or a linked worktree's file) or a `.jj` directory (measured on 1.6.5 and 1.6.6; a `.jj` file and an `.hg` directory are no root). */
 export const REPOSITORY_MARKERS: readonly RepositoryMarker[] = [
@@ -145,27 +150,29 @@ export interface AgentsFolder {
 }
 
 /**
- * Where a reader looks agy's spellings up: a view (a fenced run's of the placement, or this host's own for the
- * home's files), the claimed workspace as the session spells it (`given`, never normalized in an emitted path) and
- * resolved (`claim`, what the view reads), the homes laid apart under the claim, each its own path's, and the user
- * home a `~` expands against.
+ * Where a reader looks agy's spellings up: the placement's view (src/harnesses/contract/placement/view.ts, the one
+ * mount table a derive and a launch read, or the home view for the home's files, whose identities are the laid
+ * entries'), and the claimed workspace as the session spells it (`given`, never normalized in an emitted path) and
+ * resolved (`claim`, what the view reads).
  */
 export interface Reader {
   readonly view: View;
   readonly given: string;
   readonly claim: string;
-  readonly apart: readonly string[];
-  readonly userHome: string;
+  /** What the reads are for: the derive, which refuses what it cannot render (an inherited manifest, a shape the pages do not give, an unmeasured channel), or the launch, which reaches the same files to declare them and refuses none of that. */
+  readonly mode: ReadMode;
+  /** Whether a listing's linked entry is read through its link (the home's folders, the 1.6.1 release notes) or passed over (the workspace's, measured on 1.6.7). */
+  readonly followsLinks: boolean;
 }
 
-/**
- * What stands at a spelling in a reader's view. A file names where this host holds it. A directory names where
- * this host holds it, or nothing for one the fence makes fresh. Either says whether the spelling's own last name
- * is a link, which a listing of agy's does not follow.
- */
-export type Stood =
-  | { readonly kind: "file"; readonly hostPath: string; readonly linked: boolean }
-  | { readonly kind: "directory"; readonly hostPath: string | undefined; readonly linked: boolean };
+/** The two readings of a placement: the derive's, which refuses, and the launch's, which declares. */
+export type ReadMode = "derive" | "launch";
+
+/** What stands at a spelling in a reader's view, a file or a directory (one the fence makes fresh included), and whether the spelling's own last name is a link, which a listing of agy's does not follow. */
+export interface Stood {
+  readonly kind: "file" | "directory";
+  readonly linked: boolean;
+}
 
 // A field of another shape than the pages give refuses by name, the file named as the harness names it: a missing
 // field by what lacks it, one of the wrong type by the type the page gives; a derive never guesses what agy makes
@@ -200,54 +207,67 @@ export function checkedBy<T>(
 }
 
 /**
- * A configuration file as agy loads it (`loadedJson`) from `hostPath`, where this host holds it: nothing where agy
- * loads nothing, a file under a file counting as missing (agy itself leaves `mcp_config.json` empty in a fresh home
- * at its first start, seen on 1.6.6); a file this process cannot read refuses by `named`, the path agy spells; a
- * JSON object of another shape than the pages give refuses by its schema where the caller holds it to one.
+ * The JSON object the file at `spelling` of the reader's view holds, which agy loads as one: nothing for a file
+ * that is missing, under a file, or whose text is empty or no JSON object (agy loads nothing from it); a read the
+ * kernel refuses otherwise refuses by `spelling`, the name agy gives the file.
  */
-export function configuredJson(hostPath: string, named: string): JsonObject | undefined {
-  return loadedJson(hostPath, named, (error) => isMissing(error) || isUnderFile(error));
+export function configuredJson(reader: Reader, spelling: string): JsonObject | undefined {
+  let text: string;
+  try {
+    text = readTextAt(reader.view, resolve(spelling));
+  } catch (error) {
+    if (isMissingCode(error)) return undefined;
+
+    throw new Error(`${spelling} cannot be read (${errorCode(error)})`, { cause: error });
+  }
+
+  return parsedObject(text);
 }
 
 /**
- * The reader of a placement's workspace. A workspace claimed at a path other than the tree's (their real paths
- * apart) is read in the fenced view: the tree at the claim, the claim's top-level entry remade fresh as the fence
- * remakes it (plan.ts), so nothing this host holds under that entry stands but the claim's chain, the claim and
- * the homes, which the sandbox binds back at their own paths (measured on 1.6.7: a `.git` above the claim reached
- * no live run). A claimless workspace is read in this host's own view, which the fence shows as it stands, no plan
- * laying anything. A home under the claim keeps its own spelling (records.ts's `laidPath`).
+ * The reader of a placement's workspace, over `view`, the placement's own by default (`viewOf`: this host's table
+ * for a workspace at its own place, the laid tree under the claim's parent for one claimed elsewhere, a fence's own
+ * table for a sandbox placement). What a read reaches outside the tree the view keeps,
+ * for the launch to declare (`reachedBinds`), so a marker or a file above the claim the derive read is bound where
+ * it stands and the fenced run reads it too. A home under the claim keeps its own spelling.
  */
-export function readerOf(placement: Placement): Reader {
-  const claim = resolve(placement.workspace);
-  const homes = uniq([placement.home, placement.userHome].map((home) => resolve(home)));
-  const apart = homes.filter((home) => home !== claim && within(claim, home));
-  const claimed = realOrSpelled(claim) !== realOrSpelled(placement.tree);
-  const entry = claim.split(sep)[1];
-  const fresh = entry !== undefined && entry !== "" ? `${sep}${entry}` : undefined;
-
+export function readerOf(
+  placement: Placement,
+  view: View = viewOf(placement),
+  mode: ReadMode = "derive",
+): Reader {
   return {
-    view: claimed ? fencedView(placement.workspace, placement.tree, homes, fresh) : HOST_VIEW,
+    view,
     given: placement.workspace,
-    claim,
-    apart,
-    userHome: placement.userHome,
+    claim: resolve(placement.workspace),
+    mode,
+    followsLinks: false,
   };
 }
 
-/** The reader of a placement's homes: this host's own view, every path spelled as it stands, under which the home's files are read whatever the claim. */
-export function homeReaderOf(placement: Placement): Reader {
-  return { view: HOST_VIEW, given: sep, claim: sep, apart: [], userHome: placement.userHome };
+/** The reader of a placement's homes: the home view (`homeViewOf`: this host's own for a host placement), every path spelled as it stands, under which the home's files are read whatever the claim. */
+export function homeReaderOf(
+  placement: Placement,
+  view: View = viewOf(placement),
+  mode: ReadMode = "derive",
+): Reader {
+  return {
+    view: homeViewOf(view, placement),
+    given: sep,
+    claim: sep,
+    mode,
+    followsLinks: true,
+  };
 }
 
 /**
- * `spelling` as agy spells it: a path under the claimed workspace under the claim as the session spells it, one
- * under a home laid apart by the home's own path, any other resolved, as agy's own join cleans it.
+ * `spelling` as agy spells it: a path under the claimed workspace under the claim as the session spells it, any
+ * other resolved, as agy's own join cleans it; a spelling rule over the text, which is why it compares the cleaned
+ * spelling with the claim lexically, never identities.
  */
 function named(reader: Reader, spelling: string): string {
   const clean = resolve(spelling);
-  if (!within(reader.claim, clean) || reader.apart.some((home) => within(home, clean))) {
-    return clean;
-  }
+  if (!within(reader.claim, clean)) return clean;
 
   return spelledUnder(reader.given, relative(reader.claim, clean));
 }
@@ -257,92 +277,117 @@ export function under(reader: Reader, base: string, ...path: string[]): string {
   return named(reader, join(base, ...path));
 }
 
+/** What the kernel finds at `spelling` in the reader's view, every link followed: a directory, a regular file, or nothing (a missing or dangling name, a name under a file, a loop, anything else). */
+export type Placed = "directory" | "file" | "missing";
+
 /**
- * Where the kernel places `spelling` in the reader's view, walked as a fenced run's lookup is (`resolvePath`, each
- * link read before it is followed).
+ * What the kernel places at `spelling` in the reader's view, walked as a fenced run's lookup is (each link read
+ * before it is followed), what stands there declared, since the caller keeps whatever kind it finds (`versionOf`
+ * reads a package's `stable` entry by its kind).
  *
  * @throws {Error} the file system refuses a lookup on the way (a directory closed to this user, an I/O failure)
  */
-export function placedAt(reader: Reader, spelling: string): ResolvedPath {
-  return resolvePath(resolve(spelling), reader.view);
+export function placedAt(reader: Reader, spelling: string): Placed {
+  try {
+    const entry = statOf(reader.view, resolve(spelling));
+    if (entry === FRESH || entry.stats.isDirectory()) return "directory";
+
+    return entry.stats.isFile() ? "file" : "missing";
+  } catch (cause) {
+    if (isUnresolved(cause) && !isDenied(cause)) return "missing";
+
+    throw cause;
+  }
+}
+
+/** The entry at `spelling`, which a reader keeps, declared for the launch where it stands (`statOf`): the fence binds it read-only where its own fresh tree would hide it. */
+export function declared(reader: Reader, spelling: string): void {
+  statOf(reader.view, resolve(spelling));
 }
 
 /**
  * Whether the last name of `spelling` is itself a link in the reader's view, which a listing of agy's does not
- * follow: judged at the name's own place, the parent walked first, so a link under a linked parent is one (its
- * input: `alias -> real` beside `real/rules/also.md -> ../../one.md`, asked as `alias/rules/also.md`); `placed` is
- * the walk of the spelling, which names the links it read.
+ * follow: judged at the name's own place, the parent walked first (`lstatOf`), so a link under a linked parent is
+ * one (its input: `alias -> real` beside `real/rules/also.md -> ../../one.md`, asked as `alias/rules/also.md`).
  */
-export function linkedAt(reader: Reader, spelling: string, placed: ResolvedPath): boolean {
-  const clean = resolve(spelling);
-  const parent = resolvePath(dirname(clean), reader.view);
-  const own = parent.kind === "directory" ? join(parent.path, basename(clean)) : clean;
+export function linkedAt(reader: Reader, spelling: string): boolean {
+  try {
+    const entry = lstatOf(reader.view, resolve(spelling));
 
-  return placed.links.some((link) => link.path === own);
+    return entry !== FRESH && entry.stats.isSymbolicLink();
+  } catch (cause) {
+    if (isUnresolved(cause) && !isDenied(cause)) return false;
+
+    throw cause;
+  }
 }
 
 /**
  * What stands at `spelling` in the reader's view; nothing for a missing or dangling name, a name under a file, a
  * path no walk opens, or what is never laid (a socket, a fifo, a device, under a home too, where the placement lays
- * regular files and directories alone).
+ * regular files and directories alone). Declared for nothing (`lookupAt`, the view's lookup that records nothing):
+ * a caller that keeps the entry declares it (`declared`), so a link agy passes over or an entry of the wrong kind
+ * binds nothing.
  *
  * @throws {Error} as `placedAt`
  */
 export function standing(reader: Reader, spelling: string): Stood | undefined {
   const clean = resolve(spelling);
-  const placed = placedAt(reader, clean);
-  if (!isStanding(placed)) return undefined;
+  let entry: ReturnType<typeof lookupAt>;
+  try {
+    entry = lookupAt(reader.view, clean);
+  } catch (cause) {
+    if (isUnresolved(cause) && !isDenied(cause)) return undefined;
 
-  const linked = linkedAt(reader, clean, placed);
-  // A place the fence makes fresh is a directory, nothing on this host standing for it.
-  if (placed.layer === "fresh") return { kind: "directory", hostPath: undefined, linked };
-  if (placed.kind === "directory") return { kind: "directory", hostPath: placed.hostPath, linked };
+    throw cause;
+  }
+  const linked = linkedAt(reader, clean);
+  // A place the fence makes fresh is a directory.
+  if (entry === FRESH || entry.stats.isDirectory()) return { kind: "directory", linked };
 
-  return statSync(placed.hostPath).isFile()
-    ? { kind: "file", hostPath: placed.hostPath, linked }
-    : undefined;
+  return entry.stats.isFile() ? { kind: "file", linked } : undefined;
 }
 
-/** Whether a directory stands at `spelling` in the reader's view, a link to one followed. */
+/** Whether a directory stands at `spelling` in the reader's view, a link to one followed; one found is declared. */
 export function isDirectoryAt(reader: Reader, spelling: string): boolean {
-  return standing(reader, spelling)?.kind === "directory";
+  if (standing(reader, spelling)?.kind !== "directory") return false;
+
+  declared(reader, spelling);
+  return true;
 }
 
-/** Where this host holds the regular file standing at `spelling` in the reader's view, a link followed; nothing for anything else there. */
-export function fileAt(reader: Reader, spelling: string): string | undefined {
-  const stood = standing(reader, spelling);
+/** Whether a regular file stands at `spelling` in the reader's view, a link followed; one found is declared. */
+export function isFileAt(reader: Reader, spelling: string): boolean {
+  if (standing(reader, spelling)?.kind !== "file") return false;
 
-  return stood?.kind === "file" ? stood.hostPath : undefined;
+  declared(reader, spelling);
+  return true;
 }
 
-/** The names the directory at `spelling` holds in the reader's view, in name order, as agy lists them; none where no directory stands there. */
+/** The names the directory at `spelling` holds in the reader's view, in name order, as agy lists them (a link by its own name, unfollowed); none where no directory stands there. */
 export function namesUnder(reader: Reader, spelling: string): string[] {
-  return (namesIn(resolve(spelling), reader.view) ?? []).sort();
-}
+  try {
+    return readdirAt(reader.view, resolve(spelling))
+      .map((entry) => entry.name)
+      .sort();
+  } catch (cause) {
+    if (isUnresolved(cause) && !isDenied(cause)) return [];
 
-// Whether `marker` stands in the directory `spelling` names in the reader's view: an entry by name, a directory
-// where the marker asks one (as shared/fs.ts's root walk reads this host).
-function marks(reader: Reader, spelling: string, marker: RepositoryMarker): boolean {
-  const stood = standing(reader, under(reader, spelling, marker.name));
-
-  return stood !== undefined && (marker.directory !== true || stood.kind === "directory");
+    throw cause;
+  }
 }
 
 /**
  * The directories agy reads from the repository root down to the workspace, each as agy spells it: the root is the
- * nearest of the workspace and its ancestors in the reader's view holding a marker (`REPOSITORY_MARKERS`), the
- * workspace alone without one. A claimless run's ancestors are this host's, which the fence shows as they are; a
- * claimed run's are the fresh chain the fence remakes, holding no marker, so the claim is its own root (measured on
- * 1.6.7: a `.git` above the claim on this host reached no live run).
+ * nearest of the workspace and its ancestors in the reader's view holding a marker (`REPOSITORY_MARKERS`,
+ * `repositoryDirectoriesIn`), the workspace alone without one. The ancestors are the view's: this host's as far as
+ * they lead, a marker probed above the claim declared for the launch, which binds it where it stands, so a fenced
+ * run climbs to the same root; a fence's own table holds its fresh chain, with no marker.
  */
 export function repositoryDirectories(reader: Reader): string[] {
-  const root = up(reader.claim).find((candidate) =>
-    REPOSITORY_MARKERS.some((marker) => marks(reader, candidate, marker)),
+  return repositoryDirectoriesIn(reader.view, reader.claim, REPOSITORY_MARKERS).map((directory) =>
+    named(reader, directory),
   );
-  const directories =
-    root === undefined ? [reader.claim] : up(reader.claim, { last: root }).reverse();
-
-  return directories.map((directory) => named(reader, directory));
 }
 
 /**
@@ -362,22 +407,17 @@ export function foldersIn(
   })).filter((holder) => isDirectoryAt(reader, holder.folder));
 }
 
-// An entry path agy spells on its own: a home-relative one against the user home, an absolute one as given;
-// nothing for a relative one, which the holder's directories resolve. untildify expands `~` against os.homedir(),
-// the running user's, never the placement's user home.
-function ownSpelling(reader: Reader, path: string): string | undefined {
-  if (path === HOME_PREFIX || path.startsWith(`${HOME_PREFIX}/`)) {
-    return under(reader, reader.userHome, path.slice(HOME_PREFIX.length));
-  }
-
-  return isAbsolute(path) ? named(reader, path) : undefined;
+// Whether an entry path is home-relative, which untildify expands against os.homedir(), the running user's home.
+function isHomeRelative(path: string): boolean {
+  return path === HOME_PREFIX || path.startsWith(`${HOME_PREFIX}/`);
 }
 
-// Whether a path agy spells lies inside the repository as agy sees it: under the repository root's spelling, both
-// cleaned as agy's join cleans them (measured on 1.6.7: an entry or a nested item reaching outside the repository
-// contributed nothing).
-function insideRepository(root: string, spelling: string): boolean {
-  return within(resolve(root), resolve(spelling));
+// Whether a path agy spells lies inside the repository as agy sees it where both really stand in the reader's view
+// (`holdsIn`: a workspace opened through a linked parent stands where its real parent puts it, the 1.6.4 release
+// notes; an entry or a nested item reaching outside the repository, a link out of it included, contributed nothing,
+// measured on 1.6.7 by spelling and blocked by the notes through a link).
+function insideRepository(reader: Reader, root: string, spelling: string): boolean {
+  return holdsIn(reader.view, root, spelling);
 }
 
 /**
@@ -393,7 +433,7 @@ export function placedUnder(
 ): string | undefined {
   const spelled = under(reader, dir, item);
 
-  return insideRepository(root, spelled) ? spelled : undefined;
+  return insideRepository(reader, root, spelled) ? spelled : undefined;
 }
 
 /**
@@ -410,8 +450,14 @@ export function resolvedEntry(
   path: string,
   holder: AgentsFolder,
 ): string | undefined {
-  const own = ownSpelling(reader, path);
-  if (own !== undefined) return insideRepository(holder.root, own) ? own : undefined;
+  // A home-relative entry stands where the fence lays the home, under the sandbox's root, which no repository
+  // holds, so it names nothing, as an entry outside the repository does (measured on 1.6.7), and nothing lays it.
+  if (isHomeRelative(path)) return undefined;
+  if (isAbsolute(path)) {
+    const own = named(reader, path);
+
+    return insideRepository(reader, holder.root, own) ? own : undefined;
+  }
 
   const beside =
     holder.beside === undefined ? undefined : placedUnder(reader, holder.beside, path, holder.root);
@@ -434,11 +480,18 @@ export function manifestIn(
   file: string,
 ): Manifest | undefined {
   const spelling = under(reader, holder.folder, file);
-  const hostPath = standing(reader, spelling)?.hostPath;
-  const read = hostPath === undefined ? undefined : configuredJson(hostPath, spelling);
+  const read = isFileAt(reader, spelling) ? configuredJson(reader, spelling) : undefined;
   if (read === undefined) return undefined;
 
-  const parsed = checkedManifest(spelling, read);
+  // The launch declares the file it reached whatever its shape; the derive refuses a shape the pages do not give.
+  let parsed: ReturnType<typeof checkedManifest>;
+  try {
+    parsed = checkedManifest(spelling, read);
+  } catch (error) {
+    if (reader.mode === "launch") return undefined;
+
+    throw error;
+  }
 
   // An empty `include_only` keeps everything, as an absent one does (measured on 1.6.7 with rules and skills).
   return {
@@ -489,13 +542,23 @@ function personalPath(directory: string, named: string): string {
  */
 export function personalDirectory(reader: Reader, root: string): string | undefined {
   const config = under(reader, root, REPOSITORY_CONFIG);
-  const hostPath = standing(reader, config)?.hostPath;
-  const read = hostPath === undefined ? undefined : configuredJson(hostPath, config);
-  const directory =
-    read === undefined ? undefined : checkedRepositoryConfig(config, read)[PERSONAL_DIR_KEY];
-  if (directory === undefined) return undefined;
+  const read = isFileAt(reader, config) ? configuredJson(reader, config) : undefined;
+  if (read === undefined) return undefined;
 
-  const personal = personalPath(directory, config);
+  // The launch declares the file it reached whatever its shape; the derive refuses a shape the pages do not give,
+  // and a `{user}` no account fills.
+  let directory: string | undefined;
+  let personal: string;
+  try {
+    directory = checkedRepositoryConfig(config, read)[PERSONAL_DIR_KEY];
+    if (directory === undefined) return undefined;
+
+    personal = personalPath(directory, config);
+  } catch (error) {
+    if (reader.mode === "launch") return undefined;
+
+    throw error;
+  }
   if (isAbsolute(personal)) return undefined;
 
   const spelled = under(reader, root, personal);

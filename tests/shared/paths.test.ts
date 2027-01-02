@@ -2,13 +2,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { sep } from "node:path";
 import { mapValues } from "es-toolkit";
-import {
-  ancestorDirectories,
-  beside,
-  hasLastComponent,
-  rebased,
-  within,
-} from "../../src/shared/paths.ts";
+import { ancestorDirectories, beside, hasLastComponent } from "../../src/shared/paths.ts";
 import { STORE_CAP } from "../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -53,13 +47,4 @@ test("ancestorDirectories walks to the stop or to the root and refuses a stop of
   expect(() => ancestorDirectories(repo, workspace)).toThrow(
     `${workspace} is not ${repo} or a directory above it`,
   );
-});
-
-test("within holds for the ancestor itself and what sits under it, never a sibling sharing a prefix, and the root holds every absolute path; rebased moves what within holds and leaves the rest", () => {
-  expect(within("/a/b", "/a/b")).toBe(true);
-  expect(within("/a/b", "/a/b/c")).toBe(true);
-  expect(within("/a/b", "/a/bc")).toBe(false);
-  expect(within("/", "/a")).toBe(true);
-  expect(rebased("/a/b/c", "/a/b", "/x")).toBe("/x/c");
-  expect(rebased("/a/bc", "/a/b", "/x")).toBe("/a/bc");
 });

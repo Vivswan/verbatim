@@ -3,9 +3,17 @@ import { Buffer } from "node:buffer";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { attempt } from "es-toolkit";
+import { homeConfig } from "../../../../src/harnesses/codex/config/file.ts";
+import {
+  documentBounds,
+  homeDiscovery,
+  projectTrust,
+} from "../../../../src/harnesses/codex/config/settings.ts";
 import {
   checkoutTrustOf,
   projectLayerDirectories,
+  projectLayerRun,
+  trustedLayers,
   trustLookup,
 } from "../../../../src/harnesses/codex/config/trust.ts";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
@@ -13,7 +21,11 @@ import {
   type ExternalRun,
   ExternalRunError,
 } from "../../../../src/harnesses/contract/harness/harness.ts";
-import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
+import { type View, viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
+import {
+  normalizedClaim,
+  type Placement,
+} from "../../../../src/harnesses/contract/records/records.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { PROFILE } from "../harness/fixtures.ts";
@@ -28,9 +40,18 @@ import {
 
 setDefaultTimeout(STORE_CAP);
 
+// The run the trusted layers of `placement` name over `view`, read as a derive reads them once.
+function layerRunOf(view: View, placement: Placement) {
+  const discovery = homeDiscovery(homeConfig(view, placement));
+
+  return projectLayerRun(trustedLayers(discovery, view, checkoutTrustOf(view)), view);
+}
+
 // The lookup keys of a placement, its checkout trust read as a derive reads it once.
 function lookup(placement: Placement): string[] {
-  return trustLookup(placement, checkoutTrustOf(placement));
+  const view = viewOf(placement);
+
+  return trustLookup(view, checkoutTrustOf(view));
 }
 
 // A worktree registration under `main` for `checkout`, sound on its own: `gitdir` names the checkout's `.git`,
@@ -63,12 +84,51 @@ test("the lookup keys are the cwd and the trust root: the checkout for a reposit
     mkdirSync(join(inner, ".git"), { recursive: true });
     expect(lookup(here(inner))).toEqual([inner, main]);
 
+    // A main checkout whose `.git` is a link to a directory is read through the link, as `get_metadata` reads it.
+    const gitReal = join(laid.userHome, "git-real");
+    const linkedMain = join(laid.userHome, "linked-main");
+    const linkedWorktree = join(laid.userHome, "linked-wt");
+    mkdirSync(gitReal);
+    mkdirSync(linkedMain);
+    writeFileSync(join(gitReal, "HEAD"), "ref: refs/heads/main\n");
+    symlinkSync(gitReal, join(linkedMain, ".git"));
+    const linkedDir = registered(linkedMain, "linked-wt", linkedWorktree);
+    writeFileSync(join(linkedWorktree, ".git"), `gitdir: ${linkedDir}\n`);
+    expect(lookup(here(linkedWorktree))).toEqual([linkedWorktree, linkedMain]);
+
     // A worktree whose gitdir names another checkout is nobody's main repository.
     writeFileSync(
       join(main, ".git", "worktrees", "wt", "gitdir"),
       `${join(laid.userHome, "other", ".git")}\n`,
     );
     expect(lookup(here(worktree))).toEqual([worktree]);
+  });
+});
+
+// A workspace the caller spells with a trailing separator (`--workspace ./repo/`, a recorded cwd spelled so) is one
+// working directory to Codex, whose `projects` key is the normalized spelling: the placement's builders settle the
+// claim once (`normalizedClaim`), so the lookup's keys and every other reader see that one spelling and the entry is
+// found.
+test("a claim spelled with a trailing separator finds the projects entry keyed by the normalized spelling once the placement is built", async () => {
+  await withPlacement({}, (laid) => {
+    const tree = join(laid.userHome, "tree");
+    mkdirSync(tree);
+    writeFileSync(
+      join(laid.home, "config.toml"),
+      `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    const placement: Placement = {
+      ...laid,
+      workspace: normalizedClaim(`${laid.workspace}/`),
+      tree,
+    };
+    const view = viewOf(placement);
+    const { projects } = documentBounds(homeConfig(view, placement));
+
+    expect(placement.workspace).toBe(laid.workspace);
+    expect(lookup(placement)).toEqual([laid.workspace]);
+    expect(projectTrust(projects, lookup(placement))).toBe("trusted");
+    expect(() => normalizedClaim("relative/repo")).toThrow("not a normalized absolute path");
   });
 });
 
@@ -156,8 +216,11 @@ test("in a laid tree the root is found within the tree and named under the works
 });
 
 // The project layers as the skills loader takes them (`all_layers_high_to_low`): from the project root down to the
-// workspace, nearest the workspace first, a layer whose `.codex` is the harness home itself passed over.
-test("projectLayerDirectories lists the layers nearest the workspace first and passes the harness home over", async () => {
+// workspace, nearest the workspace first. The walk is the claim's ancestors' through the view: a tree shown at a
+// claim elsewhere has the claim's own chain above it (fresh where this host lacks it), never the tree's host
+// ancestors, which Codex inside the fence never sees. No folder is the harness home there: the fence lays the home
+// under the sandbox's root, so a `.codex` at a layer directory is a layer whatever the caller's CODEX_HOME.
+test("projectLayerDirectories lists the layers nearest the workspace first, the claim's own ancestors walked, the harness home a layer like any", async () => {
   await withPlacement(
     {
       "workspace/.git/HEAD": "ref: refs/heads/main\n",
@@ -168,36 +231,28 @@ test("projectLayerDirectories lists the layers nearest the workspace first and p
     (laid) => {
       const sub = join(laid.workspace, "sub");
       const nested = { ...laid, workspace: sub, tree: sub };
+      const layers = (placement: Placement): string[] =>
+        projectLayerDirectories(viewOf(placement), [".git"]);
 
-      expect(projectLayerDirectories(nested, [".git"])).toEqual([sub, laid.workspace]);
-      expect(projectLayerDirectories({ ...nested, home: join(sub, ".codex") }, [".git"])).toEqual([
+      expect(layers(nested)).toEqual([sub, laid.workspace]);
+      expect(layers({ ...nested, home: join(sub, ".codex") })).toEqual([sub, laid.workspace]);
+      expect(layers(laid)).toEqual([laid.workspace]);
+      // A tree shown at a claim elsewhere: the claim's chain holds no marker, so the claim is the project root and
+      // its own `.codex`, the tree's, the one layer; the tree's host ancestors are nobody's.
+      const homed = { ...nested, home: join(sub, ".codex") };
+      expect(layers({ ...homed, workspace: "/claimed/elsewhere" })).toEqual(["/claimed/elsewhere"]);
+      // A trailing separator on the tree or the home spells the same directory.
+      expect(layers({ ...homed, tree: `${sub}/`, home: `${join(sub, ".codex")}/` })).toEqual([
+        sub,
         laid.workspace,
       ]);
-      expect(projectLayerDirectories(laid, [".git"])).toEqual([laid.workspace]);
-      // A tree shown at a claim elsewhere carries a copy of the home folder, which the harness sees apart from
-      // its home, so the folder counts there and not where the tree stands at its own path.
-      const homed = { ...nested, home: join(sub, ".codex") };
-      expect(
-        projectLayerDirectories({ ...homed, workspace: "/claimed/elsewhere" }, [".git"]),
-      ).toEqual([sub, laid.workspace]);
-      // A trailing separator on the tree or the home spells the same directory.
-      expect(
-        projectLayerDirectories({ ...homed, tree: `${sub}/`, home: `${join(sub, ".codex")}/` }, [
-          ".git",
-        ]),
-      ).toEqual([laid.workspace]);
-      expect(
-        projectLayerDirectories({ ...homed, tree: `${sub}/`, workspace: "/claimed/elsewhere" }, [
-          ".git",
-        ]),
-      ).toEqual([sub, laid.workspace]);
     },
   );
 });
 
-// A `.codex` link to the harness home itself resolves to the home in the fenced view as on this host, so the layer
-// is passed over under a claim elsewhere too (`discover_project_layers` compares the canonical paths).
-test("projectLayerDirectories passes over a layer whose .codex links to the harness home, under a claim or not", async () => {
+// A `.codex` link to the harness home itself is a layer: inside the fence the home stands under the sandbox's root,
+// and the link's target, the host's home directory, is bound where the walk reached it.
+test("projectLayerDirectories keeps a layer whose .codex links to the harness home, under a claim or not", async () => {
   await withPlacement(
     {
       "workspace/.git/HEAD": "ref: refs/heads/main\n",
@@ -206,10 +261,10 @@ test("projectLayerDirectories passes over a layer whose .codex links to the harn
     (laid) => {
       symlinkSync(laid.home, join(laid.workspace, ".codex"));
 
-      expect(projectLayerDirectories({ ...laid, workspace: "/claimed/project" }, [".git"])).toEqual(
-        [],
-      );
-      expect(projectLayerDirectories(laid, [".git"])).toEqual([]);
+      expect(projectLayerDirectories(viewOf(laid), [".git"])).toEqual([laid.workspace]);
+      expect(
+        projectLayerDirectories(viewOf({ ...laid, workspace: "/claimed/project" }), [".git"]),
+      ).toEqual(["/claimed/project"]);
     },
   );
 });
@@ -222,67 +277,29 @@ test("projectLayerDirectories follows a layer link to a target under the claim, 
     (laid) => {
       symlinkSync("/claimed/project/local", join(laid.workspace, ".codex"));
 
-      expect(projectLayerDirectories({ ...laid, workspace: "/claimed/project" }, [".git"])).toEqual(
-        [laid.workspace],
-      );
-      expect(projectLayerDirectories(laid, [".git"])).toEqual([]);
+      expect(
+        projectLayerDirectories(viewOf({ ...laid, workspace: "/claimed/project" }), [".git"]),
+      ).toEqual(["/claimed/project"]);
+      expect(projectLayerDirectories(viewOf(laid), [".git"])).toEqual([]);
     },
   );
 });
 
-// Where the tree stands at its own path spelled through a link, the harness canonicalizes the folder to the link's
-// target (`dunce::canonicalize` on both sides of the comparison), so a home named by its real path is the folder.
-test("projectLayerDirectories passes over the harness home where the tree's spelling reaches it through a link", async () => {
+// Where the tree stands at its own path spelled through a link, the folder is walked as the kernel walks the link,
+// and a home named by the tree's real `.codex` is a layer like any other folder.
+test("projectLayerDirectories keeps the layer where the tree's spelling reaches it through a link, the harness home named there or not", async () => {
   await withPlacement({ "workspace/.codex/config.toml": "" }, (laid) => {
     const link = join(dirname(laid.workspace), "link");
     symlinkSync(laid.workspace, link);
     const spelled = { ...laid, workspace: link, tree: link };
 
-    expect(projectLayerDirectories(spelled, [".git"])).toEqual([link]);
+    expect(projectLayerDirectories(viewOf(spelled), [".git"])).toEqual([link]);
     expect(
-      projectLayerDirectories({ ...spelled, home: join(laid.workspace, ".codex") }, [".git"]),
-    ).toEqual([]);
+      projectLayerDirectories(viewOf({ ...spelled, home: join(laid.workspace, ".codex") }), [
+        ".git",
+      ]),
+    ).toEqual([link]);
   });
-});
-
-// `discover_project_layers` passes a folder over by its spelling as well as by its canonical path: a home named
-// by the claimed `.codex` path is the folder even where the folder links elsewhere under the claim.
-test("projectLayerDirectories passes over a layer whose claimed .codex path is the harness home's, a link or not", async () => {
-  await withPlacement(
-    { "workspace/.git/HEAD": "ref: refs/heads/main\n", "workspace/local/.keep": "" },
-    (laid) => {
-      symlinkSync("local", join(laid.workspace, ".codex"));
-      const claimed = { ...laid, workspace: "/claimed/project" };
-
-      expect(projectLayerDirectories(claimed, [".git"])).toEqual([laid.workspace]);
-      expect(
-        projectLayerDirectories({ ...claimed, home: "/claimed/project/.codex" }, [".git"]),
-      ).toEqual([]);
-    },
-  );
-});
-
-// The home is canonicalized as the kernel walks it: a `..` after a link inside the home's spelling steps out of
-// the link's target, which a lexical resolution would not, so a folder linking to the home's real directory is
-// the home.
-test("projectLayerDirectories passes over the harness home spelled through a link and a .. after it", async () => {
-  await withPlacement(
-    {
-      "workspace/.git/HEAD": "ref: refs/heads/main\n",
-      "deep/child/.keep": "",
-      "deep/home/skills/example/SKILL.md": "---\nname: example\n---\n",
-    },
-    (laid) => {
-      const root = dirname(laid.workspace);
-      // The link texts as written, never joined: `join` would fold the `..` away.
-      symlinkSync("deep/child", join(root, "jump"));
-      symlinkSync("jump/../home", join(root, "alias"));
-      symlinkSync("../deep/home", join(laid.workspace, ".codex"));
-
-      expect(projectLayerDirectories(laid, [".git"])).toEqual([laid.workspace]);
-      expect(projectLayerDirectories({ ...laid, home: join(root, "alias") }, [".git"])).toEqual([]);
-    },
-  );
 });
 
 // `discover_project_layers` keeps a directory its metadata lookup reached alone: a `.codex` linking into a
@@ -296,10 +313,10 @@ test("projectLayerDirectories passes over a layer whose .codex links into a dire
       symlinkSync("private/layer", join(laid.workspace, ".codex"));
       const closed = join(laid.workspace, "private");
 
-      expect(projectLayerDirectories(laid, [".git"])).toEqual([laid.workspace]);
+      expect(projectLayerDirectories(viewOf(laid), [".git"])).toEqual([laid.workspace]);
       chmodSync(closed, 0);
       try {
-        expect(projectLayerDirectories(laid, [".git"])).toEqual([]);
+        expect(projectLayerDirectories(viewOf(laid), [".git"])).toEqual([]);
       } finally {
         chmodSync(closed, 0o755);
       }
@@ -622,8 +639,9 @@ test("a run table refuses as ExternalRunError from the home's config.toml and fr
       expect(() => derive()).not.toThrow();
 
       // An absolute marker under the claimed workspace is looked up where the tree holds it, as Codex sees the
-      // marker at its cwd: standing there, the tree is its own root; missing there, the walk climbs to the parent.
-      const claim = "/home/example/project";
+      // marker at its cwd: standing there, the tree is its own root; missing there, the walk climbs the claim's own
+      // ancestors (the view's, never the tree's on this host), here to the parent holding the trusted layer.
+      const claim = join(root, "claimed");
       const claimed = { ...placement, workspace: claim };
       writeFileSync(join(placement.tree, "MARK"), "");
       configure(
@@ -894,5 +912,65 @@ test("a trusted layer's hooks.json under a claim is named by the claimed folder 
       file: "/claimed/project/.codex/hooks.json",
       key: "hooks.UserPromptSubmit",
     });
+  });
+});
+
+// The fence lays the harness home under the sandbox's root, apart from every layer directory (home.ts), so a
+// `.codex` folder at a layer directory is a layer in the fenced run whatever the caller's CODEX_HOME, and the derive
+// reads it so: a home inside the claimed workspace with the tree elsewhere has the home's config read apart (the
+// trust table, through the home view) and the tree's `.codex` at the home's path a layer, its server run named; a
+// workspace at its own place whose CODEX_HOME is its own `.codex` has that folder as a layer too, its hooks file
+// running, as under another home (the control). The real machine passes CODEX_HOME over (GAPS `request-settings`).
+test("a home inside the claim with the tree elsewhere: the home's config is the host's and the tree's .codex at the home's path is a layer, as a workspace's own .codex that is CODEX_HOME is", async () => {
+  await withPlacement({}, (laid) => {
+    const tree = join(laid.userHome, "tree");
+    const placement: Placement = { ...laid, home: join(laid.workspace, ".codex"), tree };
+    mkdirSync(join(tree, ".codex"), { recursive: true });
+    mkdirSync(placement.home, { recursive: true });
+    writeFileSync(
+      join(placement.home, "config.toml"),
+      `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    writeFileSync(
+      join(tree, ".codex", "config.toml"),
+      '[mcp_servers.docs]\ncommand = "docs-server"\n',
+    );
+    const view = viewOf(placement);
+    const run = layerRunOf(view, placement);
+
+    expect(run?.file).toBe(join(laid.workspace, ".codex", "config.toml"));
+
+    // A workspace at its own place whose CODEX_HOME is its own `.codex`, beside a `hooks.json` there: the folder is a
+    // layer in the fenced run (CODEX_HOME stands under the sandbox's root there), so the hooks file beside the
+    // home's config runs as a layer's, as the same folder under another home does.
+    const ownHome = join(laid.workspace, ".codex");
+    writeFileSync(
+      join(ownHome, "config.toml"),
+      `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    writeFileSync(
+      join(ownHome, "hooks.json"),
+      JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: "x" }] }] } }),
+    );
+    const own: Placement = { ...laid, home: ownHome, tree: laid.workspace };
+    const ownView = viewOf(own);
+    expect(layerRunOf(ownView, own)?.file).toBe(join(ownHome, "hooks.json"));
+    const other: Placement = { ...laid, tree: laid.workspace };
+    writeFileSync(
+      join(other.home, "config.toml"),
+      `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    const otherView = viewOf(other);
+    expect(layerRunOf(otherView, other)?.file).toBe(join(ownHome, "hooks.json"));
+
+    // The control: the same home outside the claim is no layer, and the tree's `.codex` is read for the layer alone.
+    const apart: Placement = { ...laid, tree };
+    const apartView = viewOf(apart);
+    writeFileSync(
+      join(apart.home, "config.toml"),
+      `[projects.${JSON.stringify(laid.workspace)}]\ntrust_level = "trusted"\n`,
+    );
+    const apartRun = layerRunOf(apartView, apart);
+    expect(apartRun?.file).toBe(join(laid.workspace, ".codex", "config.toml"));
   });
 });

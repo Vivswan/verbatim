@@ -9,7 +9,6 @@ import type { SchemaKind } from "../../../../src/atif/schema/position.ts";
 import {
   claimedPath,
   isDefaultLayout,
-  laidPath,
   parseHarnessRef,
   printHarnessRef,
 } from "../../../../src/harnesses/contract/records/records.ts";
@@ -384,34 +383,6 @@ test("claimedPath names a file by its root: the tree's under the workspace as sp
   expect(claimedPath(slashed, { root: "workspace", path: "CLAUDE.md" })).toBe(
     "/from/atif/CLAUDE.md",
   );
-});
-
-// The inverse of claimedPath: a path spelled under the workspace's recorded spelling is read under the tree,
-// whatever separator the workspace ends in and with a `..` kept as spelled, since two harnesses map settings
-// entries and git metadata through it.
-test("laidPath reads a workspace path under the tree by its components, the workspace itself as the tree, and any other path as it is", () => {
-  const placement = { home: "/h", userHome: "/h", workspace: "/home/example/project", tree: "/t" };
-
-  expect(laidPath(placement, "/home/example/project/docs")).toBe("/t/docs");
-  expect(laidPath(placement, "/home/example/project")).toBe("/t");
-  expect(laidPath(placement, "/home/example/projects/docs")).toBe("/home/example/projects/docs");
-  expect(laidPath(placement, "/elsewhere/docs")).toBe("/elsewhere/docs");
-  expect(
-    laidPath({ ...placement, workspace: "/home/example/project/" }, "/home/example/project/docs"),
-  ).toBe("/t/docs");
-  const spelled = { ...placement, workspace: "/repo/link/.." };
-  expect(laidPath(spelled, "/repo/link/../docs")).toBe("/t/docs");
-  expect(laidPath(spelled, "/repo/docs")).toBe("/repo/docs");
-  expect(laidPath({ ...placement, workspace: "/" }, "/docs")).toBe("/t/docs");
-  // A session whose cwd is the user home: the harness home's files are the home's, the rest of the home the tree's.
-  const atHome = {
-    home: "/home/example/.claude",
-    userHome: "/home/example",
-    workspace: "/home/example",
-    tree: "/t",
-  };
-  expect(laidPath(atHome, "/home/example/.claude/skills")).toBe("/home/example/.claude/skills");
-  expect(laidPath(atHome, "/home/example/docs")).toBe("/t/docs");
 });
 
 // The stream is the contract's one read shape and the document its fold: a plug-in reading whole files offers the

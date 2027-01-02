@@ -34,6 +34,7 @@ import {
   recordedRoot,
   type SettledRoot,
 } from "../../../../src/harnesses/contract/harness/harness.ts";
+import { hostView } from "../../../../src/harnesses/contract/placement/view.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { projectConfigurationsOf } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
@@ -66,8 +67,8 @@ import {
   OUTPUT_LIMIT,
   PROVIDER_SPELLING,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
-import { underProviders } from "../../../../src/harnesses/opencode/session/write.ts";
+import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/environment.ts";
+import { admit, underProviders } from "../../../../src/harnesses/opencode/session/write.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
@@ -77,6 +78,7 @@ import {
   droppedConfigurationLine,
   MALFORMED_PROJECT_CONFIGURATION,
   MALFORMED_PROJECT_ERRORS,
+  PROFILE,
 } from "./store.ts";
 
 // The census runs the installed typescript's own process over the whole project.
@@ -107,7 +109,7 @@ function configured(root: string, configuration: unknown): Configuration | undef
   if (typeof configuration === "string") outputFileSync(path, configuration);
   else outputJsonSync(path, configuration);
 
-  return configurationOf(root, environmentUnder(root));
+  return configurationOf(root, environmentUnder(root), hostView());
 }
 
 // The identity serving a selection under `provider`, the selection resolved first as the plug-in resolves it.
@@ -251,7 +253,7 @@ test("the catalog projection gives the vendor's decoder's rows, model for model"
 // by its own path, and a provider the launcher cannot launch under by name.
 test("underProviders resolves the document as the launcher would launch it, refuses a model no entry lists by its path, and refuses by name a provider in neither the catalog nor the configuration", () => {
   using root = tempRoot("verbatim-opencode-provider-");
-  const target = { home: root.path, userHome: root.path, workspace: root.path };
+  const target = { home: root.path, userHome: root.path, workspace: root.path, tree: root.path };
   configured(root.path, { providers: { "example-gateway": { package: PACKAGES.compatible } } });
 
   expect(
@@ -1017,11 +1019,46 @@ test("a configured entry's headers merge as the harness merges them, the credent
   expect(configuration?.path).toBe(file);
 });
 
+// The admission and the provider's resolution read the configuration's `{file:}` tokens under the placement's
+// views, the tree bound at the claim: a token naming a file under the recorded cwd reads the tree's file there, not
+// this host's at that path, so the admission a request runs (reduceSession under the one placement the request runs
+// in) and the derive read one configuration. The admission handed the claim alone read the host's file before, and
+// refused what the derive accepted.
+test("admit and underProviders read a {file:} token under the claim from the tree bound there, not from this host's directory at the claim", () => {
+  using root = tempRoot("verbatim-opencode-provider-");
+  const claim = join(root.path, "claim");
+  const tree = join(root.path, "tree");
+  mkdirSync(claim);
+  mkdirSync(tree);
+  writeFileSync(join(claim, "disabled.txt"), "true\n");
+  writeFileSync(join(tree, "disabled.txt"), "false\n");
+  const token = `{file:${join(claim, "disabled.txt")}}`;
+  configured(
+    root.path,
+    `{ "providers": { "openai": { "models": { "example-model": { "disabled": ${token} } } } } }`,
+  );
+  const document = documentOf({ name: "example-model" });
+  const bound = { home: root.path, userHome: root.path, workspace: claim, tree };
+  const host = { ...bound, tree: claim };
+  const unlisted = 'no provider entry lists "example-model"';
+
+  expect(rootModel(underProviders(document, bound))).toEqual({
+    name: "example-model",
+    provider: "openai",
+  });
+  expect(() => admit(document, PROFILE, bound)).not.toThrow();
+  expect(() => underProviders(document, host)).toThrow(unlisted);
+  expect(() => admit(document, PROFILE, host)).toThrow(unlisted);
+});
+
 // The harness loads a project's opencode.json after the launcher's pin, the files its own discovery finds
 // (config/discovery.ts: the tree's and every directory's above it, the `.opencode` directory's among them, the user
 // home's own roots left out), while this plug-in reads nothing of them: a key set there would stand in the live run
 // alone, so any key but `$schema` is refused by name before a run; the harness's own normalizations (the legacy
-// spellings, `disabled_providers`, `policies`) fall under the one rule.
+// spellings, `disabled_providers`, `policies`) fall under the one rule. The refusal is the request's, where its
+// placement is prepared (`placementNotices`, which `request` reads before anything runs) and where the derive reads
+// the files; the provider's resolution (`underProviders`) reads the user home's configuration alone, so `to`, which
+// lays no request tree, writes a session whose recorded cwd holds such a file.
 test("a project file the discovery finds over the view (the tree at the recorded workspace, its .opencode, the workspace's ancestors) setting any key but $schema is refused by name before a run; $schema alone stands; tree host ancestors unread", () => {
   using root = tempRoot("verbatim-opencode-provider-");
   const tree = join(root.path, "above", "tree");
@@ -1032,59 +1069,50 @@ test("a project file the discovery finds over the view (the tree at the recorded
   const document = documentOf({ name: "example-model", provider: OWN_PROVIDER });
   const refused = (file: string, keys: string) =>
     `the project configuration ${file} sets ${keys}, which the derive does not read`;
+  const prepared = () => harness.placementNotices?.(target);
 
   writeFileSync(
     join(tree, "opencode.json"),
     JSON.stringify({ $schema: "https://opencode.ai/config.json" }),
   );
+  expect(prepared()).toEqual([]);
   expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
   // The host's own file at the recorded cwd stands behind the tree bound there: the tree's files are read in its place.
   writeFileSync(join(recorded, "opencode.json"), '{ "model": "openai/example-model" }');
-  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
-  expect(rootModel(underProviders(document, { ...target, tree: undefined }))?.provider).toBe(
-    OWN_PROVIDER,
-  );
+  expect(prepared()).toEqual([]);
   writeFileSync(
     join(tree, "opencode.jsonc"),
     '{ "providers": { "anthropic": { "models": { "example-model": { "package": "x" } } } }, }',
   );
-  expect(() => underProviders(document, target)).toThrow(
-    refused(join(recorded, "opencode.jsonc"), "providers"),
-  );
+  expect(prepared).toThrow(refused(join(recorded, "opencode.jsonc"), "providers"));
+  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
   rmSync(join(tree, "opencode.jsonc"));
   // The `.opencode` directory's file is the discovery's too, named at the workspace; a file above the recorded
   // workspace on this host is loaded, one above the tree's own host place is not (the tree stands at the workspace);
   // the user home's own configuration directory is not a project's.
   mkdirSync(join(tree, ".opencode"));
   writeFileSync(join(tree, ".opencode", "opencode.jsonc"), '{ "instructions": ["a.md"] }');
-  expect(() => underProviders(document, target)).toThrow(
-    refused(join(recorded, ".opencode", "opencode.jsonc"), "instructions"),
-  );
+  expect(prepared).toThrow(refused(join(recorded, ".opencode", "opencode.jsonc"), "instructions"));
   rmSync(join(tree, ".opencode"), { recursive: true });
   writeFileSync(
     join(root.path, "above", "opencode.json"),
     '{ "small_model": "openai/example-model" }',
   );
-  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
+  expect(prepared()).toEqual([]);
   rmSync(join(root.path, "above", "opencode.json"));
   writeFileSync(join(root.path, "opencode.json"), '{ "small_model": "openai/example-model" }');
-  expect(() => underProviders(document, target)).toThrow(
-    refused(join(root.path, "opencode.json"), "small_model"),
-  );
+  expect(prepared).toThrow(refused(join(root.path, "opencode.json"), "small_model"));
   rmSync(join(root.path, "opencode.json"));
   // A file that is not JSONC is dropped as the harness drops it (config.ts parseInfo warns and runs on without it),
   // not refused for a key the parser's recovery reads: the run proceeds, the drop reported with the file and its
   // syntax errors at their offsets; a valid file beside it still refuses by its keys.
   writeFileSync(join(tree, "opencode.json"), MALFORMED_PROJECT_CONFIGURATION);
-  expect(rootModel(underProviders(document, target))?.provider).toBe(OWN_PROVIDER);
-  const roots = { home: root.path, workspace: recorded, tree, userHome: root.path };
+  const roots = target;
   expect(
     refuseProjectOverrides(projectConfigurationsOf(roots, runEnvironmentOf(roots, osTempDir()))),
   ).toEqual([{ path: join(recorded, "opencode.json"), errors: MALFORMED_PROJECT_ERRORS }]);
   writeFileSync(join(tree, "opencode.jsonc"), '{ "instructions": ["a.md"] }');
-  expect(() => underProviders(document, target)).toThrow(
-    refused(join(recorded, "opencode.jsonc"), "instructions"),
-  );
+  expect(prepared).toThrow(refused(join(recorded, "opencode.jsonc"), "instructions"));
   rmSync(join(tree, "opencode.jsonc"));
   // The plug-in says the drop to a request's caller as the harness's warning would, naming the file.
   expect(harness.placementNotices?.(roots)).toEqual([
@@ -1098,13 +1126,9 @@ test("a project file the discovery finds over the view (the tree at the recorded
     join(tree, "opencode.json"),
     '{ "instructions": ["a.md"], "autoupdate": {file:enabled.txt} }',
   );
-  expect(() => underProviders(document, target)).toThrow(
-    refused(join(recorded, "opencode.json"), "instructions, autoupdate"),
-  );
+  expect(prepared).toThrow(refused(join(recorded, "opencode.json"), "instructions, autoupdate"));
   writeFileSync(join(tree, "opencode.json"), '{ "instructions": ["a.md"], "autoupdate": false }');
-  expect(() => underProviders(document, target)).toThrow(
-    refused(join(recorded, "opencode.json"), "instructions, autoupdate"),
-  );
+  expect(prepared).toThrow(refused(join(recorded, "opencode.json"), "instructions, autoupdate"));
   rmSync(join(tree, "enabled.txt"));
   writeFileSync(
     join(tree, "opencode.json"),
@@ -1144,9 +1168,7 @@ test("a project file the discovery finds over the view (the tree at the recorded
   ];
   for (const [text, keys] of planted) {
     writeFileSync(join(tree, "opencode.json"), text);
-    expect(() => underProviders(document, target)).toThrow(
-      refused(join(recorded, "opencode.json"), keys),
-    );
+    expect(prepared).toThrow(refused(join(recorded, "opencode.json"), keys));
   }
 });
 
@@ -1571,7 +1593,7 @@ test("the configuration is decoded by the vendor's schema: both selection forms 
   using root = tempRoot("verbatim-opencode-provider-");
   const file = join(root.path, CONFIG_PATH);
 
-  expect(configurationOf(root.path, environmentUnder(root.path))).toBeUndefined();
+  expect(configurationOf(root.path, environmentUnder(root.path), hostView())).toBeUndefined();
   expect(
     configured(root.path, { model: { providerID: "openai", model: "example-model" } })?.model,
   ).toEqual({ providerID: "openai", id: "example-model" });
@@ -1922,7 +1944,7 @@ test("the plug-in's dialect is the entry's package's, the launcher's own entry w
 // file names it with its base, its key, its headers and its windows, none of which the derive refused to read.
 test("profileProvider names the identity serving the root's entry: a catalog row itself, a configured entry the identity speaking its package, none refused by path", () => {
   using root = tempRoot("verbatim-opencode-provider-");
-  const target = { home: root.path, userHome: root.path, workspace: root.path };
+  const target = { home: root.path, userHome: root.path, workspace: root.path, tree: root.path };
   configured(root.path, {
     providers: {
       "example-gateway": {
@@ -2082,7 +2104,7 @@ test("profileProvider names the identity serving the root's entry: a catalog row
 // own entry, and the derive resolved the model to the copilot entry and refused the mismatch.
 test("the provider resolution takes the request's settled model over the reduced document: a user step's model dropped with the unsupported fields still resolves its copilot entry, and the reduced document alone resolves none", () => {
   using root = tempRoot("verbatim-opencode-settled-");
-  const target = { home: root.path, userHome: root.path, workspace: root.path };
+  const target = { home: root.path, userHome: root.path, workspace: root.path, tree: root.path };
   const spelled = documentOf(undefined, undefined, [
     { source: "user", model: { name: "mai-code-2" }, content: [{ type: "text", text: "Hi." }] },
   ]);
@@ -2114,7 +2136,7 @@ test("the provider resolution takes the request's settled model over the reduced
 // document is still read back through the removals.
 test("a settled model is refused at the record that spelled it through the reduction, a caller's as the argument, before any profile is read; the cases in their comments", () => {
   using root = tempRoot("verbatim-opencode-settled-refusal-");
-  const target = { home: root.path, userHome: root.path, workspace: root.path };
+  const target = { home: root.path, userHome: root.path, workspace: root.path, tree: root.path };
   configured(root.path, {
     providers: {
       [COPILOT_PROVIDER]: { models: { "gpt-6.2-astra": { disabled: true } } },

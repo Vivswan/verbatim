@@ -41,6 +41,7 @@ import { sessionPath } from "../../../../src/harnesses/claude-code/session/locat
 import { readSession } from "../../../../src/harnesses/claude-code/session/read.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
 import { messageHash } from "../../../../src/harnesses/claude-code/store/hash.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import type {
   Placement,
   SessionDocument,
@@ -1553,7 +1554,7 @@ test("the memory reminder stops at 25,000 characters before the 200th line, cut 
 test("the instruction reminder reads CLAUDE.md under the tree and names it under the workspace the session claims", async () => {
   await withScratch((scratch) => {
     const placement = placed(scratch, WORKSPACE, { "CLAUDE.md": "Keep it short.\n" });
-    const text = instructionsText(placement);
+    const text = instructionsText(viewOf(placement), placement);
 
     expect(text).toContain(
       `Contents of ${WORKSPACE}/CLAUDE.md (project instructions, checked into the codebase):`,
@@ -1651,12 +1652,16 @@ test("the live sandbox lays a linked worktree's memory file under the main check
     tree: linked,
   };
   outputFileSync(join(source.home, memoryPath(repository)), "# Memory\n");
-  await using sandbox = await makeHome(layoutOf(harness, source), harness.launch.homeUnder, {
-    kind: "bound",
-    tree: linked,
-    claim: linked,
-    files: await placementLayout(harness, source),
-  });
+  await using sandbox = await makeHome(
+    layoutOf(source, harness.launch.homeUnder),
+    harness.launch.homeUnder,
+    {
+      kind: "bound",
+      tree: linked,
+      claim: linked,
+      files: await placementLayout(harness, source),
+    },
+  );
 
   expect(existsSync(join(sandbox.paths.home, memoryPath(repository)))).toBe(true);
   expect(existsSync(join(sandbox.paths.home, memoryPath(sandbox.paths.workspace)))).toBe(false);

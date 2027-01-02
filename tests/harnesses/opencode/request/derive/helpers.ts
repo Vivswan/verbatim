@@ -415,12 +415,17 @@ export async function reducedInput(
   place: Roots,
   model = "example-responses-model",
 ): Promise<JsonObject[]> {
-  const target = { home: place.home, userHome: place.userHome, workspace: place.workspace };
+  const placement = {
+    home: place.home,
+    userHome: place.userHome,
+    workspace: place.workspace,
+    tree: place.tree ?? place.workspace,
+  };
   const { document: reduced } = await reduceSession(
     harness,
     document,
     RESPONSES_PROFILE,
-    target,
+    placement,
     true,
   );
 

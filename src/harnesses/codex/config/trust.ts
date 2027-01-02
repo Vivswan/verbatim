@@ -1,34 +1,38 @@
 // The project trust root as Codex resolves it (`resolve_root` in `git-utils/src/trust.rs`), the paths it looks
 // the active project up by (`get_active_project`): the cwd and the trust root, as the harness names them; a linked
 // worktree's root is its main repository's; and the project layers that trust gates (`discover_project_layers` in
-// config/src/loader/mod.rs), loaded as the settings read them beside the home's config.toml, for the tables naming
-// a run outside the process, and for the hooks file beside them. The repository is discovered from the supplied
-// tree, whose files the harness has at the workspace, and every path git metadata names is read in the harness's
-// coordinates.
-import { existsSync, lstatSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
+// config/src/loader/mod.rs), read for the tables naming a run outside the process and for the hooks file beside
+// them, read for a configured hook. Every read goes through the placement's view, where the tree stands at the
+// workspace and the directories above it are the host's (or the fence's), so every path git metadata names is read
+// in the harness's coordinates and what the walk reaches above the workspace is what a fenced run sees.
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { omit, trimStart } from "es-toolkit";
-import { directoryStandsAt, isFileSync, repositoryDirectories } from "../../../shared/fs.ts";
+import { messageOf } from "../../../shared/error.ts";
 import { fieldPath, isJsonObject } from "../../../shared/json.ts";
 import {
   ancestorDirectories,
   errorCode,
   GIT_MARKER,
   isMissing,
-  rebased,
-  within,
+  isUnderFile,
 } from "../../../shared/paths.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
-import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
 import {
-  fencedView,
-  isStanding,
-  type ResolvedPath,
-  realOrSpelled,
-  resolvePath,
+  type Entry,
+  type EntryKind,
+  existsAt,
+  FRESH,
+  holdsIn,
+  isDirectoryAt,
+  kindOfEntry,
+  lstatOf,
+  readTextAt,
+  repositoryDirectoriesIn,
+  resolveIn,
+  statOf,
   type View,
-} from "../../contract/view/resolve.ts";
-import { strictText, unreadable, utf8Text, walkedOrNothing } from "../harness/files.ts";
+} from "../../contract/placement/view.ts";
+import { strictText, unreadable, utf8Text } from "../harness/files.ts";
 import { CONFIG_FILE, type ProjectLayer, parsedConfig } from "./file.ts";
 import { type LayerStack, layerStack } from "./layers.ts";
 import {
@@ -103,66 +107,88 @@ const HOOK_EVENT_NAMES: readonly string[] = [
   "Interrupt",
 ];
 
-// A path with its symlinks resolved, nothing when it cannot be resolved (the walk passes such a directory over).
-export function resolvedPath(path: string): string | undefined {
+// What stands at a path of the view, a link at its end not followed: its kind and size; nothing where nothing does.
+interface Standing {
+  readonly kind: EntryKind;
+  readonly size: number;
+}
+
+// A path of the view with its symlinks resolved, nothing when the view cannot resolve it (the walk passes such a
+// directory over).
+function resolvedPath(view: View, path: string): string | undefined {
   try {
-    return realpathSync(path);
+    return resolveIn(view, path).real;
   } catch {
     return undefined;
   }
 }
 
-// What a path is on this host without following a link at it; nothing where there is nothing.
-function entryOf(path: string): Stats | undefined {
+// What stands at `path` of the view without following a link at it; nothing where there is nothing (a directory
+// the fence makes fresh stands as one).
+function entryOf(view: View, path: string): Standing | undefined {
   try {
-    return lstatSync(path);
+    const found = lstatOf(view, path);
+
+    return found === FRESH
+      ? { kind: "directory", size: 0 }
+      : { kind: kindOfEntry(found.stats), size: found.stats.size };
   } catch {
     return undefined;
+  }
+}
+
+// Whether a directory the process can reach stands at `path` of the view, as the walk asks: a lookup that fails for
+// any reason is none.
+function directoryStandsAt(view: View, path: string): boolean {
+  try {
+    return isDirectoryAt(view, path);
+  } catch {
+    return false;
   }
 }
 
 // A git metadata file read as the walk reads it (`read_metadata_file`): a regular file, no link, under the size cap.
-function gitMetadata(path: string): string | undefined {
-  const entry = entryOf(path);
-  if (entry === undefined || !entry.isFile() || entry.size > GIT_METADATA_BYTES) return undefined;
+function gitMetadata(view: View, path: string): string | undefined {
+  const entry = entryOf(view, path);
+  if (entry === undefined || entry.kind !== "file" || entry.size > GIT_METADATA_BYTES) {
+    return undefined;
+  }
 
-  return readFileSync(path, "utf8").trim();
+  return readTextAt(view, path).trim();
 }
 
-// A path git metadata names, resolved beside the file that names it in the harness's coordinates (a relative
-// target walks from the claimed path, never from the laid tree's place on this host) and laid where that falls.
-function namedBeside(placement: Placement, file: string, target: string): string {
-  return laidPath(placement, resolve(dirname(claimedHostPath(placement, file)), target));
+// A path git metadata names, resolved beside the file that names it in the harness's coordinates, which the view's
+// paths are.
+function namedBeside(file: string, target: string): string {
+  return resolve(dirname(file), target);
 }
 
 // The directory a `.git` file names (`read_gitdir_file`): its text opens with `gitdir:`, the rest, trimmed and not
 // empty, resolved beside the file. src/git/repository.ts's `gitfileOf` reads as git does, `gitdir: ` with the space
 // and no trim, so `gitdir:/x` names a target to Codex and no gitfile to git.
-function gitDirOf(placement: Placement, dotGit: string): string | undefined {
-  const text = gitMetadata(dotGit);
+function gitDirOf(view: View, dotGit: string): string | undefined {
+  const text = gitMetadata(view, dotGit);
   if (text === undefined || !text.startsWith(GITDIR_PREFIX)) return undefined;
 
   const target = text.slice(GITDIR_PREFIX.length).trim();
 
-  return target === "" ? undefined : namedBeside(placement, dotGit, target);
+  return target === "" ? undefined : namedBeside(dotGit, target);
 }
 
 /**
- * The nearest ancestor of the tree holding a `.git` that is not a directory, or a directory with a `HEAD`, as the
- * walk settles on one (a `.git` directory without `HEAD` is passed over), where Codex finds its project root and
- * the repository it keys its workspaces object by; a laid tree's ancestors on this host are not the fence's, so
- * above the tree the walk goes on only where the tree is the workspace itself.
+ * The nearest ancestor of the claim holding a `.git` that is not a directory, or a directory with a `HEAD`, as the
+ * walk settles on one (a `.git` directory without `HEAD` is passed over), over the view: where Codex finds its
+ * project root and the repository it keys its workspaces object by; a fence's fresh entry holds no marker above the
+ * workspace, where this host's own placement holds its ancestors as they are.
  */
-export function checkoutOf(placement: Placement): string | undefined {
-  const { tree, workspace } = placement;
-  const start = directoryStandsAt(tree) ? tree : dirname(tree);
+export function checkoutOf(view: View): string | undefined {
+  const start = directoryStandsAt(view, view.claim) ? view.claim : dirname(view.claim);
   for (let base = start; ; ) {
-    const candidate = repositoryDirectories(base)[0];
-    if (candidate === undefined || !existsSync(join(candidate, ".git"))) return undefined;
-    if (!within(tree, candidate) && tree !== workspace) return undefined;
+    const candidate = repositoryDirectoriesIn(view, base, [GIT_MARKER])[0];
+    if (candidate === undefined || !existsAt(view, join(candidate, ".git"))) return undefined;
 
     const dotGit = join(candidate, ".git");
-    if (!directoryStandsAt(dotGit) || existsSync(join(dotGit, "HEAD"))) return candidate;
+    if (!directoryStandsAt(view, dotGit) || existsAt(view, join(dotGit, "HEAD"))) return candidate;
     if (dirname(candidate) === candidate) return undefined;
     base = dirname(candidate);
   }
@@ -172,10 +198,14 @@ export function checkoutOf(placement: Placement): string | undefined {
 // link, under `<common>/worktrees/<name>`, whose own `gitdir` names this checkout and whose `commondir` names the
 // common directory, which the main root's `.git` owns; nothing where any link in that chain is missing or points
 // elsewhere, so a substituted `.git` never turns an unrelated checkout into the registered one.
-function mainRootOf(placement: Placement, checkout: string): string | undefined {
-  const gitDir = gitDirOf(placement, join(checkout, ".git"));
-  const canonical = gitDir === undefined ? undefined : resolvedPath(gitDir);
-  if (gitDir === undefined || canonical === undefined || !entryOf(gitDir)?.isDirectory()) {
+function mainRootOf(view: View, checkout: string): string | undefined {
+  const gitDir = gitDirOf(view, join(checkout, ".git"));
+  const canonical = gitDir === undefined ? undefined : resolvedPath(view, gitDir);
+  if (
+    gitDir === undefined ||
+    canonical === undefined ||
+    entryOf(view, gitDir)?.kind !== "directory"
+  ) {
     return undefined;
   }
 
@@ -183,36 +213,43 @@ function mainRootOf(placement: Placement, checkout: string): string | undefined 
   if (basename(worktrees) !== "worktrees") return undefined;
 
   const common = dirname(worktrees);
-  const registered = gitMetadata(join(canonical, "gitdir"));
-  const commondir = gitMetadata(join(canonical, "commondir"));
+  const registered = gitMetadata(view, join(canonical, "gitdir"));
+  const commondir = gitMetadata(view, join(canonical, "commondir"));
   if (!registered || !commondir) return undefined;
 
-  const worktreeDotGit = namedBeside(placement, join(canonical, "gitdir"), registered);
+  const worktreeDotGit = namedBeside(join(canonical, "gitdir"), registered);
   if (basename(worktreeDotGit) !== ".git") return undefined;
-  if (resolvedPath(dirname(worktreeDotGit)) !== resolvedPath(checkout)) return undefined;
-  if (resolvedPath(namedBeside(placement, join(canonical, "commondir"), commondir)) !== common) {
+  if (resolvedPath(view, dirname(worktreeDotGit)) !== resolvedPath(view, checkout))
+    return undefined;
+  if (resolvedPath(view, namedBeside(join(canonical, "commondir"), commondir)) !== common) {
     return undefined;
   }
 
+  // The main checkout's `.git` is read as `get_metadata` reads it, a link to a directory followed.
   const mainRoot = dirname(dirname(dirname(gitDir)));
   const mainDotGit = join(mainRoot, ".git");
-  const mainGitDir = entryOf(mainDotGit)?.isDirectory()
-    ? mainDotGit
-    : gitDirOf(placement, mainDotGit);
+  const mainGitDir = directoryStandsAt(view, mainDotGit) ? mainDotGit : gitDirOf(view, mainDotGit);
 
-  return mainGitDir !== undefined && resolvedPath(mainGitDir) === common ? mainRoot : undefined;
+  return mainGitDir !== undefined && resolvedPath(view, mainGitDir) === common
+    ? mainRoot
+    : undefined;
 }
 
-/** What a marker lookup found at a path: the entry standing there, nothing (`NotFound`), or a lookup that failed otherwise (under a file, denied, a loop). */
+// What a marker lookup found at a path: an entry standing there (a directory or not), nothing (`NotFound`), or a lookup that failed otherwise (under a file, denied, a loop).
 type Probe =
-  | { readonly kind: "stands"; readonly entry: Stats }
+  | { readonly kind: "stands"; readonly directory: boolean }
   | { readonly kind: "missing" }
   | { readonly kind: "failed" };
 
-// A marker looked up at `path`, as a metadata read tells it.
-function probe(path: string): Probe {
+// A marker looked up at `path` of the view, links followed, as a metadata read tells it.
+function probe(view: View, path: string): Probe {
   try {
-    return { kind: "stands", entry: statSync(path) };
+    const found = statOf(view, path);
+
+    return {
+      kind: "stands",
+      directory: kindOfEntry(found === FRESH ? FRESH : found.stats) === "directory",
+    };
   } catch (error) {
     return { kind: isMissing(error) ? "missing" : "failed" };
   }
@@ -222,101 +259,86 @@ function probe(path: string): Probe {
 // walks: `~` or `~/rest` against the user home (`maybe_expand_home_directory`, the separators after it stripped), an
 // absolute marker as given, a relative one against the directory, `.`, `..` and separators normalized, no link
 // followed; the AGENTS.md walk joins through `PathUri::join`, which expands no `~`, so it passes no home. The path
-// is spelled in the harness's coordinates (the directory as the harness names it) and looked up, once mapped, where
-// the tree holds it.
-//
-// untildify expands `~` against os.homedir(), the running user's, never the placement's user home.
-function markerPath(
-  placement: Placement,
-  directory: string,
-  marker: string,
-  home: string | undefined,
-): string {
-  const path =
-    home !== undefined && (marker === "~" || marker.startsWith("~/"))
-      ? resolve(home, trimStart(marker.slice(1), "/"))
-      : resolve(claimedHostPath(placement, directory), marker);
-
-  return laidPath(placement, path);
+// is spelled in the harness's coordinates, which the view's are.
+function markerPath(directory: string, marker: string, home: string | undefined): string {
+  return home !== undefined && (marker === "~" || marker.startsWith("~/"))
+    ? resolve(home, trimStart(marker.slice(1), "/"))
+    : resolve(directory, marker);
 }
 
-// The directories from the project root down to the placement's tree: each ancestor from the tree up, each marker
-// at the path it names there, the first probe `ends` ends the walk at that ancestor as the root; the tree alone
-// when none does, or with no markers.
+// The directories from the project root down to the claim: each ancestor from the claim up, each marker at the
+// path it names there, the first probe `ends` ends the walk at that ancestor as the root; the claim alone when none
+// does, or with no markers.
 function fromRoot(
-  placement: Placement,
+  view: View,
   markers: readonly string[],
   home: string | undefined,
   ends: (found: Probe, path: string, marker: string) => boolean,
 ): string[] {
-  const { tree } = placement;
-  const climbed = ancestorDirectories(tree);
+  const climbed = ancestorDirectories(view.claim);
   const at = climbed.findIndex((directory) =>
     markers.some((marker) => {
-      const path = markerPath(placement, directory, marker, home);
+      const path = markerPath(directory, marker, home);
 
-      return ends(probe(path), path, marker);
+      return ends(probe(view, path), path, marker);
     }),
   );
 
-  return at === -1 ? [resolve(tree)] : climbed.slice(0, at + 1).reverse();
+  return at === -1 ? [view.claim] : climbed.slice(0, at + 1).reverse();
 }
 
 // The config loader's walk (`discover_project_root`): a marker standing is the root, a `.git` directory only with a
 // `HEAD` inside; a lookup that fails is an absence.
-function layerDirectories(placement: Placement, markers: readonly string[]): string[] {
+function layerDirectories(view: View, markers: readonly string[]): string[] {
   return fromRoot(
-    placement,
+    view,
     markers,
-    placement.userHome,
+    view.userHome,
     (found, path, marker) =>
       found.kind === "stands" &&
-      (marker !== GIT_MARKER.name || !found.entry.isDirectory() || existsSync(join(path, "HEAD"))),
+      (marker !== GIT_MARKER.name || !found.directory || existsAt(view, join(path, "HEAD"))),
   );
 }
 
-/** The AGENTS.md walk (agents_md.rs, `FindUpErrorPolicy::Ignore`): a marker standing is the root; a lookup that fails is an absence. */
-export function instructionDirectories(placement: Placement, markers: readonly string[]): string[] {
-  return fromRoot(placement, markers, undefined, (found) => found.kind === "stands");
+/** The AGENTS.md walk (agents_md.rs, `FindUpErrorPolicy::Ignore`) over the view: a marker standing is the root; a lookup that fails is an absence. */
+export function instructionDirectories(view: View, markers: readonly string[]): string[] {
+  return fromRoot(view, markers, undefined, (found) => found.kind === "stands");
 }
 
 /**
- * The skills walk (ext/skills/src/host_roots.rs): a marker standing is the root, and a lookup that fails otherwise
- * than by absence ends the walk at its directory too, since an inconclusive nearer marker must not expose a parent
- * repository's skills.
+ * The skills walk (ext/skills/src/host_roots.rs) over the view: a marker standing is the root, and a lookup that
+ * fails otherwise than by absence ends the walk at its directory too, since an inconclusive nearer marker must not
+ * expose a parent repository's skills.
  */
-export function skillProjectDirectories(
-  placement: Placement,
-  markers: readonly string[],
-): string[] {
-  return fromRoot(placement, markers, placement.userHome, (found) => found.kind !== "missing");
+export function skillProjectDirectories(view: View, markers: readonly string[]): string[] {
+  return fromRoot(view, markers, view.userHome, (found) => found.kind !== "missing");
 }
 
-/** A linked worktree's checkout and the main checkout that stands in for its hooks. */
+// A linked worktree's checkout and the main checkout that stands in for its hooks.
 interface LinkedCheckout {
   readonly checkout: string;
   readonly main: string;
 }
 
 /**
- * The checkout a placement's tree sits in, resolved once per derive (`resolve_root`): none; a checkout whose `.git`
- * is a directory (a link to one included), trusted by its own root; or a linked worktree whose `.git` is a regular
- * file the walk follows, trusted by its main repository's root, which stands in for its hooks.
+ * The checkout the claim sits in, resolved once per derive (`resolve_root`): none; a checkout whose `.git` is a
+ * directory (a link to one included), trusted by its own root; or a linked worktree whose `.git` is a regular file
+ * the walk follows, trusted by its main repository's root, which stands in for its hooks.
  */
 export type CheckoutTrust =
   | { readonly kind: "none" }
   | { readonly kind: "checkout"; readonly root: string }
   | ({ readonly kind: "linked" } & LinkedCheckout);
 
-/** The checkout trust of `placement`, read once (`checkoutOf`, `mainRootOf`) and passed to every lookup of a derive; a `.git` file whose registration names this checkout as its own main is an ordinary checkout. */
-export function checkoutTrustOf(placement: Placement): CheckoutTrust {
-  const checkout = checkoutOf(placement);
+/** The checkout trust over `view`, read once (`checkoutOf`, `mainRootOf`) and passed to every lookup of a derive; a `.git` file whose registration names this checkout as the main one is the checkout's own root. */
+export function checkoutTrustOf(view: View): CheckoutTrust {
+  const checkout = checkoutOf(view);
   if (checkout === undefined) return { kind: "none" };
 
   const dotGit = join(checkout, ".git");
-  if (directoryStandsAt(dotGit)) return { kind: "checkout", root: checkout };
+  if (directoryStandsAt(view, dotGit)) return { kind: "checkout", root: checkout };
 
-  const main = entryOf(dotGit)?.isFile() ? mainRootOf(placement, checkout) : undefined;
+  const main = entryOf(view, dotGit)?.kind === "file" ? mainRootOf(view, checkout) : undefined;
   if (main === undefined) return { kind: "none" };
 
   return resolve(main) === resolve(checkout)
@@ -334,22 +356,24 @@ function trustRootOf(trust: CheckoutTrust): string | undefined {
 // The `.codex` folder of the main checkout that stands in for the linked worktree's at `directory`
 // (`root_checkout_hooks_folder_for_dir`): the main repository root, then the directory's place under the checkout,
 // then `.codex`; nothing for a directory outside the checkout.
-function hooksFolderOverride(linked: LinkedCheckout, directory: string): string | undefined {
-  if (!within(linked.checkout, directory)) return undefined;
+function hooksFolderOverride(
+  view: View,
+  linked: LinkedCheckout,
+  directory: string,
+): string | undefined {
+  if (!holdsIn(view, linked.checkout, directory)) return undefined;
 
   return join(linked.main, relative(linked.checkout, directory), ".codex");
 }
 
 // A path's trust keys as Codex spells them (`from_native_path`: the canonical spelling, the given one where the
-// file system cannot canonicalize it): the harness's own spelling canonicalized first, then as given where it
-// differs. Under the fence the tree stands at the claim, so Codex canonicalizes a claimed path there; on this host
-// a claim stands nowhere, so its lexical form (`resolve`: separators and dot segments gone) stands in for the
-// fence's canonical one.
-function trustKeys(placement: Placement, path: string): string[] {
-  const named = claimedHostPath(placement, path);
-  const canonical = resolvedPath(named) ?? resolve(named);
+// file system cannot canonicalize it): the path canonical through the view, where the tree stands at the claim as
+// it does under the fence, then as given where it differs; its lexical form (`resolve`: separators and dot segments
+// gone) stands in where the view cannot settle it.
+function trustKeys(view: View, path: string): string[] {
+  const canonical = resolvedPath(view, path) ?? resolve(path);
 
-  return [...new Set([canonical, named])];
+  return [...new Set([canonical, path])];
 }
 
 // The paths Codex decides a project layer's trust by (`decision_for_dir` in config/src/loader/mod.rs): the layer's
@@ -357,16 +381,16 @@ function trustKeys(placement: Placement, path: string): string[] {
 // of the `CheckoutTrust` read once per derive), each by its canonical spelling and then its given one, the first the
 // `projects` table keys with a level deciding.
 function layerTrustLookup(
-  placement: Placement,
+  view: View,
   directory: string,
   projectRoot: string,
   root: string | undefined,
 ): string[] {
   return [
     ...new Set([
-      ...trustKeys(placement, directory),
-      ...trustKeys(placement, projectRoot),
-      ...(root === undefined ? [] : trustKeys(placement, root)),
+      ...trustKeys(view, directory),
+      ...trustKeys(view, projectRoot),
+      ...(root === undefined ? [] : trustKeys(view, root)),
     ]),
   ];
 }
@@ -376,13 +400,13 @@ function layerTrustLookup(
  * the trust root, which builds the lookup through `ProjectTrustLookup::from_paths`): the cwd's keys, then the trust
  * root's, each path by its canonical spelling before its given one (`trustKeys`).
  */
-export function trustLookup(placement: Placement, trust: CheckoutTrust): string[] {
+export function trustLookup(view: View, trust: CheckoutTrust): string[] {
   const root = trustRootOf(trust);
 
   return [
     ...new Set([
-      ...trustKeys(placement, placement.tree),
-      ...(root === undefined ? [] : trustKeys(placement, root)),
+      ...trustKeys(view, view.claim),
+      ...(root === undefined ? [] : trustKeys(view, root)),
     ]),
   ];
 }
@@ -412,37 +436,26 @@ interface LayerSource {
 }
 
 // A layer's file as the loader reads it (`read_file_text`: the file opened by its complete name, a link at it
-// followed as at the folder, a regular file alone, the bytes as UTF-8): walked in `view`, read where the file the
-// walk reaches stands on this host. Nothing where the walk finds no file, which the loader records as an empty
-// layer (`NotFound` alone; a dangling link opens as nothing), a name under a file counting as absent for the main
-// checkout's file alone; a directory at the name, a file that is not regular (`open_regular_file`,
-// utils/path-utils/src/regular_file.rs), a walk no one opens, and a file that cannot be read are raised under the
-// harness's name, since Codex stops before any turn on them.
+// followed as at the folder, a regular file alone, the bytes as UTF-8): walked in the view, read where the file the
+// walk reaches stands. Nothing where the walk finds no file, which the loader records as an empty layer (`NotFound`
+// alone; a dangling link opens as nothing), a name under a file counting as absent for the main checkout's file
+// alone; a directory at the name, a file that is not regular (`open_regular_file`,
+// utils/path-utils/src/regular_file.rs), a walk this host refuses, and a file that cannot be read are raised under
+// the harness's name, since Codex stops before any turn on them.
 function layerText(view: View, source: LayerSource): string | undefined {
   const named = join(source.folder, source.name);
-  let placed: ResolvedPath;
+  let entry: Entry;
   try {
-    placed = resolvePath(named, view);
+    entry = statOf(view, named);
   } catch (error) {
-    // A lookup this host refuses (a directory this user may not search) is a read that fails otherwise than by
-    // absence, which stops Codex.
-    const code = errorCode(error);
-    if (code === undefined) throw error;
+    if (isMissing(error) || (source.underFileIsAbsent && isUnderFile(error))) return undefined;
 
-    throw unreadable(named, code, error);
+    throw unreadable(named, errorCode(error) ?? messageOf(error), error);
   }
-  if (placed.kind === "file" && placed.hostPath !== undefined) {
-    if (!isFileSync(placed.hostPath)) throw unreadable(named, "not a regular file");
+  if (entry === FRESH || entry.stats.isDirectory()) throw unreadable(named, "EISDIR");
+  if (!entry.stats.isFile()) throw unreadable(named, "not a regular file");
 
-    return strictText(placed.hostPath, named, () => false);
-  }
-  if (placed.kind === "missing" || placed.kind === "dangling") {
-    if (placed.code === "ENOENT" || source.underFileIsAbsent) return undefined;
-
-    throw unreadable(named, placed.code);
-  }
-
-  throw unreadable(named, placed.kind === "unopenable" ? placed.code : "EISDIR");
+  return strictText(view, named, named, () => false);
 }
 
 // A layer's file parsed as the loader parses it: a missing file an empty table, a file that is not TOML raised
@@ -473,90 +486,50 @@ interface Layer extends ProjectLayer {
   readonly hooksFolder: string;
 }
 
-// The canonical path of a place the kernel walked in the placement's view, as the harness canonicalizes it
-// (`dunce::canonicalize`): the host backing where the claim is the tree's own directory on this host, the view's
-// path where the claim stands for the tree (a link out of the claim landing where the host has it); nothing for a
-// place that does not stand, or that the fence makes fresh. The walk, not realpath, since a `..` after a link steps
-// out of the link's target as the kernel does.
-function canonicalOf(placement: Placement, placed: ResolvedPath | undefined): string | undefined {
-  if (placed === undefined || !isStanding(placed) || placed.hostPath === undefined)
-    return undefined;
-
-  return realOrSpelled(resolve(placement.workspace)) === realOrSpelled(resolve(placement.tree))
-    ? placed.hostPath
-    : placed.path;
-}
-
-// Whether a layer folder is the harness home itself, which `discover_project_layers` passes over
-// (config/src/loader/mod.rs: the folder's spelling equal to the home's, or its canonical path equal to the home's
-// canonical one, the home as spelled where it cannot be canonicalized): `spelled` as the harness names the folder,
-// `canonical` as `canonicalOf` has it, the home walked in the same view, each without a trailing separator.
-function isHarnessHome(
-  placement: Placement,
-  view: View,
-  spelled: string,
-  canonical: string,
-): boolean {
-  const home = resolve(placement.home);
-
-  return (
-    spelled === home || canonical === (canonicalOf(placement, walkedOrNothing(home, view)) ?? home)
-  );
-}
-
 // The `.codex` folder of the project layer under `directory`, as Codex spells it (the directory's `.codex`,
-// `dot_codex_abs`, whatever it links to; under the tree, which the fence binds at the claim, the claimed spelling),
-// where one stands for the harness and is not the harness home itself; nothing otherwise, nothing for a folder the
-// fence makes fresh, which holds no file, and nothing for one whose lookup this host refuses, which Codex discards
-// (`discover_project_layers` keeps a directory its metadata lookup reached alone). The folder is placed as the kernel
-// walks its name in `view`: a link whose target stands under the claim alone counts, as it does for the binary, and
-// the home is passed over by the folder's spelling or its canonical path (`isHarnessHome`).
-function layerFolderOf(placement: Placement, view: View, directory: string): string | undefined {
-  const named = rebased(
-    join(directory, PROJECT_LAYER_DIR),
-    resolve(placement.tree),
-    resolve(placement.workspace),
-  );
-  const placed = walkedOrNothing(named, view);
-  if (placed?.kind !== "directory") return undefined;
-  const canonical = canonicalOf(placement, placed);
-  if (canonical === undefined) return undefined;
+// `dot_codex_abs`, whatever it links to; under the bound tree, the claimed spelling), where a directory stands for
+// the harness in the view, declared for the launch; nothing otherwise, nothing for one whose lookup this host
+// refuses, which Codex discards (`discover_project_layers` keeps a directory its metadata lookup reached alone).
+// `discover_project_layers` passes the folder that is `CODEX_HOME` over; the fence lays the harness home under the
+// sandbox's root (home.ts), apart from every layer directory, so no folder of the walk is it there, and a caller's
+// `CODEX_HOME` at a layer directory is a layer in the fenced run and here, where the real machine passes it over
+// (GAPS `request-settings`).
+function layerFolderOf(view: View, directory: string): string | undefined {
+  const folder = join(directory, PROJECT_LAYER_DIR);
+  try {
+    return isDirectoryAt(view, folder) ? folder : undefined;
+  } catch (error) {
+    if (errorCode(error) !== undefined) return undefined;
 
-  return isHarnessHome(placement, view, named, canonical) ? undefined : named;
+    throw error;
+  }
 }
 
 /**
  * The directories of the project layers Codex loads (`discover_project_layers`): those from the project root down to
- * the workspace whose `.codex` folder stands for the harness and is not the harness home itself, nearest the
- * workspace first as `all_layers_high_to_low` orders them. The skills loader takes each folder's `skills` as a
- * repository-scope root (`roots_from_layer_stack`, ext/skills/src/host_roots.rs) whatever the `projects` table says
- * of the project.
+ * the workspace whose `.codex` folder stands for the harness, nearest the workspace first as `all_layers_high_to_low`
+ * orders them. The skills loader takes each folder's `skills` as a repository-scope root (`roots_from_layer_stack`,
+ * ext/skills/src/host_roots.rs) whatever the `projects` table says of the project.
  */
-export function projectLayerDirectories(
-  placement: Placement,
-  markers: readonly string[],
-): string[] {
-  const view = fencedView(placement.workspace, placement.tree);
-
-  return layerDirectories(placement, markers)
+export function projectLayerDirectories(view: View, markers: readonly string[]): string[] {
+  return layerDirectories(view, markers)
     .toReversed()
-    .filter((directory) => layerFolderOf(placement, view, directory) !== undefined);
+    .filter((directory) => layerFolderOf(view, directory) !== undefined);
 }
 
-// The layer under `directory` as Codex loads it where the directory holds a project layer folder (`layerFolderOf`,
-// its file read through the folder's placement): its file parsed and the denylist stripped, then, in a linked
-// worktree whose file was read, the main checkout's `.codex/config.toml` `hooks` table in place of the layer's own,
-// removed where the main checkout has none (`merge_root_checkout_project_hooks`; a main file that is absent, under
-// a file, or, untrusted, not TOML is an empty table); nothing for a directory without the folder. Every file is
-// named by its claimed path.
+// The layer under `directory` as Codex loads it where the directory holds a project layer folder (`layerFolderOf`):
+// its file parsed and the denylist stripped, then, in a linked worktree whose file was read, the main checkout's
+// `.codex/config.toml` `hooks` table in place of the layer's own, removed where the main checkout has none
+// (`merge_root_checkout_project_hooks`; a main file that is absent, under a file, or, untrusted, not TOML is an
+// empty table); nothing for a directory without the folder. Every file is named by its path in the view, the
+// claimed one under the tree.
 function layerOf(
-  placement: Placement,
   view: View,
   directory: string,
   trusted: boolean,
   linked: LinkedCheckout | undefined,
 ): Layer | undefined {
-  const folder = layerFolderOf(placement, view, directory);
+  const folder = layerFolderOf(view, directory);
   if (folder === undefined) return undefined;
 
   const named = join(folder, CONFIG_FILE);
@@ -564,21 +537,20 @@ function layerOf(
   if (own === undefined) return { table: {}, fileOf: () => named, hooksFolder: folder };
 
   const sanitized: Record<string, unknown> = omit(own, PROJECT_LAYER_DENYLIST);
-  const override = linked === undefined ? undefined : hooksFolderOverride(linked, directory);
+  const override = linked === undefined ? undefined : hooksFolderOverride(view, linked, directory);
   if (override === undefined) return { table: sanitized, fileOf: () => named, hooksFolder: folder };
 
-  const mainFolder = claimedHostPath(placement, override);
-  const mainNamed = join(mainFolder, CONFIG_FILE);
+  const mainNamed = join(override, CONFIG_FILE);
   const { [HOOKS_KEY]: _hooks, ...table } = sanitized;
   const main =
-    layerFile(view, { folder: mainFolder, name: CONFIG_FILE, underFileIsAbsent: true }, trusted) ??
+    layerFile(view, { folder: override, name: CONFIG_FILE, underFileIsAbsent: true }, trusted) ??
     {};
   const merged = main[HOOKS_KEY] === undefined ? table : { ...table, [HOOKS_KEY]: main[HOOKS_KEY] };
 
   return {
     table: merged,
     fileOf: (key) => (key === HOOKS_KEY ? mainNamed : named),
-    hooksFolder: mainFolder,
+    hooksFolder: override,
   };
 }
 
@@ -587,14 +559,13 @@ export function hooksFileBeside(configDirectory: string): string {
   return join(configDirectory, HOOKS_FILE);
 }
 
-// The events of the hooks file at `path`: the `hooks` member of the object it holds, or the second item of a list
-// (serde takes a struct as a list of its fields too); nothing where the file is missing, or where Codex discards
-// it for certain (`load_hooks_json`, discovery.rs): not a file it can read, not UTF-8 (`fs::read_to_string`), not
-// JSON. Every other text is read as given, a lone surrogate or a duplicate key included.
-function hookEventsOf(path: string): unknown {
-  // Codex reads the file only where its metadata says a regular file (`discovery.rs`): a FIFO, a device or a
-  // directory at the name is no hooks file, a lookup or read that fails is none, and so are bytes not UTF-8.
-  const text = utf8Text(path);
+// The events of the hooks file at `path` of the view: the `hooks` member of the object it holds, or the second item
+// of a list (serde takes a struct as a list of its fields too); nothing where the file is missing, or where Codex
+// discards it for certain (`load_hooks_json`, discovery.rs): not a regular file it can read (`utf8Text`: a FIFO, a
+// device or a directory at the name is no hooks file, a lookup or read that fails is none), not UTF-8
+// (`fs::read_to_string`), not JSON. Every other text is read as given, a lone surrogate or a duplicate key included.
+function hookEventsOf(view: View, path: string): unknown {
+  const text = utf8Text(view, path);
   if (text === undefined) return undefined;
 
   let value: unknown;
@@ -620,17 +591,17 @@ function firstEvent(events: unknown): string | undefined {
 }
 
 /**
- * The run a hooks file at `path` names, as the derive refuses it under the name `named`: its first event holding
- * an entry (`firstEvent`); nothing for a missing file, one whose events hold none, or one Codex discards for
- * certain (`hookEventsOf`).
+ * The run the hooks file at `path` of the view names, as the derive refuses it under that path: its first event
+ * holding an entry (`firstEvent`); nothing for a missing file, one whose events hold none, or one Codex discards
+ * for certain (`hookEventsOf`).
  */
-export function hooksFileRun(path: string, named: string): ExternalRun | undefined {
-  const event = firstEvent(hookEventsOf(path));
+export function hooksFileRun(view: View, path: string): ExternalRun | undefined {
+  const event = firstEvent(hookEventsOf(view, path));
   if (event === undefined) return undefined;
 
   return {
     kind: "hook",
-    file: named,
+    file: path,
     key: fieldPath(HOOKS_KEY, event),
     effect: HOOKS_FILE_EFFECT,
     row: SETTINGS_ROW,
@@ -638,31 +609,52 @@ export function hooksFileRun(path: string, named: string): ExternalRun | undefin
 }
 
 /**
+ * The files Codex's layer walk reads over the view, from the project root down to the claim: each layer
+ * directory's `.codex/config.toml` and the hooks file beside it, and the main checkout's two for a linked worktree,
+ * whatever the `projects` table trusts (Codex reads a layer before it decides its trust). A launch looks each up,
+ * so what stands there is reached and declared, and a fenced run sees the layer where it stands.
+ */
+export function layerFiles(view: View, markers: readonly string[], trust: CheckoutTrust): string[] {
+  const linked = trust.kind === "linked" ? trust : undefined;
+
+  return layerDirectories(view, markers).flatMap((directory) => {
+    const folder = join(directory, PROJECT_LAYER_DIR);
+    const override =
+      linked === undefined ? undefined : hooksFolderOverride(view, linked, directory);
+
+    return [folder, ...(override === undefined ? [] : [override])].flatMap((dir) => [
+      join(dir, CONFIG_FILE),
+      hooksFileBeside(dir),
+    ]);
+  });
+}
+
+/**
  * The trusted project layers Codex loads as a stack, the project root's first (`discover_project_layers` in
  * config/src/loader/mod.rs): the layer of each directory from the project root (`layerDirectories`) down to the
- * workspace, loaded as `layerOf` loads it where the `projects` table trusts its directory, the project root, or the
- * checkout's trust root (`decision_for_dir`), as the fence does too since it lays the tree. A layer the table does
- * not trust is read and disabled, its parse error suppressed, so neither side applies it.
+ * workspace, loaded as `layerOf` loads it over the view where the `projects` table trusts its directory, the
+ * project root, or the checkout's trust root (`decision_for_dir`), as the fence does too since it binds the tree at
+ * the claim. A layer the table does not trust is read and disabled, its parse error suppressed, so neither side
+ * applies it.
  *
  * @throws {Error} a layer's file cannot be read or is not UTF-8 (Codex stops before any turn), or a trusted layer's
  *   is not TOML
  */
 export function trustedLayers(
   discovery: HomeDiscovery,
-  placement: Placement,
+  view: View,
   trust: CheckoutTrust,
 ): LayerStack<Layer> {
-  const directories = layerDirectories(placement, discovery.rootMarkers);
-  const projectRoot = directories[0] ?? placement.tree;
+  const directories = layerDirectories(view, discovery.rootMarkers);
+  const projectRoot = directories[0] ?? view.claim;
   const root = trustRootOf(trust);
   const linked = trust.kind === "linked" ? trust : undefined;
-  const view = fencedView(placement.workspace, placement.tree);
 
   return layerStack(
     directories.flatMap((directory) => {
-      const lookup = layerTrustLookup(placement, directory, projectRoot, root);
+      const lookup = layerTrustLookup(view, directory, projectRoot, root);
       const trusted = layerTrust(discovery.projects, lookup) === "trusted";
-      const layer = layerOf(placement, view, directory, trusted, linked);
+      const layer = layerOf(view, directory, trusted, linked);
 
       return layer !== undefined && trusted ? [layer] : [];
     }),
@@ -672,27 +664,16 @@ export function trustedLayers(
 /**
  * What the trusted project layers name that Codex would start outside the process: the first run table of the
  * layers' fold (the file named is the highest layer's setting the table), else the hooks file beside each layer
- * (`hooksFileRun`), the project root's first; nothing where none names one.
+ * (`hooksFileRun`, over the view), the project root's first; nothing where none names one.
  */
-export function projectLayerRun(
-  stack: LayerStack<Layer>,
-  placement: Placement,
-): ExternalRun | undefined {
+export function projectLayerRun(stack: LayerStack<Layer>, view: View): ExternalRun | undefined {
   if (stack.merged === undefined) return undefined;
 
   const run = externalRunOf(stack.merged.table, stack.merged.fileOf);
   if (run !== undefined) return run;
 
-  const view = fencedView(placement.workspace, placement.tree);
   for (const layer of stack.layers) {
-    // The hooks file too is opened by its complete name; one the walk finds no file at, or whose lookup this host
-    // refuses, is none (`discovery.rs` passes a metadata or read failure over).
-    const hooksNamed = hooksFileBeside(layer.hooksFolder);
-    const hooksPlaced = walkedOrNothing(hooksNamed, view);
-    const hooks =
-      hooksPlaced?.kind === "file" && hooksPlaced.hostPath !== undefined
-        ? hooksFileRun(hooksPlaced.hostPath, hooksNamed)
-        : undefined;
+    const hooks = hooksFileRun(view, hooksFileBeside(layer.hooksFolder));
     if (hooks !== undefined) return hooks;
   }
 

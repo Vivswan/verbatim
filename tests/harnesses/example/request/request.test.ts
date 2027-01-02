@@ -6,9 +6,17 @@
 // pinned live, in the sandbox tests. Every message names the step it renders, the turn, or the call its result
 // answers, and the one system block the profile's prompt, which `request --map` and `--check` read.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempDisposableSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import type { Step } from "../../../../src/atif/document/records.ts";
 import { ExternalRunError } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { Placement, Turn } from "../../../../src/harnesses/contract/records/records.ts";
@@ -371,4 +379,38 @@ test("a home whose hooks file names a command refuses the derive as ExternalRunE
 
   rmSync(file);
   expect(derive().messages).toEqual([userMessage("Thanks.", TURN)]);
+});
+
+// A derive reads the workspace through the placement's mount table, so it quotes what the harness has at the claim:
+// this host's own placement follows a link out of the workspace to the file on this host; a fence's table whose
+// fresh entry hides that file quotes nothing, as the fenced harness has nothing there; a table carrying the file at
+// its spelling quotes it again (GAPS symlink-out).
+test("the derive reads AGENTS.md through the placement's mount table: this host's placement follows a link out of the workspace, a fence's fresh entry hiding the target quotes nothing, and a table carrying the target at its spelling quotes it", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-example-derive-"));
+  const root = realpathSync(scratch.path);
+  const workspace = join(root, "workspace");
+  const shared = join(root, "shared.md");
+  mkdirSync(workspace);
+  writeFileSync(shared, "Shared rule.\n");
+  symlinkSync(join("..", "shared.md"), join(workspace, "AGENTS.md"));
+  const entry = `${sep}${root.split(sep)[1]}`;
+  const host: Placement = {
+    home: join(root, "home"),
+    userHome: join(root, "os-home"),
+    workspace,
+    tree: workspace,
+  };
+  const tree = { at: workspace, from: workspace };
+  const hidden: Placement = { ...host, mounts: { base: "host", fresh: [entry], binds: [tree] } };
+  const shown: Placement = {
+    ...host,
+    mounts: { base: "host", fresh: [entry], binds: [tree, { at: shared, from: shared }] },
+  };
+  const prompt = (placement: Placement): string | undefined =>
+    deriveRequest(sessionWith([user("Hi.")]), ownProfile(PROFILE), THANKS, placement, {})
+      .system?.[0]?.text;
+
+  expect(prompt(host)).toBe(`${PROFILE.prompt.text}\n\nShared rule.\n`);
+  expect(prompt(hidden)).toBe(PROFILE.prompt.text);
+  expect(prompt(shown)).toBe(`${PROFILE.prompt.text}\n\nShared rule.\n`);
 });

@@ -14,7 +14,6 @@ import type { Discovered } from "../../discovery/discovery.ts";
 import {
   builtEntry,
   type Configuration,
-  configurationOf,
   OWN_PROVIDER,
   type ProviderEntry,
   providerFor,
@@ -32,6 +31,7 @@ import {
   type SpelledModel,
   sameReference,
 } from "../../harness/records.ts";
+import { configurationUnder, type PreparedPlacement } from "../../launch/placement.ts";
 import type { AdmittedSession } from "../../session/admitted.ts";
 import { sessionModelColumn, sessionModelSpelling } from "../../session/write.ts";
 import {
@@ -321,15 +321,15 @@ interface RequestRoot {
 }
 
 // The root alone is resolved: the request is the root's; an unreachable trajectory, or a root naming a parent, is the
-// walk's to name (admitted).
+// walk's to name (admitted). The configuration is read under the prepared placement, as every stage reads it.
 export function requestRoot(
   given: SessionDocument,
   slots: SlotValues,
   discovered: Discovered,
-  environment: Readonly<Record<string, string>>,
+  prepared: PreparedPlacement,
 ): RequestRoot {
   refuseProjectOverrides(discovered.projectConfigurations());
-  const configuration = configurationOf(discovered.placement.userHome, environment);
+  const configuration = configurationUnder(prepared);
   const document = withProvider(
     given,
     configuration,

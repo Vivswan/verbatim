@@ -22,7 +22,7 @@ import {
   withDropped,
 } from "../../harnesses/contract/harness/harness.ts";
 import { HARNESSES, harnessNamed } from "../../harnesses/contract/harness/registry.ts";
-import type { SessionDocument, SessionTarget } from "../../harnesses/contract/records/records.ts";
+import type { Placement, SessionDocument } from "../../harnesses/contract/records/records.ts";
 import {
   type Binary,
   type HarnessRef,
@@ -211,14 +211,14 @@ export interface SessionProvider {
 export function reducedForProvider(
   plugin: Plugin,
   session: SessionDocument,
-  target: SessionTarget,
+  placement: Placement,
   drop: boolean,
   model?: RequestModel,
 ): Reduced {
   const { trajectory } = session;
   const refusal = drop
     ? refusalOf(plugin.name, trajectory, (reduced) =>
-        plugin.session.walk({ ...session, trajectory: reduced }, target, model),
+        plugin.session.walk({ ...session, trajectory: reduced }, placement, model),
       )
     : undefined;
   if (refusal === undefined) return { document: session, dropped: [], removed: new Map() };
@@ -284,10 +284,12 @@ export function requestModelOf(
 }
 
 /**
- * The provider a session runs under, as the write, the launch and the derive read it: the root's provider with its
- * source as the plug-in's `underProviders` settles it (a plug-in without the hook names its root's own record,
- * rootModelProvider), the identity whose profile serves it as `profileProvider` says, else the provider itself,
- * and the profile key's normalization of that identity (namedProvider).
+ * The provider a session runs under `placement`, as the write, the launch and the derive read it: the root's
+ * provider with its source as the plug-in's `underProviders` settles it (a plug-in without the hook names its
+ * root's own record, rootModelProvider), the identity whose profile serves it as `profileProvider` says, else the
+ * provider itself, and the profile key's normalization of that identity (namedProvider). The placement is the one
+ * the operation runs in, the api's to resolve once (a request's, `to`'s, a verify step's): its configuration reads
+ * the workspace's files under the tree bound at the claim, as the derive reads them.
  *
  * `model` is the request's model as requestModelOf settled it on the document as given, before any drop; none
  * means the document names none.
@@ -303,10 +305,10 @@ export function requestModelOf(
 export function sessionProvider(
   plugin: Plugin,
   session: SessionDocument,
-  target: SessionTarget & { readonly tree?: string },
+  placement: Placement,
   model: RequestModel | undefined,
 ): SessionProvider {
-  const resolution = plugin.session.underProviders?.(session, target, model);
+  const resolution = plugin.session.underProviders?.(session, placement, model);
   const root =
     resolution === undefined
       ? recordedRoot(rootModelProvider(session.trajectory))
@@ -314,7 +316,7 @@ export function sessionProvider(
   const served =
     root === undefined
       ? undefined
-      : (plugin.profileProvider?.(root, target, model) ?? root.provider);
+      : (plugin.profileProvider?.(root, placement, model) ?? root.provider);
   const provider = namedProvider(plugin, served);
   if (
     plugin.session.underProviders !== undefined &&

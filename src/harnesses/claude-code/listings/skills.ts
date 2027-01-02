@@ -1,17 +1,27 @@
 // The skill listing Claude Code puts in its system turn, computed from the placement as the harness computes it:
-// the skills under the config directory first, then the workspace's, each root by folder with letter case aside,
+// the skills under the config directory first, then the project roots' from the repository root down to the
+// workspace, each root by folder with letter case aside,
 // each entry its folder, the SKILL.md frontmatter name after it in parentheses where that differs, is accepted and
 // no earlier entry claimed it, with the description beside it, then the skills the binary itself bundles. The
 // bundled entries are the ones in the profile's cloned listing that no probe suite placed, since those are the
 // version's own; their names are claimed first, and a placement folder named as one takes its place. Each rule
 // names the binary it was measured on where that matters; the skills page states fewer of them (GAPS `skills`).
 
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { partitionWhen } from "@thi.ng/transducers";
 import { uniqBy } from "es-toolkit";
 import { firstLine } from "../../../sandbox/process/util.ts";
-import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
+import { GIT_MARKER } from "../../../shared/paths.ts";
+import {
+  homeViewOf,
+  identityOf,
+  isDirectoryAt,
+  isFileAt,
+  readdirAt,
+  readTextAt,
+  repositoryDirectoriesIn,
+  type View,
+} from "../../contract/placement/view.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { PROBE } from "../launch/probe.ts";
@@ -155,42 +165,102 @@ function isReservedFolder(name: string): boolean {
   return name.toLowerCase() === SYNCED_FOLDER || isReservedName(name);
 }
 
-// A regular file at the folder's path lists nothing, as a missing folder does. The folders are read in listing
-// order, and one whose real path `seen` holds lists nothing (a link to a folder listed already, as the harness
-// lists a directory once: a fenced check at 2.1.358 where the target sorted first; a link sorting before its target
-// is unmeasured) and adds its real path to it.
-function skillsIn(root: string, seen: Set<string>): Skill[] {
-  if (!isDirectorySync(root)) return [];
+/** One skill a root holds, and the root that holds it. */
+interface HeldSkill {
+  readonly skill: Skill;
+  readonly root: string;
+}
 
-  const skills: Skill[] = [];
-  for (const name of readdirSync(root).sort(compareListedNames)) {
+// The skills one root holds over the view, in listing order (by folder with letter case aside): a folder the page
+// reserves or refuses, one past the name cap, or one without a SKILL.md is none, as is one whose identity `seen`
+// holds (a link to a folder listed already, as the harness lists a directory once: a fenced check at 2.1.358 where
+// the target sorted first; a link sorting before its target is unmeasured); a regular file at the root's path holds
+// none, as a missing root does. `identityOf` names a folder's identity, which `seen` then holds.
+function skillsIn(
+  view: View,
+  root: string,
+  seen: Set<string>,
+  identityOf: (folder: string) => string,
+): HeldSkill[] {
+  if (!isDirectoryAt(view, root)) return [];
+
+  const held: HeldSkill[] = [];
+  const names = readdirAt(view, root)
+    .map((entry) => entry.name)
+    .sort(compareListedNames);
+  for (const name of names) {
     const folder = join(root, name);
     const file = join(folder, SKILL_FILE);
     if (isReservedFolder(name) || REFUSED_FOLDER.test(name) || name.length > NAME_CAP) continue;
-    if (!isDirectorySync(folder) || !isFileSync(file)) continue;
+    if (!isDirectoryAt(view, folder) || !isFileAt(view, file)) continue;
 
-    const real = realpathSync(folder);
-    if (seen.has(real)) continue;
-    seen.add(real);
+    const identity = identityOf(folder);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
 
-    const skill = skillOfText(readFileSync(file, "utf8"), name);
-    if (skill.listed) skills.push(skill);
+    const skill = skillOfText(readTextAt(view, file), name);
+    if (skill.listed) held.push({ skill, root });
   }
 
-  return skills;
+  return held;
 }
 
-/** The skills the placement holds as the harness lists them: the config directory's, then the workspace's, each root by folder with letter case aside, a folder listed once under its first root, a directory once by its real path. */
-export function placementSkills(placement: Placement): Skill[] {
+// The config directory's skills, read as the home is (`homeViewOf`): the fence lays the directory as a copy, a link
+// inside it kept (one folder with its target) and one out of it laid as what it reaches (a folder of its own), which
+// is what its identities say (`identityOf`: a laid folder is never a bound one).
+function configHeld(view: View, placement: Placement, seen: Set<string>): HeldSkill[] {
+  const homes = homeViewOf(view, placement);
+  const root = join(placement.home, CONFIG_SKILLS_DIR);
+
+  return skillsIn(homes, root, seen, (folder) => identityOf(homes, folder));
+}
+
+// The project roots' skills, each root's `.claude/skills` from the repository root (the nearest directory holding
+// a `.git` entry, a linked worktree's file included, so the walk stops at the worktree's root; the workspace alone
+// outside a repository) down to the workspace, the skills page's walk, unverified above the workspace (GAPS
+// `skills`); a folder by its identity inside the fence, so one two roots reach is loaded once, under the first.
+function projectHeld(view: View, seen: Set<string>): HeldSkill[] {
+  return repositoryDirectoriesIn(view, view.claim, [GIT_MARKER]).flatMap((directory) =>
+    skillsIn(view, join(directory, WORKSPACE_SKILLS_DIR), seen, (folder) =>
+      identityOf(view, folder),
+    ),
+  );
+}
+
+/**
+ * The skills the placement holds as the harness lists them, read through its view: the config directory's, then the
+ * project roots' from the repository root down to the workspace, each root by folder with letter case aside, a
+ * folder listed once under its first root and a directory once wherever it is reached.
+ *
+ * @throws {Error} two project roots hold one folder name, which the skills page says the listing qualifies by
+ *   directory, a form no capture measured (GAPS `skills`)
+ */
+export function placementSkills(view: View, placement: Placement): Skill[] {
   const seen = new Set<string>();
+  const config = configHeld(view, placement, seen);
+  const project = projectHeld(view, seen);
+  const shared = project.find((held, index) =>
+    project
+      .slice(0, index)
+      .some((other) => other.root !== held.root && other.skill.folder === held.skill.folder),
+  );
+  if (shared !== undefined) {
+    throw new Error(
+      `${shared.root} holds a skill folder named ${shared.skill.folder}, which a root above it holds too; the directory-qualified entry the skills page says the listing then carries is unmeasured (GAPS skills); run with --live`,
+    );
+  }
 
   return uniqBy(
-    [
-      ...skillsIn(join(placement.home, CONFIG_SKILLS_DIR), seen),
-      ...skillsIn(join(placement.tree, WORKSPACE_SKILLS_DIR), seen),
-    ],
+    [...config, ...project].map((held) => held.skill),
     (skill) => skill.folder,
   );
+}
+
+/** The reads `placementSkills` makes over `view`, refusing nothing, so a launch declares what they reached (`reachedBinds`). */
+export function skillReaches(view: View, placement: Placement): void {
+  const seen = new Set<string>();
+  configHeld(view, placement, seen);
+  projectHeld(view, seen);
 }
 
 /** A skill under the label the listing shows it by. */
@@ -292,6 +362,7 @@ export interface ListingParts {
  */
 export function listingParts(
   text: string,
+  view: View,
   placement: Placement,
   hidden: readonly string[] = [],
 ): ListingParts {
@@ -303,7 +374,7 @@ export function listingParts(
 
     return !PROBE_SKILL_NAMES.has(name) && !hidden.includes(name);
   });
-  const skills = placementSkills(placement);
+  const skills = placementSkills(view, placement);
   const folders = new Set(skills.map((skill) => skill.folder));
   const placed = labeled(skills, new Set(bundled.map(nameOfEntry))).map(entryOf);
 
@@ -311,8 +382,13 @@ export function listingParts(
 }
 
 // The listing's entries as one list, the placement's first (`listingParts`).
-function listingEntries(text: string, placement: Placement, hidden: readonly string[]): string[] {
-  const { placed, bundled } = listingParts(text, placement, hidden);
+function listingEntries(
+  text: string,
+  view: View,
+  placement: Placement,
+  hidden: readonly string[],
+): string[] {
+  const { placed, bundled } = listingParts(text, view, placement, hidden);
 
   return [...placed, ...bundled];
 }
@@ -324,6 +400,7 @@ function listingEntries(text: string, placement: Placement, hidden: readonly str
  */
 export function withSkillListing(
   text: string,
+  view: View,
   placement: Placement,
   hidden: readonly string[] = [],
   entries?: readonly string[],
@@ -331,7 +408,7 @@ export function withSkillListing(
   const section = listingSectionOf(text);
   if (section === undefined) return text;
 
-  const listed = entries ?? listingEntries(text, placement, hidden);
+  const listed = entries ?? listingEntries(text, view, placement, hidden);
   const before = text.slice(0, section.start).replace(/\n\n$/, "");
   const listing = listed.length === 0 ? "" : `${SKILLS_HEADER}${SECTION_GAP}${listed.join("\n")}`;
 

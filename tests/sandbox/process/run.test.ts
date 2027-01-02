@@ -30,6 +30,7 @@ import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
+import { viewOf } from "../../../src/harnesses/contract/placement/view.ts";
 import type {
   Binary,
   Placement,
@@ -46,6 +47,7 @@ import {
 } from "../../../src/harnesses/example/harness/records.ts";
 import { PROBE } from "../../../src/harnesses/example/launch/probe.ts";
 import {
+  agentsText,
   deriveRequest,
   promptFor,
   requestOf,
@@ -202,7 +204,7 @@ test("a tool turn: the tool reads the placed file, its result opens the second r
   const midway = documentWith(steps.slice(0, 2));
   const framing = {
     harness: { name: EXAMPLE_NAME, version: EXAMPLE_VERSION },
-    prompt: promptFor(EXAMPLE_PROMPT, sandbox.workspace),
+    prompt: promptFor(EXAMPLE_PROMPT, agentsText(viewOf(sandboxPlacement(sandbox)))),
     tools: EXAMPLE_TOOLS,
     compactionPrompt: EXAMPLE_COMPACTION_PROMPT,
   };

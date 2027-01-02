@@ -24,12 +24,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { copy } from "fs-extra/esm";
 import type { Placement } from "../../harnesses/contract/records/records.ts";
-import { isMissing, isUnreached, within } from "../../shared/paths.ts";
-import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
+import { isMissing, isUnreached, rebased, within } from "../../shared/paths.ts";
+import {
+  isRunning,
+  type TempRoot,
+  tempParent,
+  tempRoot,
+  tempRootUnder,
+} from "../../shared/temp.ts";
 import {
   type HomeLayout,
   type Laid,
@@ -86,8 +92,9 @@ export function sandboxPlacement(paths: SandboxPaths): Placement {
 
 /**
  * The session's `files` under `home`, as the plug-in lists them, copied under `root` at their paths under `home`, so
- * the plug-in's own reader reads the session there as it stood. A parent a copy needs is made, and a link is copied
- * as its target's bytes, since the target may sit outside the home the fence shows.
+ * the plug-in's own reader reads the session there as it stood; the copies' paths, in the files' order. A parent a
+ * copy needs is made, and a link is copied as its target's bytes, since the target may sit outside the home the
+ * fence shows.
  *
  * @throws {Error} a listed file is outside `home`, refused before anything is written
  */
@@ -95,20 +102,43 @@ export async function copySession(
   files: readonly string[],
   home: string,
   root: string,
-): Promise<void> {
+): Promise<string[]> {
   const outside = files.find((file) => !within(home, file));
   if (outside !== undefined) {
     throw new Error(`the session file ${outside} is listed outside its home ${home}`);
   }
 
+  const copies: string[] = [];
   for (const file of files) {
-    await copy(file, join(root, relative(home, file)), { dereference: true });
+    const target = rebased(file, home, root);
+    await copy(file, target, { dereference: true });
+    copies.push(target);
   }
+
+  return copies;
 }
 
+/** The homes a sandbox lays under its root, with the config and temp directories beside them: what a fenced run's HOME, XDG_CONFIG_HOME and temp variables name. */
+export type LaidHomes = Pick<SandboxPaths, "userHome" | "home" | "configDir" | "tempDir">;
+
 // The default harness home is the plug-in's own under the user home; one placed anywhere else would be written outside
-// the tree the sandbox removes. A home apart sits beside the user home, where nothing laid under it can land. The
-// tree is the sandbox's own under the root, or the caller's directory as given.
+// the tree the sandbox removes. A home apart sits beside the user home, where nothing laid under it can land.
+function homesUnder(
+  root: string,
+  layout: HomeLayout,
+  homeUnder: (userHome: string) => string,
+): LaidHomes {
+  const userHome = join(root, USER_HOME_DIR);
+  const home = layout === "apart" ? join(root, APART_HOME_DIR) : resolve(homeUnder(userHome));
+  if (!within(userHome, home) && layout === "default") {
+    throw new Error(`the harness home ${home} is not under the sandbox's user home ${userHome}`);
+  }
+
+  return { userHome, home, configDir: join(userHome, CONFIG_DIR), tempDir: join(root, TEMP_DIR) };
+}
+
+// The homes under the root (`homesUnder`), and the tree: the sandbox's own under the root, or the caller's directory
+// as given.
 function pathsUnder(
   root: string,
   runtimeDir: string,
@@ -116,25 +146,25 @@ function pathsUnder(
   homeUnder: (userHome: string) => string,
   workspace: SandboxWorkspace,
 ): SandboxPaths {
-  const userHome = join(root, USER_HOME_DIR);
-  const home = layout === "apart" ? join(root, APART_HOME_DIR) : resolve(homeUnder(userHome));
-  if (!within(userHome, home) && layout === "default") {
-    throw new Error(`the harness home ${home} is not under the sandbox's user home ${userHome}`);
-  }
-
   const own = join(root, WORKSPACE_DIR);
-  const tree = workspace.kind === "bound" ? workspace.tree : own;
 
   return {
     root,
-    userHome,
-    home,
-    configDir: join(userHome, CONFIG_DIR),
-    tempDir: join(root, TEMP_DIR),
+    ...homesUnder(root, layout, homeUnder),
     runtimeDir,
     workspace: workspace.claim ?? own,
-    tree,
+    tree: workspace.kind === "bound" ? workspace.tree : own,
   };
+}
+
+/**
+ * The homes a sandbox of `layout` lays, as `makeHome` lays them under the root it makes next, here named by the
+ * root's prefix alone under the temp parent, nothing made: where a fenced run finds its user home, its harness home
+ * (`homeUnder` the user home, or apart), its config directory and its temp directory, at the depth the run inside
+ * finds them, so a derive resolving a path against the fenced homes lands where the run will.
+ */
+export function laidHomes(layout: HomeLayout, homeUnder: (userHome: string) => string): LaidHomes {
+  return homesUnder(join(tempParent(), ROOT_PREFIX), layout, homeUnder);
 }
 
 // The workspace's files are laid at the tree, whatever path the run claims for it.

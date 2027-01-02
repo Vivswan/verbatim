@@ -8,11 +8,11 @@
 // labels spell; the grammar picks the strings to ask about and refuses none, since what agy prints is the table
 // (GAPS `model-labels`).
 
-import { readFile } from "node:fs/promises";
 import { type Options, parse } from "csv-parse/sync";
 import { omit, unionBy, uniq } from "es-toolkit";
 import type { ModelLabel } from "../../../profile/store/records.ts";
 import type { ListingInput } from "../../contract/harness/harness.ts";
+import { hostView, readFileAt } from "../../contract/placement/view.ts";
 
 // The arguments under which agy prints its listing.
 const MODELS_ARGS: readonly string[] = ["models"];
@@ -108,7 +108,7 @@ export async function listingsOf(
  * @throws {Error} the binary spells no label, or a listing failed or printed no model line
  */
 export async function modelLabels(input: ListingInput): Promise<readonly ModelLabel[]> {
-  const candidates = labelCandidates((await readFile(input.binary.path)).toString("latin1"));
+  const candidates = labelCandidates(readFileAt(hostView(), input.binary.path).toString("latin1"));
   if (candidates.length === 0) {
     throw new Error(
       `${input.binary.path} spells no model label, so agy's listing cannot be asked for its labels`,

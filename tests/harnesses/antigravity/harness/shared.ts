@@ -169,12 +169,7 @@ export async function requestFor(
   placement: Placement,
   values: SlotValues,
 ): Promise<Request> {
-  const target = {
-    home: placement.home,
-    userHome: placement.userHome,
-    workspace: placement.workspace,
-  };
-  const { document: reduced } = await reduceSession(harness, document, profile, target, true);
+  const { document: reduced } = await reduceSession(harness, document, profile, placement, true);
 
   return deriveRequest(reduced, ownProfile(profile), turn, placement, values);
 }

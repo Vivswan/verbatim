@@ -11,6 +11,7 @@ import {
   skillOfText,
   withSkillListing,
 } from "../../../../src/harnesses/claude-code/listings/skills.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withScratch } from "../harness/fixtures.ts";
@@ -39,8 +40,8 @@ test("a regular file at a skills folder's path lists no skills, and the bundled 
     writeFileSync(join(home, "skills"), "not a folder\n");
     const placement = placedAt(home, workspace);
 
-    expect(placementSkills(placement)).toEqual([]);
-    expect(withSkillListing(CLONED, placement)).toBe(
+    expect(placementSkills(viewOf(placement), placement)).toEqual([]);
+    expect(withSkillListing(CLONED, viewOf(placement), placement)).toBe(
       [
         "# Environment",
         "You are powered by the model m.",
@@ -113,12 +114,56 @@ test("the placement's skills come config directory first, then workspace, each b
     skill(join(workspace, ".claude", "skills"), "Beta", "name: Beta\ndescription: Second by name");
     skill(join(workspace, ".claude", "skills"), "nod", "name: nod\ndescription: The workspace nod");
     skill(join(home, "skills"), "nod", "name: nod\ndescription: Nods");
-    expect(placementSkills(placedAt(home, workspace))).toEqual([
+    expect(placementSkills(viewOf(placedAt(home, workspace)), placedAt(home, workspace))).toEqual([
       { folder: "nod", name: "nod", description: "Nods", listed: true },
       { folder: "alpha", name: "alpha", description: "First by name", listed: true },
       { folder: "Beta", name: "Beta", description: "Second by name", listed: true },
       { folder: "tally", name: "tally", description: "Counts the notes", listed: true },
     ]);
+  });
+});
+
+// The skills page: project skills load from `.claude/skills/` in the cwd and every parent up to the repository
+// root, the root's first; a folder two roots reach through a link loads once; a name two roots hold lists a
+// directory-qualified entry no capture measured, so it refuses (GAPS `skills`).
+test("project skills come from every .claude/skills from the repository root down to the workspace, a linked folder once; a name two roots hold refuses", async () => {
+  await withScratch((scratch) => {
+    const home = join(scratch, "home");
+    const repo = join(scratch, "repo");
+    const workspace = join(repo, "packages", "web");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    skill(
+      join(scratch, ".claude", "skills"),
+      "outside",
+      "name: outside\ndescription: Above the root",
+    );
+    skill(join(repo, ".claude", "skills"), "deploy", "name: deploy\ndescription: The root deploy");
+    skill(join(repo, "packages", ".claude", "skills"), "mid", "name: mid\ndescription: Between");
+    skill(
+      join(workspace, ".claude", "skills"),
+      "near",
+      "name: near\ndescription: The workspace near",
+    );
+    symlinkSync(
+      join(repo, ".claude", "skills", "deploy"),
+      join(workspace, ".claude", "skills", "deploy-link"),
+    );
+    const placement = placedAt(home, workspace);
+
+    expect(placementSkills(viewOf(placement), placement)).toEqual([
+      { folder: "deploy", name: "deploy", description: "The root deploy", listed: true },
+      { folder: "mid", name: "mid", description: "Between", listed: true },
+      { folder: "near", name: "near", description: "The workspace near", listed: true },
+    ]);
+
+    skill(
+      join(workspace, ".claude", "skills"),
+      "deploy",
+      "name: deploy\ndescription: The near deploy",
+    );
+    expect(() => placementSkills(viewOf(placement), placement)).toThrow(
+      "holds a skill folder named deploy",
+    );
   });
 });
 
@@ -131,7 +176,9 @@ test("the cloned listing keeps the bundled entries, drops the probe's skill, and
       "tally",
       "name: tally\ndescription: Counts the notes",
     );
-    expect(withSkillListing(CLONED, placedAt(home, workspace))).toBe(
+    expect(
+      withSkillListing(CLONED, viewOf(placedAt(home, workspace)), placedAt(home, workspace)),
+    ).toBe(
       [
         "# Environment",
         "You are powered by the model m.",
@@ -139,9 +186,13 @@ test("the cloned listing keeps the bundled entries, drops the probe's skill, and
         "Today's date is 2026-03-04.",
       ].join("\n\n"),
     );
-    expect(withSkillListing("No listing here.", placedAt(home, workspace))).toBe(
-      "No listing here.",
-    );
+    expect(
+      withSkillListing(
+        "No listing here.",
+        viewOf(placedAt(home, workspace)),
+        placedAt(home, workspace),
+      ),
+    ).toBe("No listing here.");
   });
 });
 
@@ -151,21 +202,25 @@ test("a listing left with no skill drops its section; a description over two lin
     const workspace = join(scratch, "work");
     const inside =
       "# Environment\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(inside, placedAt(home, workspace))).toBe(
-      "# Environment\n\nToday's date is 2026-03-04.",
-    );
+    expect(
+      withSkillListing(inside, viewOf(placedAt(home, workspace)), placedAt(home, workspace)),
+    ).toBe("# Environment\n\nToday's date is 2026-03-04.");
     const atStart =
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(atStart, placedAt(home, workspace))).toBe(
-      "Today's date is 2026-03-04.",
-    );
+    expect(
+      withSkillListing(atStart, viewOf(placedAt(home, workspace)), placedAt(home, workspace)),
+    ).toBe("Today's date is 2026-03-04.");
     const atEnd =
       "# Environment\n\nThe following skills are available for use with the Skill tool:\n\n- greet: Greets the probe";
-    expect(withSkillListing(atEnd, placedAt(home, workspace))).toBe("# Environment");
+    expect(
+      withSkillListing(atEnd, viewOf(placedAt(home, workspace)), placedAt(home, workspace)),
+    ).toBe("# Environment");
 
     const twoLines =
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe\n- long: First line\n  second line\n\nToday's date is 2026-03-04.";
-    expect(withSkillListing(twoLines, placedAt(home, workspace))).toBe(
+    expect(
+      withSkillListing(twoLines, viewOf(placedAt(home, workspace)), placedAt(home, workspace)),
+    ).toBe(
       "The following skills are available for use with the Skill tool:\n\n- long: First line\n  second line\n\nToday's date is 2026-03-04.",
     );
   });
@@ -207,10 +262,11 @@ test("a skill the model may not invoke, one with a paths glob, and folders the s
       "anthropic-skills:extra",
       "name: reserved-too\ndescription: Reserved",
     );
-    expect(placementSkills(placedAt(home, workspace)).map((item) => item.name)).toEqual([
-      "everywhere",
-      "listed",
-    ]);
+    expect(
+      placementSkills(viewOf(placedAt(home, workspace)), placedAt(home, workspace)).map(
+        (item) => item.name,
+      ),
+    ).toEqual(["everywhere", "listed"]);
   });
 });
 
@@ -235,6 +291,7 @@ test("the listing shows angle brackets as entities, then cuts the text at 1,536 
     );
     const listing = withSkillListing(
       "The following skills are available for use with the Skill tool:\n\n- greet: Greets the probe",
+      viewOf(placedAt(home, workspace)),
       placedAt(home, workspace),
     );
     const lines = listing.split("\n");
@@ -312,7 +369,9 @@ test("the listing names a skill by its folder, the frontmatter name in parenthes
     // path (a fenced check at 2.1.358, exact).
     symlinkSync("exact", join(own, "linked"));
 
-    expect(withSkillListing(CLONED, placedAt(home, workspace))).toBe(
+    expect(
+      withSkillListing(CLONED, viewOf(placedAt(home, workspace)), placedAt(home, workspace)),
+    ).toBe(
       [
         "# Environment",
         "You are powered by the model m.",

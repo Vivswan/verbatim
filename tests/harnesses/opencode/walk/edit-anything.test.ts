@@ -1874,7 +1874,12 @@ for (const entry of CASES) {
       expect(thrown, entry.name).toBeInstanceOf(UnwritableDocumentError);
       expect((thrown as UnwritableDocumentError).path).toBe(entry.unwritable);
       expect(() =>
-        walk(entry.document, { home: WORKSPACE, userHome: WORKSPACE, workspace: WORKSPACE }),
+        walk(entry.document, {
+          home: WORKSPACE,
+          userHome: WORKSPACE,
+          workspace: WORKSPACE,
+          tree: WORKSPACE,
+        }),
       ).toThrow(UnwritableDocumentError);
       return;
     }

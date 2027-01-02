@@ -6,11 +6,18 @@
 // its deny list, else everything. Every rule here is what the 2.1.353 binary showed on a placement authored for it;
 // the sub-agents page names the files and the fields and not the rendering.
 
-import { type Dirent, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { partitionWhen } from "@thi.ng/transducers";
 import { differenceBy, uniqBy } from "es-toolkit";
-import { isDirectorySync, isFileSync, pathsUnder } from "../../../shared/fs.ts";
+import {
+  homeViewOf,
+  isDirectoryAt,
+  isFileAt,
+  type ListedEntry,
+  pathsUnderAt,
+  readTextAt,
+  type View,
+} from "../../contract/placement/view.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { compareListedNames } from "../harness/records.ts";
 import { FRONTMATTER, fieldsOf } from "./frontmatter.ts";
@@ -74,15 +81,15 @@ export function agentOfText(text: string, fallback: string): Agent {
 // both roots are read recursively, a subfolder changing nothing of an agent's identity; measured on 2.1.358 with a
 // file under a subfolder of the workspace's root). A regular file at the root's path lists nothing, as a missing
 // root does.
-function agentsIn(root: string): Agent[] {
-  if (!isDirectorySync(root)) return [];
+function agentsIn(view: View, root: string): Agent[] {
+  if (!isDirectoryAt(view, root)) return [];
 
   // A link to a file counts as the file it reaches (measured on 2.1.358 against the recorder: a linked agent file
   // stood in the listing).
-  const named = (entry: Dirent): boolean =>
-    entry.name.endsWith(AGENT_SUFFIX) && isFileSync(join(entry.parentPath, entry.name));
-  const agents = pathsUnder(root, named).map((file) =>
-    agentOfText(readFileSync(join(root, file), "utf8"), basename(file, AGENT_SUFFIX)),
+  const named = (entry: ListedEntry & { readonly path: string }): boolean =>
+    entry.name.endsWith(AGENT_SUFFIX) && isFileAt(view, entry.path);
+  const agents = pathsUnderAt(view, root, named).map((file) =>
+    agentOfText(readTextAt(view, join(root, file)), basename(file, AGENT_SUFFIX)),
   );
 
   // A name defined twice under one root keeps its last definition in path order (measured on 2.1.358 with five
@@ -92,11 +99,11 @@ function agentsIn(root: string): Agent[] {
 }
 
 /** The agents the placement holds as the harness lists them: the workspace's, then the config directory's, a name listed once under its first root. */
-export function placementAgents(placement: Placement): Agent[] {
+export function placementAgents(view: View, placement: Placement): Agent[] {
   return uniqBy(
     [
-      ...agentsIn(join(placement.tree, WORKSPACE_AGENTS_DIR)),
-      ...agentsIn(join(placement.home, CONFIG_AGENTS_DIR)),
+      ...agentsIn(view, join(view.claim, WORKSPACE_AGENTS_DIR)),
+      ...agentsIn(homeViewOf(view, placement), join(placement.home, CONFIG_AGENTS_DIR)),
     ],
     (agent) => agent.name,
   );
@@ -140,11 +147,11 @@ function listingOf(text: string): Listing | undefined {
  * merged entries (a description may hold a blank line, where a reparse of the rendered lines would stop short).
  * Text without a listing is returned as it is, with no types.
  */
-export function agentListingOf(text: string, placement: Placement): AgentListing {
+export function agentListingOf(text: string, view: View, placement: Placement): AgentListing {
   const listing = listingOf(text);
   if (listing === undefined) return { text, types: [] };
 
-  const own = placementAgents(placement);
+  const own = placementAgents(view, placement);
   const bundled = differenceBy(listing.entries, own, (agent) => agent.name);
   const entries = [...own, ...bundled].sort((a, b) => compareListedNames(a.name, b.name));
   const lines = [...entries.map((agent) => agent.line), ...listing.rest];

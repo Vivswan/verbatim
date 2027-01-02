@@ -5,14 +5,11 @@
 // The platform package on npm holds the binary; the wrapper package only holds a launcher, so the fetch takes the
 // platform package directly, and `latest` is the version its `latest` tag names.
 
-import { readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { identity, pick } from "es-toolkit";
+import { identity, pick, uniqBy } from "es-toolkit";
 import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
-import { isFile, isFileSync } from "../../../shared/fs.ts";
-import { isJsonObject, type JsonObject, jsonFileOf, loadedJson } from "../../../shared/json.ts";
-import { isMissing } from "../../../shared/paths.ts";
+import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   CompactInput,
   ContinuousInput,
@@ -28,12 +25,27 @@ import {
   hostPlatform,
   npmLaunch,
 } from "../../contract/harness/launch.ts";
+import {
+  homeViewOf,
+  hostView,
+  isFileAt,
+  isMissingCode,
+  reachedBinds,
+  readdirAt,
+  type View,
+  viewOf,
+} from "../../contract/placement/view.ts";
 import type { Endpoint, Placement, Rebind, Roots } from "../../contract/records/records.ts";
 import { isDefaultLayout } from "../../contract/records/records.ts";
 import { CONFIG_DIR_VARIABLE, HARNESS_NAME, homeUnder, SETTINGS_FILE } from "../harness/records.ts";
-import { underAutomount } from "../request/settings.ts";
+import { placementAgents } from "../listings/agents.ts";
+import { skillReaches } from "../listings/skills.ts";
+import { instructionReaches } from "../request/blocks.ts";
+import { placementPaths } from "../request/derive.ts";
+import { jsonFileAt, settingsReaches, underAutomount } from "../request/settings.ts";
 import { sessionPath } from "../session/locate.ts";
 import { firstChainRow, lastRowEffort, readRows } from "../store/rows.ts";
+import { gitEntryAbove } from "./git.ts";
 
 const BINARY_NAME = "claude";
 const PLATFORM_PACKAGE_PREFIX = "@anthropic-ai/claude-code-";
@@ -196,9 +208,9 @@ export async function seed(_home: string): Promise<void> {}
 function managedDirectoryFiles(dir: string): string[] {
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = readdirAt(hostView(), dir).map((entry) => entry.name);
   } catch (error) {
-    if (isMissing(error)) return [];
+    if (isMissingCode(error)) return [];
 
     throw error;
   }
@@ -207,7 +219,7 @@ function managedDirectoryFiles(dir: string): string[] {
     .filter((name) => name.endsWith(".json") && !name.startsWith("."))
     .sort()
     .map((name) => join(dir, name))
-    .filter((path) => isFileSync(path));
+    .filter((path) => isFileAt(hostView(), path));
 }
 
 // The managed settings files the binary reads under `root`: the file, then the directory's; none off a platform without one.
@@ -230,7 +242,7 @@ function managedSettingsFiles(root: string | undefined): string[] {
  */
 export function refuseManagedConnection(root: string | undefined): void {
   for (const file of managedSettingsFiles(root)) {
-    const env = jsonFileOf(file)?.env;
+    const env = jsonFileAt(hostView(), file)?.env;
     if (!isJsonObject(env)) continue;
 
     const set = CONNECTION_VARIABLES.find((name) => env[name] !== undefined);
@@ -264,7 +276,7 @@ function customHeaderLines(endpoint: Endpoint): string {
 // another, a session resumed through another surface); none where the session is not written yet (a start under
 // the id), so the binary's own headless default stands. The rows stream by, and the first chain row ends the read.
 async function storedEntrypoint(path: string): Promise<string | undefined> {
-  if (!(await isFile(path))) return undefined;
+  if (!isFileAt(hostView(), path)) return undefined;
 
   for await (const { row } of readRows(path)) {
     const first = firstChainRow([row]);
@@ -274,11 +286,15 @@ async function storedEntrypoint(path: string): Promise<string | undefined> {
   return undefined;
 }
 
-// The user file as the harness's own `-p` run reads it: one that is not a JSON object is skipped and the run goes
-// on (the settings page); one it cannot read is taken as skipped too, unmeasured (the gaps row); the derive refuses
-// such a file by its path on its own side.
-function skippableSettings(file: string): JsonObject | undefined {
-  return loadedJson(file, file, () => true);
+// The user file as the harness's own `-p` run reads it, through the view the home is read by: one that is not a JSON
+// object is skipped and the run goes on (the settings page); one it cannot read is taken as skipped too, unmeasured
+// (the gaps row); the derive refuses such a file by its path on its own side.
+function skippableSettings(view: View, file: string): JsonObject | undefined {
+  try {
+    return jsonFileAt(view, file);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -290,15 +306,35 @@ function skippableSettings(file: string): JsonObject | undefined {
  * missing path, and a file the harness's own run skips are none.
  */
 export function configuredPaths(placement: Placement): readonly Rebind[] {
-  const permissions = skippableSettings(join(placement.home, SETTINGS_FILE))?.permissions;
-  const directories = isJsonObject(permissions) ? permissions.additionalDirectories : undefined;
-  if (!Array.isArray(directories)) return [];
-
-  return directories.flatMap((entry) =>
-    typeof entry === "string" && isAbsolute(entry)
-      ? (configuredRebind(placement, entry, ["directory"], underAutomount) ?? [])
-      : [],
+  const view = viewOf(placement);
+  const settings = skippableSettings(
+    homeViewOf(view, placement),
+    join(placement.home, SETTINGS_FILE),
   );
+  const permissions = settings?.permissions;
+  const directories = isJsonObject(permissions) ? permissions.additionalDirectories : undefined;
+  const configured = Array.isArray(directories)
+    ? directories.flatMap((entry) =>
+        typeof entry === "string" && isAbsolute(entry)
+          ? (configuredRebind(placement, entry, ["directory"], underAutomount) ?? [])
+          : [],
+      )
+    : [];
+  // What the derive's own walk reaches outside the workspace, over the one view: an instruction file above the workspace
+  // (GAPS `ancestors`), a skill root above it (GAPS `skills`), the target of a link a workspace file, skill or agent
+  // makes out of it (GAPS `symlink-out`), and the `.git` entry the git line's walk finds above the claim (`gitRule`).
+  // A place both lists name is bound once, as the configured entry.
+  const reached = reachedBinds(viewOf(placement, placementPaths(placement)), [
+    (view) => instructionReaches(view, placement),
+    (view) => settingsReaches(view, placement),
+    (view) => skillReaches(view, placement),
+    (view) => placementAgents(view, placement),
+    (view) => {
+      gitEntryAbove(view);
+    },
+  ]);
+
+  return uniqBy([...configured, ...reached], (bind) => bind.at);
 }
 
 /**
@@ -311,7 +347,7 @@ export function configuredPaths(placement: Placement): readonly Rebind[] {
  */
 export function refuseManagedTemp(root: string | undefined): void {
   for (const file of managedSettingsFiles(root)) {
-    const env = jsonFileOf(file)?.env;
+    const env = jsonFileAt(hostView(), file)?.env;
     if (isJsonObject(env) && env[TEMP_VARIABLE] !== undefined) {
       throw new Error(
         `${file} sets ${TEMP_VARIABLE}, which outranks the launcher's ${SETTINGS_FLAG}, so the run's scratch would leave the sandbox`,
@@ -382,7 +418,7 @@ export async function turnArgs(
   environment: NodeJS.ProcessEnv,
 ): Promise<string[]> {
   const path = sessionPath(turn.home, turn.workspace, turn.sessionId);
-  const exists = await isFile(path);
+  const exists = isFileAt(hostView(), path);
   const effort = exists ? await storedEffort(path) : undefined;
 
   return [

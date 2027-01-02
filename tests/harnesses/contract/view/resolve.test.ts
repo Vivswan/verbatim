@@ -300,7 +300,7 @@ test("a link in the tree back to the tree's own host path resolves there under a
   writeFileSync(rule, "rule");
   symlinkSync(join(tree, "config"), join(tree, ".agents"));
   const entry = `${sep}${real.split(sep)[1] ?? ""}`;
-  const view = fencedView(work, tree, [], entry);
+  const view = fencedView(work, tree, entry);
 
   expect(resolvePath(join(work, ".agents", "rule.md"), view)).toMatchObject({
     kind: "file",
@@ -310,7 +310,7 @@ test("a link in the tree back to the tree's own host path resolves there under a
   });
   expect(namesIn(real, view)?.sort()).toEqual(["checkout", "work"]);
   const nested = join(tree, "sub");
-  const under = fencedView(nested, tree, [], entry);
+  const under = fencedView(nested, tree, entry);
   expect(resolvePath(rule, under)).toMatchObject({ kind: "missing" });
   expect(resolvePath(join(nested, "config", "rule.md"), under)).toMatchObject({
     kind: "file",
@@ -320,10 +320,9 @@ test("a link in the tree back to the tree's own host path resolves there under a
 
 // A listing inside the fence holds the layer's own entries and the next name toward each mount below: a fresh
 // directory the claim's next name alone, a host-backed ancestor its own entries with the fresh entry's name beside
-// them, the tree's root its own entries; nothing where no directory stands. A home laid apart under the claim is
-// this host's at its own path, listed among the claim's names and read there, where the same view without it
-// shows the tree's; one at the claim or outside it changes nothing.
-test("namesIn lists a directory as the fence shows it, and a home laid apart under the claim is this host's there", () => {
+// them, the tree's root its own entries; nothing where no directory stands. A home under the claim on this host is
+// the tree's there: the fence lays the homes under the sandbox's root, never over the tree.
+test("namesIn lists a directory as the fence shows it, the tree standing whole at the claim, a host home under it included", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
   const real = realpathSync(scratch.path);
   const tree = join(real, "tree");
@@ -347,79 +346,9 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
   const home = join(work, "home");
   mkdirSync(home, { recursive: true });
   writeFileSync(join(home, "x"), "host");
-  writeFileSync(join(work, "hostonly"), "");
-  const apart = fencedView(work, tree, [home]);
-  expect(namesIn(work, apart)?.sort()).toEqual(["a", "b", "f", "home"]);
-  expect(namesIn(home, apart)).toEqual(["x"]);
-  expect(resolvePath(join(home, "x"), apart)).toMatchObject({
-    kind: "file",
-    layer: "host",
-    hostPath: join(home, "x"),
-  });
-  expect(resolvePath(join(work, "f"), apart)).toMatchObject({
-    kind: "file",
-    layer: "tree",
-    hostPath: join(tree, "f"),
-  });
-  expect(resolvePath(join(home, "x"), fencedView(work, tree))).toMatchObject({
-    kind: "missing",
-    layer: "tree",
-  });
-  expect(namesIn(work, fencedView(work, tree, [work, real]))?.sort()).toEqual(["a", "b", "f"]);
-  // A home apart that stands nowhere on this host is no mount; one below a directory the tree lacks reaches through
-  // a fresh chain, and below one the tree holds, the tree's entries stand beside it.
-  expect(namesIn(work, fencedView(work, tree, [join(work, "ghost")]))?.sort()).toEqual([
-    "a",
-    "b",
-    "f",
-  ]);
-  const deep = join(work, "people", "alex");
-  mkdirSync(deep, { recursive: true });
-  writeFileSync(join(deep, "y"), "host");
-  const below = fencedView(work, tree, [deep]);
-  expect(namesIn(work, below)?.sort()).toEqual(["a", "b", "f", "people"]);
-  expect(namesIn(join(work, "people"), below)).toEqual(["alex"]);
-  expect(resolvePath(join(deep, "y"), below)).toMatchObject({
-    kind: "file",
-    layer: "host",
-    hostPath: join(deep, "y"),
-  });
-  expect(resolvePath(join(work, "people", "other"), below)).toMatchObject({ kind: "missing" });
-  mkdirSync(join(tree, "people", "other"), { recursive: true });
-  expect(namesIn(join(work, "people"), fencedView(work, tree, [deep]))?.sort()).toEqual([
-    "alex",
-    "other",
-  ]);
-  // Two homes under one directory the tree lacks share its fresh chain, and a home under another is that one's.
-  const other = join(work, "homes", "b", "user");
-  const inner = join(deep, "sub", "inner");
-  for (const directory of [join(work, "homes", "a", "home"), other, inner]) {
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, "z"), "host");
-  }
-  const shared = fencedView(work, tree, [join(work, "homes", "a", "home"), other, deep, inner]);
-  expect(namesIn(join(work, "homes"), shared)?.sort()).toEqual(["a", "b"]);
-  for (const file of [join(work, "homes", "a", "home", "z"), join(other, "z"), join(inner, "z")]) {
-    expect(resolvePath(file, shared), file).toMatchObject({
-      kind: "file",
-      layer: "host",
-      hostPath: file,
-    });
-  }
-  expect(namesIn(join(deep, "sub"), shared)).toEqual(["inner"]);
-  // A home apart that is itself a link is its real directory there, never followed into the tree.
-  mkdirSync(join(work, "real-home"), { recursive: true });
-  writeFileSync(join(work, "real-home", "w"), "host");
-  mkdirSync(join(tree, "real-home"), { recursive: true });
-  writeFileSync(join(tree, "real-home", "w"), "laid");
-  symlinkSync("real-home", join(work, "link-home"));
-  expect(
-    resolvePath(join(work, "link-home", "w"), fencedView(work, tree, [join(work, "link-home")])),
-  ).toMatchObject({
-    kind: "file",
-    layer: "host",
-    hostPath: join(work, "real-home", "w"),
-  });
+  const bound = fencedView(work, tree);
+  expect(namesIn(work, bound)?.sort()).toEqual(["a", "b", "f"]);
+  expect(resolvePath(join(home, "x"), bound)).toMatchObject({ kind: "missing", layer: "tree" });
   // The tree's layer names a link by its own name, unfollowed, and its lookup walks the link's text as the kernel
   // does inside the fence: a dangling link dangles, one to a device reaches the device on this host, one to a
   // regular file reaches the file.
@@ -434,8 +363,6 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
     "dev",
     "f",
     "linked.md",
-    "people",
-    "real-home",
     "real.md",
   ]);
   expect(resolvePath(join(claim, "dangling"), view)).toMatchObject({
@@ -454,24 +381,22 @@ test("namesIn lists a directory as the fence shows it, and a home laid apart und
 });
 
 // The entry the fence remakes for a claimed run: under it this host's directories stand nowhere but the claim's
-// chain, the claim and a home apart, a listing of the chain holding the next names alone, and a link from outside
-// into it dangles as it does inside the fence; without the entry the same directories are this host's, the plan's
-// own reading.
-test("a fresh entry hides this host's directories under it but the claim's chain, the claim and a home apart, a link from outside into it dangling", () => {
+// chain and the claim, a listing of the chain holding the next names alone, and a link from outside into it dangles
+// as it does inside the fence; without the entry the same directories are this host's, the plan's own reading.
+test("a fresh entry hides this host's directories under it but the claim's chain and the claim, a link from outside into it dangling", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-place-test-"));
   const real = realpathSync(scratch.path);
   const entry = join(real, "entry");
   const claim = join(entry, "team", "work");
   const tree = join(real, "tree");
-  const home = join(entry, "homes", "alex");
   mkdirSync(join(entry, "team", "sibling"), { recursive: true });
-  mkdirSync(home, { recursive: true });
+  mkdirSync(join(entry, "homes", "alex"), { recursive: true });
   mkdirSync(tree, { recursive: true });
   writeFileSync(join(entry, "team", "sibling", "AGENTS.md"), "");
-  writeFileSync(join(home, "h"), "");
+  writeFileSync(join(entry, "homes", "alex", "h"), "");
   writeFileSync(join(tree, "f"), "");
   symlinkSync(join(entry, "team", "sibling"), join(real, "outside"));
-  const view = fencedView(claim, tree, [home], entry);
+  const view = fencedView(claim, tree, entry);
 
   expect(resolvePath(join(entry, "team", "sibling", "AGENTS.md"), view)).toMatchObject({
     kind: "missing",
@@ -479,25 +404,25 @@ test("a fresh entry hides this host's directories under it but the claim's chain
   });
   expect(resolvePath(join(real, "outside", "AGENTS.md"), view)).toMatchObject({ kind: "dangling" });
   expect(namesIn(join(entry, "team"), view)).toEqual(["work"]);
-  expect(namesIn(entry, view)?.sort()).toEqual(["homes", "team"]);
+  expect(namesIn(entry, view)).toEqual(["team"]);
   expect(resolvePath(join(entry, "team"), view)).toMatchObject({
     kind: "directory",
     layer: "fresh",
   });
   expect(resolvePath(join(claim, "f"), view)).toMatchObject({ kind: "file", layer: "tree" });
-  expect(resolvePath(join(home, "h"), view)).toMatchObject({ kind: "file", layer: "host" });
+  expect(resolvePath(join(entry, "homes", "alex", "h"), view)).toMatchObject({ kind: "missing" });
   expect(
     resolvePath(join(entry, "team", "sibling", "AGENTS.md"), fencedView(claim, tree)),
   ).toMatchObject({
     kind: "file",
     layer: "host",
   });
-  // A home above the claim is no mount: the claim's chain stays fresh, this host's directory there (a marker
-  // included) standing nowhere, and the claim itself the tree's.
+  // A directory above the claim under the entry: the claim's chain stays fresh, this host's directory there (a
+  // marker included) standing nowhere, and the claim itself the tree's.
   const above = join(entry, "homes", "chris");
   const under = join(above, "projects", "work");
   mkdirSync(join(above, "projects", ".git"), { recursive: true });
-  const inside = fencedView(under, tree, [above], entry);
+  const inside = fencedView(under, tree, entry);
   expect(resolvePath(join(under, "f"), inside)).toMatchObject({ kind: "file", layer: "tree" });
   expect(resolvePath(join(above, "projects"), inside)).toMatchObject({
     kind: "directory",
@@ -506,20 +431,20 @@ test("a fresh entry hides this host's directories under it but the claim's chain
   expect(resolvePath(join(above, "projects", ".git"), inside)).toMatchObject({ kind: "missing" });
   expect(namesIn(above, inside)).toEqual(["projects"]);
   // The root is no entry to remake, and an entry under a directory this host lacks starts the chain above itself.
-  expect(resolvePath(join(claim, "f"), fencedView(claim, tree, [], sep))).toMatchObject({
+  expect(resolvePath(join(claim, "f"), fencedView(claim, tree, sep))).toMatchObject({
     kind: "file",
     layer: "tree",
   });
   const gone = join(real, "gone", "entry", "work");
   expect(
-    resolvePath(join(gone, "f"), fencedView(gone, tree, [], join(real, "gone", "entry"))),
+    resolvePath(join(gone, "f"), fencedView(gone, tree, join(real, "gone", "entry"))),
   ).toMatchObject({
     kind: "file",
     layer: "tree",
   });
-  expect(
-    namesIn(join(real, "gone"), fencedView(gone, tree, [], join(real, "gone", "entry"))),
-  ).toEqual(["entry"]);
+  expect(namesIn(join(real, "gone"), fencedView(gone, tree, join(real, "gone", "entry")))).toEqual([
+    "entry",
+  ]);
 });
 
 // The resolver's table, one row per geometry of a lookup across this host, the fence's fresh directories and the

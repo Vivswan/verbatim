@@ -11,6 +11,8 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -21,12 +23,20 @@ import {
   binaryOn,
   continuous,
   continuousArgs,
-  fetchRelease,
-  latestRelease,
   launch,
   QUIET_VARIABLES,
 } from "../../../../src/harnesses/antigravity/launch/launch.ts";
+import {
+  fetchRelease,
+  latestRelease,
+} from "../../../../src/harnesses/antigravity/launch/release.ts";
+import {
+  placementSkills,
+  rulesBlock,
+  skillRoots,
+} from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import { locate } from "../../../../src/harnesses/antigravity/session/locate.ts";
+import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
@@ -342,5 +352,126 @@ test("continuous starts the conversation where the home lacks it, drives one str
         await failing.kill();
       }
     }
+  });
+});
+
+// agy reads the workspace's top rule file through a link (measured on 1.6.7): the derive quotes it, and the launch
+// declares the target where the read landed, since the fence binds the workspace as it stands and the run inside
+// follows the link there too; above a workspace that holds no repository marker agy reads nothing (GAPS ancestors),
+// so a parent's rule file is neither quoted nor declared: the control.
+test("configuredPaths declares the target of a linked AGENTS.md the derive quotes, and nothing for a parent's rule file no marker makes agy read", async () => {
+  await withScratch((dir) => {
+    const root = realpathSync(dir);
+    const home = join(root, "home");
+    const workspace = join(root, "parent", "ws");
+    mkdirSync(home);
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(root, "shared.md"), "rule: shared\n");
+    symlinkSync(join("..", "..", "shared.md"), join(workspace, "AGENTS.md"));
+    writeFileSync(join(root, "parent", "AGENTS.md"), "rule: parent\n");
+    const placement: Placement = { home, userHome: home, workspace, tree: workspace };
+
+    const rules = rulesBlock(placement) ?? "";
+    expect(rules).toContain("rule: shared");
+    expect(rules).not.toContain("rule: parent");
+    expect(launch.configuredPaths(placement)).toEqual([
+      { at: join(root, "shared.md"), from: join(root, "shared.md") },
+    ]);
+  });
+});
+
+// A skills manifest entry naming an ancestor by `..` with `include_only` names lists the skill under that ancestor
+// (measured on 1.6.7), so the launch reaches the skill's file through the view and declares it where it stands,
+// with the marker that made the ancestor the root; the fenced derive then lists the same skill.
+test("configuredPaths declares the skill file a skills.json entry reaches under an ancestor by name, beside the marker", async () => {
+  await withScratch((dir) => {
+    const root = realpathSync(dir);
+    const home = join(root, "home");
+    const repository = join(root, "repo");
+    const workspace = join(repository, "ws");
+    mkdirSync(home);
+    mkdirSync(join(repository, ".git"), { recursive: true });
+    writeFileSync(join(repository, ".git", "HEAD"), "ref: refs/heads/main\n");
+    mkdirSync(join(workspace, ".agents"), { recursive: true });
+    mkdirSync(join(repository, "sub-skill"), { recursive: true });
+    writeFileSync(
+      join(repository, "sub-skill", "SKILL.md"),
+      "---\nname: sub-skill\ndescription: Under the ancestor.\n---\n",
+    );
+    writeFileSync(
+      join(workspace, ".agents", "skills.json"),
+      JSON.stringify({ entries: [{ path: "..", include_only: ["sub-skill"] }] }),
+    );
+    const placement: Placement = { home, userHome: home, workspace, tree: workspace };
+
+    expect(placementSkills(skillRoots(placement)).map((skill) => skill.name)).toEqual([
+      "sub-skill",
+    ]);
+    const declared = launch.configuredPaths(placement).map((bind) => bind.at);
+    for (const path of [join(repository, ".git"), join(repository, "sub-skill", "SKILL.md")]) {
+      expect(declared).toContain(path);
+    }
+  });
+});
+
+// Above a workspace under a repository marker agy reads the directories' rule files and their customization
+// folders' hooks and manifests; each is the derive's read through the placement's view, so the launch declares it
+// where it stands, the marker directory the walk probes included, and the fence binds it read-only (GAPS ancestors).
+test("configuredPaths declares the marker, the rule file, the hooks file and the manifest the walk reaches above a workspace under a repository root, and nothing under the home", async () => {
+  await withScratch((dir) => {
+    const root = realpathSync(dir);
+    const home = join(root, "home");
+    const repository = join(root, "repo");
+    const workspace = join(repository, "ws");
+    mkdirSync(home);
+    mkdirSync(join(repository, ".jj"), { recursive: true });
+    mkdirSync(join(repository, ".agents"), { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(repository, "AGENTS.md"), "rule: repository\n");
+    writeFileSync(join(repository, ".agents", "hooks.json"), JSON.stringify({ PostToolUse: [] }));
+    writeFileSync(
+      join(repository, ".agents", "rules.json"),
+      JSON.stringify({ entries: [{ path: "docs" }] }),
+    );
+    mkdirSync(join(repository, "docs"));
+    writeFileSync(join(repository, "docs", "style.md"), "rule: style\n");
+    const placement: Placement = { home, userHome: home, workspace, tree: workspace };
+
+    const declared = launch.configuredPaths(placement).map((bind) => bind.at);
+    for (const path of [
+      join(repository, ".jj"),
+      join(repository, "AGENTS.md"),
+      join(repository, ".agents", "hooks.json"),
+      join(repository, ".agents", "rules.json"),
+      join(repository, "docs", "style.md"),
+    ]) {
+      expect(declared).toContain(path);
+    }
+    expect(declared.some((path) => path.startsWith(home))).toBe(false);
+  });
+});
+
+// A request that names --workspace at the recorded cwd's own path claims it all the same (the plan's fact, never
+// inferred from the paths being equal): the derive reads the personal folder the root config points at beside the
+// workspace, as agy does on the real machine, and the launch declares its file, so the fenced run, whose fresh
+// top-level entry would hide the sibling, reads the same bytes through the bind.
+test("configuredPaths declares the sibling personal folder's rule file for a workspace claimed at its own path", async () => {
+  await withScratch((dir) => {
+    const root = realpathSync(dir);
+    const home = join(root, "home");
+    const work = join(root, "project", "work");
+    mkdirSync(home);
+    mkdirSync(join(work, ".gemini"), { recursive: true });
+    mkdirSync(join(root, "project", "sibling"), { recursive: true });
+    writeFileSync(
+      join(work, ".gemini", "config.json"),
+      JSON.stringify({ personal_customization_dir: "../sibling" }),
+    );
+    writeFileSync(join(root, "project", "sibling", "AGENTS.md"), "rule: the sibling\n");
+    const placement: Placement = { home, userHome: home, workspace: work, tree: work };
+
+    expect(launch.configuredPaths(placement).map((bind) => bind.at)).toContain(
+      join(root, "project", "sibling", "AGENTS.md"),
+    );
   });
 });

@@ -6,6 +6,7 @@ import { ExternalRunError } from "../../contract/harness/harness.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
 import type { ConfigFile, HomeConfig, ProjectLayer } from "./file.ts";
 import {
+  budgetOf,
   type ConfiguredSettings,
   configuredSettings,
   externalRunOf,
@@ -130,6 +131,18 @@ function mergedLayer(layers: readonly ProjectLayer[]): ProjectLayer | undefined 
   return first === undefined
     ? undefined
     : foldedLayers({ table: {}, fileOf: first.fileOf }, layers);
+}
+
+/**
+ * `project_doc_max_bytes` as the fenced run's loader settles it: the home's config.toml folded through the trusted
+ * layers `stack` holds (`foldedLayers`, the loader's effective table), the one key read against its shape and no
+ * other key judged (`budgetOf`), so a launch's document walk runs under the budget the run will whatever
+ * else the derive refuses in the stack.
+ */
+export function layeredBudget(config: HomeConfig, stack: LayerStack): bigint {
+  return budgetOf(
+    foldedLayers({ table: cloneDeep(config.table ?? {}), fileOf: config.fileOf }, stack.layers),
+  );
 }
 
 /** The trusted project layers as the loader stacks them: each in the loader's order, the project root's first, and their fold over an empty table, computed once for the run check and the settings alike. */

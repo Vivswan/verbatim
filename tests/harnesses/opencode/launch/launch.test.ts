@@ -33,6 +33,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { escapeRegExp } from "es-toolkit";
 import { callerUser, hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
+import { hostView } from "../../../../src/harnesses/contract/placement/view.ts";
 import type { Binary } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
@@ -47,12 +48,11 @@ import {
   SESSION_TITLE,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import {
-  continuous,
-  launch,
   launchVariables,
   runEnvironmentOf,
   startEnvironment,
-} from "../../../../src/harnesses/opencode/launch/launch.ts";
+} from "../../../../src/harnesses/opencode/launch/environment.ts";
+import { continuous, launch } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import { processZone } from "../../../../src/profile/measure/slots.ts";
 import {
   harnessEnvironment,
@@ -858,7 +858,7 @@ test("env refuses a laid package other than the catalog's before the run, copies
     join(root, "tmp"),
     "/tmp/vs-example",
   );
-  expect(configurationOf(userHome, environment)?.model).toEqual({
+  expect(configurationOf(userHome, environment, hostView())?.model).toEqual({
     providerID: "openai",
     id: "example-responses-model",
   });
@@ -978,7 +978,11 @@ test("env under a configured entry pins it with the serving row's package, its h
   });
   // The pin is the configuration the derive reads after the run: its entry resolves as the laid one did.
   expect(
-    providerEntryOf("my-gateway", "claude-opus-5", configurationOf(userHome, environment)),
+    providerEntryOf(
+      "my-gateway",
+      "claude-opus-5",
+      configurationOf(userHome, environment, hostView()),
+    ),
   ).toMatchObject({
     package: "@opencode/ai/providers/anthropic",
     headers: { "X-Example-Gateway": "1", "x-example-model": "1" },
@@ -1023,7 +1027,7 @@ test("env under a configured entry pins it with the serving row's package, its h
   const readBack = providerEntryOf(
     "my-alias",
     "claude-opus-5-fast",
-    configurationOf(userHome, environment),
+    configurationOf(userHome, environment, hostView()),
   );
   expect(readBack).toMatchObject({
     modelID: "claude-opus-5",
@@ -1063,7 +1067,7 @@ test("env under a configured entry pins it with the serving row's package, its h
   const explicitBack = providerEntryOf(
     "my-alias",
     "claude-opus-5-fast",
-    configurationOf(userHome, environment),
+    configurationOf(userHome, environment, hostView()),
   );
   expect(explicitBack).toMatchObject({
     modelID: "claude-opus-5",
@@ -1189,7 +1193,8 @@ test("a variant-suffixed model pins its row under the bare id, the selection kee
   expect(pin.model).toBe("openai/gpt-6.3-astra#high");
   expect(Object.keys(pin.providers.openai?.models ?? {})).toEqual(["gpt-6.3-astra"]);
   expect(
-    configurationOf(userHome, runEnvironmentOf(input, input.tempDir, input.runtimeDir))?.model,
+    configurationOf(userHome, runEnvironmentOf(input, input.tempDir, input.runtimeDir), hostView())
+      ?.model,
   ).toEqual({ providerID: "openai", id: "gpt-6.3-astra", variant: "high" });
 
   const file = join(userHome, CONFIG_PATH);

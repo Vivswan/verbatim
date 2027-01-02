@@ -7,6 +7,7 @@
 import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   mkdtempDisposableSync,
   readFileSync,
@@ -17,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { remoteID } from "@opencode/core/project";
 import { buildPrompt } from "@opencode/core/session/compaction";
 import { outputLimit as coreOutputLimit } from "@opencode/core/session/model-request";
@@ -38,6 +39,11 @@ import {
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
 } from "../../../../../src/atif/document/records.ts";
+import {
+  homeViewOf,
+  hostView,
+  viewOf,
+} from "../../../../../src/harnesses/contract/placement/view.ts";
 import type {
   Placement,
   SessionDocument,
@@ -49,16 +55,19 @@ import {
   CONFIG_PATH,
   COPILOT_PROVIDER,
   configurationOf,
+  configurationReferences,
   OWN_PROVIDER,
   PACKAGES,
   providerEntryOf,
+  tokenViews,
 } from "../../../../../src/harnesses/opencode/harness/provider.ts";
 import { compactionOutcomeOf } from "../../../../../src/harnesses/opencode/harness/records.ts";
-import { runEnvironmentOf } from "../../../../../src/harnesses/opencode/launch/launch.ts";
+import { runEnvironmentOf } from "../../../../../src/harnesses/opencode/launch/environment.ts";
 import {
-  deriveRequest,
+  fencedStart,
   placementPaths,
-} from "../../../../../src/harnesses/opencode/request/derive/derive.ts";
+} from "../../../../../src/harnesses/opencode/launch/placement.ts";
+import { deriveRequest } from "../../../../../src/harnesses/opencode/request/derive/derive.ts";
 import {
   shellPrefix,
   slotSite,
@@ -324,7 +333,7 @@ test.each([".gitconfig", join(".config", "git", "config")])(
     using place = await scratch();
     rewrittenRepository(place.userHome, place.workspace, { file });
     const placement = placementOf(place);
-    const layout = layoutOf(harness, placement);
+    const layout = layoutOf(placement, harness.launch.homeUnder);
     const unlisted = { ...harness, placementPaths: () => [] };
 
     // The repository is the caller's own, bound at its path; the sandbox lays the homes alone.
@@ -354,56 +363,139 @@ test.each([".gitconfig", join(".config", "git", "config")])(
   GIT_CAP,
 );
 
-// A file the user home's configuration reads through a `{file:}` token is laid beside it into a run's user home
-// (placementPaths, the package's own `references`), so the fenced harness substitutes what the derive substituted:
-// the laid home's configuration reads the same value as the caller's; a token naming a file outside the user home
-// is refused by name, since no placement lays it; a token naming no regular file (a missing one, or the directory
-// an empty name resolves to) lays nothing and refuses nothing, and the derive reads the empty string for it, as the
-// package's own substitution gives the harness.
-test("a file the configuration reads through a {file:} token is laid into the sandbox's user home, where the configuration reads the same value; one outside the user home is refused, one that is no file lays nothing", async () => {
+// A file the user home's configuration reads through a `{file:}` token reaches the fenced run where the fenced
+// launch resolves the token (configurationReferences: the package's own collector, run under this host's home and
+// under the homes the sandbox lays, one record per token). A token the fenced run resolves under a laid home (`~`, a
+// relative name, `{env:HOME}`) is laid at its path under that home from the host's file (placementPaths), once where
+// a laid home path already holds it, a link there staying a link, and bound nowhere; one it resolves as spelled is
+// bound at its own path and laid nowhere, so a file named both ways is laid and bound alike; a home-relative token
+// resolving to a path under no laid home is refused by name where the host file stands, and reads the empty string
+// where none does; a token naming no regular file (a missing one, or the directory an empty name resolves to) lays
+// nothing and refuses nothing. The derive reads each token through the view of its family: with the user home
+// inside the claim and the tree elsewhere, a home-relative token reads the home's own file where the tree shows
+// another at the same spelling, and an absolute token reads the tree's, as the fenced run reads both.
+test("a {file:} token's file is laid under the home the fenced run resolves it against, a link under a laid home path kept and nothing bound, and bound at its own path where the run reads it as spelled, a file named both ways laid and bound; a home-relative token outside the home is refused where its file stands, one naming no file lays nothing; a home inside the claim reads its own file through a home-relative token and the tree's through an absolute one", async () => {
   using place = await scratch();
   const file = join(place.userHome, CONFIG_PATH);
-  const entry = (token: string) =>
-    JSON.stringify({
-      providers: { "my-gateway": { package: "@ai-sdk/anthropic", headers: { "X-Team": token } } },
-    });
+  const entry = (token: string, lead = "", more: Record<string, string> = {}): string =>
+    `${lead}${JSON.stringify({
+      providers: {
+        "my-gateway": { package: "@ai-sdk/anthropic", headers: { "X-Team": token, ...more } },
+      },
+    })}`;
   writeFileSync(join(place.userHome, ".config", "opencode", "team.txt"), "example-team\n");
   writeFileSync(file, entry("{file:team.txt}"));
   const placement = placementOf(place);
+  // The configuration as the derive reads it over `roots`: each token's file through the view of its family.
+  const headersOver = (roots: Placement) => {
+    const environment = runEnvironmentOf(roots, osTempDir());
+    const references = configurationReferences(roots.userHome, environment, fencedStart(roots));
+    const view = viewOf(roots);
+
+    return providerEntryOf(
+      "my-gateway",
+      "example-model",
+      configurationOf(
+        roots.userHome,
+        environment,
+        tokenViews(references, view, homeViewOf(view, roots)),
+      ),
+    ).headers;
+  };
+  // The configuration as the fenced launcher reads it under a laid user home: every file this host's as spelled.
   const headersUnder = (userHome: string) =>
     providerEntryOf(
       "my-gateway",
       "example-model",
-      configurationOf(userHome, runEnvironmentOf({ ...placement, userHome }, osTempDir())),
+      configurationOf(
+        userHome,
+        runEnvironmentOf({ ...placement, userHome }, osTempDir()),
+        hostView(),
+      ),
     ).headers;
+  const laidPaths = () => placementPaths(placement).map((laid) => laid.path);
+  const declared = () => harness.launch.configuredPaths(placement).map((bind) => bind.at);
+  const laidHome = async () =>
+    makeHome(layoutOf(placement, harness.launch.homeUnder), harness.launch.homeUnder, {
+      kind: "bound",
+      tree: placement.tree,
+      claim: placement.workspace,
+      files: await placementLayout(harness, placement),
+    });
 
-  expect(placementPaths(placement)).toContainEqual({
-    root: "userHome",
-    path: join(".config", "opencode", "team.txt"),
-  });
-  await using laid = await makeHome(layoutOf(harness, placement), harness.launch.homeUnder, {
-    kind: "bound",
-    tree: placement.tree,
-    claim: placement.workspace,
-    files: await placementLayout(harness, placement),
-  });
-  expect(headersUnder(place.userHome)).toEqual({ "X-Team": "example-team" });
+  expect(laidPaths()).toContain(join(".config", "opencode", "team.txt"));
+  expect(declared()).not.toContain(join(place.userHome, ".config", "opencode", "team.txt"));
+  await using laid = await laidHome();
+  expect(headersOver(placement)).toEqual({ "X-Team": "example-team" });
   expect(headersUnder(laid.paths.userHome)).toEqual({ "X-Team": "example-team" });
 
+  // A token under the home through a variable the fenced run moves with the home: laid beside the configuration.
+  writeFileSync(join(place.userHome, "by-home.txt"), "by-home\n");
+  writeFileSync(file, entry("{file:{env:HOME}/by-home.txt}"));
+  expect(laidPaths()).toContain("by-home.txt");
+  expect(declared()).not.toContain(join(place.userHome, "by-home.txt"));
+
+  // A `~` token for a file under a laid home path, a link to its sibling: laid once, the link kept, bound nowhere.
+  const skills = join(place.userHome, ".config", "opencode", "skills");
+  mkdirSync(skills, { recursive: true });
+  writeFileSync(join(skills, "real.txt"), "linked-team\n");
+  symlinkSync("real.txt", join(skills, "linked.txt"));
+  writeFileSync(file, entry("{file:~/.config/opencode/skills/linked.txt}"));
+  expect(laidPaths()).not.toContain(join(".config", "opencode", "skills", "linked.txt"));
+  expect(declared()).not.toContain(join(skills, "linked.txt"));
+  await using linkedLaid = await laidHome();
+  const laidLink = join(linkedLaid.paths.userHome, ".config", "opencode", "skills", "linked.txt");
+  expect(lstatSync(laidLink).isSymbolicLink()).toBe(true);
+  expect(headersUnder(linkedLaid.paths.userHome)).toEqual({ "X-Team": "linked-team" });
+
+  // One file named both ways, the absolute spelling on a block-comment line, which the package substitutes as any
+  // other (a `//` line alone is left): the home-relative token lays it, the absolute one binds it, each read on its
+  // own.
+  const both = join(place.userHome, "both.txt");
+  writeFileSync(both, "both\n");
+  writeFileSync(file, entry("{file:~/both.txt}", `/* {file:${both}} */\n`));
+  expect(laidPaths()).toContain("both.txt");
+  expect(declared()).toContain(both);
+  expect(headersOver(placement)).toEqual({ "X-Team": "both" });
+
+  // An absolute token outside the user home: a bind at its own path, laid nowhere, refused nowhere.
   using outside = tempRoot("verbatim-opencode-outside-");
   const elsewhere = join(outside.path, "team.txt");
   writeFileSync(elsewhere, "example-team\n");
   writeFileSync(file, entry(`{file:${elsewhere}}`));
+  expect(laidPaths()).not.toContain(relative(place.userHome, elsewhere));
+  expect(declared()).toContain(elsewhere);
+
+  // A token resolving against the home to a path under no laid home: nothing while no file stands there, the
+  // refusal by name once one does.
+  const above = join(dirname(place.userHome), "above.txt");
+  writeFileSync(file, entry("{file:../../../above.txt}"));
+  expect(laidPaths()).not.toContain("above.txt");
+  writeFileSync(above, "above\n");
   expect(() => placementPaths(placement)).toThrow(
-    `${file} reads ${elsewhere} through a {file:} token, outside the user home, which no fenced run sees; put the file under the user home`,
+    `${file} reads ${above} through a {file:} token that resolves against the home, to `,
   );
-  const laidPaths = () => placementPaths(placement).map((laid) => laid.path);
+
   writeFileSync(file, entry("{file:missing.txt}"));
   expect(laidPaths()).not.toContain(join(".config", "opencode", "missing.txt"));
-  expect(headersUnder(place.userHome)).toEqual({ "X-Team": "" });
   writeFileSync(file, entry("{file:{env:VERBATIM_EXAMPLE_UNSET}}"));
   expect(laidPaths()).not.toContain(join(".config", "opencode"));
-  expect(headersUnder(place.userHome)).toEqual({ "X-Team": "" });
+
+  // The user home inside the claim, the tree elsewhere: the tree shows another file at the home file's spelling.
+  const claim = dirname(place.userHome);
+  const tree = join(claim, "tree");
+  const shadow = join(tree, relative(claim, place.userHome));
+  mkdirSync(shadow, { recursive: true });
+  writeFileSync(join(place.userHome, "team.txt"), "home-team\n");
+  writeFileSync(join(shadow, "team.txt"), "shadow-team\n");
+  writeFileSync(
+    file,
+    entry("{file:~/team.txt}", "", { "X-Other": `{file:${join(place.userHome, "team.txt")}}` }),
+  );
+  expect(headersOver({ ...placement, workspace: claim, tree })).toEqual({
+    "X-Team": "home-team",
+    "X-Other": "shadow-team",
+  });
 });
 
 // The instruction walk is the harness's own over the view: from the claim up to the user home when it holds the
@@ -477,17 +569,39 @@ test("the skill roots above the workspace are one set for the derive and the lau
   plantSkill(join(parent, ".opencode", "skills"), "near-skills", "Near Skills");
   plantSkill(join(workspace, ".opencode", "skill"), "own", "Own");
   plantSkill(join(laid, ".opencode", "skill"), "laid-own", "Laid Own");
+  // A configuration file in a directory above the claim, which the harness loads from the claim up: read by the
+  // derive, declared by the launch; the user home's directory, probed for the git run's environment, is not.
+  writeFileSync(
+    join(parent, "opencode.json"),
+    '{ "$schema": "https://opencode.ai/config.json" }\n',
+  );
 
   const listed = listingOf(wire(place.document, turn, { ...roots, tree: workspace }));
   for (const name of ["Tide", "Far", "Near Claude", "Near Agents", "Near Skills", "Own"]) {
     expect(listed).toContain(`<name>${name}</name>`);
   }
-  expect(declared(roots)).toEqual([
-    join(parent, ".claude", "skills"),
-    join(parent, ".agents", "skills"),
-    join(place.userHome, ".opencode", "skill"),
-    join(parent, ".opencode", "skills"),
-  ]);
+  // The binds are what the walk touched over the view: each root above the claim, the skill folders and files it
+  // listed under them, the `.opencode` directory it probed at each ancestor, and the configuration file above; the
+  // user home's laid roots nothing, and the home's own directory nothing.
+  expect(declared(roots).toSorted()).toEqual(
+    [
+      join(parent, "opencode.json"),
+      join(parent, ".claude", "skills"),
+      join(parent, ".claude", "skills", "near-claude"),
+      join(parent, ".claude", "skills", "near-claude", "SKILL.md"),
+      join(parent, ".agents", "skills"),
+      join(parent, ".agents", "skills", "near-agents"),
+      join(parent, ".agents", "skills", "near-agents", "SKILL.md"),
+      join(parent, ".opencode"),
+      join(parent, ".opencode", "skills"),
+      join(parent, ".opencode", "skills", "near-skills"),
+      join(parent, ".opencode", "skills", "near-skills", "SKILL.md"),
+      join(place.userHome, ".opencode"),
+      join(place.userHome, ".opencode", "skill"),
+      join(place.userHome, ".opencode", "skill", "far"),
+      join(place.userHome, ".opencode", "skill", "far", "SKILL.md"),
+    ].toSorted(),
+  );
 
   const apart = listingOf(wire(place.document, turn, { ...roots, tree: laid }));
   expect(apart).toContain("<name>Laid Own</name>");
@@ -502,9 +616,11 @@ test("the skill roots above the workspace are one set for the derive and the lau
 
 // The global-root exclusion is the entry's, as the harness applies it (config/discovery.ts): an ancestor's
 // `.agents`, `.claude` or `.opencode` that resolves to the user home's own is dropped before the skill folders are
-// appended, and one that stands on its own is kept whatever its `skills` folder links to. A skill file or a root the
-// process cannot read is skipped on both sides, as the harness's loaders skip it, never an error.
-test("an ancestor entry linked to the user home's is dropped and one whose skills folder links there is kept, as the harness decides; an unreadable skill file or root is skipped on both sides", async () => {
+// appended (in the fence the link dangles, its target unbound, and the entry is skipped the same), and one that
+// stands on its own is kept whatever its `skills` folder links to, the target walked over the placement's view and
+// declared where the link leads, which the fenced harness follows. A skill file or a root the process cannot read
+// is skipped on both sides, as the harness's loaders skip it, never an error.
+test("an ancestor entry linked to the user home's is dropped and one whose skills folder links there is kept, its target declared, as the harness decides; an unreadable skill file or root is skipped on both sides", async () => {
   using place = await scratch();
   const team = join(dirname(place.userHome), "team");
   const nearer = join(team, "project", ".agents");
@@ -527,13 +643,29 @@ test("an ancestor entry linked to the user home's is dropped and one whose skill
   symlinkSync(join(place.userHome, ".agents", "skills"), join(nearer, "skills"));
   expect(listed()).toContain("<name>Home</name>");
   expect(listed()).not.toContain("<name>Team</name>");
-  expect(declared()).toEqual([join(team, ".agents", "skills"), join(nearer, "skills")]);
+  // The binds are what the walk touched: each root and the skill folders and files it listed there; the nearer
+  // root's link leads to the host home's directory, which the fenced harness follows to that very path (its own
+  // home stands under the sandbox's root), so the directory and its files are declared there.
+  const teamRoot = [
+    join(team, ".agents", "skills"),
+    join(team, ".agents", "skills", "shared"),
+    join(team, ".agents", "skills", "shared", "SKILL.md"),
+  ];
+  const homeRoot = [
+    join(place.userHome, ".agents", "skills"),
+    join(place.userHome, ".agents", "skills", "shared"),
+    join(place.userHome, ".agents", "skills", "shared", "SKILL.md"),
+  ];
+  expect(declared().toSorted()).toEqual(
+    [...teamRoot, join(nearer, "skills"), ...homeRoot].toSorted(),
+  );
 
-  // The nearer entry itself links to the home's: a global root at an ancestor's place, dropped on both sides.
+  // The nearer entry itself links to the home's: a global root at an ancestor's place, dropped on both sides (the
+  // fence binds no target for it, so the link dangles there and the entry is skipped).
   rmSync(nearer, { recursive: true });
   symlinkSync(join(place.userHome, ".agents"), nearer);
   expect(listed()).toContain("<name>Team</name>");
-  expect(declared()).toEqual([join(team, ".agents", "skills")]);
+  expect(declared().toSorted()).toEqual(teamRoot.toSorted());
 
   // A nearer skill file the process may not read is skipped, the readable one above it kept; its root still stands.
   // A process the mode does not stop (one with CAP_DAC_READ_SEARCH) reads the file, so the hidden case runs only
@@ -545,7 +677,14 @@ test("an ancestor entry linked to the user home's is dropped and one whose skill
   try {
     if (deniedTo(() => readFileSync(unreadable))) {
       expect(listed()).toContain("<name>Team</name>");
-      expect(declared()).toEqual([join(team, ".agents", "skills"), join(nearer, "skills")]);
+      expect(declared().toSorted()).toEqual(
+        [
+          ...teamRoot,
+          join(nearer, "skills"),
+          join(nearer, "skills", "shared"),
+          join(nearer, "skills", "shared", "SKILL.md"),
+        ].toSorted(),
+      );
     } else
       console.log("skip: this process reads a mode-000 file, so no skill file is hidden from it");
   } finally {
@@ -557,7 +696,7 @@ test("an ancestor entry linked to the user home's is dropped and one whose skill
   try {
     if (deniedTo(() => statSync(join(nearer, "skills")))) {
       expect(listed()).toContain("<name>Team</name>");
-      expect(declared()).toEqual([join(team, ".agents", "skills")]);
+      expect(declared().toSorted()).toEqual(teamRoot.toSorted());
     } else
       console.log("skip: this process searches a mode-000 directory, so no root is hidden from it");
   } finally {
@@ -567,12 +706,12 @@ test("an ancestor entry linked to the user home's is dropped and one whose skill
 
 // Discovery runs over the tree the harness sees, and this host's paths only supply the bytes. A recorded cwd that is
 // itself a discovery entry (`.agents`, `.claude` or `.opencode`) has its parent's skill folders inside it, so the
-// harness at the claim reads them from the tree laid there, the user home's own entry as the claim included (the home
-// is laid apart, so nothing inside the claim is the home's); the host's folder at the claim is not read, and the
-// launch declares nothing for it. A cwd that is itself a skills folder names its root skill by the folder the
+// harness at the claim reads them from the tree laid there; the host's folder at the claim is not read, and the
+// launch declares nothing for it. The user home's own entry as the claim is no layout of the model: its root is the
+// home's, read through the home view, where the fenced harness reads the laid copy and the bound tree both. A cwd that is itself a skills folder names its root skill by the folder the
 // harness sees, not by the tree's; and a tree that is also an ancestor of the claim is read once as the ancestor
 // and once as the workspace's own, as the harness reads it (Tree, Near, Tree, the last winning).
-test("a workspace that is a discovery entry, the user home's own included, reads its parent's folders from the tree and declares none; a skills folder names its root skill by the harness's path; a tree above the claim reads twice", async () => {
+test("a workspace that is a discovery entry reads its parent's folders from the tree and declares none; a skills folder names its root skill by the harness's path; a tree above the claim reads twice", async () => {
   using place = await scratch();
   const team = join(dirname(place.userHome), "team");
   const source = join(dirname(place.userHome), "source");
@@ -587,13 +726,12 @@ test("a workspace that is a discovery entry, the user home's own included, reads
   plantSkill(join(place.userHome, ".agents", "skills"), "shared", "Home");
   plantSkill(join(tree, "skills"), "shared", "Laid");
 
-  for (const workspace of [join(team, ".agents"), join(place.userHome, ".agents")]) {
-    const listed = listingOf(wire(place.document, turn, { ...place, workspace, tree }));
-    expect(listed).toContain("<name>Laid</name>");
-    expect(listed).not.toContain("<name>Host</name>");
-    expect(listed).not.toContain("<name>Home</name>");
-    expect(declared(workspace)).toEqual([]);
-  }
+  const workspace = join(team, ".agents");
+  const listed = listingOf(wire(place.document, turn, { ...place, workspace, tree }));
+  expect(listed).toContain("<name>Laid</name>");
+  expect(listed).not.toContain("<name>Host</name>");
+  expect(listed).not.toContain("<name>Home</name>");
+  expect(declared(workspace)).toEqual([]);
 
   // The user home's own entry as the claim, through a sandbox's placement: the sandbox home carries the home's copy
   // (its skills read once, as the home's), the tree stands at the claim, and a root above the home is read between.
@@ -656,12 +794,13 @@ test("a workspace that is a discovery entry, the user home's own included, reads
   );
   expect(reached).toContain("<id>pack</id>\n    <name>Pack</name>");
 
-  // A recorded cwd the harness would not spell (a `..` in it) is refused by name, as the fence refuses it.
+  // A recorded cwd the harness would not spell (a `..` in it) is refused by name: the `..` is the kernel's to
+  // resolve after the links on the way, which no lexical collapse does.
   const unnormalized = `${join(team, "other")}/../app`;
   expect(() =>
     wire(place.document, turn, { ...place, workspace: unnormalized, tree: linked }),
   ).toThrow(
-    `the workspace ${unnormalized} is not a normalized absolute path, which the fence refuses too: name the workspace as the harness spells its working directory`,
+    `the workspace ${unnormalized} is not a normalized absolute path: a \`..\` in it is the kernel's to resolve after the links on the way, so name the workspace as the harness spells its working directory`,
   );
 });
 
@@ -3310,6 +3449,102 @@ test("an OS home spelled through a linked parent still bounds the instruction wa
   // The harness resolves its working directory (fs.resolve), so on this host the file is named by its real path.
   expect(planted).toContain(`Instructions from: ${tree}/AGENTS.md\n${PLACEMENT}`);
   expect(planted).not.toContain("# Above home");
+});
+
+// The global files are the home's own, which the fence lays under the sandbox's root wherever the home stands on
+// this host: with the user home inside the claim and the tree elsewhere, the tree's file at the home's spelling is
+// not the harness's home file, so the derive quotes the host's home file, read through the home view outright.
+test("the global instruction file of a user home inside the claim is the host's home's, not the tree's at that spelling", async () => {
+  using place = await scratch();
+  const claim = dirname(place.userHome);
+  const tree = join(claim, "tree");
+  const shadow = join(tree, relative(claim, place.userHome), ".config", "opencode");
+  mkdirSync(shadow, { recursive: true });
+  writeFileSync(join(shadow, "AGENTS.md"), "# Tree shadow\n");
+  const roots = { ...place, workspace: claim, tree };
+
+  const text = systemText(wire(place.document, { type: "user", text: "x" }, roots), 2);
+
+  expect(text).toContain(
+    `Instructions from: ${join(place.userHome, ".config", "opencode", "AGENTS.md")}\n${MEMORY}`,
+  );
+  expect(text).not.toContain("# Tree shadow");
+});
+
+// The home's skill roots are the home's own wherever the home stands on this host, read through the home view by
+// construction (the discovery's home family runs over it): with the user home inside the claim and the tree
+// elsewhere, a skill the tree holds at a home root's spelling is not the harness's, which the fence lays from the
+// host's home; the project family, walked from the claim, reads the tree.
+test("the skill roots of a user home inside the claim are the host's home's, not the tree's at their spellings", async () => {
+  using place = await scratch();
+  const claim = dirname(place.userHome);
+  const tree = join(claim, "tree");
+  const under = relative(claim, place.userHome);
+  const roots = [
+    ["claude-home", join(".claude", "skills")],
+    ["agents-home", join(".agents", "skills")],
+    ["config-home", join(".config", "opencode", "skills")],
+  ] as const;
+  for (const [id, root] of roots) {
+    plantSkill(join(place.userHome, root), id, `From Home ${root}`);
+    plantSkill(join(tree, under, root), id, `Shadow ${root}`);
+  }
+  plantSkill(join(tree, ".opencode", "skills"), "own", "Tree Own");
+
+  const listed = listingOf(
+    wire(place.document, { type: "user", text: "x" }, { ...place, workspace: claim, tree }),
+  );
+
+  for (const [, root] of roots) expect(listed).toContain(`<name>From Home ${root}</name>`);
+  expect(listed).not.toContain("Shadow");
+  expect(listed).toContain("<name>Tree Own</name>");
+});
+
+// The project family's walk runs with the home where the sandbox lays it, apart from every directory the walk
+// reaches, so the home's roots resolve through no directory of the tree: a tree holding a regular file at the home's
+// `.config` spelling (the user home inside the claim, the tree elsewhere) made the vendor's resolution of the config
+// directory a name under a file, which aborts it, where the fenced harness never looks there.
+test("a regular file in the tree at the home's .config spelling aborts nothing: the home's instruction file and skills are read from the host's home", async () => {
+  using place = await scratch();
+  const claim = dirname(place.userHome);
+  const tree = join(claim, "tree");
+  const under = relative(claim, place.userHome);
+  mkdirSync(join(tree, under), { recursive: true });
+  writeFileSync(join(tree, under, ".config"), "a file, not the config directory\n");
+  plantSkill(join(place.userHome, ".config", "opencode", "skills"), "home-skill", "Home Skill");
+
+  const body = wire(
+    place.document,
+    { type: "user", text: "x" },
+    { ...place, workspace: claim, tree },
+  );
+
+  expect(systemText(body, 2)).toContain(
+    `Instructions from: ${join(place.userHome, ".config", "opencode", "AGENTS.md")}\n${MEMORY}`,
+  );
+  expect(listingOf(body)).toContain("<name>Home Skill</name>");
+});
+
+// The entries the walk finds are set apart from the home's roots by where each stands on this host through its own
+// view, never by position in the vendor's lists: a claim that is the user home, its tree elsewhere, shows the tree's
+// compatibility root at the home's spelling, which the fence binds at the claim while it lays the home apart, so the
+// fenced harness lists both; the home's root stays the home's, read through the home view.
+test("a claim that is the user home, its tree elsewhere, lists the tree's compatibility root beside the home's own", async () => {
+  using place = await scratch();
+  const tree = join(dirname(place.userHome), "tree");
+  plantSkill(join(tree, ".claude", "skills"), "tree-skill", "Tree Skill");
+  plantSkill(join(place.userHome, ".claude", "skills"), "home-skill", "Home Skill");
+
+  const listed = listingOf(
+    wire(
+      place.document,
+      { type: "user", text: "x" },
+      { ...place, workspace: place.userHome, tree },
+    ),
+  );
+
+  expect(listed).toContain("<name>Tree Skill</name>");
+  expect(listed).toContain("<name>Home Skill</name>");
 });
 
 // instruction.ts resolves each global file (globalFiles), so a global AGENTS.md that is a link is quoted under the

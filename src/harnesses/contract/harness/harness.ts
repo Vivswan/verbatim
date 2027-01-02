@@ -48,7 +48,6 @@ import {
   type SessionDocument,
   type SessionFiles,
   type SessionStream,
-  type SessionTarget,
   type SlotValueRule,
   type Turn,
 } from "../records/records.ts";
@@ -66,15 +65,16 @@ declare const BEFORE_COMPACT: unique symbol;
 export type TokensBeforeCompact = number & { readonly [BEFORE_COMPACT]: true };
 
 /**
- * A plug-in's walk over the document bound for `target`, with the blobs and the placement its rules read: one
- * raw pass, its paths as the walk spells them; `refusalOf` folds each pass (foldEmptied) and repeats it on the
- * document less what it named, so the writer's refusal is the passes' fixed point. `model` is the request's model
- * as the request settled it, where the walk runs for one: a store whose rows take a provider from the request's
- * spelling resolves a record naming none under it; none under a build, where the document's own stands.
+ * A plug-in's walk over the document bound for `placement`, with the blobs and the placement its rules read (the
+ * homes, the workspace claimed and the tree bound there): one raw pass, its paths as the walk spells them;
+ * `refusalOf` folds each pass (foldEmptied) and repeats it on the document less what it named, so the writer's
+ * refusal is the passes' fixed point. `model` is the request's model as the request settled it, where the walk
+ * runs for one: a store whose rows take a provider from the request's spelling resolves a record naming none under
+ * it; none under a build, where the document's own stands.
  */
 export type SessionWalk = (
   document: SessionDocument,
-  target: SessionTarget,
+  placement: Placement,
   model?: RequestModel,
 ) => UnsupportedField[];
 
@@ -272,7 +272,7 @@ export interface Launch {
   /** The harness home the harness lays out under an user home when nothing else names one: its own default. */
   homeUnder(userHome: string): string;
 
-  /** Whatever the harness needs in a home before its first run, fetched before the fence closes. */
+  /** Whatever the harness needs in a home before its first run, fetched before the fence closes; the home stands by then (the sandbox makes it). */
   seed(home: string): Promise<void>;
 
   /**
@@ -286,14 +286,15 @@ export interface Launch {
   env(input: EnvInput): Promise<Record<string, string>>;
 
   /**
-   * The absolute paths the home's configuration names outside the workspace (an additional working directory, a
-   * compaction prompt file), each from the real place the kernel walks to and at its spelling, or from the laid
-   * tree's copy where this host's links carry it into the workspace: the one field read, no schema over the rest
-   * of the file, nothing where nothing stands. A fence shows each to the live run read-only at that spelling
-   * wherever its own fresh tree would hide it (the container's root everywhere, the claim's top-level entry under
-   * bwrap and unshare, bwrap's fresh /dev). A path named relative to a home is `placementPaths` to lay, not this.
+   * The absolute paths outside the placement a fenced run must see where they stand, each from the real place the
+   * kernel walks to and at its spelling: the ones the home's configuration names (an additional working directory,
+   * a compaction prompt file) and the ones the derive's own walks reach over the placement's view outside the tree
+   * (an instruction file above the workspace, a skill root under an ancestor, a marker directory probed above it,
+   * the target of a link out of the workspace at its real place, into a home included; `reachedBinds`, whose home
+   * view's reads are nobody's to declare). A fence binds each read-only at that spelling wherever its own fresh tree
+   * would hide it; a path named relative to a home is the plug-in's `placementPaths` to lay, not this.
    *
-   * @throws {Error} the configuration file cannot be read as the harness reads it, where the harness itself stops
+   * @throws {Error} the configuration file cannot be read as the harness reads it, or the walk refuses the workspace
    */
   configuredPaths(placement: Placement): readonly Rebind[];
 
@@ -391,20 +392,32 @@ export interface SessionStore {
    * record (which the caller has moved already; none where they record none): the rows the store keeps the
    * session's cwd in beyond the trajectories' environments; absent where the store keeps it nowhere else. `to`
    * runs it for a claim the caller names (claimedSession), on the document before the walk judges it, so a record
-   * the store cannot read is left for the walk to refuse by path.
+   * the store cannot read is left for the walk to refuse by path; an unnamed write runs `respell` instead.
    *
    * @throws {Error} the rows say the session moved while it ran, which no measurement covers
    */
   relocate?(document: SessionDocument, from: string | undefined, to: string): SessionDocument;
 
   /**
+   * The document with every directory the store keeps beyond the trajectories' environments respelled through
+   * `spelled`, each row's own directory in place and on its own, the agent's id beside it (none for the root), the
+   * session never judged as a whole; absent where the store keeps it nowhere else. `to` runs it for an unnamed
+   * write (claimedSession), after it has spelled the environments' cwds as claims are, so the rows and the
+   * environments agree under the walk; a claim the caller names runs `relocate`.
+   */
+  respell?(
+    document: SessionDocument,
+    spelled: (directory: string, agentId: string | undefined) => string,
+  ): SessionDocument;
+
+  /**
    * The document with its root under the provider the session runs under, as the plug-in's launcher would launch
    * it, and that provider with its source (ResolvedSession): the launcher decides, the contract substitutes
-   * nothing. Every trajectory the walk would write is resolved as the writer resolves it under `target`; a root
+   * nothing. Every trajectory the walk would write is resolved as the writer resolves it under `placement`; a root
    * lending no provider takes the request's `model` on its agent, under the provider it resolves to.
-   *
-   * `target.tree`, where the caller knows it, is the directory its workspace is laid in, so a project file the
-   * harness would load over the launch's pin is refused there.
+   * The placement is the one the operation runs in, the api's to resolve once (a request's, `to`'s, a verify
+   * step's): its configuration reads the workspace's files under the tree bound at the claim, as the derive reads
+   * them.
    *
    * @throws {UnsupportedFieldsError} the store's refusal, whole, where its walk names the root's agent model or the
    *   record lending the root its provider and nothing dropped it: no provider is read off such a record
@@ -415,7 +428,7 @@ export interface SessionStore {
    */
   underProviders?(
     document: SessionDocument,
-    target: SessionTarget & { readonly tree?: string },
+    placement: Placement,
     model?: RequestModel,
   ): ResolvedSession;
 
@@ -431,7 +444,7 @@ export interface SessionStore {
   pinned?(home: string, id: string): SlotValues;
 
   /**
-   * Admits the document for `write` under `target` with the profile's exemplars, or throws what `write` throws
+   * Admits the document for `write` under `placement` with the profile's exemplars, or throws what `write` throws
    * before it creates anything: its refusal, every field at once, or the document no drop makes writable. `write`
    * runs it first, and `reduceSession` runs it alone, so a derived request learns the document as written with
    * nothing on disk. `model` is the request's model as the walk takes it (SessionWalk).
@@ -439,7 +452,7 @@ export interface SessionStore {
   admit(
     document: SessionDocument,
     profile: Profile,
-    target: SessionTarget,
+    placement: Placement,
     model?: RequestModel,
   ): void;
 
@@ -622,7 +635,7 @@ export interface Harness {
    *
    * @throws as `refusedProvider`, from the root's source: no identity's profile serves the root's entry
    */
-  profileProvider?(root: SettledRoot, target: SessionTarget, model?: RequestModel): string;
+  profileProvider?(root: SettledRoot, placement: Placement, model?: RequestModel): string;
 
   /**
    * What the plug-in says about `placement` before a request runs under it, one line each: what the harness reads
@@ -1113,12 +1126,12 @@ export async function reduceSession(
   plugin: Pick<Harness, "name" | "session">,
   document: SessionDocument,
   profile: Profile,
-  target: SessionTarget,
+  placement: Placement,
   drop: boolean,
   model?: RequestModel,
 ): Promise<Reduced> {
   const admit = async (reduced: SessionDocument) =>
-    plugin.session.admit(reduced, profile, target, model);
+    plugin.session.admit(reduced, profile, placement, model);
   if (!drop) {
     await admit(document);
 
@@ -1181,8 +1194,8 @@ export async function writeSession(
 }
 
 /**
- * Admit the document bound for `target` by the store's walk alone, run to its fixed point on the document with its
- * blobs: the admission a writer with no rule past its walk opens with.
+ * Admit the document bound for `placement` by the store's walk alone, run to its fixed point on the document with
+ * its blobs: the admission a writer with no rule past its walk opens with.
  *
  * @throws {UnsupportedFieldsError} the walk named a field, every one at once by its path
  * @throws whatever the walk throws, a document no drop makes writable included
@@ -1191,10 +1204,10 @@ export function admitByWalk(
   harness: string,
   walk: SessionWalk,
   document: SessionDocument,
-  target: SessionTarget,
+  placement: Placement,
 ): void {
   admit(harness, document.trajectory, (reduced) => ({
-    fields: walk({ ...document, trajectory: reduced }, target),
+    fields: walk({ ...document, trajectory: reduced }, placement),
     settle: () => undefined,
   }));
 }

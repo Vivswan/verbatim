@@ -25,7 +25,9 @@ import {
   UnsupportedFieldsError,
   UnwritableDocumentError,
   WriteAfterDropError,
+  writeAtif,
 } from "../../../src/api/entry/index.ts";
+import { recordedCwd } from "../../../src/api/session/to.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import type { ApiRequestRow } from "../../../src/harnesses/claude-code/harness/records.ts";
@@ -43,6 +45,8 @@ import { cacheRoot, PROBE_MODEL, profilePath } from "../../../src/profile/store/
 import { describeKey, writeProfile } from "../../../src/profile/store/store.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import {
+  WORKSPACE as CLAUDE_WORKSPACE,
+  FULL_SESSION,
   MIXED_STRINGS_SESSION,
   profileWithControl,
 } from "../../harnesses/claude-code/harness/fixtures.ts";
@@ -262,10 +266,27 @@ test("the result names the settled version, the session's files, and the workspa
   await writeFile(emptyPath, atifText(withRecordedCwd(FRESH.trajectory, "")));
   const emptied = await to({ harness: example, atif: emptyPath, home, workspace: "/w" });
   const fromProcess = await to({ harness: example, atif: fx.atif("fresh"), home });
-  // A directory the caller names that stands on this host reaches the writer as the kernel resolves it; a spelling
-  // with no directory at it (a cwd of another machine, a regular file, a link to one, a name under one) reaches it
-  // as spelled, its separator included.
-  const slashed = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w/" });
+  // A directory the caller names that stands on this host is the result's as the kernel resolves it; a spelling with
+  // no directory at it (a cwd of another machine, a regular file, a link to one, a name under one) is the result's
+  // as spelled, its separator included, while the written document is relocated to the claim normalized once
+  // (`/w`), the one spelling the placement is built over, so a store that admits the cwd against the claim admits it.
+  const slashedHome = join(fx.work, "to-slashed-home");
+  const slashed = await to({
+    harness: example,
+    atif: cwdPath,
+    home: slashedHome,
+    workspace: "/w/",
+  });
+  const slashedWritten = await sessionDocumentOf(
+    await from({ harness: { name: "example" }, home: slashedHome }),
+  );
+  // A recorded cwd is the claim by the same rule: the result keeps the recording's spelling and the written document
+  // moves to its normalized spelling, so the walk's cwd is the placement's workspace.
+  const recordedHome = join(fx.work, "to-recorded-home");
+  const recorded = await to({ harness: example, atif: cwdPath, home: recordedHome });
+  const recordedWritten = await sessionDocumentOf(
+    await from({ harness: { name: "example" }, home: recordedHome }),
+  );
   const file = join(fx.work, "a-file");
   await writeFile(file, "");
   symlinkSync(file, join(fx.work, "to-a-file"));
@@ -295,7 +316,8 @@ test("the result names the settled version, the session's files, and the workspa
     workspace: { path: "/w", source: "given" },
     dropped: [],
   });
-  // The recorded cwd reaches the writer as recorded, its separator included, as the caller's spelling does.
+  // The recorded cwd is the result's as recorded, its separator included, as the caller's spelling is; the written
+  // document spells it as the claim (the `recorded` case below).
   expect(fromTrajectory.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
   expect(both.workspace).toEqual({ path: "/w", source: "given" });
   // An empty name names no directory, as an empty recording records none.
@@ -303,6 +325,11 @@ test("the result names the settled version, the session's files, and the workspa
   expect(emptied.workspace).toEqual({ path: "/w", source: "given" });
   expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
   expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
+  expect(slashedWritten.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe("/w");
+  expect(recorded.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  expect(recordedWritten.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(
+    "/from/atif",
+  );
   expect(atFile.workspace).toEqual({ path: file, source: "given" });
   expect(atLink.workspace).toEqual({ path: join(fx.work, "to-a-file"), source: "given" });
   expect(underFile.workspace).toEqual({ path: `${file}/sub`, source: "given" });
@@ -317,25 +344,128 @@ test("the result names the settled version, the session's files, and the workspa
 
 // A session that moved between directories while it ran records more than one cwd, so there is no one place to
 // relocate it to and nothing measures such a move: a named claim refuses it by name, before any store judges it,
-// while with no directory named the session is written as recorded.
-test("to refuses a trajectory recording more than one cwd under a named workspace by name; with none named it writes as recorded", async () => {
-  const home = join(fx.work, "home-moved");
-  const moved = setInUnsafe(
-    FRESH.trajectory,
-    ["trajectories", 0, "trajectory", "environments"],
-    [
-      { name: "old", cwd: "/home/example/old" },
-      { name: "new", cwd: "/home/example/new" },
-    ],
-  ) as AtifTrajectory;
-  const path = join(fx.work, "moved.atif.jsonl");
-  await writeFile(path, atifText(moved));
+// while with no directory named the session is written as recorded, each cwd spelled as a claim is (a trailing
+// separator spelled away) and both kept, so the unnamed write never relocates.
+test("to refuses a trajectory recording more than one cwd under a named workspace by name; with none named it writes as recorded, the cwds spelled as claims", async () => {
+  const cwds = async (
+    name: string,
+    environments: readonly { name: string; cwd: string }[],
+  ): Promise<{ home: string; path: string }> => {
+    const home = join(fx.work, `home-${name}`);
+    const document = setInUnsafe(
+      FRESH.trajectory,
+      ["trajectories", 0, "trajectory", "environments"],
+      environments,
+    ) as AtifTrajectory;
+    const path = join(fx.work, `${name}.atif.jsonl`);
+    await writeFile(path, atifText(document));
 
-  await expect(to({ harness: example, atif: path, home, workspace: "/w" })).rejects.toThrow(
-    "the session moved between /home/example/old and /home/example/new while it ran: relocating a moved session is unmeasured, so --workspace cannot place it",
-  );
-  const written = await to({ harness: example, atif: path, home });
+    return { home, path };
+  };
+  // The refusal names the cwds as recorded, the spelling the caller sees in the file.
+  const refusal = (old: string): string =>
+    `the session moved between ${old} and /home/example/new while it ran: relocating a moved session is unmeasured, so --workspace cannot place it`;
+  const moved = await cwds("moved", [
+    { name: "old", cwd: "/home/example/old" },
+    { name: "new", cwd: "/home/example/new" },
+  ]);
+  const slashed = await cwds("moved-slashed", [
+    { name: "old", cwd: "/home/example/old/" },
+    { name: "new", cwd: "/home/example/new" },
+  ]);
+
+  await expect(
+    to({ harness: example, atif: moved.path, home: moved.home, workspace: "/w" }),
+  ).rejects.toThrow(refusal("/home/example/old"));
+  await expect(
+    to({ harness: example, atif: slashed.path, home: slashed.home, workspace: "/w" }),
+  ).rejects.toThrow(refusal("/home/example/old/"));
+  const written = await to({ harness: example, atif: moved.path, home: moved.home });
   expect(written.workspace).toEqual({ path: "/home/example/old", source: "trajectory" });
+  const writtenSlashed = await to({ harness: example, atif: slashed.path, home: slashed.home });
+  expect(writtenSlashed.workspace).toEqual({ path: "/home/example/old/", source: "trajectory" });
+  const back = await sessionDocumentOf(
+    await from({ harness: { name: "example" }, home: slashed.home }),
+  );
+  expect(
+    back.trajectory.trajectories[0]?.trajectory.environments?.map((environment) => environment.cwd),
+  ).toEqual(["/home/example/old", "/home/example/new"]);
+});
+
+// A claude-code session keeps its cwd in the environment attachment's row too, which the store's walk holds to the
+// ATIF environment. The fixture is prepared through the plug-in's `relocate`, the named move, which spells the
+// trailing separator into the attachment as well; the unnamed write then runs `respell`, which spells each as the
+// claim is, so the session is admitted and written under the normalized claim, and the read-back, which derives the
+// environment from the attachment, shows it.
+test("to writes a claude-code session recorded with a trailing separator unnamed, the attachment's directory normalized beside the environment's", async () => {
+  using cache = cacheScope();
+  const authored = fixtureProfile(claudeCode);
+  await writeProfile(cache.root, { ...authored, model: "example-model" });
+  const full = await readSession(FULL_SESSION);
+  const slashedCwd = `${CLAUDE_WORKSPACE}/`;
+  const environments = {
+    ...full,
+    trajectory: setInUnsafe(
+      full.trajectory,
+      ["trajectories", 0, "trajectory", "environments", 0, "cwd"],
+      slashedCwd,
+    ) as AtifTrajectory,
+  };
+  const recorded =
+    claudeCode.session.relocate?.(environments, CLAUDE_WORKSPACE, slashedCwd) ?? environments;
+  const atif = join(fx.work, "full-slashed.atif.jsonl");
+  await writeAtif({ session: recorded, path: atif });
+  const home = join(fx.work, "home-full-slashed");
+  const settled: ResolvedHarness = { ...authored.harness, binary: undefined };
+
+  const written = await to({ harness: settled, atif, home });
+
+  expect(written.workspace).toEqual({ path: slashedCwd, source: "trajectory" });
+  const back = await sessionDocumentOf(await from({ harness: { name: "claude-code" }, home }));
+  expect(back.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(CLAUDE_WORKSPACE);
+});
+
+// The unnamed write's hook respells each retained attachment on its own, per trajectory, and judges nothing whole: a
+// session whose root and subagent record different directories, one with a trailing separator, is written unnamed
+// with both kept and spelled as claims are; named, the same session refuses as moved, the named relocation's rule.
+test("to writes a claude-code session whose root and subagent record different directories unnamed, each spelled as a claim is and both kept; named, it refuses as moved", async () => {
+  using cache = cacheScope();
+  const authored = fixtureProfile(claudeCode);
+  await writeProfile(cache.root, { ...authored, model: "example-model" });
+  const full = await readSession(FULL_SESSION);
+  const slashed = `${CLAUDE_WORKSPACE}/`;
+  const other = "/home/example/other";
+  const environments = {
+    ...full,
+    trajectory: setInUnsafe(
+      setInUnsafe(
+        full.trajectory,
+        ["trajectories", 0, "trajectory", "environments", 0, "cwd"],
+        slashed,
+      ),
+      ["trajectories", 1, "trajectory", "environments", 0, "cwd"],
+      other,
+    ) as AtifTrajectory,
+  };
+  const recorded =
+    claudeCode.session.respell?.(environments, (_, agent) =>
+      agent === undefined ? slashed : other,
+    ) ?? environments;
+  const atif = join(fx.work, "full-moved.atif.jsonl");
+  await writeAtif({ session: recorded, path: atif });
+  const settled: ResolvedHarness = { ...authored.harness, binary: undefined };
+  const home = join(fx.work, "home-full-moved");
+
+  await expect(
+    to({ harness: settled, atif, home: join(fx.work, "home-full-moved-named"), workspace: "/w" }),
+  ).rejects.toThrow("moved between");
+  const written = await to({ harness: settled, atif, home });
+
+  expect(written.workspace).toEqual({ path: slashed, source: "trajectory" });
+  const back = await sessionDocumentOf(await from({ harness: { name: "claude-code" }, home }));
+  expect(
+    back.trajectory.trajectories.map((record) => record.trajectory.environments?.[0]?.cwd),
+  ).toEqual([CLAUDE_WORKSPACE, other]);
 });
 
 // The home is made as spelled before the profile and resolved once it stands: a spelling the kernel refuses is its
@@ -788,4 +918,30 @@ test("to of a compaction step under codex's openai profile drops the step's comp
   expect(openai.find((field) => field.path === COMPACTION_STEP)?.why).toContain(
     "remote-compaction",
   );
+});
+
+// The cwd a trajectory records enters every placement through one reader, which keeps it as recorded (the result
+// reports that spelling; the placement built over it settles the claim once, `normalizedClaim`, so the provider's
+// resolution and every derive read one spelling); a spelling no harness has as its working directory (a relative
+// one, a `..` segment) refuses in the document's own shape, the field named.
+test("recordedCwd keeps the recorded cwd as recorded and refuses a relative or dot-dot one as the document's own error, naming the field", async () => {
+  const fresh = (await readAtifFile(fx.atif("fresh"))).document;
+
+  expect(recordedCwd(withRecordedCwd(fresh, "/home/example//project/"))).toBe(
+    "/home/example//project/",
+  );
+  expect(recordedCwd(fresh)).toBeUndefined();
+  for (const cwd of ["project", "/home/example/../project"]) {
+    let thrown: unknown;
+    try {
+      recordedCwd(withRecordedCwd(fresh, cwd));
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(UnwritableDocumentError);
+    expect((thrown as UnwritableDocumentError).path).toBe("environments[0].cwd");
+    expect((thrown as UnwritableDocumentError).why).toContain(
+      `the recorded cwd ${cwd} is not a normalized absolute path`,
+    );
+  }
 });

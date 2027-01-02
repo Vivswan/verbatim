@@ -18,6 +18,7 @@ import { Global } from "@opencode/util/global";
 import { Hash } from "@opencode/util/hash";
 import { Effect, Option } from "effect";
 import { outputFileSync } from "fs-extra/esm";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import {
   ancestorSkillRoots,
@@ -26,7 +27,7 @@ import {
   resolvedProject,
   type Skill,
 } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
-import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
+import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/environment.ts";
 import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.ts";
 import { containers } from "../../../../src/sandbox/fence/backends/container.ts";
 import { LINK_OUTSIDE } from "../../../../src/sandbox/fence/select/plan.ts";
@@ -44,11 +45,11 @@ const MEMORY = "# Example memory\n\nKeep answers short.\n";
 
 // The two reads of one discovery, as the request makes them, each test reading the placement afresh.
 function skillsOf(placement: Placement, builtIn: readonly Skill[]): Map<string, Skill> {
-  return discoveryOf(placement, environmentOf(placement)).skills(builtIn);
+  return discoveryOf(viewOf(placement), placement, environmentOf(placement)).skills(builtIn);
 }
 
 function instructionBlockOf(placement: Placement): string {
-  return discoveryOf(placement, environmentOf(placement)).instructionBlock();
+  return discoveryOf(viewOf(placement), placement, environmentOf(placement)).instructionBlock();
 }
 
 /** The spellings the launch declares, the binds' own place left to the tests of it. */
@@ -285,9 +286,9 @@ test.each([
 
 // The project configuration files are the discovery's over the view, named as the harness sees them: the claim's own
 // and its `.opencode` directory's (the tree's, bound at the claim), and a directory's above the claim on this host
-// (fresh in the fence, so the sandbox has none there); never the laid tree's own host ancestors', nor the home's
-// configuration directory's, which is the user configuration.
-test("projectConfigurationsOf lists the claim's files, its .opencode directory's and the claim's host ancestors' as the harness names them, never the laid tree's host ancestors' nor the home's own", async () => {
+// (the launch declares the file its walk read there, so the sandbox has it bound where it stands); never the laid
+// tree's own host ancestors', nor the home's configuration directory's, which is the user configuration.
+test("projectConfigurationsOf lists the claim's files, its .opencode directory's and the claim's host ancestors' as the harness names them, the sandbox's too through the declared bind, never the laid tree's ancestors' nor the home's own", async () => {
   using place = planted();
   const team = join(place.root, "team");
   const claim = join(team, "app");
@@ -339,9 +340,10 @@ test("projectConfigurationsOf lists the claim's files, its .opencode directory's
       { path: join(team, "opencode.json"), text: '{ "c": 3 }' },
       ...own(both.caller, "6"),
     ]);
-    expect(projectConfigurationsOf(both.sandbox, environmentOf(both.sandbox))).toEqual(
-      own(both.sandbox, ""),
-    );
+    expect(projectConfigurationsOf(both.sandbox, environmentOf(both.sandbox))).toEqual([
+      { path: join(team, "opencode.json"), text: '{ "c": 3 }' },
+      ...own(both.sandbox, ""),
+    ]);
   } finally {
     if (callerTerm === undefined) delete process.env.TERM;
     else process.env.TERM = callerTerm;
@@ -569,9 +571,10 @@ test("the config directory as the claim lists its own skills and no root above o
   expect(sandbox).not.toContain("between");
 });
 
-// A link inside a declared root to a place the fence blanks: the host has it, the fence does not, so the plain
-// derive lists it and the sandbox's derive does not, as the fenced harness does not (the check reads exact).
-test("a link inside a declared root to a target under the fresh entry is listed on this host and not in the sandbox", async () => {
+// A link inside a declared root to a place the fence blanks: the derive's walk reaches the skill through the link,
+// so the launch declares the skill's directory and file as binds at the link's own spelling, and the sandbox's
+// derive lists it as this host's does.
+test("a link inside a declared root to a target under the fresh entry is listed on this host and in the sandbox, its directory and file declared at the link's spelling", async () => {
   using place = planted();
   const team = join(place.root, "team");
   const app = join(team, "app");
@@ -583,7 +586,7 @@ test("a link inside a declared root to a target under the fresh entry is listed 
   await using both = await layBoth({ home: place.home, userHome: place.userHome, workspace: app });
   expect(declaredAt(both.caller)).toEqual([join(team, ".agents", "skills")]);
   expect(namesOf(skillsOf(both.caller, []))).toContain("Secret");
-  expect(namesOf(skillsOf(both.sandbox, []))).not.toContain("Secret");
+  expect(namesOf(skillsOf(both.sandbox, []))).toContain("Secret");
 });
 
 // The five layouts: a claim under a home entry, a linked user home and a linked ancestor
@@ -887,9 +890,9 @@ test.each([
 );
 
 // The project root is the harness's own resolve's: the parent of the first `.git` or `.hg` above the claim, so an
-// enclosing Mercurial project's instruction file is quoted on this host, as the harness quotes it; the fence shows
-// no marker above the claim, so the sandbox's walk stops at the claim (the CLI refuses such a workspace before).
-test("an enclosing Mercurial project's instruction file is quoted on this host, the walk stopping at the project's root", async () => {
+// enclosing Mercurial project's instruction file is quoted on this host, as the harness quotes it, and the launch
+// declares that file, so the sandbox quotes it too (the CLI refuses such a workspace before either runs).
+test("an enclosing Mercurial project's instruction file is quoted on this host and in the sandbox, the walk stopping at the project's root", async () => {
   using place = planted();
   const repo = join(place.root, "repo");
   mkdirSync(join(repo, ".hg"), { recursive: true });
@@ -902,7 +905,9 @@ test("an enclosing Mercurial project's instruction file is quoted on this host, 
   const caller = instructionBlockOf(both.caller);
   expect(caller).toContain(`Instructions from: ${repo}/AGENTS.md\nMercurial rules\n`);
   expect(caller).not.toContain("above the project");
-  expect(instructionBlockOf(both.sandbox)).not.toContain("Mercurial rules");
+  const sandbox = instructionBlockOf(both.sandbox);
+  expect(sandbox).toContain(`Instructions from: ${repo}/AGENTS.md\nMercurial rules\n`);
+  expect(sandbox).not.toContain("above the project");
 });
 
 /** The names the vendor's own discovery, scanner and parser list over this host's filesystem (its own node platform's, as the harness runs it) at `roots`: the control for a case where the caller's view is the host. */
@@ -1028,9 +1033,11 @@ test("a root linking into the workspace is declared from the directory the tree 
 });
 
 // The project root over the view is the harness's resolve's: a repository's `.git` above the claim makes that
-// repository the project, and its file above the claim is quoted on this host; the fence shows no marker above the
-// claim, so the sandbox quotes nothing above it.
-test("an enclosing repository is the project root, its file above the claim quoted on this host and not in the sandbox", async () => {
+// repository the project, and its file above the claim is quoted on this host. The CLI refuses a workspace inside
+// a repository before either side runs (sandbox/process/placement.ts checkRepository); a sandbox laid over one by
+// hand has the repository's files the walk read bound under a fresh directory, a git state the derive refuses by
+// name.
+test("an enclosing repository is the project root, its file above the claim quoted on this host; a sandbox laid over it refuses by name", async () => {
   using place = planted();
   const repo = join(place.root, "repo");
   const app = join(repo, "app");
@@ -1045,7 +1052,9 @@ test("an enclosing repository is the project root, its file above the claim quot
   );
 
   await using both = await layBoth(roots);
-  expect(instructionBlockOf(both.sandbox)).not.toContain("repo rules");
+  expect(() => instructionBlockOf(both.sandbox)).toThrow(
+    "a git repository state the derive does not model",
+  );
 });
 
 // Over an image's blank root the fence's binds alone stand, as the opener tables them for a container (`mountTable`
@@ -1092,7 +1101,7 @@ test("a repository in the laid tree names the claim as its root on the sandbox p
       caller: both.caller,
       sandbox: both.sandbox,
     })) {
-      const project = discoveryOf(placement, environmentOf(placement)).project;
+      const project = discoveryOf(viewOf(placement), placement, environmentOf(placement)).project;
       expect([side, project.root, project.vcs]).toEqual([side, claim, "git"]);
       expect([side, instructionBlockOf(placement)]).toEqual([
         side,
@@ -1133,7 +1142,7 @@ test("a core.worktree above the tree is refused by name where a fence shows the 
   for (const [side, placement] of Object.entries({ caller: both.caller, sandbox: both.sandbox })) {
     const refused = (): string => {
       try {
-        return `no refusal: ${JSON.stringify(discoveryOf(placement, environmentOf(placement)).project)}`;
+        return `no refusal: ${JSON.stringify(discoveryOf(viewOf(placement), placement, environmentOf(placement)).project)}`;
       } catch (error) {
         return (error as Error).message;
       }
@@ -1176,7 +1185,7 @@ test("a linked work tree whose main checkout is bound both at its own place and 
     },
   };
 
-  const { project } = discoveryOf(placement, environmentOf(placement));
+  const { project } = discoveryOf(viewOf(placement), placement, environmentOf(placement));
   expect(project.vcs === "git" ? [project.root, project.git.main] : project).toEqual([
     claim,
     checkout,

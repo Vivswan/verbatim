@@ -23,10 +23,9 @@ import { Selection } from "@opencode/schema/config/model";
 import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
 import { ID as ModelID, Info as ModelInfo, Ref, VariantID } from "@opencode/schema/model";
 import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provider";
-import { FSUtil } from "@opencode/util/fs-util";
 import { setIn } from "@thi.ng/paths";
 import { Effect, Schema, Stream } from "effect";
-import { attempt, isEqual, mapValues, omit } from "es-toolkit";
+import { attempt, isEqual, mapValues, omit, zip } from "es-toolkit";
 // jsonc-parser by its bare name, for the checkout run under node (src/request/translate.ts says why).
 import { type ParseError, parse as parseJsonc, printParseErrorCode } from "jsonc-parser";
 import { modelNamed } from "../../../atif/document/model.ts";
@@ -34,11 +33,13 @@ import type { ModelMetadata } from "../../../atif/document/records.ts";
 import { CONNECTION_HEADERS } from "../../../recorder/records.ts";
 import { KEY_HEADERS } from "../../../request/records.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { isFileSync, isPresent } from "../../../shared/fs.ts";
+import { isPresent } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import type { SessionDocument } from "../../contract/records/records.ts";
+import { errorCode, within } from "../../../shared/paths.ts";
+import { isFileAt, type View } from "../../contract/placement/view.ts";
+import type { HomeRoot, SessionDocument } from "../../contract/records/records.ts";
 import { trajectoryKeys } from "../../contract/walk/paths.ts";
-import { type ProjectConfiguration, substitutedConfiguration } from "../discovery/discovery.ts";
+import { type ProjectConfiguration, substituted, type TokenView } from "../discovery/discovery.ts";
 import {
   CONTEXT_LIMIT,
   isProviderId,
@@ -392,13 +393,59 @@ function parsedJsonc(where: string, text: string): unknown {
   return parsed;
 }
 
+/** The user home's configuration file as it stands on this host: its path and its text as written. */
+interface ConfigurationFile {
+  readonly path: string;
+  readonly text: string;
+}
+
+// The user home's configuration file, read where it stands on this host, or nothing where it is absent.
+function configurationFile(userHome: string): ConfigurationFile | undefined {
+  const path = join(resolve(userHome), CONFIG_PATH);
+  if (!isPresent(path)) return undefined;
+
+  return { path, text: readFileSync(path, "utf8") };
+}
+
+/** The view a configuration's `{file:}` tokens read their files through: one view for every token, or the view of each token's family (`tokenViews`). */
+export type TokenViews = View | ((index: number, resolved: string) => View);
+
+// `file`'s text with its tokens substituted (discovery.ts substituted) under `environment`, each file token's file
+// read through the view `through` gives it.
+function substitutedText(
+  file: ConfigurationFile,
+  userHome: string,
+  environment: Readonly<Record<string, string>>,
+  through: TokenViews,
+): string {
+  const viewFor: TokenView = typeof through === "function" ? through : () => through;
+
+  return substituted(resolve(userHome), file.path, file.text, environment, viewFor).text;
+}
+
+/**
+ * The user home's configuration text with its `{env:}` and `{file:}` tokens substituted, as the harness substitutes
+ * every configuration document before the parse, under `environment`, the one the fenced run starts from
+ * (launch/environment.ts runEnvironmentOf), each file token's file read through the view `through` gives it;
+ * nothing where the file is absent.
+ */
+export function substitutedConfiguration(
+  userHome: string,
+  environment: Readonly<Record<string, string>>,
+  through: TokenViews,
+): string | undefined {
+  const file = configurationFile(userHome);
+
+  return file === undefined ? undefined : substitutedText(file, userHome, environment, through);
+}
+
 /**
  * The harness's configuration under the user home, read as the launch writes it: JSONC at `CONFIG_PATH`, its
- * `{env:}` and `{file:}` tokens substituted first, as the harness substitutes every configuration document before
- * the parse (discovery.ts substitutedConfiguration), under `environment`, the one the fenced run starts from
- * (launch.ts runEnvironmentOf); parsed as the vendor's loader parses it (jsonc-parser, a trailing comma allowed),
- * held to the keys this plug-in reads (READ_KEYS, or the launch's own pin whole), its `model` and `providers` then
- * decoded by the vendor's own schema (schema/config).
+ * `{env:}` and `{file:}` tokens substituted first (`substitutedConfiguration`, each file token's file read through
+ * the view `through` gives it), under `environment`, the one the fenced run starts from (launch/environment.ts
+ * runEnvironmentOf); parsed as the vendor's loader parses it (jsonc-parser, a trailing comma allowed), held to the
+ * keys this plug-in reads (READ_KEYS, or the launch's own pin whole), its `model` and `providers` then decoded by
+ * the vendor's own schema (schema/config).
  *
  * @returns nothing where the file is absent
  * @throws {Error} the file is not a JSONC object; it sets a key the derive does not read, at any level, or an entry
@@ -408,12 +455,13 @@ function parsedJsonc(where: string, text: string): unknown {
 export function configurationOf(
   userHome: string,
   environment: Readonly<Record<string, string>>,
+  through: TokenViews,
 ): Configuration | undefined {
-  const path = join(userHome, CONFIG_PATH);
-  if (!isPresent(path)) return undefined;
+  const file = configurationFile(userHome);
+  if (file === undefined) return undefined;
 
-  const text = readFileSync(path, "utf8");
-  const parsed = parsedJsonc(path, substitutedConfiguration(userHome, path, text, environment));
+  const { path, text } = file;
+  const parsed = parsedJsonc(path, substitutedText(file, userHome, environment, through));
   if (!isJsonObject(parsed)) throw new Error(`${path} is not a JSONC object`);
   refuseUnread(path, parsed, pinnedFile(text));
 
@@ -976,7 +1024,7 @@ export interface DroppedConfiguration {
  * file that is not JSONC the harness drops with a warning in its log and runs on without (config.ts parseInfo), so
  * it is dropped here the same and reported in the return, the file with its syntax errors at their offsets, where
  * the harness's warning names the file alone (`rejected malformed JSON or JSONC document`); the plug-in's
- * `placementNotices` says each to the caller, the derive and the writer having no channel of their own.
+ * `placementNotices` says each to the caller, the derive having no channel of its own.
  *
  * @returns the files dropped as malformed, in the discovery's order
  * @throws {Error} a project file sets a key but `$schema`, named with its path
@@ -1151,37 +1199,115 @@ export function providerEntryOf(
   return entryOf(provider, resolution.selected);
 }
 
+/** The homes a fenced run's user home's configuration reads under, as the sandbox lays them, and the environment a run under them starts from (launch/placement.ts fencedStart). */
+export interface FencedStart {
+  readonly userHome: string;
+  readonly home: string;
+  readonly environment: Readonly<Record<string, string>>;
+}
+
 /**
- * The files the user home's configuration reads through `{file:}` tokens, as paths under the user home: what a run's
- * placement lays beside the configuration (derive.ts placementPaths), so the fenced harness substitutes what the
- * derive substituted (the package collects each resolved path, config/variable.ts `references`). A path that is no
- * regular file is left out: a missing one, or the directory an empty name resolves to (a token whose variable is
- * unset), whose copy would lay files the harness alone reads; the harness reads the empty string for either, as the
- * derive does. None where the configuration is absent.
- *
- * @throws {Error} a token names a file outside the user home (FSUtil.contains, the vendor's own rule), which no
- *   placement lays
+ * One `{file:}` token of the user home's configuration, in text order (a token on a comment line, which the package
+ * leaves, is none): the file it names on this host (`host`, as the package resolves it under the user home and the
+ * environment), and where the fenced run reads it, by where the fenced run's package resolves the same token under
+ * the homes the sandbox lays and the environment a run under them starts from. `stationary`: at its host spelling
+ * (an absolute path, or one through a variable both runs hold equal), which the fenced run reads as spelled, so the
+ * derive reads it through the placement's view and the launch binds what that read reached. `laid`: under a laid
+ * home, at `path` of `root` (`~`, a relative name, `{env:HOME}`, a home-rooted XDG variable), where the placement
+ * lays the host's file, which the derive reads through the home view. `unlaid`: at `fenced`, under no home the
+ * fence lays (a home-relative spelling climbing out of the home), which the derive refuses where the host file
+ * stands and substitutes the empty string where none does, as the fenced run reads none there.
+ */
+export type Reference =
+  | { readonly host: string; readonly kind: "stationary" }
+  | { readonly host: string; readonly kind: "laid"; readonly root: HomeRoot; readonly path: string }
+  | { readonly host: string; readonly kind: "unlaid"; readonly fenced: string };
+
+/** Whether a regular file stands at `path` of the view, links followed; a lookup the kernel fails is none. */
+export function fileStands(view: View, path: string): boolean {
+  try {
+    return isFileAt(view, path);
+  } catch (cause) {
+    if (errorCode(cause) === undefined) throw cause;
+
+    return false;
+  }
+}
+
+// One token's reference from where the two runs resolve it: the laid user home before the harness home, which the
+// default layout puts under it.
+function tokenReference(host: string, fenced: string, start: FencedStart): Reference {
+  if (fenced === host) return { host, kind: "stationary" };
+  for (const root of ["userHome", "home"] as const) {
+    if (within(start[root], fenced)) {
+      return { host, kind: "laid", root, path: relative(start[root], fenced) };
+    }
+  }
+
+  return { host, kind: "unlaid", fenced };
+}
+
+/**
+ * The `{file:}` tokens of the user home's configuration (`Reference`), one per token in text order, as the package's
+ * own collector names them (config/variable.ts `references`) in two runs over the file's text, no file read: under
+ * this host's user home and `environment`, the one the fenced run starts from, and under the homes the sandbox lays
+ * with the environment a run under them starts from (`start`). None where the configuration is absent.
  */
 export function configurationReferences(
   userHome: string,
   environment: Readonly<Record<string, string>>,
-): readonly string[] {
-  const home = resolve(userHome);
-  const path = join(home, CONFIG_PATH);
-  if (!isPresent(path)) return [];
+  start: FencedStart,
+): readonly Reference[] {
+  const file = configurationFile(userHome);
+  if (file === undefined) return [];
 
-  const references = new Set<string>();
-  substitutedConfiguration(home, path, readFileSync(path, "utf8"), environment, references);
+  const none = (): undefined => undefined;
+  const { references: host } = substituted(
+    resolve(userHome),
+    file.path,
+    file.text,
+    environment,
+    none,
+  );
+  const { references: fenced } = substituted(
+    start.userHome,
+    join(start.userHome, CONFIG_PATH),
+    file.text,
+    start.environment,
+    none,
+  );
+  if (fenced.length !== host.length) {
+    throw new Error(
+      `the package named ${host.length} file tokens in ${file.path} on this host and ${fenced.length} under the fenced home`,
+    );
+  }
 
-  return [...references].filter(isFileSync).map((reference) => {
-    if (!FSUtil.contains(home, reference)) {
+  return zip(host, fenced).map(([here, there]) => tokenReference(here, there, start));
+}
+
+/**
+ * The views the configuration's `{file:}` tokens read their files through, token by token (`configurationOf`): a
+ * token the fenced run reads under a laid home, or under none, reads the home's file through `homes`, the home
+ * view, which the fence lays from this host's home wherever the home stands (inside the claim included); a
+ * stationary one reads through `view`, the placement's, the tree where the claim covers its path and this host
+ * elsewhere, where the read is declared for the launch to bind. The package's token must be the one of
+ * `references` at its index, else this derive is at fault.
+ */
+export function tokenViews(
+  references: readonly Reference[],
+  view: View,
+  homes: View,
+): (index: number, resolved: string) => View {
+  return (index, resolved) => {
+    const reference = references[index];
+    if (reference === undefined || reference.host !== resolved) {
       throw new Error(
-        `${path} reads ${reference} through a {file:} token, outside the user home, which no fenced run sees; put the file under the user home`,
+        `the package resolved file token ${index} to ${resolved}, where the collection named ${reference?.host ?? "no token"}`,
       );
     }
 
-    return relative(home, reference);
-  });
+    return reference.kind === "stationary" ? view : homes;
+  };
 }
 
 /**

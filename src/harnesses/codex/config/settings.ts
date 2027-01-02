@@ -13,9 +13,9 @@ import {
 } from "effect";
 import { isPlainObject, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
-import { isDirectorySync } from "../../../shared/fs.ts";
 import { type FieldKey, fieldPath } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
+import { homeViewOf, hostView, isDirectoryAt, type View } from "../../contract/placement/view.ts";
 import type { HomePath, HomeRoot } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
 import { valueAt } from "../../contract/walk/paths.ts";
@@ -1159,7 +1159,7 @@ function promptFileOf(config: HomeConfig, file: string): PromptFile {
     );
   if (!isAbsolute(file)) {
     const prompt = placedPromptFile(config, sets, file);
-    if (isDirectorySync(prompt.path)) throw aDirectory();
+    if (isDirectoryAt(promptView(config, prompt), prompt.path)) throw aDirectory();
 
     return prompt;
   }
@@ -1169,6 +1169,13 @@ function promptFileOf(config: HomeConfig, file: string): PromptFile {
   if (placed.kind === "directory") throw aDirectory();
 
   return { path: placed.kind === "file" ? placed.hostPath : undefined, placed: undefined, sets };
+}
+
+// The view a prompt file is read through: a file placed under a home is the home's, read as the home is; an
+// absolute one is the host file its fenced lookup found, read on this host as it stands (never through the
+// placement's view, whose claim would map a host path under the workspace into the tree a second time).
+function promptView(config: HomeConfig, prompt: PromptFile): View {
+  return prompt.placed === undefined ? hostView() : homeViewOf(config.view, config.placement);
 }
 
 // A relative prompt file under its root: the user home for a leading `~` (`maybe_expand_home_directory`: `~` alone or
@@ -1219,8 +1226,12 @@ export function configuredHomePaths(config: HomeConfig): readonly HomePath[] {
 function compactPromptFile(config: HomeConfig, file: string | undefined): string | undefined {
   if (file === undefined) return undefined;
 
-  const { path, sets } = promptFileOf(config, file);
-  const read = path === undefined ? undefined : strictText(path, `${sets}: the file`);
+  const prompt = promptFileOf(config, file);
+  const { path, sets } = prompt;
+  const read =
+    path === undefined
+      ? undefined
+      : strictText(promptView(config, prompt), path, `${sets}: the file`);
   if (read === undefined) {
     throw new Error(
       `${sets}, which cannot be read; Codex stops before any turn, so no request is sent`,
@@ -1339,6 +1350,44 @@ function judgedShapes(config: ConfigFile): Decoded {
   }
 
   return judged as Decoded;
+}
+
+/** What bounds the project-document walk: the byte budget, the root markers, and the `projects` table that gates the load. */
+export interface DocumentBounds {
+  readonly budget: bigint;
+  readonly markers: readonly string[];
+  readonly projects: ProjectsTable | undefined;
+}
+
+/**
+ * The budget, the root markers and the `projects` table the project-document walk runs under, as the home's
+ * config.toml alone decides them (`homeDiscovery`, the key's shape), each read on its own as Codex reads them
+ * apart; a value the derivation refuses lends the launch Codex's own default for that reading alone (the budget, or
+ * the markers and no table), so a live run still sees the documents its walk reads where the derivation refuses by
+ * name (the check refuses on its own side), and a budget Codex would refuse takes no marker or table with it.
+ */
+export function documentBounds(config: HomeConfig): DocumentBounds {
+  return { budget: budgetOf(config), ...lentDiscovery(config) };
+}
+
+/** The budget `config` settles: `project_doc_max_bytes` as Codex reads it (its shape in `KEY_SHAPES`), Codex's default where the key is unset or the derivation refuses the value (the launch lends the default where the live run shows the refusal). */
+export function budgetOf(config: ConfigFile): bigint {
+  try {
+    return decodedShape(config, PROJECT_DOC_KEY, Count) ?? BigInt(PROJECT_DOC_BUDGET);
+  } catch {
+    return BigInt(PROJECT_DOC_BUDGET);
+  }
+}
+
+// The home's markers and `projects` table, Codex's default markers and no table where the derivation refuses either.
+function lentDiscovery(config: HomeConfig): Pick<DocumentBounds, "markers" | "projects"> {
+  try {
+    const discovery = homeDiscovery(config);
+
+    return { markers: discovery.rootMarkers, projects: discovery.projects };
+  } catch {
+    return { markers: DEFAULT_ROOT_MARKERS, projects: undefined };
+  }
 }
 
 /**

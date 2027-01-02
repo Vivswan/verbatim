@@ -7,19 +7,16 @@ import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import { type Harness, refusedProvider } from "../../contract/harness/harness.ts";
+import { hostView } from "../../contract/placement/view.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discovery.ts";
-import {
-  continuous,
-  launch,
-  launchVariables,
-  runEnvironmentOf,
-  startEnvironment,
-} from "../launch/launch.ts";
+import { launchVariables, runEnvironmentOf, startEnvironment } from "../launch/environment.ts";
+import { continuous, launch } from "../launch/launch.ts";
+import { configurationUnder, placementPaths, preparedPlacement } from "../launch/placement.ts";
 import { probe } from "../launch/probe.ts";
 import { SUITE } from "../launch/suite.ts";
-import { deriveRequest, placementPaths } from "../request/derive/derive.ts";
+import { deriveRequest } from "../request/derive/derive.ts";
 import { instructionEpochOf, withoutDateNotice } from "../request/derive/epoch.ts";
 import { slotSite } from "../request/derive/slots.ts";
 import { unstableSpan } from "../request/wire/unstable.ts";
@@ -92,9 +89,12 @@ export const harness: Harness = {
           model,
           run === undefined
             ? undefined
-            : configurationOf(
+            : // A run's own configuration inside the fence's program (sandbox/process/inside.ts), its files
+              // standing where the run reads them: no host claim, so the host view.
+              configurationOf(
                 run.userHome,
                 startEnvironment(run, launchVariables({ ...run, key: RECORDER_KEY })),
+                hostView(),
               ),
         ),
       ),
@@ -113,7 +113,7 @@ export const harness: Harness = {
   // row is its own. Every refusal of the provider or its entry is built from the root's source (the contract's
   // refusedProvider); the model is the request's as settled, none where the document names none, its selection the
   // model string past a spelled provider (requestSpelling), which `underProviders` made the root's.
-  profileProvider(root, target, model) {
+  profileProvider(root, placement, model) {
     if (!isProviderId(root.provider)) {
       throw refusedProvider(
         HARNESS_NAME,
@@ -128,7 +128,7 @@ export const harness: Harness = {
     const [, selection] = attempt(() => selectionOf(root.provider, spelled));
     if (selection === null) throw notReferenceRequested(model);
 
-    const configuration = configurationOf(target.userHome, runEnvironmentOf(target, osTempDir()));
+    const configuration = configurationUnder(preparedPlacement(placement, osTempDir()));
     // The entry resolves the selection once: one it serves no request from is the settled model's own spelling,
     // refused as the request settled it; no such entry, or no identity speaking for it, is the entry's.
     const resolution = resolveSelection(root.provider, selection, configuration);

@@ -45,6 +45,13 @@ export function isUnderFile(error: unknown): boolean {
   return errorCode(error) === "ENOTDIR";
 }
 
+/** Whether the kernel refused a lookup (EACCES, EPERM): a directory the process may not search, which a harness reads nothing from and goes on. */
+export function isDenied(error: unknown): boolean {
+  const code = errorCode(error);
+
+  return code === "EACCES" || code === "EPERM";
+}
+
 /** True when `path` is `ancestor` or sits under it; the root is the ancestor of every absolute path. */
 export function within(ancestor: string, path: string): boolean {
   if (ancestor === sep) return path.startsWith(sep);

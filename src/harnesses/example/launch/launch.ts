@@ -4,7 +4,6 @@
 // go to the script in their `--flag=value` form, so a turn that starts with a dash stays a value.
 
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { identity } from "es-toolkit";
 import { outputFile } from "fs-extra/esm";
@@ -26,6 +25,7 @@ import type {
 } from "../../contract/harness/harness.ts";
 import { unlimited } from "../../contract/harness/harness.ts";
 import { headerJson, headerVariable, versionRun } from "../../contract/harness/launch.ts";
+import { hostView, reachedBinds, readFileAt, viewOf } from "../../contract/placement/view.ts";
 import type { Binary } from "../../contract/records/records.ts";
 import { parseHarnessRef } from "../../contract/records/records.ts";
 import {
@@ -38,6 +38,7 @@ import {
   KEY_VAR,
   MODEL_VAR,
 } from "../harness/records.ts";
+import { agentsText, placementPaths } from "../request/request.ts";
 import { locate } from "../session/locate.ts";
 
 const VERSION_FLAG = "--version";
@@ -63,7 +64,7 @@ function launcherFor(version: string): string {
 // entry's bundle on stdout, the same bytes it would write.
 async function programBytes(): Promise<Buffer> {
   const shipped = shippedCopy(EXAMPLE_SCRIPT);
-  if (shipped.bundled) return readFile(shipped.path);
+  if (shipped.bundled) return readFileAt(hostView(), shipped.path);
 
   const built = await runCollected(["bun", ...BUNDLE_FLAGS, shipped.path], {
     cwd: dirname(shipped.path),
@@ -196,7 +197,9 @@ export const launch: Launch = {
   seed,
   providerBase,
   env,
-  configuredPaths: () => [],
+  // The one read the script makes, the workspace's AGENTS.md, reaches outside the workspace through a link there;
+  // the fence shows the target where it stands (GAPS `symlink-out`).
+  configuredPaths: (placement) => reachedBinds(viewOf(placement, placementPaths()), [agentsText]),
   resume,
   compact,
   tokensBeforeCompact: TOKENS_BEFORE_COMPACT,

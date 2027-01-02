@@ -10,6 +10,7 @@ import {
   agentOfText,
   placementAgents,
 } from "../../../../src/harnesses/claude-code/listings/agents.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withScratch } from "../harness/fixtures.ts";
@@ -87,13 +88,13 @@ test("the placement's agents come workspace first, then config directory, a name
     symlinkSync(join(scratch, "elsewhere", "linked.md"), join(home, "agents", "linked.md"));
     const placement = placedAt(home, workspace);
 
-    expect(placementAgents(placement).map((entry) => entry.name)).toEqual([
+    expect(placementAgents(viewOf(placement), placement).map((entry) => entry.name)).toEqual([
       "both",
       "nested",
       "homeagent",
       "linked",
     ]);
-    expect(agentListingOf(CLONED, placement)).toEqual({
+    expect(agentListingOf(CLONED, viewOf(placement), placement)).toEqual({
       text: [
         "# Environment",
         "Available agent types for the Agent tool:\n- both: The workspace copy (Tools: All tools)\n" +
@@ -105,7 +106,7 @@ test("the placement's agents come workspace first, then config directory, a name
       ].join("\n\n"),
       types: ["both", "claude", "Explore", "general-purpose", "homeagent", "linked", "nested"],
     });
-    expect(agentListingOf("No listing here.", placement)).toEqual({
+    expect(agentListingOf("No listing here.", viewOf(placement), placement)).toEqual({
       text: "No listing here.",
       types: [],
     });
@@ -169,7 +170,9 @@ test("a name defined twice under one root keeps its last definition in path orde
     const placement = placedAt(home, workspace);
 
     expect(
-      Object.fromEntries(placementAgents(placement).map((entry) => [entry.name, entry.line])),
+      Object.fromEntries(
+        placementAgents(viewOf(placement), placement).map((entry) => [entry.name, entry.line]),
+      ),
     ).toEqual({
       z: "- z: outer-z (Tools: All tools)",
       a: "- a: inner-a (Tools: All tools)",
@@ -192,7 +195,7 @@ test("an agent whose description holds a blank line keeps every type after it in
     );
     const placement = placedAt(home, home);
 
-    const listing = agentListingOf(CLONED, placement);
+    const listing = agentListingOf(CLONED, viewOf(placement), placement);
     expect(listing.types).toEqual(["alpha", "claude", "Explore", "general-purpose"]);
     expect(listing.text).toContain("- alpha: First line.\n\nSecond line.\n (Tools: All tools)");
   });
@@ -207,6 +210,8 @@ test("a regular file at an agents folder's path lists no agents", async () => {
     writeFileSync(join(workspace, ".claude", "agents"), "not a folder\n");
     writeFileSync(join(home, "agents"), "not a folder\n");
 
-    expect(placementAgents(placedAt(home, workspace))).toEqual([]);
+    expect(placementAgents(viewOf(placedAt(home, workspace)), placedAt(home, workspace))).toEqual(
+      [],
+    );
   });
 });

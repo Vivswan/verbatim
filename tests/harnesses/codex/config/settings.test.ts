@@ -1027,8 +1027,8 @@ test("compact_prompt and its file set the compaction prompt, the key over the fi
 // From the source (`agents_md_paths` in `agents_md.rs`, `find_project_root` in `ext/skills/src/host_roots.rs`,
 // `project_root_markers_from_config`): the project root is the nearest directory from the workspace up holding one
 // of `project_root_markers` (`.git` where the key is absent), the AGENTS.md files from it down to the workspace
-// are read, and an empty list walks no parent; the fence on this host lays no tree above the workspace, so the
-// rule is pinned here on a workspace below a parent repository.
+// are read, and an empty list walks no parent; the derive climbs the claim's own ancestors through the view, so
+// the rule is pinned here on a workspace claimed at its own path below a parent repository.
 test("project_root_markers decide the project root the AGENTS.md walk starts from: the default .git, another marker, and an empty list walking no parent", async () => {
   const agentsBlock = (config: string) =>
     withPlacement(

@@ -4,8 +4,7 @@
 // what comes back carries the spelling the wire will have (a lone text as a bare string, a listed one with its
 // type marker) and equals what the recorder keeps of the live call.
 
-import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import Ajv from "ajv/dist/jtd.js";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type {
@@ -38,13 +37,20 @@ import {
   type ToolResultPart,
   withOrigins,
 } from "../../../request/records.ts";
-import { isPresent } from "../../../shared/fs.ts";
-import { type JsonObject, textFileOf } from "../../../shared/json.ts";
+import { messageOf } from "../../../shared/error.ts";
+import type { JsonObject } from "../../../shared/json.ts";
 import {
   type ExternalRun,
   ExternalRunError,
   type RequestProfiles,
 } from "../../contract/harness/harness.ts";
+import {
+  homeViewOf,
+  isMissingCode,
+  readTextAt,
+  type View,
+  viewOf,
+} from "../../contract/placement/view.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import {
   AGENTS_FILE,
@@ -95,10 +101,16 @@ export function placementPaths(): readonly HomePath[] {
  * @throws {Error} the file cannot be read for a reason other than its absence, or is not a JSON object whose one
  *   member, `SessionStart`, names a command line, by its path
  */
-export function hookOf(home: string): Hook | undefined {
+export function hookOf(view: View, home: string): Hook | undefined {
   const file = join(home, HOOKS_FILE);
-  const text = textFileOf(file);
-  if (text === undefined) return undefined;
+  let text: string;
+  try {
+    text = readTextAt(view, file);
+  } catch (error) {
+    if (isMissingCode(error)) return undefined;
+
+    throw new Error(`${file} cannot be read: ${messageOf(error)}`, { cause: error });
+  }
 
   const parsed = parseHooksFile(text);
   if (parsed === undefined) {
@@ -117,8 +129,8 @@ export function hookOf(home: string): Hook | undefined {
  *
  * @throws as `hookOf`
  */
-function externalRuns(placement: Placement): ExternalRun[] {
-  const hook = hookOf(placement.home);
+function externalRuns(placement: Placement, view: View): ExternalRun[] {
+  const hook = hookOf(homeViewOf(view, placement), placement.home);
   if (hook === undefined) return [];
 
   return [{ kind: "hook", file: hook.file, key: HOOK_EVENT, effect: HOOK_EFFECT, row: HOOK_ROW }];
@@ -132,11 +144,21 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return [{ before: "", text: value }];
 }
 
-/** The prompt for a workspace: the base, then the workspace's AGENTS.md after a blank line when it has one. */
-export function promptFor(base: string, workspace: string): string {
-  const agents = resolve(workspace, AGENTS_FILE);
+/**
+ * The workspace's AGENTS.md as the script reads it, through the placement's view: its text, or nothing where the
+ * read fails for any reason (the script's own `readOptional`), a directory of that name included.
+ */
+export function agentsText(view: View): string | undefined {
+  try {
+    return readTextAt(view, join(view.claim, AGENTS_FILE));
+  } catch {
+    return undefined;
+  }
+}
 
-  return isPresent(agents) ? `${base}\n\n${readFileSync(agents, "utf8")}` : base;
+/** The prompt for a workspace: the base, then the workspace's AGENTS.md text after a blank line when it has one. */
+export function promptFor(base: string, agents: string | undefined): string {
+  return agents === undefined ? base : `${base}\n\n${agents}`;
 }
 
 // An empty user text is refused here, where it is named, rather than posted as a message with no content.
@@ -341,7 +363,8 @@ export function deriveRequest(
     );
   }
 
-  const [run] = externalRuns(placement);
+  const view = viewOf(placement, placementPaths());
+  const [run] = externalRuns(placement, view);
   if (run !== undefined) throw new ExternalRunError(run);
 
   const model = slots.model ?? namedModel(document.trajectory);
@@ -353,7 +376,12 @@ export function deriveRequest(
   const cloned: Request = {
     ...parsed,
     model,
-    system: [{ text: promptFor(filled.prompt.text, placement.tree), origin: { from: "prompt" } }],
+    system: [
+      {
+        text: promptFor(filled.prompt.text, agentsText(view)),
+        origin: { from: "prompt" },
+      },
+    ],
     ...(tools === undefined ? {} : { tools }),
     messages: messagesFor(document.trajectory, turn, filled.wrapping.compaction_prompt),
   };

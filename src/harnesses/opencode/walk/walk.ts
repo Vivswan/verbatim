@@ -66,7 +66,7 @@ import {
   withoutDescendants,
 } from "../../contract/walk/walk.ts";
 import { spellingOf, withCalls } from "../harness/end-state.ts";
-import { type Configuration, configurationOf, withProvider } from "../harness/provider.ts";
+import { type Configuration, withProvider } from "../harness/provider.ts";
 import {
   type AdmittedAgentModel,
   absentAction,
@@ -105,7 +105,7 @@ import {
   unfinishedAs,
   ZERO_AS_ABSENT,
 } from "../harness/records.ts";
-import { runEnvironmentOf } from "../launch/launch.ts";
+import { configurationUnder, preparedPlacement } from "../launch/placement.ts";
 import type {
   AdmittedAgentStep,
   AdmittedAttachment,
@@ -1607,6 +1607,6 @@ export const walk: SessionWalk = (document, target, model) =>
   unsupportedFields(
     document.trajectory,
     document.blobs,
-    configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+    configurationUnder(preparedPlacement(target, osTempDir())),
     spelledProvider(model),
   );

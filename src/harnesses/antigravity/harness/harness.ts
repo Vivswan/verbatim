@@ -5,13 +5,8 @@ import { streamingRead } from "../../contract/records/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
 import { suite } from "../launch/suite.ts";
-import {
-  DECLARED_SLOTS,
-  deriveRequest,
-  OWN_SLOT_RULES,
-  placementPaths,
-  slotSite,
-} from "../request/derive.ts";
+import { placementPaths } from "../request/config.ts";
+import { DECLARED_SLOTS, deriveRequest, OWN_SLOT_RULES, slotSite } from "../request/derive.ts";
 import { REPOSITORY_MARKERS } from "../request/discovery.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";

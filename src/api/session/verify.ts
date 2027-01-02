@@ -18,8 +18,8 @@ import type {
   HomeOwned,
   HomeOwnedKind,
   Owned,
+  Placement,
   SessionDocument,
-  SessionTarget,
 } from "../../harnesses/contract/records/records.ts";
 import { sessionDocumentOf } from "../../harnesses/contract/records/stream.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
@@ -62,10 +62,10 @@ import {
   sessionProvider,
   underCaller,
 } from "../profile/harnesses.ts";
-import { type RequestInputs, request, requestCheck } from "../request/request.ts";
+import { type RequestInputs, request, requestCheck, requestPlacement } from "../request/request.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
-import { claimedSession, recordedCwd, type ToResult, to } from "./to.ts";
+import { claimedSession, type ToResult, to, toPlacement } from "./to.ts";
 
 /** The user turn the request is derived for when the caller names none. */
 export const DEFAULT_TURN = "Continue.";
@@ -323,73 +323,61 @@ interface StepRun {
   readonly layout: VerifyLayout;
 }
 
-/** The workspace a step judges the document under, and the document as that step hands it to the store. */
-interface StepClaim {
-  readonly workspace: string;
-  readonly session: SessionDocument;
-}
-
-// The write's claim: `to`'s (claimedSession), the directory named and the document relocated to it.
-function writeClaim(run: StepRun, document: SessionDocument): StepClaim {
-  const { workspace, session } = claimedSession(run.bound.plugin, run.options.workspace, document);
-
-  return { workspace: workspace.path, session };
-}
-
-// The derive's and the launch's claim: `request`'s, the recorded cwd, else the directory given as the kernel
-// resolves it, else none, on the document as given.
-function requestClaim(run: StepRun, document: SessionDocument): StepClaim {
-  const given = run.options.workspace;
-  const workspace =
-    recordedCwd(document.trajectory) ??
-    (given === undefined
-      ? ""
-      : resolvedDirectory(given, "name a workspace whose resolved path is UTF-8"));
-
-  return { workspace, session: document };
-}
-
-/**
- * The provider the store writes the session under as a step reads it (the plug-in's `underProviders` through
- * namedProvider), given the request's `model`: none for `to`, which writes the recorded document alone, the
- * `--model` override for the request, so the `to` verdict never turns on the override.
- *
- * @throws {UnwritableDocumentError} as sessionProvider: a provider the launcher cannot launch under, or one the
- *   plug-in builds no profile under
- */
-function providerUnder(
+// The session's provider as a step resolves it, under the placement that step runs in: on the document reduced
+// under `dropUnsupported` first, a refusal on the reduction named in the caller's coordinates (underCaller).
+function providerOf(
   run: StepRun,
-  claim: StepClaim,
+  document: SessionDocument,
   model: string | undefined,
-): string | undefined {
-  return providerOf(run, claim, model).provider;
-}
-
-// The session's provider as `request` resolves it: under the caller's homes where named (the harness home's
-// copy, the user home whose configuration the resolution reads), else the laid target's, and the step's claim on
-// the document the step hands the store; the document reduced under `dropUnsupported` first, a refusal on the
-// reduction named in the caller's coordinates (underCaller).
-function providerOf(run: StepRun, claim: StepClaim, model: string | undefined): SessionProvider {
-  const { bound, options, layout } = run;
-  const { plugin } = bound;
-  const { workspace, session } = claim;
-  const target: SessionTarget = {
-    home: options.home ?? layout.target.home,
-    userHome: options.userHome ?? layout.target.userHome,
-    workspace,
-  };
-  const settled = requestModelOf(model, session.trajectory);
+  placement: Placement,
+): SessionProvider {
+  const { plugin } = run.bound;
+  const settled = requestModelOf(model, document.trajectory);
   const reduced = reducedForProvider(
     plugin,
-    session,
-    target,
-    options.dropUnsupported === true,
+    document,
+    placement,
+    run.options.dropUnsupported === true,
     settled,
   );
 
-  return underCaller(session, reduced, () =>
-    sessionProvider(plugin, reduced.document, target, settled),
+  return underCaller(document, reduced, () =>
+    sessionProvider(plugin, reduced.document, placement, settled),
   );
+}
+
+// The provider as `to` resolves it: on the document as `to` writes it (`claimedSession`: the directory named, the
+// document relocated to it) under the placement `to` writes under (`toPlacement`: the laid target's harness home,
+// the user home as named, the claim).
+async function toProviderOf(run: StepRun, document: SessionDocument): Promise<SessionProvider> {
+  const { options, layout, bound } = run;
+  const { claim, session } = claimedSession(bound.plugin, options.workspace, document);
+  await using placement = await toPlacement(
+    bound.plugin,
+    layout.target.home,
+    options.userHome,
+    claim,
+  );
+
+  return providerOf(run, session, undefined, placement);
+}
+
+// The provider as `request` resolves it, under the placement a request step runs in (`requestPlacement`: the
+// caller's roots where named, else an empty temp directory each, the claim the session records), made for the
+// reading and removed after it.
+async function requestProviderOf(
+  run: StepRun,
+  document: SessionDocument,
+  model: string | undefined,
+): Promise<SessionProvider> {
+  const { options } = run;
+  await using placement = await requestPlacement(
+    run.bound.plugin,
+    { home: options.home, userHome: options.userHome, workspace: options.workspace },
+    document,
+  );
+
+  return providerOf(run, document, model, placement);
 }
 
 /** A provider resolution's refusal as a result carries it: the error's class (its name) and its message. */
@@ -407,13 +395,13 @@ interface LaunchResolution {
 // The entry the launch goes under, as `request` launches it (VerifyResult.launchProvider): the session's where the
 // plug-in resolves entries, else the profile key's; a refusal is kept by class and message, the derived row's to
 // fail on.
-function launchProviderUnder(
+async function launchProviderUnder(
   run: StepRun,
   document: SessionDocument,
   model: string | undefined,
-): LaunchResolution {
+): Promise<LaunchResolution> {
   try {
-    const { provider, resolved } = providerOf(run, requestClaim(run, document), model);
+    const { provider, resolved } = await requestProviderOf(run, document, model);
 
     return {
       provider: run.bound.plugin.session.underProviders === undefined ? provider : resolved,
@@ -439,7 +427,7 @@ async function profileUnder(
   recorded: string | undefined,
 ): Promise<void> {
   const { bound, options, notice } = run;
-  const provider = providerUnder(run, writeClaim(run, document), undefined);
+  const { provider } = await toProviderOf(run, document);
   const writes =
     recorded === undefined
       ? undefined
@@ -496,11 +484,11 @@ async function derivedVerdict(
   notice: Notice,
   inputs: RequestInputs,
   model: string | undefined,
-  providerOf: () => SessionProvider,
+  providerOf: () => Promise<SessionProvider>,
 ): Promise<DerivedVerdict> {
   let launchModel = model;
   try {
-    const { provider, model: spelled } = providerOf();
+    const { provider, model: spelled } = await providerOf();
     if (model !== undefined) {
       // The string a field run resumes under is the one past a spelled provider, whatever the lookup below does.
       launchModel = spelled ?? model;
@@ -748,7 +736,7 @@ export async function verify(given: VerifyOptions): Promise<VerifyResult> {
     wrote = failedVerdict("to", error);
   }
 
-  launch = launchProviderUnder(run, document, override); // the override's entry: the derived step's, not `to`'s
+  launch = await launchProviderUnder(run, document, override); // the override's entry: the derived step's, not `to`'s
 
   const inputs = {
     ...shared,
@@ -758,7 +746,7 @@ export async function verify(given: VerifyOptions): Promise<VerifyResult> {
     model: override,
   };
   const made = await derivedVerdict(bound, options, notice, inputs, model, () =>
-    providerOf(run, requestClaim(run, document), override),
+    requestProviderOf(run, document, override),
   );
   launchModel = made.launchModel;
   const { derived } = made;

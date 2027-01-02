@@ -2,7 +2,8 @@
 // integers apart from floats, and the home's read, the one strict read every layer's file gets.
 import { join } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
-import type { Placement, Roots } from "../../contract/records/records.ts";
+import { homeViewOf, type View } from "../../contract/placement/view.ts";
+import type { Placement } from "../../contract/records/records.ts";
 import { strictText } from "../harness/files.ts";
 
 export const CONFIG_FILE = "config.toml";
@@ -28,6 +29,9 @@ export interface HomeConfig extends ConfigFile {
 
   /** The placement: the user home a path's leading `~` expands against (`dirs::home_dir`: HOME, which the fence sets to it), and the workspace whose files the tree holds. */
   readonly placement: Placement;
+
+  /** The placement's view, which every read of a file the table names goes through. */
+  readonly view: View;
 }
 
 /**
@@ -54,16 +58,22 @@ export function parsedConfig(path: string, text: string): Record<string, unknown
  * @throws {Error} the file is not TOML, by its path and position; a directory at the path, or bytes that are not
  * UTF-8, which stop Codex before any turn
  */
-export function homeTable(roots: Roots): Record<string, unknown> | undefined {
-  const path = join(roots.home, CONFIG_FILE);
-  const text = strictText(path, path);
+export function homeTable(view: View, home: string): Record<string, unknown> | undefined {
+  const path = join(home, CONFIG_FILE);
+  const text = strictText(view, path, path);
 
   return text === undefined ? undefined : parsedConfig(path, text);
 }
 
-/** config.toml as the derivation reads it in `placement`, once per derivation; the home's file names every key of its own. */
-export function homeConfig(placement: Placement): HomeConfig {
+/** config.toml as the derivation reads it in `placement` over `view` (the home through `homeViewOf`), once per derivation; the home's file names every key of its own. */
+export function homeConfig(view: View, placement: Placement): HomeConfig {
   const path = join(placement.home, CONFIG_FILE);
 
-  return { path, table: homeTable(placement), placement, fileOf: () => path };
+  return {
+    path,
+    table: homeTable(homeViewOf(view, placement), placement.home),
+    placement,
+    view,
+    fileOf: () => path,
+  };
 }

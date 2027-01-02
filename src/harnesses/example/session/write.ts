@@ -16,12 +16,7 @@ import { writeAtifV2 } from "../../../atif/v2/write.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { fieldPath } from "../../../shared/json.ts";
 import { admitByWalk } from "../../contract/harness/harness.ts";
-import type {
-  Placement,
-  SessionDocument,
-  SessionFiles,
-  SessionTarget,
-} from "../../contract/records/records.ts";
+import type { Placement, SessionDocument, SessionFiles } from "../../contract/records/records.ts";
 
 import { line } from "../harness/lines.ts";
 import {
@@ -112,8 +107,8 @@ export function renderSessionFile(file: SessionFile, version: string): string {
 }
 
 // The admission `write` opens with: the store's refusal, then the id the file is named by, which the write uses.
-function admitted(document: SessionDocument, target: SessionTarget): string {
-  admitByWalk(EXAMPLE_NAME, walk, document, target);
+function admitted(document: SessionDocument, placement: Placement): string {
+  admitByWalk(EXAMPLE_NAME, walk, document, placement);
 
   return sessionIdOf(document.trajectory);
 }
@@ -124,8 +119,8 @@ function admitted(document: SessionDocument, target: SessionTarget): string {
  * @throws {UnsupportedFieldsError} a compaction step carries `tokens_before`, every such step at once by its path
  * @throws {UnwritableDocumentError} the document holds no trajectory, or its session id is not one path segment
  */
-export function admit(document: SessionDocument, _profile: Profile, target: SessionTarget): void {
-  admitted(document, target);
+export function admit(document: SessionDocument, _profile: Profile, placement: Placement): void {
+  admitted(document, placement);
 }
 
 /**

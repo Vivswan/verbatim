@@ -9,22 +9,33 @@
 // The example harness stands in for the shipped harnesses against a local provider stub behind a path prefix, the one
 // endpoint a unit test may post to; the stub takes the key under one header alone, as a gateway may require.
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { outputFileSync, outputJsonSync, readJsonSync } from "fs-extra/esm";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
+import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { CONFIG_PATH, OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
-import { binaryDir, cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
+import {
+  binaryDir,
+  cacheRoot,
+  PROBE_MODEL,
+  type Profile,
+} from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
+import {
+  FIXTURES as CODEX_FIXTURES,
+  WORKSPACE as CODEX_WORKSPACE,
+} from "../../harnesses/codex/harness/fixtures.ts";
 import { sessionOnlyFile } from "../../harnesses/example/harness/fixtures.ts";
 import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";
 import {
@@ -44,6 +55,7 @@ import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { EXAMPLE_KEY, type SuiteFixture } from "../../helpers/profile/example.ts";
+import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 
 setDefaultTimeout(CLI_CAP);
 
@@ -846,6 +858,267 @@ function claiming(rows: RowsFixture, workspace: string): RowsFixture {
   };
 }
 
+/** A field run planted for a plug-in whose binary never runs here: the session's workspace under `root`, and the registry no fetch reaches; the cache the profile and the binary are planted in goes with the scope. */
+interface PlantedField extends Disposable {
+  readonly workspace: string;
+  readonly registry: string;
+}
+
+// The plug-in's profile planted in a cache of the test's own, the workspace the session claims made under `root`,
+// and `program` (node, after its shebang) planted as the version's binary, so the real harness never runs here; the
+// registry is unreachable, so a fetch fails at once wherever a planted binary is not read.
+async function plantedField(
+  root: string,
+  profile: Profile,
+  program: readonly string[],
+): Promise<PlantedField> {
+  using stack = new DisposableStack();
+  const cache = stack.use(cacheScope());
+  await writeProfile(cache.root, profile);
+  const workspace = join(root, "workspace");
+  mkdirSync(workspace, { recursive: true });
+  const folder = binaryDir(cache.root, profile.harness);
+  const binary = join("bin", profile.harness.name);
+  outputFileSync(join(folder, binary), ["#!/usr/bin/env node", ...program, ""].join("\n"), {
+    mode: 0o755,
+  });
+  outputJsonSync(join(folder, "binary.json"), { path: binary, version: profile.harness.version });
+
+  const registry = await unreachableRegistry();
+
+  const kept = stack.move();
+
+  return { workspace, registry, [Symbol.dispose]: () => kept.dispose() };
+}
+
+// The opencode fixture store under `root`, its rows claiming the planted workspace; the database path.
+function plantedStore(root: string, workspace: string): string {
+  return buildStore(
+    join(root, "store"),
+    storeFixture<SchemaFixture>("schema.json"),
+    claiming(storeFixture<RowsFixture>("session.json"), workspace),
+  );
+}
+
+/** The configuration the opencode plug-in's env() wrote for a run, as the planted binary copied it out. */
+interface WrittenConfiguration {
+  readonly providers: Record<string, { readonly headers?: Record<string, string> }>;
+}
+
+// The resume runs over scratch homes laid from the caller's as a live run's are (`placementLayout` over the
+// caller's placement): a file the user home's configuration names under the harness home
+// (`{file:{env:XDG_DATA_HOME}/team.txt}`) and one it names under the user home (`{file:~/.local/share/team.txt}`)
+// each enter the scratch home of their own root, the two homes apart where the caller's are, so the resume's pin
+// reads what the request read; before, the scratch homes took verify's default layout, where the two paths met in
+// one file and the pin read the harness home's text twice. The texts reversed are the control, so a collapse shows
+// whichever file it keeps. One directory for both homes stays one scratch home, where the two paths are one file.
+test(
+  "the resume's pin reads the files the configuration names under each home as the request does, the two homes apart as well as one directory",
+  async () => {
+    const root = join(fx.work, "resume-homes");
+    const written = join(root, "written.json");
+    using field = await plantedField(root, profileUnder(SESSION_MODEL), [
+      'const { copyFileSync } = require("node:fs");',
+      `copyFileSync(process.env.OPENCODE_CONFIG, ${JSON.stringify(written)});`,
+    ]);
+    const store = plantedStore(root, field.workspace);
+    // A user home whose configuration names a file under each home, each laid with its text.
+    const homesOf = (
+      name: string,
+      home: string,
+      texts: { readonly harness: string; readonly user: string },
+    ): { userHome: string; home: string } => {
+      const userHome = join(root, name, "user-home");
+      outputJsonSync(join(userHome, CONFIG_PATH), {
+        providers: {
+          [OWN_PROVIDER]: {
+            headers: {
+              "X-Team": "{file:{env:XDG_DATA_HOME}/team.txt}",
+              "X-User-Team": "{file:~/.local/share/team.txt}",
+            },
+          },
+        },
+      });
+      outputFileSync(join(home, ".local", "share", "team.txt"), `${texts.harness}\n`);
+      outputFileSync(join(userHome, ".local", "share", "team.txt"), `${texts.user}\n`);
+
+      return { userHome, home };
+    };
+    // The two headers as the shape's request carried them, then as the resume's pin carries them.
+    const readBack = async (homes: { userHome: string; home: string }): Promise<string[]> => {
+      seen.length = 0;
+      rmSync(written, { force: true });
+      const outcome = await withVariable(NPM_REGISTRY_VARIABLE, field.registry, () =>
+        run([
+          "opencode",
+          store,
+          "--workspace",
+          field.workspace,
+          "--user-home",
+          homes.userHome,
+          "--home",
+          homes.home,
+          ...endpointFlags(),
+          "--json",
+        ]),
+      );
+      expect(outcome.code).toBe(1);
+      const [shape] = seen;
+      const headers = (readJsonSync(written) as WrittenConfiguration).providers[OWN_PROVIDER]
+        ?.headers;
+
+      return [
+        String(shape?.headers["x-team"] ?? ""),
+        String(shape?.headers["x-user-team"] ?? ""),
+        headers?.["X-Team"] ?? "",
+        headers?.["X-User-Team"] ?? "",
+      ];
+    };
+
+    const apart = homesOf("apart", join(root, "apart", "harness-home"), {
+      harness: "harness-team",
+      user: "user-team",
+    });
+    const reversed = homesOf("reversed", join(root, "reversed", "harness-home"), {
+      harness: "user-team",
+      user: "harness-team",
+    });
+    const same = homesOf("same", join(root, "same", "user-home"), {
+      harness: "example-team",
+      user: "example-team",
+    });
+
+    expect(await readBack(apart)).toEqual([
+      "harness-team",
+      "user-team",
+      "harness-team",
+      "user-team",
+    ]);
+    expect(await readBack(reversed)).toEqual([
+      "user-team",
+      "harness-team",
+      "user-team",
+      "harness-team",
+    ]);
+    expect(await readBack(same)).toEqual([
+      "example-team",
+      "example-team",
+      "example-team",
+      "example-team",
+    ]);
+  },
+  BUILD_CAP,
+);
+
+// The example resumes the session file its line names (`--session=<file>`), so under a named home the line names
+// the copy under the scratch harness home, where the reply is read back; before, it named `to`'s file under the
+// laid target, and the reply written there read as none. The unnamed home is the control, the resume reading the
+// target's own file.
+test(
+  "the resume under a named home replies on the session copied under the scratch harness home, as the resume under no named home does on the target's",
+  async () => {
+    const home = join(fx.work, "example-resume-home");
+    mkdirSync(home, { recursive: true });
+    for (const flags of [[], ["--home", home]]) {
+      seen.length = 0;
+
+      const outcome = await run(["example", raw, ...endpointFlags(), "--json", ...flags]);
+
+      const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
+      expect(record).toMatchObject({
+        steps: { to: { outcome: "ok" }, derived: { outcome: "ok" }, check: { outcome: "ok" } },
+        real: {
+          resume: { outcome: "ok", note: expect.stringMatching(/^replied; \d+ new steps$/) },
+          shape: { outcome: "ok" },
+        },
+      });
+      expect(outcome.code).toBe(0);
+    }
+  },
+  BUILD_CAP,
+);
+
+// The codex text-turn rollout claiming `workspace`: every path the fixture records under the example project is
+// this machine's, since a resume runs nothing at a cwd that is not here.
+function codexRollout(root: string, workspace: string): string {
+  const text = readFileSync(join(CODEX_FIXTURES, "text-turn.jsonl"), "utf8");
+  const file = join(root, "text-turn.jsonl");
+  writeFileSync(file, text.replaceAll(CODEX_WORKSPACE, workspace));
+
+  return file;
+}
+
+// The caller's harness home enters the resume laid as a live run lays it: its config.toml, a link out of the home,
+// is copied, so the launch's pin lands in the copy and never, through the link, in the caller's file, and its
+// AGENTS.md is carried, with `--home` named alone over a scratch user home as with both homes named; the caller's
+// home holds what it held. Before, the carry copied the link itself and the pin went through it, and `--home`
+// alone carried nothing.
+test.each([
+  ["--home alone", false],
+  ["--home with --user-home", true],
+])(
+  "the codex resume runs over a copy of the caller's harness home, %s: the pin lands in the copy of a linked config.toml, the AGENTS.md is carried, and the caller's home is untouched",
+  async (name, withUserHome) => {
+    const root = join(fx.work, `codex-${name.replaceAll(/[^a-z]+/g, "-")}`);
+    const out = {
+      pin: join(root, "pin.toml"),
+      agents: join(root, "agents.md"),
+      started: join(root, "started.json"),
+    };
+    const profile = {
+      ...fixtureProfile(codex),
+      model: SESSION_MODEL,
+      probe_digest: probeDigest(codex, SESSION_MODEL),
+    };
+    using field = await plantedField(root, profile, [
+      'const { copyFileSync, existsSync, writeFileSync } = require("node:fs");',
+      'const { join } = require("node:path");',
+      "const home = process.env.CODEX_HOME;",
+      `copyFileSync(join(home, "config.toml"), ${JSON.stringify(out.pin)});`,
+      `if (existsSync(join(home, "AGENTS.md"))) copyFileSync(join(home, "AGENTS.md"), ${JSON.stringify(out.agents)});`,
+      `writeFileSync(${JSON.stringify(out.started)}, JSON.stringify(process.env));`,
+    ]);
+    const home = join(root, "caller", ".codex");
+    const linked = join(root, "caller", "elsewhere", "config.toml");
+    const configuration = 'preferred_auth_method = "apikey"\n';
+    const instructions = "# example instructions\n";
+    outputFileSync(linked, configuration);
+    outputFileSync(join(home, "AGENTS.md"), instructions);
+    symlinkSync(linked, join(home, "config.toml"));
+    const userHome = join(root, "caller", "user-home");
+    mkdirSync(userHome, { recursive: true });
+    const rollout = codexRollout(root, field.workspace);
+
+    const outcome = await withVariable(NPM_REGISTRY_VARIABLE, field.registry, () =>
+      run([
+        "codex",
+        rollout,
+        "--workspace",
+        field.workspace,
+        "--home",
+        home,
+        ...(withUserHome ? ["--user-home", userHome] : []),
+        ...endpointFlags(),
+        "--json",
+      ]),
+    );
+
+    const [record] = JSON.parse(outcome.stdout) as FieldRecord[];
+    expect(record?.steps).toMatchObject({ to: { outcome: "ok" } });
+    expect(record?.real?.resume).toMatchObject({ outcome: "failed", class: "no reply" });
+    expect(readFileSync(linked, "utf8")).toBe(configuration);
+    expect(readdirSync(home).sort()).toEqual(["AGENTS.md", "config.toml"]);
+    const pin = readFileSync(out.pin, "utf8");
+    expect(pin).not.toBe(configuration);
+    expect(pin).toContain("127.0.0.1");
+    expect(readFileSync(out.agents, "utf8")).toBe(instructions);
+    const started = readJsonSync(out.started) as Record<string, string>;
+    expect(started.CODEX_HOME).not.toBe(home);
+    expect(started.HOME).not.toBe(userHome);
+  },
+  BUILD_CAP,
+);
+
 // The field resume composed the harness's environment apart from the fence's, so a user-home configuration's
 // `{env:USER}` token read the account under the derive (runEnvironmentOf) and nothing under the resume's launch:
 // the file the launch wrote carried "" where the derived request carried the account, and an entry named by the
@@ -859,49 +1132,30 @@ test(
     const account = "example-user";
     const zone = "Pacific/Auckland";
     const shell = "/bin/sh";
-    using cache = cacheScope();
-    const planted = profileUnder(SESSION_MODEL);
-    await writeProfile(cache.root, planted);
     const root = join(fx.work, "resume-environment");
-    const workspace = join(root, "workspace");
-    mkdirSync(workspace, { recursive: true });
-    const store = buildStore(
-      join(root, "store"),
-      storeFixture<SchemaFixture>("schema.json"),
-      claiming(storeFixture<RowsFixture>("session.json"), workspace),
-    );
+    const written = join(root, "written.json");
+    const started = join(root, "started.json");
+    using field = await plantedField(root, profileUnder(SESSION_MODEL), [
+      'const { copyFileSync, writeFileSync } = require("node:fs");',
+      `copyFileSync(process.env.OPENCODE_CONFIG, ${JSON.stringify(written)});`,
+      `writeFileSync(${JSON.stringify(started)}, JSON.stringify(process.env));`,
+    ]);
+    const store = plantedStore(root, field.workspace);
     const userHome = join(root, "user-home");
     outputJsonSync(join(userHome, CONFIG_PATH), {
       providers: { [OWN_PROVIDER]: { headers: { "X-User": `{env:${USER_VARIABLE}}` } } },
     });
-    const written = join(root, "written.json");
-    const started = join(root, "started.json");
-    const folder = binaryDir(cache.root, planted.harness);
-    const binary = join("bin", planted.harness.name);
-    outputFileSync(
-      join(folder, binary),
-      [
-        "#!/usr/bin/env node",
-        'const { copyFileSync, writeFileSync } = require("node:fs");',
-        `copyFileSync(process.env.OPENCODE_CONFIG, ${JSON.stringify(written)});`,
-        `writeFileSync(${JSON.stringify(started)}, JSON.stringify(process.env));`,
-        "",
-      ].join("\n"),
-      { mode: 0o755 },
-    );
-    outputJsonSync(join(folder, "binary.json"), { path: binary, version: planted.harness.version });
     seen.length = 0;
-    const registry = await unreachableRegistry();
 
     const outcome = await withVariable(USER_VARIABLE, account, () =>
       withVariable("TZ", zone, () =>
         withVariable("SHELL", shell, () =>
-          withVariable(NPM_REGISTRY_VARIABLE, registry, () =>
+          withVariable(NPM_REGISTRY_VARIABLE, field.registry, () =>
             run([
-              planted.harness.name,
+              "opencode",
               store,
               "--workspace",
-              workspace,
+              field.workspace,
               "--user-home",
               userHome,
               ...endpointFlags(),
@@ -921,9 +1175,7 @@ test(
     });
     const [shape, ...more] = seen;
     expect(more).toEqual([]);
-    const file = readJsonSync(written) as {
-      providers: Record<string, { headers?: Record<string, string> }>;
-    };
+    const file = readJsonSync(written) as WrittenConfiguration;
     expect([shape?.headers["x-user"], file.providers[OWN_PROVIDER]?.headers?.["X-User"]]).toEqual([
       account,
       account,

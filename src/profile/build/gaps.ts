@@ -179,13 +179,8 @@ async function reducedForDerive(
   profile: Profile,
   placement: Placement,
 ): Promise<SessionDocument> {
-  const target = {
-    home: placement.home,
-    userHome: placement.userHome,
-    workspace: placement.workspace,
-  };
   try {
-    return (await reduceSession(plugin, document, profile, target, true)).document;
+    return (await reduceSession(plugin, document, profile, placement, true)).document;
   } catch (error) {
     if (error instanceof UnwritableDocumentError) return document;
     throw error;

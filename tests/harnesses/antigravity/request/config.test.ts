@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { attempt, attemptAsync } from "es-toolkit";
+import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import { externalRuns } from "../../../../src/harnesses/antigravity/request/config.ts";
 import {
   type ExternalRun,
@@ -234,13 +235,17 @@ test(
         ".agents/plugins/gamma/README.md": "# no manifest\n",
         "_agents/plugins/delta/plugin.json": MANIFEST,
       });
+      // A linked folder is followed where it really stays inside the repository and ignored where it leads out (the
+      // 1.6.1 and 1.6.4 release notes).
       layUnder(dir, { "outside/linked/plugin.json": MANIFEST });
+      layUnder(placement.workspace, { "tools/inner/plugin.json": MANIFEST });
       symlinkSync(join(dir, "outside", "linked"), join(plugins, "linked"));
+      symlinkSync(join("..", "..", "tools", "inner"), join(plugins, "inner"));
 
       expect(filesOf(externalRuns(placement))).toEqual([
         join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
         join(plugins, "beta", ".gemini-plugin", "plugin.json"),
-        join(plugins, "linked", "plugin.json"),
+        join(plugins, "inner", "plugin.json"),
         join(placement.workspace, "_agents", "plugins", "delta", "plugin.json"),
       ]);
       const [first] = externalRuns(placement);
@@ -278,7 +283,7 @@ test(
       layUnder(placement.home, { "shared/plugin.json": MANIFEST });
       expect(filesOf(externalRuns(placement))).toEqual([
         join(plugins, "alpha", ".antigravity-plugin", "plugin.json"),
-        join(plugins, "linked", "plugin.json"),
+        join(plugins, "inner", "plugin.json"),
         join(placement.workspace, "tools", "plugins", "kept", "plugin.json"),
         join(placement.workspace, "tools", "plugins", "both", "plugin.json"),
         join(placement.workspace, "tools", "plugins", "team", "nested", "plugin.json"),
@@ -388,9 +393,10 @@ test("every directory up to the repository root is read; a relative manifest pat
   });
 });
 
-// A home-relative entry is laid like an absolute one: where the user home holds the claimed workspace, the entry
-// under it is read where the tree stands, and named under the claim.
-test("a home-relative manifest entry under the claimed workspace is read where the tree stands", async () => {
+// A `~` entry resolves against the home as the fence lays it, under the sandbox's root, where no repository holds
+// it (the home view's identities, `holdsIn`), so it names nothing even where this host's user home holds the claim;
+// a doubled separator after the prefix changes nothing (measured: stray separators are cleaned).
+test("a home-relative manifest entry under the claimed workspace stands where the fence lays the home, outside the repository, and names nothing", async () => {
   await withScratch((dir) => {
     const home = join(dir, "home");
     const workspace = join(home, "project");
@@ -403,13 +409,13 @@ test("a home-relative manifest entry under the claimed workspace is read where t
     });
     const placement: Placement = { home, userHome: home, workspace, tree };
 
-    expect(filesOf(externalRuns(placement))).toEqual([join(workspace, "tools", "plugin.json")]);
+    expect(filesOf(externalRuns(placement))).toEqual([]);
 
     // A doubled separator after the home prefix still stands under the home (measured: stray separators are cleaned).
     layUnder(tree, {
       ".agents/plugins.json": JSON.stringify({ entries: [{ path: "~//project/tools" }] }),
     });
-    expect(filesOf(externalRuns(placement))).toEqual([join(workspace, "tools", "plugin.json")]);
+    expect(filesOf(externalRuns(placement))).toEqual([]);
 
     // The laid tree's own host path is a spelling agy never sees, so an entry naming it adds nothing, a trailing
     // separator on the tree changing nothing either way; a relative entry climbing out of the repository adds
@@ -455,7 +461,7 @@ test("a home-relative manifest entry under the claimed workspace is read where t
     // An empty `include_only` keeps every plug-in under the entry (measured), as an absent one does.
     layUnder(tree, {
       ".agents/plugins.json": JSON.stringify({
-        entries: [{ path: "~/project/vendor", include_only: [] }],
+        entries: [{ path: "vendor", include_only: [] }],
       }),
       "vendor/addon/plugin.json": MANIFEST,
     });
@@ -465,9 +471,11 @@ test("a home-relative manifest entry under the claimed workspace is read where t
   });
 });
 
-// A fenced run remakes a claimed workspace's top-level entry, so a personal folder climbing out of the claim names
-// no hook, where the claimless workspace under the same sibling refuses the sibling's hook.
-test("a personal folder climbing out of a claimed workspace names no run, where a claimless workspace refuses the sibling's hook", async () => {
+// agy on the real machine reads the personal folder wherever the root config points, a sibling of the workspace
+// included, so a claimed workspace's derive reads it through the placement's view like a claimless one, and the
+// launch declares the sibling's files for the fence to bind where they stand, so the fenced run names the same hook
+// (GAPS ancestors).
+test("a personal folder climbing out of a claimed workspace names the sibling's hook, which the launch declares, as a claimless workspace under the same sibling does", async () => {
   await withScratch((dir) => {
     const project = join(dir, "project");
     const home = join(dir, "home");
@@ -486,15 +494,19 @@ test("a personal folder climbing out of a claimed workspace names no run, where 
       tree: join(project, "work"),
     };
 
-    expect(externalRuns(claimed)).toEqual([]);
+    expect(keysOf(externalRuns(claimed))).toEqual([["hook", "SessionStart"]]);
     expect(keysOf(externalRuns(claimless))).toEqual([["hook", "SessionStart"]]);
+    expect(launch.configuredPaths(claimed).map((bind) => bind.at)).toContain(
+      join(project, "sibling", ".agents", "hooks.json"),
+    );
   });
 });
 
-// A home laid inside the claimed workspace: a nested item crossing from the tree into it keeps the name its
-// `include_only` gave it, so an `exclude` by basename does not hide it; a relative entry or item leaving the claim
-// and landing on the laid tree's host spelling names nothing; a claim ending in a dot segment still names its folder.
-test("a plug-in across a home laid inside the claim keeps its included name, a path leaving the claim names nothing, and a dotted claim still names its folder", async () => {
+// A home inside the claim stands under the sandbox's root in the fence, the tree bound whole at the claim, so an
+// item crossing into the home names the bound tree's path, which holds nothing of it; a relative entry or item
+// leaving the claim and landing on the tree's host spelling names nothing; a claim ending in a dot segment still
+// names its folder.
+test("a plug-in across a home inside the claim names the bound tree's path and nothing stands there, a path leaving the claim names nothing, and a dotted claim still names its folder", async () => {
   await withScratch((dir) => {
     const claimed = join(dir, "project");
     const tree = join(dir, "tree");
@@ -509,15 +521,33 @@ test("a plug-in across a home laid inside the claim keeps its included name, a p
     };
 
     const crossing = "home/.gemini/config/skills/pack/demo";
-    expect(under([{ path: ".", include_only: [crossing], exclude: ["demo"] }])).toEqual([
-      join(home, ".gemini/config/skills/pack/demo/plugin.json"),
-    ]);
+    expect(under([{ path: ".", include_only: [crossing], exclude: ["demo"] }])).toEqual([]);
     expect(under([{ path: "../tree/vendor" }])).toEqual([]);
     expect(under([{ path: ".", include_only: ["../tree/vendor"] }])).toEqual([]);
     layUnder(tree, { "plugin.json": MANIFEST });
     expect(under([{ path: ".", exclude: ["project"] }], `${claimed}/.`)).toEqual([]);
     expect(under([{ path: ".", exclude: ["other"] }], `${claimed}/.`)).toEqual([
       `${claimed}/./plugin.json`,
+    ]);
+  });
+});
+
+// agy opens a workspace through a linked parent where the kernel puts it (the 1.6.4 release notes), so a plug-in of a
+// workspace claimed through such a link stands inside its root where both really stand; a confinement judging the
+// claim as spelled against the folder resolved would drop every plug-in of the workspace.
+test("a workspace claimed through a linked parent keeps its plug-ins, both sides of the confinement resolved in the view", async () => {
+  await withScratch((dir) => {
+    const actual = join(dir, "actual");
+    const alias = join(dir, "alias");
+    const tree = join(actual, "project");
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    layUnder(tree, { "AGENTS.md": RULES, ".agents/plugins/demo/plugin.json": MANIFEST });
+    symlinkSync("actual", alias);
+    const placement: Placement = { home, userHome: home, workspace: join(alias, "project"), tree };
+
+    expect(filesOf(externalRuns(placement))).toEqual([
+      join(alias, "project", ".agents", "plugins", "demo", "plugin.json"),
     ]);
   });
 });

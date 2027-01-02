@@ -54,6 +54,8 @@ A write through a workspace link whose target lies outside the directory lands w
 
 Measured under bwrap, util-linux `unshare` and docker, podman unmeasured: the lower read at the claim, the self-link's read and refused write under every fence, the view's reading agreeing with the fenced program's, the directory byte for byte unchanged, a writable bind the control; under docker the lower stands read-only at its own path beside the overlay, as the plan's table says.
 
+Across harnesses, a home the caller keeps inside the workspace is read through the placement's home view on this host, its laid entries told by their identities under the home's spelled and real paths; a sandbox placement whose home stands inside the workspace under the fence's mounts is one verbatim never builds (the sandbox lays the homes under its own root), so the view models no such placement.
+
 A workspace holding a tree the run writes (the temp root, the cache root), or holding the claim's top-level entry, is refused by name in `--live` and `--check`.
 
 Across harnesses, a fence holding a mount namespace (bwrap, `unshare` while it shows a claim) covers the host's `/tmp` with a tmpfs and binds the run's trees back under it, so a harness spelling `/tmp` leaves nothing on the host; the container's `/tmp` is the image's own; under `unshare` with no claim and under `none`, the temp variables alone point the harness at the sandbox's temp directory.

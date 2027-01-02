@@ -8,8 +8,7 @@
 // each line (GAPS `git-status`), read from the repository's files in this process (src/git/) and refused by name
 // where a state reads otherwise than git prints it; whether the workspace is a repository is the slot's answer.
 
-import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import type { SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { projectPathToHash } from "cc-session-io";
@@ -30,9 +29,17 @@ import type { StatusCommand } from "../../../git/status.ts";
 import { recentCommitsSync, shortStatusSync } from "../../../git/sync.ts";
 import { projectOf, type Splice } from "../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../profile/store/records.ts";
-import { isDirectorySync, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { claimedPath, type Placement } from "../../contract/records/records.ts";
+import { ancestorDirectories, isDenied } from "../../../shared/paths.ts";
+import {
+  homeViewOf,
+  isDirectoryAt,
+  isFileAt,
+  pathsUnderAt,
+  readTextAt,
+  type View,
+} from "../../contract/placement/view.ts";
+import type { Placement } from "../../contract/records/records.ts";
 import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
 import { FRONTMATTER } from "../listings/frontmatter.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
@@ -268,6 +275,9 @@ const STATUS_COMMAND: StatusCommand = { disabledFilters: "repository", branchHea
 // The character in a filter's name at which the harness's own override splits, leaving its status unavailable
 // (measured; GAPS `git-status`).
 const UNAVAILABLE_FILTER_NAME = "=";
+// The mark of a lookup the kernel refused on the way (a directory the process may not search), which the harness
+// reads nothing past and goes on; told apart from a reading of nothing.
+const DENIED = Symbol("a lookup the kernel refused");
 
 /** The user-level CLAUDE.md under the config directory, which the harness quotes before the workspace's. */
 export const USER_FILE = "CLAUDE.md";
@@ -598,9 +608,10 @@ interface InstructionFile extends QuotedFile {
   readonly type: keyof typeof PARENTHETICAL;
 }
 
-/** The instruction files a placement reads: the config directory's CLAUDE.md, and the workspace's project files. */
+/** The instruction files a placement reads: the config directory's CLAUDE.md, the files of the directories above the workspace, outermost first, and the workspace's project files. */
 interface ReadInstructions {
   readonly user: InstructionFile;
+  readonly above: readonly InstructionFile[];
   readonly project: readonly InstructionFile[];
 }
 
@@ -644,13 +655,14 @@ function importsAnother(content: string): boolean {
   return quotedBody(content, false).imports;
 }
 
-// Whether `dir` holds a rules file at any depth, as the harness loads `.md` files under a rules directory; a path
-// that is no directory holds none.
-function holdsRules(dir: string): boolean {
-  if (!isDirectorySync(dir)) return false;
+// Whether `dir` of the view holds a rules file at any depth, as the harness loads `.md` files under a rules
+// directory (a link to one included); a path that is no directory holds none.
+function holdsRules(view: View, dir: string): boolean {
+  if (!isDirectoryAt(view, dir)) return false;
 
-  return readdirSync(dir, { recursive: true, encoding: "utf8" }).some(
-    (entry) => entry.endsWith(".md") && isFileSync(join(dir, entry)),
+  return (
+    pathsUnderAt(view, dir, (entry) => entry.name.endsWith(".md") && isFileAt(view, entry.path))
+      .length > 0
   );
 }
 
@@ -660,72 +672,191 @@ function refuseImport(named: string): never {
   );
 }
 
-// A CLAUDE.md's content as the harness quotes it, its block comments gone; none where no file stands at `file`.
-function instructionContent(file: string, named: string): string | undefined {
-  if (!isFileSync(file)) return undefined;
+// A CLAUDE.md's content as the harness quotes it, its block comments gone; none where no file stands at `file` of
+// the view.
+function instructionContent(view: View, file: string, named: string): string | undefined {
+  if (!isFileAt(view, file)) return undefined;
 
-  const body = quotedBody(readFileSync(file, "utf8"), false);
+  const body = quotedBody(readTextAt(view, file), false);
   if (body.imports) refuseImport(named);
 
   return body.content.trimEnd();
 }
 
-// The project files the workspace holds: the two CLAUDE.md locations, AGENTS.md where neither stands.
-function projectPaths(placement: Placement): readonly string[] {
-  const unmeasured = UNMEASURED_FILES.find((path) => isFileSync(join(placement.tree, path)));
+// What an ancestor or the workspace holds that no capture measured, named for the refusal, or nothing: the files
+// and folders the walk would read there (`instructionWalk` refuses by it on the derive's side and probes alone on
+// the launch's).
+function unmeasuredIn(
+  view: View,
+  directory: string,
+  where: string,
+  home?: string,
+): string | undefined {
+  const unmeasured = UNMEASURED_FILES.find((path) => isFileAt(view, join(directory, path)));
   if (unmeasured !== undefined) {
-    refuseResume(`the workspace holds ${unmeasured}, which no capture measured`);
+    return `${where} holds ${unmeasured}, which no capture measured`;
   }
-  if (holdsRules(join(placement.tree, WORKSPACE_RULES_DIR))) {
-    refuseResume(
-      `the workspace holds rules under ${WORKSPACE_RULES_DIR}, which no capture measured`,
-    );
-  }
-  if (holdsRules(join(placement.home, USER_RULES_DIR))) {
-    refuseResume(
-      `the config directory holds rules under ${USER_RULES_DIR}, which no capture measured`,
-    );
+  const rules = join(directory, WORKSPACE_RULES_DIR);
+  const userRules = home === undefined ? undefined : join(home, USER_RULES_DIR);
+  if (rules !== userRules && holdsRules(view, rules)) {
+    return `${where} holds rules under ${WORKSPACE_RULES_DIR}, which no capture measured`;
   }
 
-  const claude = PROJECT_FILES.filter((path) => isFileSync(join(placement.tree, path)));
-
-  return claude.length === 0 ? [AGENTS_FILE] : PROJECT_FILES;
+  return undefined;
 }
 
-// The instruction files a placement reads: the config directory's CLAUDE.md, and the workspace's project files
-// under the tree, each named under the workspace.
-function instructionFiles(placement: Placement): ReadInstructions {
+// What the workspace and the config directory's rules folder hold that no capture measured, named, or nothing: the
+// probe both sides make before the workspace's files are read.
+function workspaceUnmeasured(view: View, placement: Placement): string | undefined {
+  const found = unmeasuredIn(view, view.claim, "the workspace");
+  if (found !== undefined) return found;
+  if (holdsRules(homeViewOf(view, placement), join(placement.home, USER_RULES_DIR))) {
+    return `the config directory holds rules under ${USER_RULES_DIR}, which no capture measured`;
+  }
+
+  return undefined;
+}
+
+// The directories above the workspace, outermost first, up to but not including the root: the memory page's walk,
+// which the fence's fresh entry empties unless the launch declares what the walk reads (`instructionReaches`).
+function directoriesAbove(view: View): string[] {
+  return ancestorDirectories(dirname(view.claim))
+    .filter((directory) => directory !== sep)
+    .reverse();
+}
+
+// The files an ancestor directory is read for, of `files`, less the config directory's own CLAUDE.md (`home`,
+// resolved: the user file, quoted on its own); every other file under the config directory is an ancestor's.
+function aboveCandidates(
+  directory: string,
+  home: string,
+  files: readonly string[] = PROJECT_FILES,
+): string[] {
+  const user = join(home, USER_FILE);
+
+  return files.map((file) => join(directory, file)).filter((named) => named !== user);
+}
+
+function orDenied<T>(read: () => T): T | typeof DENIED {
+  try {
+    return read();
+  } catch (cause) {
+    if (isDenied(cause)) return DENIED;
+
+    throw cause;
+  }
+}
+
+// `read`'s value, or nothing where the kernel refused a lookup on the way.
+function unlessDenied<T>(read: () => T): T | undefined {
+  const value = orDenied(read);
+
+  return value === DENIED ? undefined : value;
+}
+
+/** The walk both sides make before any instruction file is read: the config directory resolved, the directories above the workspace the harness reads, and whether AGENTS.md stands in for CLAUDE.md. */
+interface InstructionWalk {
+  readonly home: string;
+  readonly directories: readonly string[];
+  readonly fallback: boolean;
+}
+
+// The walk over `view`: each directory above the workspace probed for what no capture measured (a directory the
+// process may not search holds nothing and is left out), the workspace and the config directory's rules folder
+// probed the same, then the fallback settled: no CLAUDE.md standing in the workspace (measured: CLAUDE.md alone
+// where both stand, AGENTS.md alone where it stands alone) or in any directory above it (the documented default,
+// which the fence could not show the harness before the launch declared the files: GAPS `ancestors`). With
+// `refuse`, the derive's side, the first finding refuses; the launch's side probes alone and declares what it read.
+function instructionWalk(view: View, placement: Placement, refuse: boolean): InstructionWalk {
+  const home = resolve(placement.home);
+  const directories = directoriesAbove(view).filter((directory) => {
+    const found = orDenied(() => unmeasuredIn(view, directory, directory, home));
+    if (found === DENIED) return false;
+    if (found !== undefined && refuse) refuseResume(found);
+
+    return true;
+  });
+  const here = orDenied(() => workspaceUnmeasured(view, placement));
+  if (here !== DENIED && here !== undefined && refuse) refuseResume(here);
+  const claude = [
+    ...directories.flatMap((directory) => aboveCandidates(directory, home)),
+    ...PROJECT_FILES.map((file) => join(view.claim, file)),
+  ];
+  const stands = claude.some((named) => unlessDenied(() => isFileAt(view, named)) === true);
+
+  return { home, directories, fallback: !stands };
+}
+
+// The instruction files the harness reads above the workspace: each directory's CLAUDE.md and .claude/CLAUDE.md,
+// outermost first, under the project parenthetical (measured at 2.1.358 in the fence with the files bound where
+// they stand, a CLAUDE.md standing in the workspace); under the walk's fallback, no CLAUDE.md standing in the
+// workspace or above it, each directory's AGENTS.md instead, the documented default ("AGENTS.md if a project has no
+// CLAUDE.md"), unverified above the workspace (GAPS `ancestors`).
+function filesAbove(view: View, walk: InstructionWalk): InstructionFile[] {
+  const files = walk.fallback ? [AGENTS_FILE] : PROJECT_FILES;
+
+  return walk.directories.flatMap((directory) =>
+    aboveCandidates(directory, walk.home, files).flatMap((named): InstructionFile[] => {
+      const content = unlessDenied(() => instructionContent(view, named, named));
+
+      return content === undefined ? [] : [{ type: PROJECT_TYPE, named, content }];
+    }),
+  );
+}
+
+// The instruction files a placement reads over its view: the config directory's CLAUDE.md, the files above the
+// workspace, and the workspace's project files at the claim, where the view shows the tree.
+function instructionFiles(view: View, placement: Placement): ReadInstructions {
   const path = join(placement.home, USER_FILE);
   const user: InstructionFile = {
     type: USER_TYPE,
     named: path,
-    content: instructionContent(path, path),
+    content: instructionContent(homeViewOf(view, placement), path, path),
   };
-  const project = projectPaths(placement).map((file): InstructionFile => {
-    const named = claimedPath(placement, { root: "workspace", path: file });
+  const walk = instructionWalk(view, placement, true);
+  const project = (walk.fallback ? [AGENTS_FILE] : PROJECT_FILES).map((file): InstructionFile => {
+    const named = join(view.claim, file);
 
-    return {
-      type: PROJECT_TYPE,
-      named,
-      content: instructionContent(join(placement.tree, file), named),
-    };
+    return { type: PROJECT_TYPE, named, content: instructionContent(view, named, named) };
   });
 
-  return { user, project };
+  return { user, above: filesAbove(view, walk), project };
 }
 
-// The read files in the order the harness quotes them: the config directory's CLAUDE.md first.
+/**
+ * The reads of the instruction files the derive makes over `view`, refusing nothing: the walk's probes for what no
+ * capture measured (which the derive refuses by) and the files it reads, above the workspace and in it, so the
+ * launch declares for the fence what the reads reached (`reachedBinds`) and a live run sees the ancestors' files, a
+ * linked file's target and an unmeasured file where the derive met them. The user file is the laid home's and
+ * reaches nothing.
+ */
+export function instructionReaches(view: View, placement: Placement): void {
+  const walk = instructionWalk(view, placement, false);
+  const files = walk.fallback ? [AGENTS_FILE] : PROJECT_FILES;
+  const named = [
+    ...walk.directories.flatMap((directory) => aboveCandidates(directory, walk.home, files)),
+    ...files.map((file) => join(view.claim, file)),
+  ];
+  for (const path of named) {
+    unlessDenied(() => {
+      if (isFileAt(view, path)) readTextAt(view, path);
+    });
+  }
+}
+
+// The read files in the order the harness quotes them: the config directory's CLAUDE.md first, then the files
+// above the workspace from the outermost down, then the workspace's own.
 function quotedOrder(read: ReadInstructions): InstructionFile[] {
-  return [read.user, ...read.project];
+  return [read.user, ...read.above, ...read.project];
 }
 
 function contentsOf(file: InstructionFile & PresentFile): string {
   return `Contents of ${file.named} ${PARENTHETICAL[file.type]}:\n\n${file.content}`;
 }
 
-/** The instruction-file reminder the first user message opens with, when the config directory or the workspace has a CLAUDE.md. */
-export function instructionsText(placement: Placement): string | undefined {
-  const files = quotedOrder(instructionFiles(placement)).filter(present);
+/** The instruction-file reminder the first user message opens with, when the config directory, a directory above the workspace, or the workspace has a CLAUDE.md, read over the placement's view. */
+export function instructionsText(view: View, placement: Placement): string | undefined {
+  const files = quotedOrder(instructionFiles(view, placement)).filter(present);
   if (files.length === 0) return undefined;
 
   return reminder([INSTRUCTIONS_HEADER, ...files.map(contentsOf)].join("\n\n"));
@@ -742,13 +873,14 @@ export function memoryPathAt(placement: Placement): string {
 }
 
 // The memory file under the config directory for the project root, frontmatter and block comments gone.
-function memoryFile(placement: Placement, project: string): QuotedFile {
+function memoryFile(view: View, placement: Placement, project: string): QuotedFile {
   const file = join(placement.home, memoryPath(project));
+  const homes = homeViewOf(view, placement);
 
   return {
     named: file,
-    content: isFileSync(file)
-      ? quotedBody(readFileSync(file, "utf8"), true).content.trim()
+    content: isFileAt(homes, file)
+      ? quotedBody(readTextAt(homes, file), true).content.trim()
       : undefined,
   };
 }
@@ -888,8 +1020,8 @@ export function gitStatusText(
 }
 
 /** The memory reminder that follows the instructions, when the config directory holds a memory file for the project root `project` (the `project` slot's value). */
-export function memoryText(placement: Placement, project: string): string | undefined {
-  const file = memoryFile(placement, project);
+export function memoryText(view: View, placement: Placement, project: string): string | undefined {
+  const file = memoryFile(view, placement, project);
 
   return present(file) ? memoryReminder(file, [MEMORY_OPENING, ""]) : undefined;
 }
@@ -993,8 +1125,8 @@ export interface ResumedInstructions {
  * What a resume says of the instruction files against the session's latest `instructions` row (fenced captures of
  * 2.1.353, the placement moved and at the recorded cwd); nothing while every file stands as the row stores it. The
  * harness holds each stored file to its path: a read file with a stored entry at its path and the same content
- * stands; any other read file is quoted in the harness's order (the config directory's CLAUDE.md, the workspace's
- * project files) after the notice's sentence; a stored path no read file has is named gone, in the row's order, a
+ * stands; any other read file is quoted in the harness's order (the config directory's CLAUDE.md, the files above
+ * the workspace, the workspace's project files) after the notice's sentence; a stored path no read file has is named gone, in the row's order, a
  * project file at an ancestor's or a subdirectory's location among them. The memory reminder goes out again, marked
  * as replacing its earlier copy, where the row does not store it at its path, the path under the project root
  * `project` (the `project` slot's value).
@@ -1003,12 +1135,13 @@ export interface ResumedInstructions {
  */
 export function resumedInstructions(
   stored: readonly StoredInstruction[],
+  view: View,
   placement: Placement,
   project: string,
 ): ResumedInstructions {
   const byPath = new Map(stored.map((file) => [file.path, file]));
-  const read = instructionFiles(placement);
-  const memoryNow = memoryFile(placement, project);
+  const read = instructionFiles(view, placement);
+  const memoryNow = memoryFile(view, placement, project);
   checkOwnPath(USER_TYPE, byPath.get(read.user.named), read.user);
   checkOwnPath(MEMORY_TYPE, byPath.get(memoryNow.named), memoryNow);
 

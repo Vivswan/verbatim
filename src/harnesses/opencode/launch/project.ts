@@ -3,12 +3,11 @@
 // as the harness asks them at its working directory, since the live run reads the repository with git itself; the
 // id then follows the session module's one rule. The derive never reads through here: its project is the
 // discovery's, held to the repository layer's reading (GAPS git-modelled).
-import { readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { cachedID } from "@opencode/core/project";
 import { FSUtil } from "@opencode/util/fs-util";
 import { any } from "empathic/find";
-import type { ViewRoots } from "../../contract/placement/view.ts";
+import { hostView, readTextAt, type ViewRoots } from "../../contract/placement/view.ts";
 import { commandResult, type HostCommand, type ProjectRoot } from "../discovery/discovery.ts";
 import { printed, projectIdOf } from "../session/project.ts";
 
@@ -46,7 +45,7 @@ function discover(cwd: string, env: GitEnv): GitDirectories | undefined {
 
 function cachedIdIn(store: string): string | undefined {
   try {
-    return cachedID(readFileSync(join(store, ID_FILE), "utf8"));
+    return cachedID(readTextAt(hostView(), join(store, ID_FILE)));
   } catch {
     return undefined;
   }

@@ -6,7 +6,6 @@
 // remote's first url in the recognised grammar, led by at most one insteadOf prefix, transfer.credentialsInUrl
 // unset, a branch's upstream whole or absent; any other state refuses by name, pointing at --live, since what
 // Codex's git makes of it is never modelled here.
-import { realpathSync } from "node:fs";
 import { isIPv4, isIPv6 } from "node:net";
 import { isDeepStrictEqual } from "node:util";
 import { fullFormats } from "ajv-formats/dist/formats.js";
@@ -39,6 +38,7 @@ import {
   type JsonValue,
   parsedObject,
 } from "../../../shared/json.ts";
+import { FRESH, hostRealOf, lstatOf, viewOf } from "../../contract/placement/view.ts";
 import type { Placement } from "../../contract/records/records.ts";
 import { checkoutOf } from "../config/trust.ts";
 
@@ -431,17 +431,21 @@ function hasChanges(
 }
 
 // The directory Codex keys the object by (`find_ancestor_git_entry`, git-utils/src/info.rs: the nearest `.git`
-// entry up from its cwd, trust.ts's marker walk), which composes only where it is the repository git discovers
-// (its real path, as the repository's top is), spelled as the walk found it.
+// entry up from its cwd, trust.ts's marker walk over the placement's view, spelled as the harness sees it), which
+// composes only where the host directory behind it is the repository git discovers (its real path, as the
+// repository's top is).
 function workspaceKey(placement: Placement, repository: Repository): string {
-  const checkout = checkoutOf(placement);
-  if (checkout === undefined || realpathSync.native(checkout) !== repository.top) {
+  const view = viewOf(placement);
+  const checkout = checkoutOf(view);
+  const behind = checkout === undefined ? undefined : lstatOf(view, checkout);
+  const host = behind === undefined || behind === FRESH ? undefined : behind.host;
+  if (checkout === undefined || host === undefined || hostRealOf(host)?.real !== repository.top) {
     throw unmeasuredWorkspaces(
       `the .git entry Codex's walk up from ${placement.tree} settles on is not the repository git discovers there`,
     );
   }
 
-  return placement.workspace === placement.tree ? checkout : placement.workspace;
+  return checkout;
 }
 
 /**

@@ -378,24 +378,66 @@ function attachmentDirectories(step: Step, agentId: string | undefined): Attachm
   });
 }
 
-// The step with every environment attachment's snapshot naming `to`, in the document's own listing order
-// (recordAsListed); as given where it keeps none.
-function movedStep(step: Step, agentId: string | undefined, to: string): Step {
-  const moved = new Set(attachmentDirectories(step, agentId).map((place) => place.entry));
-  const record = recordAsListed("step", step);
-  if (record === undefined || moved.size === 0) return step;
-
-  const entries = record.entries.map((entry, index) =>
-    moved.has(index)
-      ? setInUnsafe(entry, ["row", "attachment", "snapshot", "workingDirectory"], to)
-      : entry,
+// The step with every environment attachment's snapshot respelled through `spelled`, each on its own, in the
+// document's own listing order (recordAsListed); as given where it keeps none.
+function respelledStep(
+  step: Step,
+  agentId: string | undefined,
+  spelled: (directory: string, agentId: string | undefined) => string,
+): Step {
+  const places = new Map(
+    attachmentDirectories(step, agentId).map((place) => [
+      place.entry,
+      spelled(place.workingDirectory, agentId),
+    ]),
   );
+  const record = recordAsListed("step", step);
+  if (record === undefined || places.size === 0) return step;
+
+  const entries = record.entries.map((entry, index) => {
+    const to = places.get(index);
+
+    return to === undefined
+      ? entry
+      : setInUnsafe(entry, ["row", "attachment", "snapshot", "workingDirectory"], to);
+  });
 
   return setInUnsafe(
     step,
     ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries"],
     entries,
   );
+}
+
+// The step with every environment attachment's snapshot naming `to`.
+function movedStep(step: Step, agentId: string | undefined, to: string): Step {
+  return respelledStep(step, agentId, () => to);
+}
+
+/**
+ * The document with every environment attachment's working directory respelled through `spelled`, each in place
+ * and on its own, the agent's id beside it (none for the root), the session never judged as a whole (the plug-in's
+ * `respell`, the unnamed write's).
+ */
+export function respelledRecords(
+  document: SessionDocument,
+  spelled: (directory: string, agentId: string | undefined) => string,
+): SessionDocument {
+  const { trajectory } = document;
+  const root = rootTrajectory(trajectory);
+
+  return {
+    ...document,
+    trajectory: {
+      ...trajectory,
+      trajectories: trajectory.trajectories.map((record) => ({
+        ...record,
+        steps: record.steps.map((step) =>
+          respelledStep(step, record === root ? undefined : record.trajectory_id, spelled),
+        ),
+      })),
+    },
+  };
 }
 
 /**

@@ -9,6 +9,7 @@ import {
 import { launch } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { PROBE } from "../../../../src/harnesses/codex/launch/probe.ts";
 import { agentsDelta } from "../../../../src/harnesses/codex/request/customizations.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import type { ProbeFile, ProbeSuite } from "../../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../../src/profile/probe/runner/run.ts";
 import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
@@ -57,9 +58,16 @@ test("the two suite members place different files, so the blocks built from them
       files: (placement) => suite.files(placement).map(laidText),
     });
     const placement = sandboxPlacement(home.paths);
-    const config = homeConfig(placement);
+    const view = viewOf(placement);
+    const config = homeConfig(view, placement);
     const settings = configuredSettings(config, homeDiscovery(config));
-    const delta = agentsDelta({ kind: "absent" }, placement, settings.budget, settings.rootMarkers);
+    const delta = agentsDelta(
+      { kind: "absent" },
+      view,
+      placement,
+      settings.budget,
+      settings.rootMarkers,
+    );
     if (delta.kind !== "loaded") throw new Error(`no AGENTS.md block loaded: ${delta.kind}`);
 
     return delta.block.replaceAll(placement.workspace, "{workspace}");

@@ -13,7 +13,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fetchRelease } from "../../../src/harnesses/antigravity/launch/launch.ts";
+import { fetchRelease } from "../../../src/harnesses/antigravity/launch/release.ts";
 import type { Harness, Launch } from "../../../src/harnesses/contract/harness/harness.ts";
 import { npmLaunch } from "../../../src/harnesses/contract/harness/launch.ts";
 import { npmRegistry } from "../../../src/harnesses/contract/harness/npm.ts";

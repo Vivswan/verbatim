@@ -6,7 +6,6 @@
 // behind.
 
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
-import { ancestorSkillRoots } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { bwrap } from "../../../../src/sandbox/fence/backends/bwrap.ts";
 import type { FenceBackend } from "../../../../src/sandbox/fence/select/records.ts";
@@ -33,14 +32,14 @@ export async function laySandbox(
   claimed = true,
   backend: FenceBackend = bwrap,
 ): Promise<Laid> {
-  const declared = claimed ? ancestorSkillRoots(caller) : [];
+  const declared = claimed ? harness.launch.configuredPaths(caller) : [];
   await using stack = new AsyncDisposableStack();
   const files = await placementLayout(harness, caller);
   const workspace: SandboxWorkspace = claimed
     ? { kind: "bound", tree: caller.tree, claim: caller.workspace, files }
     : { kind: "laid", files };
   const laid = stack.use(
-    await makeHome(layoutOf(harness, caller), harness.launch.homeUnder, workspace),
+    await makeHome(layoutOf(caller, harness.launch.homeUnder), harness.launch.homeUnder, workspace),
   );
   const opened = openedOf(
     backend,

@@ -10,12 +10,13 @@ import {
   mkdirSync,
   mkdtempDisposableSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { omit } from "es-toolkit";
+import { omit, sortBy } from "es-toolkit";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import type { StoreRow } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import {
@@ -34,6 +35,7 @@ import {
 } from "../../../../src/harnesses/claude-code/launch/launch.ts";
 import { sessionPath } from "../../../../src/harnesses/claude-code/session/locate.ts";
 import { writeRows } from "../../../../src/harnesses/claude-code/session/write.ts";
+import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
@@ -370,7 +372,7 @@ test("configuredPaths binds absolute additional directories at their spelling, a
     const closed = join(dir, "closed");
     const tree = join(dir, "tree");
     // The workspace as a trajectory claims it, a trailing separator kept, holds its entries all the same.
-    const roots = { home, userHome: dir, workspace: `${join(closed, "work")}/`, tree };
+    const roots: Placement = { home, userHome: dir, workspace: `${join(closed, "work")}/`, tree };
     const settings = join(home, "settings.json");
     const real = realpathSync(dir);
     const docs = join(dir, "docs");
@@ -567,4 +569,87 @@ test("a resume passes the session's last recorded effort as --effort: a row's pe
       expect(args.slice(-4)).toEqual(resumed);
     }
   });
+});
+
+// The harness reads a CLAUDE.md from every directory above its cwd (GAPS ancestors) and follows a link a workspace
+// file makes out of the workspace; a fence's fresh entry hides both unless bound, so each is declared from its real
+// place at its spelling, beside the settings file's directories, and the fence shows them read-only. The
+// workspace's own files are the tree's and the homes' files are laid, so neither is declared.
+test("configuredPaths declares the ancestors' CLAUDE.md files and a linked workspace CLAUDE.md's target, beside the settings file's directories; the workspace's own and the homes' files declare nothing", async () => {
+  await withScratch(async (dir) => {
+    const root = realpathSync(dir);
+    const home = join(root, "os-home", ".claude");
+    const workspace = join(root, "gp", "parent", "project");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+    const roots = { home, userHome: dirname(home), workspace, tree: workspace };
+    const itself = (path: string) => ({ at: path, from: path });
+    writeFileSync(join(home, "CLAUDE.md"), "User rule.\n");
+    writeFileSync(join(workspace, "CLAUDE.md"), "Project rule.\n");
+
+    expect(configuredPaths(roots)).toEqual([]);
+
+    writeFileSync(join(root, "gp", "CLAUDE.md"), "Grandparent rule.\n");
+    writeFileSync(join(root, "gp", "parent", "CLAUDE.md"), "Parent rule.\n");
+    expect(sortBy(configuredPaths(roots), ["at"])).toEqual([
+      itself(join(root, "gp", "CLAUDE.md")),
+      itself(join(root, "gp", "parent", "CLAUDE.md")),
+    ]);
+
+    rmSync(join(workspace, "CLAUDE.md"));
+    writeFileSync(join(root, "shared.md"), "Shared rule.\n");
+    symlinkSync(join("..", "..", "..", "shared.md"), join(workspace, "CLAUDE.md"));
+    mkdirSync(join(root, "docs"));
+    writeFileSync(
+      join(home, "settings.json"),
+      JSON.stringify({ permissions: { additionalDirectories: [join(root, "docs")] } }),
+    );
+    expect(sortBy(configuredPaths(roots), ["at"])).toEqual([
+      itself(join(root, "docs")),
+      itself(join(root, "gp", "CLAUDE.md")),
+      itself(join(root, "gp", "parent", "CLAUDE.md")),
+      itself(join(root, "shared.md")),
+    ]);
+  });
+});
+
+// The config directory's own CLAUDE.md is the user file; every other file under the config directory is an
+// ancestor's or the workspace's, read and declared as any, so a config directory that is the user home hides no
+// project file above a workspace under it, and that file decides the fallback (GAPS ancestors).
+test("configuredPaths declares an ancestor CLAUDE.md under a config directory that is the user home, which keeps the workspace AGENTS.md unread", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-launch-"));
+  const home = realpathSync(scratch.path);
+  const workspace = join(home, "repos", "app");
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(home, "repos", "CLAUDE.md"), "# Parent\n");
+  writeFileSync(join(home, "shared.md"), "# Shared\n");
+  symlinkSync(join("..", "..", "shared.md"), join(workspace, "AGENTS.md"));
+  const roots = { home, userHome: home, workspace, tree: workspace };
+
+  expect(configuredPaths(roots).map((bind) => bind.at)).toEqual([join(home, "repos", "CLAUDE.md")]);
+});
+
+// An instruction file above the workspace is declared wherever it stands, under the user home included, where the
+// fence lays only the config directory's own entries (a CLAUDE.md beside the config directory is an ancestor's, the
+// config directory's CLAUDE.md the user file's own); the workspace's AGENTS.md, its link target with it, is read
+// where no CLAUDE.md stands in the workspace or above it and left unread once one does (GAPS ancestors).
+test("configuredPaths declares a workspace AGENTS.md's target where no CLAUDE.md stands anywhere, then an ancestor CLAUDE.md under the user home alone, never the config directory's own", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-claude-launch-"));
+  const userHome = realpathSync(scratch.path);
+  const home = join(userHome, ".claude");
+  const workspace = join(userHome, "projects", "app");
+  mkdirSync(home);
+  mkdirSync(workspace, { recursive: true });
+  writeFileSync(join(home, "CLAUDE.md"), "# User file\n");
+  writeFileSync(join(userHome, "shared.md"), "# Shared\n");
+  symlinkSync(join("..", "..", "shared.md"), join(workspace, "AGENTS.md"));
+  const roots = { home, userHome, workspace, tree: workspace };
+
+  expect(configuredPaths(roots).map((bind) => bind.at)).toEqual([join(userHome, "shared.md")]);
+
+  writeFileSync(join(userHome, "CLAUDE.md"), "# Home root\n");
+  expect(configuredPaths(roots).map((bind) => bind.at)).toEqual([join(userHome, "CLAUDE.md")]);
+
+  writeFileSync(join(workspace, "CLAUDE.md"), "# Project\n");
+  expect(configuredPaths(roots).map((bind) => bind.at)).toEqual([join(userHome, "CLAUDE.md")]);
 });

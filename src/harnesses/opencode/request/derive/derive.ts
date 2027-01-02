@@ -19,23 +19,17 @@ import {
 } from "../../../../request/records.ts";
 import { osTempDir } from "../../../../shared/temp.ts";
 import type { RequestProfiles } from "../../../contract/harness/harness.ts";
-import type {
-  HomePath,
-  Placement,
-  SessionDocument,
-  Turn,
-} from "../../../contract/records/records.ts";
-import { discoveryOf, HOME_PATHS, type ProjectRoot } from "../../discovery/discovery.ts";
-import { CONFIG_PATH, configurationReferences } from "../../harness/provider.ts";
+import type { Placement, SessionDocument, Turn } from "../../../contract/records/records.ts";
+import { discoveryOf, type ProjectRoot } from "../../discovery/discovery.ts";
+import type { ProviderEntry } from "../../harness/provider.ts";
 import { HARNESS_NAME } from "../../harness/records.ts";
-import { runEnvironmentOf } from "../../launch/launch.ts";
+import { preparedPlacement } from "../../launch/placement.ts";
 import type { StoreSite } from "../../session/output.ts";
-import { GIT_CONFIGURATION_PATHS } from "../../session/project.ts";
 import { databasePath } from "../../session/util.ts";
 import { admitted, sessionIdOf, writtenProjectId } from "../../session/write.ts";
 import { refuseContinuousCompaction, turnHistory } from "../history/compaction.ts";
 import { anchorMatches, renderHistory, settledFromOf, sizingOf } from "../history/history.ts";
-import type { RowDefaults } from "../history/render.ts";
+import type { Built, RowDefaults } from "../history/render.ts";
 import { layoutOrigins } from "../wire/layout.ts";
 import { cacheAffinityOf, compile, headOf, routeOf, sessionIdsOf } from "../wire/wire.ts";
 import {
@@ -93,12 +87,13 @@ export function deriveRequest(
   slots: SlotValues,
   asked: TurnHistory = "resumed",
 ): Request {
-  // The discovery over the placement once for the request: its view, its refusal and its walks serve the project
-  // configuration's refusal, the skills, the instructions, the project; the user home's configuration and the project
-  // files have their tokens substituted under the one fenced environment.
-  const environment = runEnvironmentOf(placement, slots.temp ?? osTempDir());
-  const discovered = discoveryOf(placement, environment);
-  const { document, configuration, model } = requestRoot(given, slots, discovered, environment);
+  // The placement prepared once (the fenced environment, the configuration's file tokens, the home entries laid,
+  // the views), and the discovery over it once for the request: its view, its refusal and its walks serve the
+  // project configuration's refusal, the skills, the instructions, the project; the user home's configuration and
+  // the project files have their tokens substituted under the one fenced environment.
+  const prepared = preparedPlacement(placement, slots.temp ?? osTempDir());
+  const discovered = discoveryOf(prepared.view, placement, prepared.environment);
+  const { document, configuration, model } = requestRoot(given, slots, discovered, prepared);
   // The walk admits the document first, as the writer does: the history is built from the root as admitted, the
   // providers resolved under the same configuration.
   const { root } = admitted(document, configuration);
@@ -165,35 +160,25 @@ export function deriveRequest(
   const head = headOf(chosen.head, ids, store.projectId, sent);
   const parsed = DIALECTS[dialect].parse(compiled.body, harness, head);
 
+  return originated(parsed, entry, history, {
+    route: routeOf(dialect, languageModel, entry, sizing.replay.key, chosen),
+  });
+}
+
+// The request under the entry's model id with its origins: the prompt's for every system part, the history's for
+// the messages as the route lays them out, none for the parts.
+function originated(
+  parsed: Request,
+  entry: ProviderEntry,
+  history: readonly Built[],
+  laid: { readonly route: ReturnType<typeof routeOf> },
+): Request {
   return withOrigins(
     { ...parsed, model: entry.modelID },
     {
       system: (parsed.system ?? []).map(() => ({ from: "prompt" }) as const),
-      messages: layoutOrigins(
-        routeOf(dialect, languageModel, entry, sizing.replay.key, chosen),
-        history,
-        parsed.messages ?? [],
-      ),
+      messages: layoutOrigins(laid.route, history, parsed.messages ?? []),
       parts: [],
     },
   );
-}
-
-/**
- * What OpenCode reads under the homes for a request: the user home's global instruction files, its skill roots, its
- * configuration with the files that configuration reads through `{file:}` tokens (configurationReferences), and the
- * git configuration the project id runs git under.
- */
-export function placementPaths(placement: Placement): readonly HomePath[] {
-  const references = configurationReferences(
-    placement.userHome,
-    runEnvironmentOf(placement, osTempDir()),
-  );
-
-  return [
-    ...HOME_PATHS.map((path): HomePath => ({ root: "userHome", path })),
-    { root: "userHome", path: CONFIG_PATH },
-    ...references.map((path): HomePath => ({ root: "userHome", path })),
-    ...GIT_CONFIGURATION_PATHS,
-  ];
 }

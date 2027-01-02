@@ -13,6 +13,7 @@
 
 import { basename, delimiter, isAbsolute, resolve } from "node:path";
 import which from "which";
+import { viewOf } from "../../contract/placement/view.ts";
 import type { SlotInputs, SlotValueRule } from "../../contract/records/records.ts";
 import { requestSettings, SHELL_VARIABLE } from "../request/settings.ts";
 
@@ -71,7 +72,7 @@ function overrideShell(
 
 /** The text of the environment piece's Shell line for a request made from `inputs`, as the harness composes it; `zshAt` is where the default zsh is looked for. */
 export function shellLine(inputs: SlotInputs, zshAt = DEFAULT_ZSH): string {
-  const settings = requestSettings(inputs).environment;
+  const settings = requestSettings(viewOf(inputs), inputs).environment;
   const variable = (name: string): string | undefined => settings[name] ?? inputs.env[name];
   const login = nameOf(variable(LOGIN_VARIABLE));
   const picked =

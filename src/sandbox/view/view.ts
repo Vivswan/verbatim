@@ -80,7 +80,7 @@ function kindOf(info: Described): ViewKind | undefined {
 }
 
 /** A directory's listed entries as a walk reads them, each by its own kind, in byte order of their names; one of no kind left out. */
-export function listedKinds(
+function listedKinds(
   listed: readonly (Described & { readonly name: string | Buffer })[],
 ): [string, ViewKind][] {
   return listed

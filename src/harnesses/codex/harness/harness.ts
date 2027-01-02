@@ -4,13 +4,13 @@ import { GIT_MARKER } from "../../../shared/paths.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";
+import { placementPaths } from "../launch/placement.ts";
 import { PROBE } from "../launch/probe.ts";
 import {
   DECLARED_SLOTS,
   deriveRequest,
   namedModels,
   OWN_SLOT_RULES,
-  placementPaths,
   slotProse,
   slotSite,
 } from "../request/derive.ts";

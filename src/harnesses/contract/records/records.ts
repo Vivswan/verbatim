@@ -4,8 +4,7 @@
 // plug-in or a profile, so the profile's, the probe's, and the sandbox's records import it with no edge back.
 // The reference grammar is here because a printed reference names the directory a profile is cached under.
 
-import { join, relative, resolve, sep } from "node:path";
-import { trimEnd } from "es-toolkit";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import type { Blobs } from "../../../atif/document/blobs.ts";
 import type {
   AtifTrajectory,
@@ -14,7 +13,6 @@ import type {
   StreamTail,
 } from "../../../atif/document/records.ts";
 import type { Credential } from "../../../request/records.ts";
-import { within } from "../../../shared/paths.ts";
 
 // parse-package-name 1.0.0 is not this grammar: a bare name is latest there, and a scope or a path passes.
 const REF_GRAMMAR =
@@ -135,7 +133,7 @@ export function claimedPath(placement: Placement, file: PlacementPath): string {
   return spelledUnder(placement.workspace, file.path);
 }
 
-/** `path` under `base` as the harness spells it: the base as given (a claim is never normalized), one separator between, the base alone for an empty path. */
+/** `path` under `base` as the harness spells it: the base as given (a claim, normalized once where the placement is built), one separator between, the base alone for an empty path. */
 export function spelledUnder(base: string, path: string): string {
   if (path === "") return base;
 
@@ -147,40 +145,27 @@ export function movedSession(cwds: readonly string[]): string {
   return `the session moved between ${cwds.join(" and ")} while it ran: relocating a moved session is unmeasured, so --workspace cannot place it`;
 }
 
-/**
- * The path the harness names for the host path `path`: one under the laid tree is spelled under the claimed
- * workspace, except under a home that sits inside the tree, which is laid at its own path; any other path as given.
- * The inverse of `laidPath` for a path the tree holds.
- */
-export function claimedHostPath(placement: Placement, path: string): string {
-  const { tree } = placement;
-  if (!within(tree, path)) return path;
+/** Why `workspace` cannot be a claim, or nothing: a relative spelling, or a `..` segment, which is the kernel's to resolve after the links on the way. */
+export function claimFault(workspace: string): string | undefined {
+  if (!isAbsolute(workspace) || workspace.split(sep).includes("..")) {
+    return `${workspace} is not a normalized absolute path: a \`..\` in it is the kernel's to resolve after the links on the way, so name the workspace as the harness spells its working directory`;
+  }
 
-  const homes = [placement.home, placement.userHome];
-  if (homes.some((home) => home !== tree && within(tree, home) && within(home, path))) return path;
-
-  return claimedPath(placement, { root: "workspace", path: relative(tree, path) });
+  return undefined;
 }
 
 /**
- * The path on this host holding what the harness names at `named`: one spelled under the workspace's recorded
- * spelling is the tree's (a trailing separator on the workspace changes nothing; a `..` in it is kept as spelled,
- * never collapsed ahead of the links the kernel would follow); any other path as it is, a path under a home that
- * sits inside the workspace included, since the homes are laid apart from the tree and named by their own paths.
- * The inverse of `claimedPath`.
+ * The claim as the harness spells its working directory, settled once where a placement is built (node's `resolve`:
+ * a repeated or trailing separator and a `.` segment spelled away), so every reader of `workspace` sees one
+ * spelling; a relative one, or one with a `..` in it, refuses (`claimFault`).
+ *
+ * @throws {Error} `workspace` is relative or holds a `..` segment
  */
-export function laidPath(placement: Placement, named: string): string {
-  const { tree, workspace } = placement;
-  const root = trimEnd(workspace, sep) || sep;
-  if (!within(root, named)) return named;
+export function normalizedClaim(workspace: string): string {
+  const fault = claimFault(workspace);
+  if (fault !== undefined) throw new Error(`the workspace ${fault}`);
 
-  const homes = [placement.home, placement.userHome];
-  if (homes.some((home) => home !== root && within(root, home) && within(home, named)))
-    return named;
-
-  const under = relative(root, named);
-
-  return under === "" ? tree : join(tree, under);
+  return resolve(workspace);
 }
 
 /** A root a plug-in names a path under: one of the placement's two homes, never the workspace, which the fence shows as it stands. */

@@ -31,7 +31,6 @@ import {
 import type {
   Placement,
   SessionDocument,
-  SessionTarget,
   SlotInputs,
   Turn,
 } from "../../harnesses/contract/records/records.ts";
@@ -73,7 +72,12 @@ import {
 import { translate } from "../../request/translate.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { copySession, sandboxPlacement } from "../../sandbox/process/home.ts";
-import { layoutOf, placementLayout, placementOf } from "../../sandbox/process/placement.ts";
+import {
+  type GivenPlacement,
+  layoutOf,
+  placementLayout,
+  placementOf,
+} from "../../sandbox/process/placement.ts";
 import type {
   BoundWorkspace,
   SandboxWorkspace,
@@ -254,8 +258,6 @@ interface Prepared extends AsyncDisposable {
   readonly provider: string | undefined;
   /** The provider identity the launch pins: the one the session resolves to where the plug-in resolves it, else the key's. */
   readonly launchProvider: string | undefined;
-  /** The caller's homes and workspace, the configuration the session's provider was resolved under. */
-  readonly target: SessionTarget & { readonly tree: string };
   readonly settings: Settings;
   readonly fence: FenceChoice;
   readonly notice: Notice;
@@ -459,6 +461,27 @@ function refuseHistory(plugin: Plugin, history: History, live: boolean): void {
   if (live) throw new ContinuousLiveError();
 }
 
+/**
+ * The placement a request runs in for the roots the caller named (`placementOf`: each as given, resolved, else an
+ * empty temp directory) and the claim the session records (`recordedCwd`, the workspace the derive judges the
+ * document against, with none the tree itself): the one value every stage of a request reads the placement through
+ * (the provider's resolution, the admission, the writer's walk, the derive), and what verify's request steps read
+ * their provider under.
+ *
+ * @throws as `placementOf` and `recordedCwd`
+ */
+export function requestPlacement(
+  plugin: Plugin,
+  roots: GivenPlacement,
+  session: SessionDocument,
+): Promise<Placement & AsyncDisposable> {
+  return placementOf(plugin, {
+    kind: "directory",
+    given: roots,
+    claim: recordedCwd(session.trajectory),
+  });
+}
+
 // The plug-in is looked up first, then the inputs are read, then the placement is made, then the profile: an
 // unknown harness is named before a fault in the file or the document, that before a root not there or no
 // directory, that before a kept directory taken, and that before a missing profile, whose build would run a
@@ -472,10 +495,10 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
   await noticeRecordedCwd(given, notice);
   await using stack = new AsyncDisposableStack();
   const placement = stack.use(
-    await placementOf(
+    await requestPlacement(
       harness.plugin,
       { home: given.home, userHome: given.userHome, workspace: given.workspace },
-      given.claim,
+      given.session,
     ),
   );
   // What the plug-in says about the placement as the harness's own warnings would (a project configuration it
@@ -491,20 +514,15 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
         ? undefined
         : await freshDirectory(given.keep, "a kept session goes into an empty directory"),
   };
-  // The session's provider is read on the document as the store would write it, under the homes the derive reads
-  // (the placement's, the configuration under its user home) and the workspace the placement claims, the one the
-  // derive judges the document against, so the write, the launch and the derive read one resolution; a refusal on
-  // the reduction is named in the caller's coordinates, what the drop removed carried with it.
-  const target = {
-    home: placement.home,
-    userHome: placement.userHome,
-    workspace: placement.workspace,
-    tree: placement.tree,
-  };
+  // The session's provider is read on the document as the store would write it, under the one placement the
+  // request runs in (its homes, the configuration under its user home, the workspace it claims and the tree bound
+  // there), the one the derive judges the document against, so the write, the launch and the derive read one
+  // resolution; a refusal on the reduction is named in the caller's coordinates, what the drop removed carried with
+  // it.
   const reduced = reducedForProvider(
     harness.plugin,
     settings.session,
-    target,
+    placement,
     settings.drop,
     settings.model,
   );
@@ -513,7 +531,7 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     provider,
     model: spelled,
   } = underCaller(settings.session, reduced, () =>
-    sessionProvider(harness.plugin, reduced.document, target, settings.model),
+    sessionProvider(harness.plugin, reduced.document, placement, settings.model),
   );
   // The profile's own `model` is the string the request runs under, which the slot, the launch and the dialect
   // read while the store hooks keep the model as the caller settled it: the model as the plug-in reads the caller's
@@ -539,7 +557,6 @@ async function prepare(options: RequestInputs, mode: Mode): Promise<Prepared> {
     provider,
     // The launch goes under the entry the session resolves to where the plug-in resolves one, the key's otherwise.
     launchProvider: harness.plugin.session.underProviders === undefined ? provider : resolved,
-    target,
     fence,
     notice,
     [Symbol.asyncDispose]: () => kept.disposeAsync(),
@@ -874,7 +891,7 @@ async function captureLive(run: Prepared, stack: AsyncDisposableStack): Promise<
   const sandbox = stack.use(
     await openSandbox({
       harness: plugin,
-      homeLayout: layoutOf(plugin, given),
+      homeLayout: layoutOf(given, plugin.launch.homeUnder),
       binary,
       model: profile.model,
       ...(run.launchProvider === undefined ? {} : { provider: run.launchProvider }),
@@ -937,7 +954,7 @@ function resolvedReduced(run: Prepared, reduced: Reduced): Reduced {
   const document = underCaller(
     run.settings.session,
     reduced,
-    () => hook(reduced.document, run.target, run.settings.model).document,
+    () => hook(reduced.document, run.placement, run.settings.model).document,
   );
 
   return { ...reduced, document };
@@ -968,17 +985,18 @@ async function liveRequest(run: Prepared): Promise<RequestResult> {
 // is written, since a derived request lays nothing in the placement's home.
 async function derivedOf(run: Prepared): Promise<Mapped> {
   const { settings, placement } = run;
-  // The document is judged against the workspace the placement claims, the one directory the derive admits it
-  // under and renders for: the trajectory's recorded cwd, else the tree the derive reads (the directory given as
-  // the kernel resolves it, else the empty temp one). `to` judges the directory given first, else the same
-  // recorded cwd; with neither it claims the process's directory, which a derived request never claims.
+  // The document is judged in the one placement the request runs in: the workspace it claims (the trajectory's
+  // recorded cwd, else the tree the derive reads: the directory given as the kernel resolves it, else the empty
+  // temp one) with the tree bound there, the directory the derive admits it under and renders for. `to` judges the
+  // directory given first, else the same recorded cwd; with neither it claims the process's directory, which a
+  // derived request never claims.
   const reduced = resolvedReduced(
     run,
     await reduceSession(
       run.harness.plugin,
       settings.session,
       run.profile,
-      { home: placement.home, userHome: placement.userHome, workspace: placement.workspace },
+      placement,
       settings.drop,
       settings.model,
     ),

@@ -131,6 +131,98 @@
         }
       }
     },
+    // A plug-in's request, discovery, listings and config folders read this host through the view module alone
+    // (src/harnesses/contract/placement/view.ts, the one mount table a derive and a launch read, which records what a
+    // read reached for the launch to declare), so node's file system, fs-extra and src/shared/fs.ts, which read this
+    // host by path, are banned to them in every form, a type import included; what a reader knows of a path without
+    // the host is src/shared/paths.ts, open to them. The src/** bans are repeated, since an override's patterns
+    // replace the outer list; tests/lint/imports/reads_through_view.test.ts plants each form.
+    {
+      "includes": [
+        "src/harnesses/*/request/**",
+        "src/harnesses/*/discovery/**",
+        "src/harnesses/*/listings/**",
+        "src/harnesses/*/config/**"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["bun", "bun:*"],
+                    "message": "src/ ships as dist/cli.js and runs under node, a type import included (the src/** rule's reason); the ban is repeated here since an override's patterns replace the outer list."
+                  },
+                  {
+                    "group": ["node:readline", "node:readline/**", "readline", "readline/**"],
+                    "message": "node's readline splits a line at U+2028 and U+2029: read the lines through src/text/lines.ts (the src/** rule's reason); the ban is repeated here since an override's patterns replace the outer list."
+                  },
+                  {
+                    "group": [
+                      "node:fs",
+                      "node:fs/**",
+                      "fs",
+                      "fs/**",
+                      "fs-extra",
+                      "fs-extra/**",
+                      "**/shared/fs.ts"
+                    ],
+                    "message": "A plug-in's reading modules read this host through the view alone (src/harnesses/contract/placement/view.ts), which records what a read reached for the launch to declare: node's file system, fs-extra and src/shared/fs.ts, which read this host by path, are out in every form; what a reader knows of a path without the host is src/shared/paths.ts."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    // A plug-in's launch folder reads this host through the view alike, and lays the run's files through fs-extra's
+    // two writers, so node's file system and src/shared/fs.ts are banned to it, and of fs-extra every name but the
+    // writers. Named out: the example's hook script, which runs inside the fence and reads the workspace there;
+    // codex's zone reader, which reads this host's zone files by design; antigravity's release fetch, which writes
+    // the binary it fetched under the caller's folder. The src/** bans are repeated, since an override's patterns
+    // replace the outer list.
+    {
+      "includes": [
+        "src/harnesses/*/launch/**",
+        "!src/harnesses/example/launch/script.ts",
+        "!src/harnesses/codex/launch/zone.ts",
+        "!src/harnesses/antigravity/launch/release.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["bun", "bun:*"],
+                    "message": "src/ ships as dist/cli.js and runs under node, a type import included (the src/** rule's reason); the ban is repeated here since an override's patterns replace the outer list."
+                  },
+                  {
+                    "group": ["node:readline", "node:readline/**", "readline", "readline/**"],
+                    "message": "node's readline splits a line at U+2028 and U+2029: read the lines through src/text/lines.ts (the src/** rule's reason); the ban is repeated here since an override's patterns replace the outer list."
+                  },
+                  {
+                    "group": ["node:fs", "node:fs/**", "fs", "fs/**", "**/shared/fs.ts"],
+                    "message": "A plug-in's launch reads this host through the view alone (src/harnesses/contract/placement/view.ts), which records what a read reached for the launch to declare: node's file system and src/shared/fs.ts, which reads this host by path, are out in every form; the run's files are laid through fs-extra's writers, and what a reader knows of a path without the host is src/shared/paths.ts."
+                  },
+                  {
+                    "group": ["fs-extra", "fs-extra/**"],
+                    "importNamePattern": "(outputFile|outputJsonSync)",
+                    "invertImportNamePattern": true,
+                    "message": "A plug-in's launch lays the run's files through fs-extra's two writers, outputFile and outputJsonSync; its readers read this host by path, which a launch reads through the view alone (src/harnesses/contract/placement/view.ts)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     // The contract's and the claude-code plug-in's import graphs have no cycle, runtime or type-only: a runtime cycle
     // would load, either kind hides which module owns the concept its two ends share, and a type import is a
     // dependency a reader follows, so the rule names a new one at both ends. Under the contract, harness.ts imports

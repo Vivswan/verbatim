@@ -32,6 +32,48 @@ setDefaultTimeout(STORE_CAP);
 // fixture profiles' `system_marker` exemplar; any other text has the root cleared and the set installed anew.
 const FINGERPRINT = "1c4a52356a7ca1c0\n";
 
+// A harness home inside the claimed workspace, the tree elsewhere: the home's `skills` (laid under the sandbox's root
+// by the fence) and the tree's `.codex/skills` layer root (bound at the claim) are two roots of one spelling, told
+// apart by the fence's identity, so each is an alias of its own and each skill is shortened by the root that found it.
+test("two skill roots of one spelling, the laid home's and the bound tree's, are two aliases, each skill under its own", async () => {
+  await withPlacement(
+    {
+      "home/skills/.system/.codex-system-skills.marker": FINGERPRINT,
+      "tree/.codex/skills/theirs/SKILL.md": "---\nname: theirs\ndescription: The tree's.\n---\n",
+    },
+    async (laid) => {
+      const tree = join(dirname(laid.workspace), "tree");
+      const home = join(laid.workspace, ".codex");
+      mkdirSync(join(home, "skills", "mine"), { recursive: true });
+      writeFileSync(
+        join(home, "skills", "mine", "SKILL.md"),
+        "---\nname: mine\ndescription: The home's.\n---\n",
+      );
+      const placement: Placement = { ...laid, home, tree };
+      const request = await requestFor(
+        fresh(),
+        PROFILE,
+        { type: "user", text: "Hi." },
+        placement,
+        {},
+      );
+      const [, developer] = inputOf(request);
+      const lines = texts(developer)[0]?.split("\n") ?? [];
+      const spelled = `${laid.workspace}/.codex/skills`;
+      const aliases = lines.filter((line) => line.endsWith(`= \`${spelled}\``));
+
+      const aliasOf = (name: string): string | undefined =>
+        lines.find((line) => line.startsWith(`- ${name}: (file: `))?.match(/\(file: (r\d+)\//)?.[1];
+
+      expect(aliases).toHaveLength(2);
+      expect([aliasOf("mine"), aliasOf("theirs")].toSorted()).toEqual(
+        aliases.map((line) => line.slice("- `".length, line.indexOf("` = "))).toSorted(),
+      );
+      expect(aliasOf("mine")).not.toBe(aliasOf("theirs"));
+    },
+  );
+});
+
 // An interface file hiding its skill from the listing (`policy.allow_implicit_invocation`).
 const HIDING = "policy:\n  allow_implicit_invocation: false\n";
 
@@ -789,7 +831,7 @@ test("a repository skill root above the workspace that is a link is followed and
           fresh(),
           PROFILE,
           { type: "user", text: "Hi." },
-          { ...placement, tree: join(repo, "pkg"), workspace: "/home/example/project" },
+          { ...placement, tree: join(repo, "pkg"), workspace: join(repo, "pkg") },
           {},
         ),
       );

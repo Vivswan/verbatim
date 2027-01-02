@@ -213,9 +213,9 @@ test("the skills rebuild at the filesystem root drops the placement's own line a
       clear();
       deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
       // The derive resolves the claim, lists the skill folders, reads the rule and skill files, and stats what it
-      // walks.
+      // walks (the view's lookups, an lstat per entry on the way).
       expect(fired()).toEqual(
-        expect.arrayContaining(["realpathSync.native", "readdirSync", "readFileSync", "statSync"]),
+        expect.arrayContaining(["realpathSync.native", "readdirSync", "readFileSync", "lstatSync"]),
       );
     });
     clear();

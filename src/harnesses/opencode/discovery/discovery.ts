@@ -1,31 +1,32 @@
 // Where OpenCode looks for skills and instruction files, read as the harness reads it: its own discovery, scanner
 // and parser (config/discovery.ts, config/plugin/skill-scan.ts, config/plugin/skill-file.ts at 2.7.0) and its
-// instruction reads, transcribed from session/instructions.ts, run over a view of the tree the harness sees; the two
+// instruction reads (session/instructions.ts), run over a view of the tree the harness sees; the two
 // skill plug-in families of config/plugin/skill.ts and the instruction walk of config/plugin/instruction.ts are
 // driven over them as those files drive them. The derive lists what the walks find, the launch declares the skill
 // roots above the workspace for the fence to show where they stand, and the probe refuses a workspace with one
 // above it, so the three read one walk.
 //
 // The view it reads through is src/harnesses/contract/placement/view.ts: one mount table over a base, read through
-// the kernel's own walk (src/shared/fs.ts), whose header says how a sandbox's table and this host's own are read.
+// the contract's resolver (src/harnesses/contract/view/resolve.ts), whose header says how a sandbox's table and this
+// host's own are read.
 
-import { readFileSync, type Stats } from "node:fs";
 import { devNull } from "node:os";
-import { isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { ConfigDiscovery } from "@opencode/core/config/discovery";
 import { SkillFile } from "@opencode/core/config/plugin/skill-file";
 import { SkillScan } from "@opencode/core/config/plugin/skill-scan";
 import { substitute } from "@opencode/core/config/variable";
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery";
+import { Instructions } from "@opencode/core/instructions/index";
 import { Location } from "@opencode/core/location";
 import { cachedID, Project } from "@opencode/core/project";
-import type { SessionInstructions } from "@opencode/core/session/instructions";
+import { SessionInstructions } from "@opencode/core/session/instructions";
 import { Failed, type FileInfo, NotFound, WrongKind } from "@opencode/schema/environment";
 import { AbsolutePath } from "@opencode/schema/schema";
 import { FSUtil } from "@opencode/util/fs-util";
 import { Global } from "@opencode/util/global";
 import { containsDirectory } from "@opencode/util/path";
-import { ByteSize, Effect, FileSystem, Layer, Logger, Option, Result } from "effect";
+import { ByteSize, Effect, FileSystem, Layer, Logger, Option } from "effect";
 import { type PlatformError, type SystemErrorTag, systemError } from "effect/PlatformError";
 import {
   type ClaimedRepository,
@@ -44,26 +45,28 @@ import {
   repositoryReading,
   rootedRepositoryAt,
 } from "../../../git/repository.ts";
+import { type LaidHomes, laidHomes } from "../../../sandbox/process/home.ts";
+import { layoutOf } from "../../../sandbox/process/placement.ts";
 import { runCollectedSync } from "../../../sandbox/process/util.ts";
-import {
-  ancestorDirectories,
-  errorCode,
-  GIT_MARKER,
-  type RepositoryMarker,
-  within,
-} from "../../../shared/paths.ts";
+import { errorCode, GIT_MARKER, type RepositoryMarker, within } from "../../../shared/paths.ts";
 import {
   bytesOf,
   type Entry,
   entriesOf,
-  entryAt,
   FRESH,
+  holdsIn,
+  homeViewOf,
   hostBytes,
   hostFileOf,
   hostRealOf,
+  identityOf,
   isMissingCode,
   isUnresolved,
+  type Listed,
   listedAt,
+  lookupAt,
+  lstatOf,
+  type Resolved,
   resolvedOf,
   resolveIn,
   statOf,
@@ -71,8 +74,14 @@ import {
   type ViewRoots,
   viewOf,
 } from "../../contract/placement/view.ts";
-import { joinName, parentOf, spelledPath, type WalkKind } from "../../contract/placement/walk.ts";
-import type { Placement, Rebind } from "../../contract/records/records.ts";
+import {
+  type HomePath,
+  type Placement,
+  type Rebind,
+  type Roots,
+  spelledUnder,
+} from "../../contract/records/records.ts";
+import { homeUnder } from "../harness/records.ts";
 
 // Where 2.7.0 looks under the user home and up from the workspace (config/discovery.ts, config/plugin/skill.ts,
 // config/plugin/instruction.ts): the XDG config directory, the two compatibility trees, and the project folder; the
@@ -81,9 +90,14 @@ const CONFIG_DIR = join(".config", "opencode");
 const CLAUDE_DIR = ".claude";
 const COMPATIBILITY_SKILLS = "skills";
 const SKILL_FOLDERS = ["skill", "skills"] as const;
-// The harness's discovery over the view, the system layer off: the config directory and the `.opencode` folders are
-// what the derive models, as it did.
+// The harness's discovery, the system layer off (the config directory and the `.opencode` folders are what the
+// derive models, as it did), in its two families (config/discovery.ts options): the home's own, standing at the
+// home with no walk; the claim's, walked up from the claim, the vendor's own exclusion of the home's roots with it,
+// or, where the vendor's home stands apart from every directory the walk reaches (`foundOver`), with its global
+// roots left out of its lists.
+const HOME_DISCOVERY = ConfigDiscovery.discover({ system: false, project: false });
 const DISCOVERY = ConfigDiscovery.discover({ system: false });
+const DISCOVERY_APART = ConfigDiscovery.discover({ system: false, global: false });
 // The Mercurial marker the harness's project resolve walks up to beside `.git` (project.ts resolve).
 const HG_MARKER: RepositoryMarker = { name: ".hg" };
 const ID_FILE = "opencode";
@@ -119,23 +133,6 @@ const REASONS: ReadonlyMap<string, SystemErrorTag> = new Map([
   ["ELOOP", "BadResource"],
   ["EBUSY", "Busy"],
 ]);
-// The harness's cap on one instruction file (session/instructions.ts MAX_BYTES), the chunk a read takes at a time,
-// the marker of a walk a read left unavailable, and the decoder of a file's bytes, which strips a byte order mark
-// as the harness's own file system does.
-const MAX_BYTES = 512 * 1024;
-const UNAVAILABLE = Symbol("the instruction walk is unavailable");
-const DECODER = new TextDecoder();
-// This host's files, for a file token of the user home's configuration: the user home stands on this host where the
-// fence mounts it, and the one read the substitution makes is the file's bytes (FSUtil readFileString).
-const HOST_FILES: FileSystem.FileSystem = FileSystem.make(
-  FileSystem.makeNoop({
-    readFile: (path) =>
-      Effect.try({
-        try: () => new Uint8Array(readFileSync(path)),
-        catch: (cause) => platformError("readFile", path, cause),
-      }),
-  }),
-);
 
 /** One skill as the listing names it; `advertised` is whether the harness lists it (built-in ones always are). */
 export interface Skill {
@@ -190,7 +187,7 @@ export type ProjectRoot =
  * A project configuration file the harness loads over the view: its path as the harness sees it, and its text as
  * the harness parses it, the file's `{env:}` and `{file:}` tokens substituted as the harness substitutes them before
  * the parse (config/variable.ts substitute, the package's own): a variable read from the environment the fenced run
- * starts from (the caller's, launch.ts runEnvironmentOf), an unset one the empty string; a file read relative to the
+ * starts from (the caller's, launch/environment.ts runEnvironmentOf), an unset one the empty string; a file read relative to the
  * configuration's directory through the view, `~` the placement's user home, a missing or unreadable file the empty
  * string under the harness's warning; a file token on a comment line left as written, a variable substituted there
  * too.
@@ -209,18 +206,25 @@ export interface Discovered {
   instructionBlock(): string;
 }
 
-/** What the harness's discovery found over the view. */
-type Found = Effect.Success<typeof DISCOVERY>;
+/** One reading of the harness's discovery. */
+type Discovery = Effect.Success<typeof DISCOVERY>;
+
+/**
+ * What the harness's discovery found, each family with the view it was read over: the home's own roots (the config
+ * directory and the compatibility trees' roots, as the discovery lists them at the home) over the home view, and the
+ * claim's and its ancestors' entries (the compatibility roots, the project folders, the direct files) over the
+ * placement's view.
+ */
+interface Found {
+  readonly homes: Pick<Discovery, "global" | "claude" | "agents">;
+  readonly placed: Pick<Discovery, "claude" | "agents" | "project" | "direct">;
+}
 
 /** A skill as the harness's parser gives it. */
 type ParsedSkill = Extract<SkillFile.ParseResult, { readonly _tag: "Parsed" }>["skill"];
 
 /** The environment the harness's instruction reader reads through: its files, its path rules, and that it is there. */
 type ReadingEnvironment = Parameters<typeof SessionInstructions.discoverUp>[0]["environment"];
-// What the harness's walk up the directories yields: the files read, and whether a read left it unavailable.
-type UpWalk = Effect.Success<ReturnType<typeof SessionInstructions.discoverUp>>;
-// What one instruction read yields: the file, the unavailable marker, or nothing.
-type Outcome = InstructionDiscovery.File | typeof UNAVAILABLE | undefined;
 
 /** One read's range, as the reader asks for it. */
 interface Range {
@@ -231,15 +235,16 @@ interface Range {
 /** A view with the discovery's reading of it, the project the claim sits in, and the claim where the kernel puts it, so a request reads the discovery once. */
 interface Viewed {
   readonly view: View;
+  /** The home view, which the harness's walkers read a path spelled under a laid home entry through. */
+  readonly homes: View;
   readonly found: Found;
   readonly project: ProjectRoot;
-  readonly claimReal: string;
 }
 
 // A path made absolute under the claim, the names kept as written for the walk to take (a `..` after a link is the
 // kernel's to resolve, never collapsed here).
 function absoluteUnder(claim: string, path: string): string {
-  return isAbsolute(path) ? path : joinName(claim, path);
+  return isAbsolute(path) ? path : spelledUnder(claim, path);
 }
 
 // The entry named by node's `code`, or what a lookup that failed cannot tell (an I/O failure).
@@ -256,7 +261,7 @@ function platformError(method: string, path: string, cause: unknown): PlatformEr
 }
 
 // The kind of an entry, as the harness's file system names it.
-function kindOf(entry: Stats | typeof FRESH): FileSystem.File.Type {
+function kindOf(entry: Listed["entry"]): FileSystem.File.Type {
   if (entry === FRESH || entry.isDirectory()) return "Directory";
   if (entry.isFile()) return "File";
   if (entry.isSymbolicLink()) return "SymbolicLink";
@@ -307,41 +312,46 @@ function infoOf(entry: Entry): FileSystem.File.Info {
   };
 }
 
-// The reads the harness's discovery and scanner make, each over the view, synchronous and failing as the harness's
+// The reads the harness's discovery and scanner make, each over one view, synchronous and failing as the harness's
 // own file system fails (effect's PlatformError), so what the harness skips on a failure is skipped here; effect's
 // own constructor derives `exists` from `access` and `readFileString` from `readFile`, as it does for the harness's
 // node platform (a missing path false, a byte order mark stripped, an undecodable byte replaced). A name goes back
-// to the harness as node spells it.
+// to the harness as node spells it. Which view a read runs through is the caller's to say (the placement's view,
+// which records what it reaches for the launch, or the home view for the home's own files, which the fence lays
+// under the sandbox's root wherever the home stands on this host), never a rule over the spelling.
+/** The harness's file system over `view`: every read of the program it serves goes through that one view. */
 function fileSystemOf(view: View): FileSystem.FileSystem {
   const sync =
-    <A>(method: string, read: (path: string) => A) =>
+    <A>(method: string, read: (on: View, path: string) => A) =>
     (path: string): Effect.Effect<A, PlatformError> =>
       Effect.try({
-        try: () => read(absoluteUnder(view.claim, path)),
+        try: () => read(view, absoluteUnder(view.claim, path)),
         catch: (cause) => platformError(method, path, cause),
       });
-  const entries = (path: string): FileSystem.DirectoryEntry[] =>
-    entriesOf(view, path).map((item) => ({
-      name: spelledPath(item.name),
+  const entries = (on: View, path: string): FileSystem.DirectoryEntry[] =>
+    entriesOf(on, path).map((item) => ({
+      name: item.name,
       type: kindOf(item.entry),
     }));
 
   return FileSystem.make(
     FileSystem.makeNoop({
-      access: sync("access", (path) => {
-        statOf(view, path);
+      access: sync("access", (on, path) => {
+        statOf(on, path);
       }),
-      stat: sync("stat", (path) => infoOf(statOf(view, path))),
-      realPath: sync("realPath", (path) => spelledPath(resolveIn(view, path).real)),
-      readDirectory: sync("readDirectory", (path) => entries(path).map((entry) => entry.name)),
+      stat: sync("stat", (on, path) => infoOf(statOf(on, path))),
+      realPath: sync("realPath", (on, path) => resolveIn(on, path).real),
+      readDirectory: sync("readDirectory", (on, path) =>
+        entries(on, path).map((entry) => entry.name),
+      ),
       readDirectoryEntries: sync("readDirectoryEntries", entries),
-      readFile: sync("readFile", (path) => hostBytes(hostFileOf(view, path))),
+      readFile: sync("readFile", (on, path) => hostBytes(hostFileOf(on, path))),
     }),
   );
 }
 
 // The kind the harness's environment reports for an entry.
-function fileKindOf(entry: Stats | typeof FRESH): FileInfo["type"] {
+function fileKindOf(entry: Listed["entry"]): FileInfo["type"] {
   if (entry === FRESH || entry.isDirectory()) return "directory";
   if (entry.isFile()) return "file";
 
@@ -361,13 +371,14 @@ function environmentFailure(path: string, cause: unknown): NotFound | Failed {
 }
 
 // The bytes of the file at `path` of the view in `range`, as the harness's environment reads them: the file's size
-// beside them, a path that is no file refused by its kind.
+// beside them, a path that is no file refused by its kind; what stands there is declared (`statOf`), so a fenced
+// run reads the same bytes (an instruction file linked out of the workspace, GAPS `instructions`).
 function readRange(
   view: View,
   path: string,
   range: Range | undefined,
 ): { info: FileInfo; bytes: Uint8Array } {
-  const found = entryAt(view, resolveIn(view, path).real);
+  const found = statOf(view, path);
   if (found === FRESH || !found.stats.isFile()) {
     throw new WrongKind({ path, actual: fileKindOf(found === FRESH ? FRESH : found.stats) });
   }
@@ -378,7 +389,7 @@ function readRange(
   };
 }
 
-// The environment the harness's instruction reader reads through, over the view, as its own files contract reads
+// The environment the harness's instruction reader reads through, over one view, as its own files contract reads
 // (environment/files.ts): `read` and `list` follow a final link, `stat` reports the entry itself, each failing as
 // the harness's environment fails; every write fails, since the derive runs nothing and writes nowhere.
 function environmentOf(view: View): ReadingEnvironment {
@@ -386,6 +397,10 @@ function environmentOf(view: View): ReadingEnvironment {
     cause instanceof WrongKind ? cause : environmentFailure(path, cause);
   const refused = (path: string): Effect.Effect<never, Failed> =>
     Effect.fail(new Failed({ path, cause: new Error("the derive writes nowhere") }));
+  const placed = (path: string): { readonly on: View; readonly absolute: string } => ({
+    on: view,
+    absolute: absoluteUnder(view.claim, path),
+  });
 
   return {
     available: true,
@@ -393,26 +408,34 @@ function environmentOf(view: View): ReadingEnvironment {
     files: {
       read: (path, range) =>
         Effect.try({
-          try: () => readRange(view, absoluteUnder(view.claim, path), range),
+          try: () => {
+            const { on, absolute } = placed(path);
+
+            return readRange(on, absolute, range);
+          },
           catch: (cause) => failing(path, cause),
         }),
       stat: (path) =>
         Effect.try({
-          try: () =>
-            fileInfoOf(entryAt(view, resolveIn(view, absoluteUnder(view.claim, path), false).real)),
+          try: () => {
+            const { on, absolute } = placed(path);
+
+            return fileInfoOf(lstatOf(on, absolute));
+          },
           catch: (cause) => environmentFailure(path, cause),
         }),
       list: (path) =>
         Effect.try({
           try: () => {
-            const { real } = resolveIn(view, absoluteUnder(view.claim, path));
-            const found = entryAt(view, real);
+            const { on, absolute } = placed(path);
+            const { real } = resolveIn(on, absolute);
+            const found = lstatOf(on, real);
             if (found !== FRESH && !found.stats.isDirectory()) {
               throw new WrongKind({ path, actual: fileKindOf(found.stats) });
             }
 
-            return listedAt(view, real).map((item) => ({
-              name: spelledPath(item.name),
+            return listedAt(on, real).map((item) => ({
+              name: item.name,
               type: fileKindOf(item.entry),
             }));
           },
@@ -427,100 +450,37 @@ function environmentOf(view: View): ReadingEnvironment {
   };
 }
 
-// The harness's instruction reads (session/instructions.ts), transcribed over the environment and typed by its
-// signatures: importing that module loads the harness's config and provider graph (about 3 MB of bundle, and
-// jsonc-parser's UMD entry, which a node start cannot resolve), so the three reads stand here. A file above the cap
-// is dropped; a missing or denied one is skipped; another failure marks the walk unavailable, after which the harness
-// quotes no instruction file at all.
-function isAccessDenied(cause: unknown): boolean {
-  return (
-    cause !== null &&
-    typeof cause === "object" &&
-    "code" in cause &&
-    (cause.code === "EPERM" || cause.code === "EACCES")
-  );
+// The harness's file system utilities over one view (`fileSystemOf`).
+function utilitiesOver(view: View): Layer.Layer<FSUtil.Service> {
+  return FSUtil.layer.pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, fileSystemOf(view))));
 }
 
-function readOne(environment: ReadingEnvironment, target: string): Effect.Effect<Outcome> {
-  if (!environment.available) return Effect.undefined;
-
-  return Effect.result(environment.files.read(target, { offset: 0, length: MAX_BYTES + 1 })).pipe(
-    Effect.map((file): Outcome => {
-      if (Result.isFailure(file)) {
-        return file.failure._tag === "Environment.Failed" && !isAccessDenied(file.failure.cause)
-          ? UNAVAILABLE
-          : undefined;
-      }
-      if (file.success.info.size > MAX_BYTES || file.success.bytes.byteLength > MAX_BYTES)
-        return undefined;
-
-      return new InstructionDiscovery.File({
-        path: target,
-        content: DECODER.decode(file.success.bytes),
-      });
-    }),
-  );
+/** Where a program of the harness's runs: its working directory (the claim, unless a reading starts elsewhere) and the user home its global paths hang from. */
+interface Standing {
+  readonly directory: string;
+  readonly home: string;
 }
 
-// The first of `targets` that reads, in their order.
-function readFirst(
-  environment: ReadingEnvironment,
-  targets: readonly string[],
-): Effect.Effect<Outcome> {
-  return Effect.forEach(targets, (target) => readOne(environment, target), {
-    concurrency: "unbounded",
-  }).pipe(Effect.map((outcomes) => outcomes.find((outcome) => outcome !== undefined)));
-}
-
-// One file per directory from `start` up to `stop` inclusive (the directories the shared walk upward names), the
-// first of `names` that reads there.
-function discoverUp(
-  environment: ReadingEnvironment,
-  start: string,
-  stop: string,
-  names: readonly string[],
-): Effect.Effect<UpWalk> {
-  return Effect.forEach(
-    ancestorDirectories(start, stop),
-    (dir) =>
-      readFirst(
-        environment,
-        names.map((name) => environment.path.join(dir, name)),
-      ),
-    { concurrency: "unbounded" },
-  ).pipe(
-    Effect.map((outcomes) => ({
-      files: outcomes.filter(
-        (outcome): outcome is InstructionDiscovery.File =>
-          outcome instanceof InstructionDiscovery.File,
-      ),
-      unavailable: outcomes.some((outcome) => outcome === UNAVAILABLE),
-    })),
-  );
-}
-
-// The harness's own services over the view: its file system utilities, its global paths with the placement's OS
-// home and config directory, and a location at the claim in the project its resolve gives it (the root's directory,
-// under the global id, since the derive reads the config directory and the `.opencode` folders alone).
+// The harness's own services over one view: its file system utilities, its global paths under the standing's home
+// and its config directory, and a location at the standing's directory in the project its resolve gives it (the
+// root's directory, under the global id, since the derive reads the config directory and the `.opencode` folders
+// alone).
 function run<A, E>(
   view: View,
   project: string,
   program: Effect.Effect<A, E, FSUtil.Service | Global.Service | Location.Service>,
+  standing: Standing = { directory: view.claim, home: view.userHome },
 ): A {
-  const { userHome } = view;
-  const directory = AbsolutePath.make(view.claim);
+  const userHome = standing.home;
+  const directory = AbsolutePath.make(standing.directory);
   const root = AbsolutePath.make(project);
   const location = new Location.Info({
     directory,
     project: { id: Project.ID.global, directory: root, canonical: root },
   });
-  const utilities = FSUtil.layer.pipe(
-    Layer.provide(Layer.succeed(FileSystem.FileSystem, fileSystemOf(view))),
-  );
-
   return Effect.runSync(
     program.pipe(
-      Effect.provide(utilities),
+      Effect.provide(utilitiesOver(view)),
       Effect.provideService(
         Global.Service,
         Global.make({ home: userHome, config: join(userHome, CONFIG_DIR) }),
@@ -530,28 +490,23 @@ function run<A, E>(
   );
 }
 
-// The skill folders the two families read as the home's own: the first compatibility root of each tree, which the
+// The skill folders the two families read as the home's own: each compatibility tree's root at the home, which the
 // discovery lists as the home's, and the config directory's (config/plugin/skill.ts).
-function homeFoldersOf(found: Found): string[] {
-  const global = found.global === undefined ? [] : [found.global];
+function homeFoldersOf({ homes }: Found): string[] {
+  const global = homes.global === undefined ? [] : [homes.global];
 
   return [
-    ...[found.claude[0], found.agents[0]]
-      .filter((root): root is NonNullable<typeof root> => root !== undefined)
-      .map((root) => join(root, COMPATIBILITY_SKILLS)),
+    ...[...homes.claude, ...homes.agents].map((root) => join(root, COMPATIBILITY_SKILLS)),
     ...global.flatMap((directory) => SKILL_FOLDERS.map((folder) => join(directory, folder))),
   ];
 }
 
 // The skill folders the two families read above the workspace, as the harness spells them: the compatibility
-// roots the discovery found beyond the home's own, and each project folder's `skill` and `skills`. The discovery
-// has already dropped an entry that resolves to one of the home's.
-function ancestorFoldersOf(found: Found): string[] {
+// roots the walk found, and each project folder's `skill` and `skills`; the home's own are set apart (`foundOver`).
+function ancestorFoldersOf({ placed }: Found): string[] {
   return [
-    ...[...found.claude.slice(1), ...found.agents.slice(1)].map((root) =>
-      join(root, COMPATIBILITY_SKILLS),
-    ),
-    ...found.project.flatMap((entry) => SKILL_FOLDERS.map((folder) => join(entry.path, folder))),
+    ...[...placed.claude, ...placed.agents].map((root) => join(root, COMPATIBILITY_SKILLS)),
+    ...placed.project.flatMap((entry) => SKILL_FOLDERS.map((folder) => join(entry.path, folder))),
   ];
 }
 
@@ -583,28 +538,88 @@ function withPackageHome<A>(home: string, read: () => A): A {
   }
 }
 
-// `text` of the configuration file at `path` with its `{env:}` and `{file:}` tokens substituted as the harness
-// substitutes every configuration document before the parse (config.ts loadDocument, config/variable.ts substitute):
-// a variable from `environment`, a name it lacks the empty string (substitutionVariables); a file read through
-// `files` relative to the file's directory, `~` the user home `home` through the package's home seam
-// (withPackageHome), a missing one the empty string under the harness's warning, kept out of this process's log;
-// the package adds each file's resolved path to `references` where a set is given.
-function substituted(
-  files: FileSystem.FileSystem,
+/** The view a `{file:}` token's file is read through, by the token's index in text order and the path the package resolved it to; nothing reads no file, the package substituting the empty string as for a missing one. */
+export type TokenView = (index: number, resolved: string) => View | undefined;
+
+/** A configuration's text with its tokens substituted, and the path of each `{file:}` token in text order, as the package resolved it (a token on a comment line, which the package leaves, is none). */
+export interface Substituted {
+  readonly text: string;
+  readonly references: readonly string[];
+}
+
+// The set the package names each `{file:}` token's resolved path into (config/variable.ts substituteTokens,
+// `references.add` before the file's read), kept in the order named, one entry per token.
+class NamedReferences extends Set<string> {
+  readonly named: string[] = [];
+
+  override add(path: string): this {
+    this.named.push(path);
+
+    return super.add(path);
+  }
+}
+
+// The harness's file system for one substitution, which reads the token the package last named, through the view
+// `through` gives that token: the package names a token's path then reads it, token by token in text order, so the
+// read is the named token's; a read of any other path is a defect of this derive, never a missing file.
+function substitutionFileSystem(named: NamedReferences, through: TokenView): FileSystem.FileSystem {
+  return FileSystem.make(
+    FileSystem.makeNoop({
+      readFile: (path) => {
+        const index = named.named.length - 1;
+        const resolved = named.named[index];
+        if (resolved !== path) {
+          return Effect.die(
+            new Error(`the package read ${path} where it named ${resolved ?? "no file"}`),
+          );
+        }
+        const view = through(index, path);
+        if (view === undefined) {
+          return Effect.fail(
+            systemError({
+              _tag: "NotFound",
+              module: MODULE,
+              method: "readFile",
+              pathOrDescriptor: path,
+            }),
+          );
+        }
+
+        return Effect.try({
+          try: () => hostBytes(hostFileOf(view, absoluteUnder(view.claim, path))),
+          catch: (cause) => platformError("readFile", path, cause),
+        });
+      },
+    }),
+  );
+}
+
+/**
+ * `text` of the configuration file at `path` with its `{env:}` and `{file:}` tokens substituted as the harness
+ * substitutes every configuration document before the parse (config.ts loadDocument, config/variable.ts
+ * substitute): a variable from `environment`, a name it lacks the empty string (substitutionVariables); a file
+ * relative to the file's directory, `~` the user home `home` through the package's home seam (withPackageHome),
+ * read through the view `through` gives its token (`substitutionFileSystem`), a missing one the empty string under
+ * the harness's warning, kept out of this process's log; with the path of each file token as the package resolved
+ * it.
+ */
+export function substituted(
   home: string,
   path: string,
   text: string,
   environment: Readonly<Record<string, string>>,
-  references?: Set<string>,
-): string {
-  return withPackageHome(home, () =>
+  through: TokenView,
+): Substituted {
+  const references = new NamedReferences();
+  const files = substitutionFileSystem(references, through);
+  const result = withPackageHome(home, () =>
     Effect.runSync(
       substitute({
         type: "path",
         path,
         text,
         env: substitutionVariables(environment),
-        ...(references === undefined ? {} : { references }),
+        references,
       }).pipe(
         Effect.provide(Logger.layer([])),
         Effect.provide(
@@ -613,37 +628,23 @@ function substituted(
       ),
     ),
   );
-}
 
-/**
- * `text`, the user home's configuration file at `path`, with its tokens substituted as the harness substitutes it
- * before the parse, under `environment`, the one the fenced run starts from (launch.ts runEnvironmentOf): a file
- * token reads this host, where the user home stands, relative to the file's directory, `~` the user home `home`;
- * each file's resolved path is added to `references` where a set is given.
- */
-export function substitutedConfiguration(
-  home: string,
-  path: string,
-  text: string,
-  environment: Readonly<Record<string, string>>,
-  references?: Set<string>,
-): string {
-  return substituted(HOST_FILES, home, path, text, environment, references);
+  return { text: result, references: references.named };
 }
 
 // The project configuration files the harness loads over the view, as config/discovery.ts finds them: the files
 // named opencode.json or opencode.jsonc in the claim and in each directory above it (the discovery's `direct`, the
 // home's own roots left out), and in each present `.opencode` directory of those (`project`); each read through the
 // view where a file stands there, a missing one left to the harness, which loads none; each text substituted
-// (substituted) over the view's files, the drop a missing reference leads to being the caller's notice.
+// (substituted), every file token's file through the view, the drop a missing reference leads to being the caller's
+// notice.
 function projectConfigurationsIn(
-  view: View,
-  found: Found,
+  { view, found }: Viewed,
   environment: Readonly<Record<string, string>>,
 ): ProjectConfiguration[] {
   const candidates = [
-    ...found.direct,
-    ...found.project
+    ...found.placed.direct,
+    ...found.placed.project
       .filter((entry) => entry.present)
       .flatMap((entry) => ConfigDiscovery.names.map((name) => join(entry.path, name))),
   ];
@@ -653,12 +654,12 @@ function projectConfigurationsIn(
       const entry = statOf(view, path);
       if (entry === FRESH || !entry.stats.isFile()) return [];
 
-      const text = substituted(
-        fileSystemOf(view),
+      const { text } = substituted(
         view.userHome,
         path,
         DECODER.decode(hostBytes(entry.host)),
         environment,
+        () => view,
       );
 
       return [{ path, text }];
@@ -670,20 +671,22 @@ function projectConfigurationsIn(
   });
 }
 
-// Whether `folder` is the claim's own or under it, as spelled or where the kernel puts the claim: the tree's, read
-// at the claim, never declared.
-function insideClaim(view: View, claimReal: string, folder: string): boolean {
-  return within(view.claim, folder) || within(claimReal, folder);
+// Whether `folder` is spelled at the claim or under it, as the discovery spells it or where the kernel puts the
+// claim: the tree's, read at the claim, never declared. One spelled above the claim is declared at its spelling
+// even where its link leads into the claim, so the plan refuses it by name (`LINK_OUTSIDE`): a rule over the
+// spelling, never an identity.
+function insideClaim(view: View, folder: string): boolean {
+  return within(view.claim, folder) || within(identityOf(view, view.claim), folder);
 }
 
 // A folder that, where the kernel puts it, holds the claim is refused, the home's own included: the harness scans
 // that folder whole, where the fence shows the tree alone. A folder spelled outside the claim that stands at the
-// claim or inside it through a link reads the tree there, as the fence binds the laid tree's copy for a link into
-// the workspace.
-function refuseHolding(view: View, claimReal: string, folders: readonly string[]): void {
+// claim or inside it through a link reads the tree there, as the fence binds the tree at the claim.
+function refuseHolding(view: View, folders: readonly string[]): void {
+  const claim = identityOf(view, view.claim);
   for (const folder of folders) {
     const resolved = resolvedOf(view, folder);
-    if (resolved !== claimReal && within(resolved, claimReal)) {
+    if (identityOf(view, folder) !== claim && holdsIn(view, folder, view.claim)) {
       throw new Error(
         `the workspace ${view.claim} sits inside the skill root ${resolved}, which the harness scans whole and the fence does not carry: name a workspace outside every skill root above it`,
       );
@@ -692,10 +695,11 @@ function refuseHolding(view: View, claimReal: string, folders: readonly string[]
 }
 
 // Where a directory the process can reach stands on this host for the `folder` of the view: its host side, or
-// nothing for one that is missing, fresh, denied or no directory, which the harness's loaders skip too.
+// nothing for one that is missing, fresh, denied or no directory, which the harness's loaders skip too; one found
+// is declared (`statOf`), since the harness scans it whole.
 function directoryHostOf(view: View, folder: string): string | undefined {
   try {
-    const found = entryAt(view, resolveIn(view, folder).real);
+    const found = statOf(view, folder);
 
     return found !== FRESH && found.stats.isDirectory() ? found.host : undefined;
   } catch (cause) {
@@ -708,10 +712,10 @@ function directoryHostOf(view: View, folder: string): string | undefined {
 // The skill roots the harness reads above the claim over `viewed`, which a fence must show where they stand: the
 // ancestor folders the discovery names, outside the claim, each standing on this host as a directory the process can
 // reach, bound at its spelling from there.
-function declaredRoots({ view, found, claimReal }: Viewed): Rebind[] {
+function declaredRoots({ view, found }: Viewed): Rebind[] {
   const declared = new Map<string, Rebind>();
   for (const folder of ancestorFoldersOf(found)) {
-    if (insideClaim(view, claimReal, folder) || declared.has(folder)) continue;
+    if (insideClaim(view, folder) || declared.has(folder)) continue;
 
     const from = directoryHostOf(view, folder);
     if (from !== undefined) declared.set(folder, { at: folder, from });
@@ -725,24 +729,24 @@ function declaredRoots({ view, found, claimReal }: Viewed): Rebind[] {
 // any kind counting), `.git` first in one directory; a `.git` as the repository layer reads it there
 // (`gitRepositoryOf`); a `.hg` as it stands; the resolved claim itself under no version control where neither is
 // found.
-function projectOf(view: View): ProjectRoot {
+function projectOf(view: View, homes: View): ProjectRoot {
   const { start, found } = markerOf(view);
   if (found === undefined) return { root: start, vcs: undefined };
-  if (!existsOn(view, joinName(found, GIT_MARKER.name))) {
-    const store = joinName(found, HG_MARKER.name);
+  if (!existsOn(view, join(found, GIT_MARKER.name))) {
+    const store = join(found, HG_MARKER.name);
     const host = directoryHostOf(view, found);
 
     return {
       root: found,
       vcs: "hg",
       hg: {
-        cached: cachedID(textAt(view, joinName(store, ID_FILE)) ?? ""),
-        command: host === undefined ? undefined : { cwd: host, env: homeEnvOf(view) },
+        cached: cachedID(textAt(view, join(store, ID_FILE)) ?? ""),
+        command: host === undefined ? undefined : { cwd: host, env: homeEnvOf(view, homes) },
       },
     };
   }
 
-  const git = gitRepositoryOf(view, found);
+  const git = gitRepositoryOf(view, homes, found);
 
   return { root: git.top, vcs: "git", git };
 }
@@ -750,9 +754,9 @@ function projectOf(view: View): ProjectRoot {
 // The project root the launch takes: the project as the derive reads it, or, where the derive refuses a git state
 // it does not model, the marker's directory (the resolved claim with none), as the harness's own `Project.root`
 // walk gives it; the launch declares what this host has, and the live run reads the repository with git itself.
-function projectOrMarker(view: View): ProjectRoot {
+function projectOrMarker(view: View, homes: View): ProjectRoot {
   try {
-    return projectOf(view);
+    return projectOf(view, homes);
   } catch (cause) {
     if (!(cause instanceof GitUnmodelled)) throw cause;
     const { start, found } = markerOf(view);
@@ -802,8 +806,8 @@ function unmodelledGit(file: string, state: string): GitUnmodelled {
 // names shown by the fence; the configuration git runs under read from the files, a conditional include judged
 // where the fenced harness sees the tree; the origin under its one rewrite; the id cached under the common
 // directory; and the command the history reading runs as, pinned to the repository's host places.
-function gitRepositoryOf(view: View, found: string): GitRepository {
-  const dotGit = joinName(found, GIT_MARKER.name);
+function gitRepositoryOf(view: View, homes: View, found: string): GitRepository {
+  const dotGit = join(found, GIT_MARKER.name);
   const host = directoryHostOf(view, found);
   if (host === undefined) throw unmodelledGit(dotGit, "stands in a directory behind no host place");
   const named = gitfileTargetOf(view, dotGit);
@@ -826,7 +830,7 @@ function gitRepositoryOf(view: View, found: string): GitRepository {
   const own = shownAt(view, named?.at ?? dotGit, repository.own, "git's own directory");
   const common = shownAt(
     view,
-    commonSpelledAbove(own, repository),
+    commonSpelledAbove(view, own, repository),
     repository.common,
     "the common directory",
   );
@@ -840,8 +844,8 @@ function gitRepositoryOf(view: View, found: string): GitRepository {
           mainWorkTreeOf(repository),
           "the main work tree",
         );
-  const configFile = joinName(common, "config");
-  const configuration = configurationOf(view, repository, configFile, {
+  const configFile = join(common, "config");
+  const configuration = configurationOf(view, homes, repository, configFile, {
     workTree: top,
     gitDirectory: own,
   });
@@ -849,11 +853,15 @@ function gitRepositoryOf(view: View, found: string): GitRepository {
   return {
     top,
     main,
-    cached: cachedID(textAt(view, joinName(common, ID_FILE)) ?? ""),
+    cached: cachedID(textAt(view, join(common, ID_FILE)) ?? ""),
     origin: originOf(configuration.entries, configFile),
     commands: {
       cwd: repository.top,
-      env: { ...homeEnvOf(view), GIT_DIR: repository.own, GIT_COMMON_DIR: repository.common },
+      env: {
+        ...homeEnvOf(view, homes),
+        GIT_DIR: repository.own,
+        GIT_COMMON_DIR: repository.common,
+      },
     },
   };
 }
@@ -867,7 +875,7 @@ function gitfileTargetOf(
   view: View,
   dotGit: string,
 ): { readonly at: string; readonly host: string } | undefined {
-  let kind: WalkKind;
+  let kind: Resolved["kind"];
   try {
     kind = resolveIn(view, dotGit).kind;
   } catch (cause) {
@@ -877,7 +885,7 @@ function gitfileTargetOf(
   if (kind !== "file") return undefined;
   const named = gitfilePath(textAt(view, dotGit) ?? "");
   if (named === undefined) return undefined;
-  const spelled = isAbsolute(named) ? named : `${parentOf(dotGit)}${sep}${named}`;
+  const spelled = isAbsolute(named) ? named : `${dirname(dotGit)}${sep}${named}`;
   const host = directoryHostOf(view, spelled);
   if (host === undefined) {
     throw unmodelledGit(dotGit, `names the git directory ${named}, which the fence shows nowhere`);
@@ -889,9 +897,9 @@ function gitfileTargetOf(
 // The common directory as the fenced git reaches it from git's own directory spelled `own`: `own` itself where the
 // two are one; above it by as many names as this host's common directory stands above this host's own (a linked
 // worktree's `commondir` names its way up); else the host's own spelling.
-function commonSpelledAbove(own: string, repository: Repository): string {
+function commonSpelledAbove(view: View, own: string, repository: Repository): string {
   if (repository.common === repository.own) return own;
-  if (!within(repository.common, repository.own)) return repository.common;
+  if (!holdsIn(view, repository.common, repository.own)) return repository.common;
   const names = relative(repository.common, repository.own).split(sep).length;
 
   return own.split(sep).slice(0, -names).join(sep) || sep;
@@ -913,14 +921,16 @@ function shownAt(view: View, at: string, host: string, what: string): string {
 // (`repositoryReading`: the files behind the view's home and the repository's own, a conditional include judged
 // where the fenced harness sees the tree, `claim`, where the view spells the repository's places otherwise than
 // this host), every key then held to the layer's canonical table; a reading the layer refuses is refused by
-// `configFile`, in the layer's words.
+// `configFile`, in the layer's words. The home stands behind the home view (`homes`): its git files are laid
+// entries, so the lookup declares nothing for the launch to bind.
 function configurationOf(
   view: View,
+  homes: View,
   repository: Repository,
   configFile: string,
   claim: ClaimedRepository,
 ): GitConfiguration {
-  const userHome = directoryHostOf(view, view.userHome) ?? view.userHome;
+  const userHome = directoryHostOf(homes, view.userHome) ?? view.userHome;
   const asHost = claim.workTree === repository.top && claim.gitDirectory === repository.own;
   const reading = repositoryReading(repository, userHome, asHost ? undefined : claim);
   if (reading.kind === "refused") throw unmodelledGit(configFile, reading.state);
@@ -963,6 +973,9 @@ function bytesAt(view: View, path: string): Uint8Array | undefined {
   }
 }
 
+// The decoder of a file's bytes, which strips a byte order mark as the harness's own file system does.
+const DECODER = new TextDecoder();
+
 // The text of the file the view holds at `path`, as the harness's own read decodes it, or nothing.
 function textAt(view: View, path: string): string | undefined {
   const bytes = bytesAt(view, path);
@@ -971,19 +984,19 @@ function textAt(view: View, path: string): string | undefined {
 }
 
 // The environment a child process reads the harness's home through: PATH to find it, HOME and XDG_CONFIG_HOME at
-// the host places behind the view's home (the launch names both), and with no host place behind the home (a
-// directory the fence makes) the view's own spelling, the user-level configuration files at the null device, as
-// the fenced harness finds none.
-function homeEnvOf(view: View): Record<string, string> {
+// the host places behind the home view's home (the launch names both; the lookups run on `homes`, whose entries the
+// fence lays, so they declare nothing), and with no host place behind the home (a directory the fence makes) the
+// view's own spelling, the user-level configuration files at the null device, as the fenced harness finds none.
+function homeEnvOf(view: View, homes: View): Record<string, string> {
   const path = process.env.PATH ?? "";
-  const home = directoryHostOf(view, view.userHome);
+  const home = directoryHostOf(homes, view.userHome);
   if (home === undefined) return { PATH: path, HOME: view.userHome, GIT_CONFIG_GLOBAL: devNull };
   const config = join(view.userHome, ".config");
 
   return {
     PATH: path,
     HOME: home,
-    XDG_CONFIG_HOME: directoryHostOf(view, config) ?? join(home, ".config"),
+    XDG_CONFIG_HOME: directoryHostOf(homes, config) ?? join(home, ".config"),
   };
 }
 
@@ -1014,17 +1027,103 @@ function existsOn(view: View, path: string): boolean {
   }
 }
 
-// The view of a placement, and the discovery's reading of it. The discovery runs once over the view, and a skill
-// root that holds the claim is refused by name before anything is read from it; one that stands at or inside the
+// The discovery's reading of a placement over `view`: the two families read once each (`foundOver`), and a skill
+// root that holds the claim refused by name before anything is read from it; one that stands at or inside the
 // claim through a link reads the tree there.
-function viewed(placement: Placement, lenient = false): Viewed {
-  const view = viewOf(placement);
-  const project = lenient ? projectOrMarker(view) : projectOf(view);
-  const found = run(view, project.root, DISCOVERY);
-  const claimReal = resolvedOf(view, view.claim);
-  refuseHolding(view, claimReal, [...homeFoldersOf(found), ...ancestorFoldersOf(found)]);
+function viewedOver(view: View, placement: Placement, lenient: boolean): Viewed {
+  const homes = homeViewOf(view, placement);
+  const project = lenient ? projectOrMarker(view, homes) : projectOf(view, homes);
+  const found = foundOver(view, homes, placement, project.root);
+  refuseHolding(view, [...homeFoldersOf(found), ...ancestorFoldersOf(found)]);
 
-  return { view, found, project, claimReal };
+  return { view, homes, found, project };
+}
+
+/**
+ * The homes a fenced run of `placement` finds, as the sandbox lays them (sandbox/process/home.ts laidHomes, under
+ * this plug-in's layout rule): where the fenced harness's HOME, its config directory and its temp directory stand,
+ * for a derive resolving a path against the fenced home as the run inside will.
+ */
+export function fencedHomes(placement: Roots): LaidHomes {
+  return laidHomes(layoutOf(placement, homeUnder), homeUnder);
+}
+
+// Where a directory or file of `view` stands on this host, read as the kernel reads it there, nothing declared
+// (`lookupAt`): nothing for a path the view shows no host entry at (missing, fresh, a name the kernel refuses).
+function hostPlaceOf(view: View, path: string): string | undefined {
+  try {
+    const found = lookupAt(view, path);
+
+    return found === FRESH ? undefined : found.host;
+  } catch (cause) {
+    if (isUnresolved(cause)) return undefined;
+
+    throw cause;
+  }
+}
+
+// What the harness's discovery finds, each family over the view its files stand in, in two readings of the
+// vendor's own discovery (config/discovery.ts), so no rule over a path's spelling decides which files are the
+// home's. The home's own (the config directory and each compatibility tree's root, which the discovery lists at the
+// home) over the home view, standing at the home with no walk, which the fence lays under the sandbox's root
+// wherever the home stands on this host. The claim's and its ancestors' (the project folders, the direct files, the
+// compatibility roots) over the placement's view, walked up from the claim, the vendor's home this host's, which
+// the view shows as it stands, so the vendor's own exclusion of the home's roots (an entry resolving to one of them,
+// a linked ancestor entry included) and its config-directory case hold as on this machine; where the view shows the
+// tree at the home's spelling instead (a claim holding the home: the home's directory through the placement's view
+// is not the home view's), the vendor's home is where the fenced harness has it (`fencedHomes`), apart from every
+// directory the walk reaches, its global roots left out of the lists, so the home's roots resolve through no
+// directory of the tree (a file at the tree's `.config` spelling aborts the vendor's resolution, where the fenced
+// harness never looks there) and the tree's entries at the home's spellings stay the tree's, as the fence has them.
+// Then the entries standing at one of the home's own directories on this host are set apart (the global roots the
+// vendor lists first among them), each read where it stands through its own view (`hostPlaceOf`), as the harness on
+// this machine lists such an entry once, as the home's.
+function foundOver(view: View, homes: View, placement: Roots, project: string): Found {
+  const own = run(homes, project, HOME_DISCOVERY, {
+    directory: homes.userHome,
+    home: homes.userHome,
+  });
+  const shadowed = hostPlaceOf(view, homes.userHome) !== hostPlaceOf(homes, homes.userHome);
+  const walked = shadowed
+    ? run(view, project, DISCOVERY_APART, {
+        directory: view.claim,
+        home: fencedHomes(placement).userHome,
+      })
+    : run(view, project, DISCOVERY);
+  const global = own.global === undefined ? [] : [own.global];
+  const homePlaces = new Set(
+    [
+      ...global,
+      ...global.flatMap((directory) => ConfigDiscovery.names.map((name) => join(directory, name))),
+      ...own.claude,
+      ...own.agents,
+    ].flatMap((root) => {
+      const place = hostPlaceOf(homes, root);
+
+      return place === undefined ? [] : [place];
+    }),
+  );
+  const apart = (path: string): boolean => {
+    const place = hostPlaceOf(view, path);
+
+    return place === undefined || !homePlaces.has(place);
+  };
+
+  return {
+    homes: { global: own.global, claude: own.claude, agents: own.agents },
+    placed: {
+      claude: walked.claude.filter(apart),
+      agents: walked.agents.filter(apart),
+      project: walked.project.filter((entry) => apart(entry.path)),
+      direct: walked.direct.filter(apart),
+    },
+  };
+}
+
+// The view of a placement (its home view told by `homePaths`, the entries the plug-in lays), and the discovery's
+// reading of it.
+function viewed(placement: Placement, homePaths: readonly HomePath[], lenient = false): Viewed {
+  return viewedOver(viewOf(placement, homePaths), placement, lenient);
 }
 
 function skillOf(parsed: ParsedSkill): Skill {
@@ -1060,96 +1159,134 @@ function collect(
 }
 
 // The skills over the built-in ones, as the harness lists them from what the discovery found over the view: the
-// compatibility family (each root's `skills`, resolved first, a root that does not resolve skipped) and the config
-// family (the config directory's and each project folder's `skill` then `skills`, as spelled, once each), a later
-// root's skill replacing an earlier one's of the same id.
-function skillsIn({ view, project, found }: Viewed, builtIn: readonly Skill[]): Map<string, Skill> {
-  return run(
-    view,
-    project.root,
-    Effect.gen(function* () {
-      const fs = yield* FSUtil.Service;
-      const skills = new Map(builtIn.map((skill) => [skill.id, skill]));
-      for (const root of [...found.claude, ...found.agents]) {
+// compatibility family (each root's `skills`, resolved first, a root that does not resolve skipped; each tree's home
+// root then its walked roots) and the config family (the config directory's and each project folder's `skill` then
+// `skills`, as spelled, once each), a later root's skill replacing an earlier one's of the same id.
+function skillsIn(
+  { view, homes, project, found }: Viewed,
+  builtIn: readonly Skill[],
+): Map<string, Skill> {
+  const skills = new Map(builtIn.map((skill) => [skill.id, skill]));
+  // A compatibility root's `skills` folder, resolved first, walked where it resolves; the home's roots over the
+  // home view, the walk's over the placement's.
+  const compatibility = (root: string, on: View): void =>
+    run(
+      on,
+      project.root,
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service;
         const resolved = yield* Effect.option(fs.realPath(join(root, COMPATIBILITY_SKILLS)));
         if (Option.isSome(resolved)) yield* collect(fs, resolved.value, skills);
-      }
-
-      const directories = [
-        ...(found.global === undefined ? [] : [found.global]),
-        ...found.project.map((entry) => entry.path),
-      ];
-      const folders = new Set(
-        directories.flatMap((directory) => SKILL_FOLDERS.map((folder) => join(directory, folder))),
-      );
-      for (const folder of folders) yield* collect(fs, folder, skills);
-
-      return skills;
-    }),
+      }),
+    );
+  // A config-family folder, as spelled, walked over the view of its family.
+  const folder = (path: string, on: View): void =>
+    run(
+      on,
+      project.root,
+      Effect.gen(function* () {
+        yield* collect(yield* FSUtil.Service, path, skills);
+      }),
+    );
+  const trees: readonly (readonly [readonly string[], readonly string[]])[] = [
+    [found.homes.claude, found.placed.claude],
+    [found.homes.agents, found.placed.agents],
+  ];
+  for (const [atHome, walked] of trees) {
+    for (const root of atHome) compatibility(root, homes);
+    for (const root of walked) compatibility(root, view);
+  }
+  for (const directory of found.homes.global === undefined ? [] : [found.homes.global]) {
+    for (const name of SKILL_FOLDERS) folder(join(directory, name), homes);
+  }
+  const project_ = new Set(
+    found.placed.project.flatMap((entry) => SKILL_FOLDERS.map((name) => join(entry.path, name))),
   );
+  for (const path of project_) folder(path, view);
+
+  return skills;
+}
+
+// A group's own failure leaves it unavailable, as the plug-in isolates each instruction source.
+function isolated<A, R>(
+  source: Effect.Effect<A, unknown, R>,
+): Effect.Effect<A | Instructions.Unavailable, never, R> {
+  return source.pipe(Effect.catchCause(() => Effect.succeed(Instructions.unavailable)));
+}
+
+function unavailable(value: unknown): value is Instructions.Unavailable {
+  return value === Instructions.unavailable;
 }
 
 // The instruction block the harness quotes before the date line, as config/plugin/instruction.ts gathers the files
-// over the view: the global group (the first readable of the config directory's AGENTS.md and the home's
-// `.claude/CLAUDE.md`) and the project group (one file per directory from the claim up to the user home when that
-// resolves to hold it, else to the project root), each group unavailable on any failure of its own, as the plug-in
-// isolates them; each path once, as the instruction-discovery editor keys its files; rendered as
+// through the harness's own readers (session/instructions.ts, over the environment of the view; importing the module
+// carries its config and provider graph into the bundle, and jsonc-parser resolved to its ESM entry by the bundle
+// configuration, which a node start needs): the global group (the first readable of the config directory's AGENTS.md
+// and the home's `.claude/CLAUDE.md`), the home's own, laid by the fence under the sandbox's root wherever the home
+// stands on this host (inside the claim included), so it resolves and reads through the home view in a run of its
+// own; and the project group (one file per directory from the claim up to the user home when that resolves to hold
+// it, else to the project root) over the placement's view; each group unavailable on any failure of its own, as the
+// plug-in isolates them; each path once, as the instruction-discovery editor keys its files; rendered as
 // instruction-discovery.ts renders them, empty when none or when a group is unavailable, after which the harness
 // quotes none.
-function instructionBlockIn({ view, project }: Viewed): string {
-  const files = run(
+function instructionBlockIn({ view, homes, project }: Viewed): string {
+  const first = run(
+    homes,
+    project.root,
+    isolated(
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service;
+        const global = yield* Global.Service;
+        const home = yield* fs.resolve(global.home);
+        const targets = [
+          yield* fs.resolve(join(global.config, "AGENTS.md")),
+          yield* fs.resolve(join(home, CLAUDE_DIR, "CLAUDE.md")),
+        ];
+        // The first target that reads, in their order, each read as the harness reads one.
+        const outcomes = yield* Effect.forEach(
+          targets,
+          (target) => SessionInstructions.readFile(environmentOf(homes), target),
+          { concurrency: "unbounded" },
+        );
+
+        return outcomes.find((outcome) => outcome !== undefined);
+      }),
+    ),
+  );
+  const walked = run(
     view,
     project.root,
-    Effect.gen(function* () {
-      const fs = yield* FSUtil.Service;
-      const global = yield* Global.Service;
-      const location = yield* Location.Service;
-      const environment = environmentOf(view);
-      const isolated = <A>(
-        source: Effect.Effect<A, unknown>,
-      ): Effect.Effect<A | typeof UNAVAILABLE> =>
-        source.pipe(Effect.catchCause(() => Effect.succeed(UNAVAILABLE)));
+    isolated(
+      Effect.gen(function* () {
+        const fs = yield* FSUtil.Service;
+        const global = yield* Global.Service;
+        const location = yield* Location.Service;
+        const start = yield* fs.resolve(location.directory);
+        const root = yield* fs.resolve(location.project.directory);
+        const home = yield* fs.resolve(global.home);
+        const stop = containsDirectory(home, start) ? home : root;
 
-      const first = yield* isolated(
-        Effect.gen(function* () {
-          const home = yield* fs.resolve(global.home);
-
-          return yield* readFirst(environment, [
-            yield* fs.resolve(join(global.config, "AGENTS.md")),
-            yield* fs.resolve(join(home, CLAUDE_DIR, "CLAUDE.md")),
-          ]);
-        }),
-      );
-      const project = yield* isolated(
-        Effect.gen(function* () {
-          const start = yield* fs.resolve(location.directory);
-          const root = yield* fs.resolve(location.project.directory);
-          const home = yield* fs.resolve(global.home);
-          const stop = containsDirectory(home, start) ? home : root;
-
-          return containsDirectory(root, start)
-            ? yield* discoverUp(
-                environment,
-                start,
-                stop,
-                InstructionDiscovery.filenames({ claude: true }),
-              )
-            : { files: [], unavailable: false };
-        }),
-      );
-      if (first === UNAVAILABLE || project === UNAVAILABLE || project.unavailable) return [];
-
-      const byPath = new Map<string, InstructionDiscovery.File>();
-      for (const file of [
-        ...(first instanceof InstructionDiscovery.File ? [first] : []),
-        ...project.files,
-      ]) {
-        byPath.set(file.path, file);
-      }
-
-      return [...byPath.values()];
-    }),
+        return containsDirectory(root, start)
+          ? yield* SessionInstructions.discoverUp({
+              environment: environmentOf(view),
+              start,
+              stop,
+              names: InstructionDiscovery.filenames({ claude: true }),
+            })
+          : { files: [], unavailable: false };
+      }),
+    ),
   );
+  if (unavailable(first) || unavailable(walked) || walked.unavailable) return "";
+
+  const byPath = new Map<string, InstructionDiscovery.File>();
+  for (const file of [
+    ...(first instanceof InstructionDiscovery.File ? [first] : []),
+    ...walked.files,
+  ]) {
+    byPath.set(file.path, file);
+  }
+  const files = [...byPath.values()];
 
   return files.length === 0 ? "" : InstructionDiscovery.render(files);
 }
@@ -1158,21 +1295,22 @@ function instructionBlockIn({ view, project }: Viewed): string {
  * The discovery over `placement`, read once for a request: its view (the fence's own table on a sandbox's
  * placement, this host's on the caller's) and the harness's discovery over it, which refuses a claim inside a
  * scanned skill root by name; the skills, the project configuration files (their tokens substituted under
- * `environment`, the one the fenced run starts from, launch.ts runEnvironmentOf) and the instruction block read from
+ * `environment`, the one the fenced run starts from, launch/environment.ts runEnvironmentOf) and the instruction block read from
  * them.
  *
  * @throws {Error} the workspace is not a normalized absolute path, or a skill root holds it
  */
 export function discoveryOf(
+  view: View,
   placement: Placement,
   environment: Readonly<Record<string, string>>,
 ): Discovered {
-  const seen = viewed(placement);
+  const seen = viewedOver(view, placement, false);
 
   return {
     placement,
     project: seen.project,
-    projectConfigurations: () => projectConfigurationsIn(seen.view, seen.found, environment),
+    projectConfigurations: () => projectConfigurationsIn(seen, environment),
     skills: (builtIn) => skillsIn(seen, builtIn),
     instructionBlock: () => instructionBlockIn(seen),
   };
@@ -1180,22 +1318,16 @@ export function discoveryOf(
 
 /**
  * The project configuration files the harness loads over `placement`'s view, for a caller that needs them alone (the
- * writer's refusal before a run, the plug-in's notices): what `discoveryOf` reads, over the view of the roots given,
- * under `environment`, the one the fenced run starts from (launch.ts runEnvironmentOf).
+ * plug-in's notices, which refuse an overriding file before a run): what `discoveryOf` reads, over the view of the roots given,
+ * under `environment`, the one the fenced run starts from (launch/environment.ts runEnvironmentOf).
  *
  * @throws {Error} the workspace is not a normalized absolute path
  */
 export function projectConfigurationsOf(
-  placement: ViewRoots,
+  placement: Placement,
   environment: Readonly<Record<string, string>>,
 ): readonly ProjectConfiguration[] {
-  const view = viewOf(placement);
-
-  return projectConfigurationsIn(
-    view,
-    run(view, projectOrMarker(view).root, DISCOVERY),
-    environment,
-  );
+  return projectConfigurationsIn(viewed(placement, [], true), environment);
 }
 
 /**
@@ -1209,7 +1341,29 @@ export function projectConfigurationsOf(
  * @throws {Error} the workspace is not a normalized absolute path, or a skill root holds it
  */
 export function ancestorSkillRoots(placement: Placement): Rebind[] {
-  return declaredRoots(viewed(placement, true));
+  return declaredRoots(viewed(placement, [], true));
+}
+
+/**
+ * The one discovery the launch shares, read leniently over `view` of `placement` (a git state the derive does not
+ * model refuses nothing here; the live run reads the repository with git itself). The ancestor skill roots are
+ * returned, as `ancestorSkillRoots` gives them, while the three walks (the instruction files, the skill files, the
+ * project configuration files under `environment`) are recorded on the view for `reachedBinds`.
+ *
+ * @throws {Error} a skill root holds the workspace
+ */
+export function launchWalks(
+  view: View,
+  placement: Placement,
+  environment: Readonly<Record<string, string>>,
+): Rebind[] {
+  const seen = viewedOver(view, placement, true);
+  const roots = declaredRoots(seen);
+  instructionBlockIn(seen);
+  skillsIn(seen, []);
+  projectConfigurationsIn(seen, environment);
+
+  return roots;
 }
 
 /**
@@ -1219,5 +1373,7 @@ export function ancestorSkillRoots(placement: Placement): Rebind[] {
  * @throws {Error} the workspace is not a normalized absolute path
  */
 export function resolvedProject(placement: ViewRoots): ProjectRoot {
-  return projectOf(viewOf(placement));
+  const view = viewOf(placement);
+
+  return projectOf(view, homeViewOf(view, placement));
 }

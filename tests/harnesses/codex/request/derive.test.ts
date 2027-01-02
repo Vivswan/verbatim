@@ -26,11 +26,8 @@ import {
   type InjectedKind,
   type StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
-import {
-  deriveRequest,
-  placementPaths,
-  slotSite,
-} from "../../../../src/harnesses/codex/request/derive.ts";
+import { placementPaths } from "../../../../src/harnesses/codex/launch/placement.ts";
+import { deriveRequest, slotSite } from "../../../../src/harnesses/codex/request/derive.ts";
 import { fragmentHash } from "../../../../src/harnesses/codex/resumed/updates.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";

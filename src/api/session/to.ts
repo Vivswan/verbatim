@@ -1,21 +1,22 @@
-// `to`: a trajectory in, the harness's own session out, written into a home laid out so the harness's resume finds
-// it. The workspace the session claims is the directory given, else the trajectory's recorded cwd, else the process's;
-// a directory given has the session written as the harness would have recorded it there (claimedSession). A
-// field the harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
-// drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
-// result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
-// `request` writes by too.
 import { setIn } from "@thi.ng/paths";
 import { uniq } from "es-toolkit";
-import { rootTrajectory } from "../../atif/document/model.ts";
+import { rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import { type Harness, writeSession } from "../../harnesses/contract/harness/harness.ts";
-import { movedSession, type SessionDocument } from "../../harnesses/contract/records/records.ts";
+import {
+  claimFault,
+  movedSession,
+  normalizedClaim,
+  type Placement,
+  type SessionDocument,
+} from "../../harnesses/contract/records/records.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import { PROBE_MODEL } from "../../profile/store/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { claimedDirectory, madeDirectory, resolvedDirectory, unmade } from "../../shared/fs.ts";
+import { placementOf } from "../../sandbox/process/placement.ts";
+import { claimedDirectory, madeDirectory, unmade } from "../../shared/fs.ts";
+import { fieldPath } from "../../shared/json.ts";
 import {
   type BoundHarness,
   bindHarness,
@@ -69,11 +70,26 @@ export interface ToResult {
   readonly dropped: readonly UnsupportedField[];
 }
 
-/** The cwd the trajectory's first environment records, which the session claims; none where it records none or an empty one. */
+/**
+ * The cwd the trajectory's first environment records, which the session claims, as recorded (the placement built
+ * over it normalizes the claim once, `normalizedClaim`; the result keeps the spelling); none where it records none
+ * or an empty one. One that is relative or holds a `..` segment is refused by its field, since the links on the way
+ * are the kernel's to resolve.
+ *
+ * @throws {UnwritableDocumentError} the recorded cwd is relative or holds a `..` segment, named by its field
+ */
 export function recordedCwd(document: AtifTrajectory): string | undefined {
   const cwd = rootTrajectory(document).trajectory.environments?.[0]?.cwd;
+  if (cwd === undefined || cwd === "") return undefined;
 
-  return cwd === undefined || cwd === "" ? undefined : cwd;
+  const fault = claimFault(cwd);
+  if (fault !== undefined) {
+    throw new UnwritableDocumentError(`the recorded cwd ${fault}`, {
+      path: fieldPath("environments", 0, "cwd"),
+    });
+  }
+
+  return cwd;
 }
 
 /**
@@ -101,36 +117,29 @@ function recordedCwds(document: AtifTrajectory): string[] {
   );
 }
 
-/**
- * The document as the harness would have recorded it at `cwd`: every trajectory's recorded cwd moved there, then
- * the rows the store keeps the session's cwd in beyond the environments (the plug-in's `relocate`, which runs
- * whether or not the trajectories record one). A document whose trajectories record more than one cwd is a
- * session that moved while it ran, which no measurement covers, so it is refused by name.
- *
- * @throws {Error} the trajectories record more than one cwd, or the plug-in's rows say the session moved
- */
-function relocated(
+// The document as the harness would have recorded it at `to` in place of `from`, a cwd its trajectories record
+// (none where they record none): every environment recording `from` moved there, then the rows the store keeps the
+// session's cwd in beyond the environments (the plug-in's `relocate`, which runs whether or not the trajectories
+// record one).
+function movedTo(
   plugin: Pick<Harness, "session">,
   session: SessionDocument,
-  cwd: string,
+  from: string | undefined,
+  to: string,
 ): SessionDocument {
   const { trajectory } = session;
-  const distinct = uniq(recordedCwds(trajectory));
-  if (distinct.length > 1) throw new Error(movedSession(distinct));
-
-  const [recorded] = distinct;
   const moved =
-    recorded === undefined
+    from === undefined
       ? trajectory
       : trajectory.trajectories.reduce(
           (document, record, index) =>
             (record.trajectory.environments ?? []).reduce(
               (inner, environment, at) =>
-                environment.cwd === recorded
+                environment.cwd === from
                   ? setIn(
                       inner,
                       ["trajectories", index, "trajectory", "environments", at, "cwd"],
-                      cwd,
+                      to,
                     )
                   : inner,
               document,
@@ -139,22 +148,75 @@ function relocated(
         );
   const relocatedSession = { ...session, trajectory: moved };
 
-  return plugin.session.relocate?.(relocatedSession, recorded, cwd) ?? relocatedSession;
+  return plugin.session.relocate?.(relocatedSession, from, to) ?? relocatedSession;
 }
 
-/** The session as `to` writes it, and the workspace it claims. */
+/**
+ * The document as the harness would have recorded it at `cwd`, the directory a caller named (movedTo). A document
+ * whose trajectories record more than one cwd is a session that moved while it ran, which no measurement covers,
+ * so it is refused by name.
+ *
+ * @throws {Error} the trajectories record more than one cwd, or the plug-in's rows say the session moved
+ */
+function relocated(
+  plugin: Pick<Harness, "session">,
+  session: SessionDocument,
+  cwd: string,
+): SessionDocument {
+  const distinct = uniq(recordedCwds(session.trajectory));
+  if (distinct.length > 1) throw new Error(movedSession(distinct));
+
+  return movedTo(plugin, session, distinct[0], cwd);
+}
+
+// Every cwd the document records spelled as a claim is (`normalizedClaim`: a trailing or repeated separator spelled
+// away), in place, each distinct directory kept as its own, and the rows the store keeps a directory in beyond the
+// environments respelled the same way, each on its own (the plug-in's `respell`), so the walk finds the rows and
+// the environments agreeing and a session that moved while it ran stays a moved one; a relative spelling or a `..`
+// refuses by name. The one change an unnamed write makes to the recording.
+function normalizedCwds(
+  plugin: Pick<Harness, "session">,
+  session: SessionDocument,
+): SessionDocument {
+  const trajectory = session.trajectory.trajectories.reduce(
+    (document, record, index) =>
+      (record.trajectory.environments ?? []).reduce((inner, environment, at) => {
+        const { cwd } = environment;
+        if (cwd === undefined || cwd === "") return inner;
+
+        const spelled = normalizedClaim(cwd);
+
+        return spelled === cwd
+          ? inner
+          : setIn(inner, ["trajectories", index, "trajectory", "environments", at, "cwd"], spelled);
+      }, document),
+    session.trajectory,
+  );
+  const spelled = trajectory === session.trajectory ? session : { ...session, trajectory };
+
+  return plugin.session.respell?.(spelled, (directory) => normalizedClaim(directory)) ?? spelled;
+}
+
+/** The session as `to` writes it, the workspace it claims as spelled, and the claim both the relocation and the placement take. */
 export interface ClaimedSession {
   readonly workspace: Workspace;
+  readonly claim: string;
   readonly session: SessionDocument;
 }
 
 /**
  * The session as `to` writes it under the directory `given`: the workspace claimed (workspaceOf; a directory the
- * caller names held as the kernel reaches it, a recording's cwd and the process's claimed as spelled) and the
- * document as the harness would have recorded it there (relocated), so no store holds the recording against a claim
- * the caller named. `verify` reads the provider of its write through this too.
+ * caller names held as the kernel reaches it, a recording's cwd and the process's claimed as spelled), the claim,
+ * that workspace normalized once whatever its source (`normalizedClaim`; a relative spelling or a `..` refused by
+ * name, `claimFault`), the one spelling the placement is built over and the written document carries, and the
+ * document itself: with a directory named, relocated to the claim as the harness would have recorded it there
+ * (relocated, one recorded cwd or the refusal by name); with none named, as recorded, every cwd spelled as the
+ * claim is and the store's own rows respelled beside them (normalizedCwds), so the walk's cwd is the placement's
+ * workspace and a moved session stays one.
+ * `verify` reads the provider of its write through this too.
  *
- * @throws {Error} the directory named resolves to a name outside UTF-8, or the session moved while it ran (relocated)
+ * @throws {Error} the directory named resolves to a name outside UTF-8, a claim is relative or holds a `..`
+ *   segment, or the session moved while it ran under a named directory (relocated)
  */
 export function claimedSession(
   plugin: Pick<Harness, "session">,
@@ -162,11 +224,43 @@ export function claimedSession(
   session: SessionDocument,
 ): ClaimedSession {
   const chosen = workspaceOf(given, session.trajectory);
-  if (chosen.source !== "given") return { workspace: chosen, session };
+  if (chosen.source !== "given") {
+    return {
+      workspace: chosen,
+      claim: normalizedClaim(chosen.path),
+      session: normalizedCwds(plugin, session),
+    };
+  }
 
   const path = claimedDirectory(chosen.path, "name a workspace whose resolved path is UTF-8");
+  const claim = normalizedClaim(path);
 
-  return { workspace: { ...chosen, path }, session: relocated(plugin, session, path) };
+  return { workspace: { ...chosen, path }, claim, session: relocated(plugin, session, claim) };
+}
+
+/**
+ * The placement `to` writes under, resolved as every operation resolves its placement (`placementOf`, the claim its
+ * tree, since `to` lays no request tree): the harness home `home` (made, or the caller's), the user home the caller
+ * named, as the kernel resolves it (the harness home with none), and `claim`, the session's as `claimedSession`
+ * settled it, the same spelling the document was relocated to, so the store's admission and every reader of the
+ * record see one spelling while the result keeps the claim as given (a recorded cwd that is relative or holds a
+ * `..` segment refused as it is read, `recordedCwd`). The one value the provider's resolution, the writer's walk and
+ * the write read the placement through, and what verify's `to` step reads its provider under.
+ *
+ * @throws {Error} a named user home is no directory, or a path resolves outside UTF-8
+ */
+export async function toPlacement(
+  plugin: Harness,
+  home: string,
+  givenUserHome: string | undefined,
+  claim: string,
+): Promise<Placement & AsyncDisposable> {
+  return placementOf(plugin, {
+    kind: "owned",
+    home,
+    ...(givenUserHome === undefined ? {} : { userHome: givenUserHome }),
+    claim,
+  });
 }
 
 // The write proper, into the home made. The profile is the one under the model the document names, the probe name
@@ -181,20 +275,15 @@ async function written(
   notice: Notice,
 ): Promise<ToResult> {
   const fence = options.fence ?? "auto";
-  const { workspace, session } = claimedSession(harness.plugin, options.workspace, given);
+  const { workspace, claim, session } = claimedSession(harness.plugin, options.workspace, given);
   const model = requestModelOf(undefined, session.trajectory);
-  // The user home as the kernel resolves it where the caller named one, as `request` holds its roots.
-  const userHome =
-    options.userHome === undefined
-      ? home
-      : resolvedDirectory(options.userHome, "name a user home whose resolved path is UTF-8");
-  const placement = { home, userHome, workspace: workspace.path, tree: workspace.path };
+  await using placement = await toPlacement(harness.plugin, home, options.userHome, claim);
   // The profile under the provider the session runs under, read on the document as the store will write it (a
   // provider the walk drops names none) the way `request` and verify's ensure read it (sessionProvider: the plug-in
   // resolves the root as its launcher would launch it, and an identity it builds no profile under refuses here,
   // before anything is written), so the three consume one key; the store spells any provider as given. The
-  // resolution reads the placement's homes and workspace and no tree: `to` lays no request tree, and the cwd a
-  // session records is not read for it. A refusal on the reduction is named in the caller's coordinates.
+  // resolution reads the one placement `to` writes under, whose tree is the claimed directory itself: `to` lays no
+  // request tree. A refusal on the reduction is named in the caller's coordinates.
   const reduced = reducedForProvider(
     harness.plugin,
     session,
@@ -203,12 +292,7 @@ async function written(
     model,
   );
   const { provider, model: spelled } = underCaller(session, reduced, () =>
-    sessionProvider(
-      harness.plugin,
-      reduced.document,
-      { home, userHome, workspace: workspace.path },
-      model,
-    ),
+    sessionProvider(harness.plugin, reduced.document, placement, model),
   );
   const profile = await profileFor(
     harness,

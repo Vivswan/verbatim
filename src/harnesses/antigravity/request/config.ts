@@ -15,15 +15,17 @@ import type { SchemaObject } from "ajv";
 import { mapValues, uniq, uniqBy } from "es-toolkit";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
+import { holdsIn, identityOf, type View, viewOf } from "../../contract/placement/view.ts";
 import type { HomePath, Placement } from "../../contract/records/records.ts";
+import { HOME_PATHS } from "./customizations.ts";
 import {
   type AgentsFolder,
   checkedBy,
   configuredJson,
-  fileAt,
   foldersIn,
   homeReaderOf,
   isDirectoryAt,
+  isFileAt,
   type ManifestEntry,
   manifestIn,
   namesUnder,
@@ -31,6 +33,7 @@ import {
   personalDirectory,
   placedUnder,
   type Reader,
+  type ReadMode,
   readerOf,
   repositoryDirectories,
   resolvedEntry,
@@ -135,15 +138,20 @@ const checkedHooks = checkedBy<JsonObject>(HOOKS_SCHEMA);
 const checkedServers = checkedBy<JsonObject>(MCP_SCHEMA);
 
 /** The two files under the home a live run lays beside the rules and skills (`placementPaths`), each read here. */
-export const CONFIG_PATHS: readonly HomePath[] = [HOOKS_FILE, MCP_FILE].map((file) => ({
+const CONFIG_PATHS: readonly HomePath[] = [HOOKS_FILE, MCP_FILE].map((file) => ({
   root: "home",
   path: join(CONFIG_DIR, file),
 }));
 
+/** What agy reads under its home for a request: its rule files and folder, its skill roots, and its hooks and MCP files; the workspace's own are read whole. */
+export function placementPaths(): readonly HomePath[] {
+  return [...HOME_PATHS, ...CONFIG_PATHS];
+}
+
 /** A configuration file read: where this host holds it, and the path the harness names it by. */
 interface Named {
-  readonly hostPath: string;
   readonly named: string;
+  readonly reader: Reader;
 }
 
 // The injecting events of one hook set whose list holds a handler, each a run named under the set's key.
@@ -165,8 +173,8 @@ function injectingEvents(
 // The runs a hooks.json names: an injecting event at the top level, and under every object value a named hook set
 // (the hooks page nests the events under a set's name; a set named like an event is read as a set too), a set with
 // `enabled` false passed over, as the page says it disables the set without removing it.
-function hookRuns({ hostPath, named }: Named): ExternalRun[] {
-  const read = configuredJson(hostPath, named);
+function hookRuns({ named, reader }: Named): ExternalRun[] {
+  const read = configuredJson(reader, named);
   if (read === undefined) return [];
 
   const file = checkedHooks(named, read);
@@ -180,8 +188,8 @@ function hookRuns({ hostPath, named }: Named): ExternalRun[] {
 }
 
 // The servers an mcp_config.json names under its root `mcpServers` map (the MCP page), those not `disabled`.
-function serverRuns({ hostPath, named }: Named): ExternalRun[] {
-  const read = configuredJson(hostPath, named);
+function serverRuns({ named, reader }: Named): ExternalRun[] {
+  const read = configuredJson(reader, named);
   if (read === undefined) return [];
 
   const servers = checkedServers(named, read)[MCP_SERVERS_KEY];
@@ -206,14 +214,23 @@ function serverRuns({ hostPath, named }: Named): ExternalRun[] {
 // JSON object, the nested one taking precedence (the build-plugins page); a directory in a location's place, or a
 // manifest agy cannot load, leaves the next location to name the plug-in; nothing for a folder with none, or for a
 // path that is no directory. A file this process cannot read refuses by name.
-function manifestOf(reader: Reader, folder: string): string | undefined {
-  if (!isDirectoryAt(reader, folder)) return undefined;
+function manifestOf(reader: Reader, folder: string, root: string): string | undefined {
+  if (!confined(reader, folder, root) || !isDirectoryAt(reader, folder)) return undefined;
 
   return PLUGIN_MANIFESTS.map((manifest) => under(reader, folder, manifest)).find((named) => {
-    const hostPath = fileAt(reader, named);
+    if (!confined(reader, named, root)) return false;
 
-    return hostPath !== undefined && configuredJson(hostPath, named) !== undefined;
+    return isFileAt(reader, named) && configuredJson(reader, named) !== undefined;
   });
+}
+
+// Whether `spelling` stands inside `root` where both really stand in the reader's view, every link followed on
+// either side (a workspace opened through a linked parent stands where its real parent puts it, as the 1.6.4
+// release notes have agy open it): a plug-in folder or manifest reached through a link leading out of its allowed
+// root is ignored, as agy ignores it (the 1.6.1 and 1.6.4 release notes); a spelling the view cannot settle stands
+// where it is spelled.
+function confined(reader: Reader, spelling: string, root: string): boolean {
+  return holdsIn(reader.view, root, spelling);
 }
 
 // The paths one level under `dir`, by name, files among them, since a hidden name is passed over before anything is
@@ -251,8 +268,8 @@ function hiddenEntry(entry: ManifestEntry, hidden: readonly string[], spelling: 
 // name stays, since the page settles no order between the two and a kept item refuses. The location's own name is
 // `hiddenEntry`'s.
 function hiddenUnder(entry: ManifestEntry, hidden: readonly string[], folder: string): boolean {
-  // The names compare by the spellings agy sees, resolved, so a folder reached across the laid tree and a home laid
-  // apart inside the claim keeps the name `include_only` gave it.
+  // The names compare by the spellings agy sees, resolved, so a folder reached across the bound tree keeps the name
+  // `include_only` gave it.
   const [spelledFolder, location] = [resolve(folder), resolve(entry.path)];
   const listed =
     entry.includeOnly !== undefined && among(spelledFolder, location, entry.includeOnly);
@@ -279,7 +296,7 @@ function manifestsAt(
   // An `include_only` whose names all cleaned away keeps nothing, the location's own manifest included.
   if (entry.includeOnly !== undefined && entry.includeOnly.length === 0) return [];
 
-  const own = manifestOf(reader, entry.path);
+  const own = manifestOf(reader, entry.path, root);
   if (own !== undefined) return ownNameHidden ? [] : [own];
   if (!isDirectoryAt(reader, entry.path)) return [];
 
@@ -290,7 +307,7 @@ function manifestsAt(
   return children.flatMap((folder) => {
     if (hiddenUnder(entry, hidden, folder)) return [];
 
-    const manifest = manifestOf(reader, folder);
+    const manifest = manifestOf(reader, folder, root);
 
     return manifest === undefined ? [] : [manifest];
   });
@@ -363,8 +380,12 @@ function pluginRuns(holders: readonly AgentsFolder[], reader: Reader): ExternalR
  *   shape than the pages give, by the path the harness names it by; one that is empty or not a JSON object holds
  *   nothing (`configuredJson`)
  */
-export function externalRuns(placement: Placement): ExternalRun[] {
-  const reader = readerOf(placement);
+export function externalRuns(
+  placement: Placement,
+  view: View = viewOf(placement, placementPaths()),
+  mode: ReadMode = "derive",
+): ExternalRun[] {
+  const reader = readerOf(placement, view, mode);
   const directories = repositoryDirectories(reader);
   const root = directories[0] ?? reader.given;
   const personal = personalDirectory(reader, root);
@@ -377,32 +398,33 @@ export function externalRuns(placement: Placement): ExternalRun[] {
         foldersIn(reader, directory, directory === root ? undefined : directory, root),
       ),
     ],
-    (holder) => resolve(holder.folder),
+    (holder) => identityOf(reader.view, holder.folder),
   );
   // The home's file is read under the home in this host's view, a regular file alone, as the placement lays it,
   // and named as read, whatever the claim (the placement contract); a folder's where the fenced view holds it,
   // named as agy spells it.
-  const homeReader = homeReaderOf(placement);
+  const homeReader = homeReaderOf(placement, view, mode);
   const files = (file: string): Named[] => {
     const home = join(placement.home, CONFIG_DIR, file);
-    const homeFile = fileAt(homeReader, home);
 
     return [
-      ...(homeFile === undefined ? [] : [{ hostPath: homeFile, named: home }]),
+      ...(isFileAt(homeReader, home) ? [{ named: home, reader: homeReader }] : []),
       ...holders.flatMap(({ folder }) => {
         const named = under(reader, folder, file);
-        const hostPath = fileAt(reader, named);
 
-        return hostPath === undefined ? [] : [{ hostPath, named }];
+        return isFileAt(reader, named) ? [{ named, reader }] : [];
       }),
     ];
   };
 
-  return [
-    ...files(HOOKS_FILE).flatMap(hookRuns),
-    ...files(MCP_FILE).flatMap(serverRuns),
-    ...pluginRuns(holders, reader),
-  ];
+  const hooks = files(HOOKS_FILE);
+  const servers = files(MCP_FILE);
+  const plugins = pluginRuns(holders, reader);
+  // The launch has reached and declared every file; what each would start, or a shape the pages do not give, is
+  // the derive's to refuse.
+  if (mode === "launch") return [];
+
+  return [...hooks.flatMap(hookRuns), ...servers.flatMap(serverRuns), ...plugins];
 }
 
 /**
@@ -411,7 +433,7 @@ export function externalRuns(placement: Placement): ExternalRun[] {
  * @throws {ExternalRunError} the first run `externalRuns` finds
  * @throws {Error} as `externalRuns`
  */
-export function refuseExternalRuns(placement: Placement): void {
-  const [run] = externalRuns(placement);
+export function refuseExternalRuns(placement: Placement, view?: View): void {
+  const [run] = externalRuns(placement, view);
   if (run !== undefined) throw new ExternalRunError(run);
 }

@@ -4,7 +4,8 @@
 // show as a live diff.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, statSync, symlinkSync, unlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { launch } from "../../../../src/harnesses/antigravity/launch/launch.ts";
 import {
   HOME_PATHS,
   placementSkills,
@@ -1070,111 +1071,55 @@ test("a personal folder named by an absolute path adds nothing, inside the repos
   });
 });
 
-// A home laid inside the claimed workspace keeps its own paths, and a manifest entry under it is inside the
-// repository as agy sees it, its nested items too: the rule and the skill an entry's `include_only` names under the
-// home are read, as the entry naming their folder directly reads them (the control).
-test("a nested item under a home laid inside the claimed workspace is read, as the folder named directly is", async () => {
+// A home inside the claimed workspace stands under the sandbox's root in the fence, the tree bound whole at the
+// claim: a `~` entry, a relative entry crossing into the home, and a nested item under either name the bound tree's
+// path, which holds nothing of the home, so they read nothing; the home's own files stand under their one tag
+// through the home view. The control: the same files laid in the tree at that path are read as the tree's.
+test("an entry into a home inside the claimed workspace names the bound tree's path, which holds nothing of the home; the tree's files there are read as the tree's", async () => {
   await withScratch((dir) => {
     const claimed = join(dir, "project");
     const tree = join(dir, "laid");
     const home = join(claimed, "home");
     layUnder(home, {
+      ".gemini/AGENTS.md": "rule: the home's own file\n",
       ".gemini/config/skills/pack/team/AGENTS.md": "rule: under the home, nested\n",
       ".gemini/config/skills/pack/team/demo/SKILL.md": skill("demo", "Under the home, nested."),
     });
     const placement: Placement = { home, userHome: home, workspace: claimed, tree };
-    const under = (entry: Record<string, unknown>): { tags: string[]; skills: string[] } => {
+    const under = (entries: unknown[]): { tags: string[]; skills: string[] } => {
       layUnder(tree, {
-        ".agents/rules.json": manifest([entry]),
-        ".agents/skills.json": manifest([entry]),
+        ".agents/rules.json": manifest(entries),
+        ".agents/skills.json": manifest(entries),
       });
 
       return { tags: tagsOf(placement).tags, skills: [...skillsOf(placement).keys()] };
     };
 
-    const read = {
-      tags: [join(home, ".gemini/config/skills/pack/team/AGENTS.md")],
-      skills: ["demo"],
-    };
-    expect(under({ path: "~/.gemini/config/skills/pack/team" })).toEqual(read);
+    const nothing = { tags: ["user_global"], skills: [] };
+    expect(under([{ path: "~/.gemini/config/skills/pack/team" }])).toEqual(nothing);
     expect(
-      under({
-        path: "~/.gemini/config/skills/pack",
-        include_only: ["team/demo", "team/AGENTS.md"],
-      }),
-    ).toEqual(read);
-    // An absolute item is joined under the entry like any other, so the laid tree's host spelling names nothing.
-    layUnder(tree, {
-      "other/AGENTS.md": "rule: never\n",
-      "other/SKILL.md": skill("other", "Never."),
-    });
+      under([
+        { path: "~/.gemini/config/skills/pack", include_only: ["team/demo", "team/AGENTS.md"] },
+      ]),
+    ).toEqual(nothing);
+    expect(under([{ path: "home/.gemini/config/skills/pack/team" }])).toEqual(nothing);
     expect(
-      under({
-        path: "~/.gemini/config/skills/pack",
-        include_only: [join(tree, "other"), join(tree, "other/AGENTS.md")],
-      }),
-    ).toEqual({ tags: [], skills: [] });
-    // A relative entry from the workspace into the home, a nested item crossing the same way, and one crossing
-    // back from the home into the tree, each land where agy's own join lands them.
-    expect(under({ path: "home/.gemini/config/skills/pack/team" })).toEqual(read);
+      under([{ path: ".", include_only: ["home/.gemini/config/skills/pack/team/demo"] }]),
+    ).toEqual(nothing);
+    // The home's own rule file, listed under the one tag, is no manifest file either.
+    expect(under([{ path: "~/.gemini/AGENTS.md" }])).toEqual(nothing);
+
+    // The control: the tree's files at the home's path are the workspace's, named under the claim by a relative
+    // entry (a `~` entry stands where the fence lays the home, outside the repository, and names nothing).
     layUnder(tree, {
-      "vendor/AGENTS.md": "rule: the tree's vendor, reached from the home\n",
-      "vendor/SKILL.md": skill("vendor-skill", "The tree's vendor, reached from the home."),
-      ".agents/rules.json": manifest([
-        { path: ".", include_only: ["home/.gemini/config/skills/pack/team/AGENTS.md"] },
-        { path: "~/.gemini/config/skills/pack", include_only: ["../../../../../vendor/AGENTS.md"] },
-      ]),
-      ".agents/skills.json": manifest([
-        { path: ".", include_only: ["home/.gemini/config/skills/pack/team/demo"] },
-        { path: "~/.gemini/config/skills/pack", include_only: ["../../../../../vendor"] },
-      ]),
+      "home/.gemini/config/skills/pack/team/AGENTS.md": "rule: the tree's, at the home's path\n",
+      "home/.gemini/config/skills/pack/team/demo/SKILL.md": skill("tree-demo", "The tree's."),
     });
-    expect(tagsOf(placement).tags).toEqual([...read.tags, join(claimed, "vendor/AGENTS.md")]);
-    expect([...skillsOf(placement).keys()].sort()).toEqual(["demo", "vendor-skill"]);
-    // The personal manifest naming the folder under the home puts its file with the workspace, by the spelling
-    // agy gives it, and not nowhere, whatever separators the claim carries.
-    layUnder(tree, {
-      ".gemini/config.json": JSON.stringify({ personal_customization_dir: "people" }),
-      "people/.agents/rules.json": manifest([{ path: "~/.gemini/config/skills/pack/team" }]),
-      ".agents/rules.json": manifest([]),
+    expect(under([{ path: "~/.gemini/config/skills/pack/team" }])).toEqual(nothing);
+    expect(under([{ path: "home/.gemini/config/skills/pack/team" }])).toEqual({
+      tags: ["user_global", join(claimed, "home/.gemini/config/skills/pack/team/AGENTS.md")],
+      skills: ["tree-demo"],
     });
-    expect(tagsOf(placement).tags).toEqual(read.tags);
-    for (const spelled of [`${claimed}/`, `${dirname(claimed)}//project`]) {
-      expect(tagsOf({ ...placement, workspace: spelled }).tags, spelled).toEqual(read.tags);
-    }
-    // The home's own rule file, listed under the one tag, is no manifest file too.
-    layUnder(home, { ".gemini/AGENTS.md": "rule: the home's own file\n" });
-    layUnder(tree, {
-      ".agents/rules.json": manifest([{ path: "~/.gemini/AGENTS.md" }]),
-      ".agents/skills.json": manifest([]),
-    });
-    expect(tagsOf(placement).tags).toEqual(["user_global", ...read.tags]);
-    // A relative entry or item leaving the claim and landing on the laid tree's host spelling names nothing
-    // (the personal manifest's team file stays).
-    for (const entries of [
-      [{ path: "../laid/vendor" }],
-      [{ path: ".", include_only: ["../laid/vendor/AGENTS.md", "../laid/vendor"] }],
-    ]) {
-      layUnder(tree, {
-        ".agents/rules.json": manifest(entries),
-        ".agents/skills.json": manifest(entries),
-      });
-      expect(tagsOf(placement).tags, JSON.stringify(entries)).toEqual([
-        "user_global",
-        ...read.tags,
-      ]);
-      expect(skillsOf(placement).size, JSON.stringify(entries)).toBe(0);
-    }
-    // The home laid apart under the claim stands among the claim's own names, as the fenced view shows it, so a
-    // slash-free `include_only` item selects it and a listing of the claim itself finds it.
-    layUnder(home, { "SKILL.md": skill("home-skill", "The home folder as one skill.") });
-    layUnder(tree, {
-      ".agents/rules.json": manifest([]),
-      ".agents/skills.json": manifest([{ path: ".", include_only: ["home"] }]),
-    });
-    expect([...skillsOf(placement).keys()]).toEqual(["home-skill"]);
-    layUnder(tree, { ".agents/skills.json": manifest([{ path: "." }]) });
-    expect([...skillsOf(placement).keys()].sort()).toEqual(["home-skill", "other", "vendor-skill"]);
   });
 });
 
@@ -1210,11 +1155,13 @@ test("the deepest holder takes a personal manifest's file, and a personal folder
   });
 });
 
-// The fence remakes the claim's top-level entry, so nothing this host holds above the claim is shown (measured on
-// 1.6.7: a `.git` above the claim on this host reached no live run): a marker above the claim is no root, a sibling
-// under it names nothing, absolute or climbing, and the laid tree's host path names nothing; the claimed spelling
-// reads. A claimless workspace under the same marker walks this host's ancestors, which the fence shows as they are.
-test("a marker above the claim on this host is no root and a sibling under it names nothing, while a claimless workspace under it reads the sibling", async () => {
+// agy on the real machine climbs to the repository root above its cwd, so a claimed workspace's derive climbs this
+// host's ancestors through the placement's view like a claimless one: a marker above the claim is the root, a
+// sibling under it is read, absolute or climbing, and the launch declares the marker and the sibling's files for the
+// fence to bind where they stand (a fence that bound nothing showed the live run no `.git` above the claim,
+// measured on 1.6.7, which the declaration closes); the laid tree's host path names nothing, the claimed spelling
+// reads.
+test("a marker above the claim on this host is the root, a sibling under it is read and declared, absolute or climbing, as a claimless workspace under it reads it", async () => {
   await withScratch((dir) => {
     const repo = join(dir, "repo");
     const tree = join(dir, "laid");
@@ -1244,14 +1191,18 @@ test("a marker above the claim on this host is no root and a sibling under it na
       tags: [join(claimed, "vendor/AGENTS.md")],
       skills: ["vendor-skill"],
     });
-    expect(under(placement, join(repo, "sibling"))).toEqual(nothing);
-    expect(under(placement, "../sibling")).toEqual(nothing);
+    const sibling = { tags: [join(repo, "sibling/AGENTS.md")], skills: ["sibling-skill"] };
+    expect(under(placement, join(repo, "sibling"))).toEqual(sibling);
+    expect(under(placement, "../sibling")).toEqual(sibling);
+    const declared = launch.configuredPaths(placement).map((bind) => bind.at);
+    for (const path of [join(repo, ".git"), join(repo, "sibling", "AGENTS.md")]) {
+      expect(declared).toContain(path);
+    }
     expect(under(placement, join(tree, "vendor"))).toEqual(nothing);
 
     const ws = join(repo, "ws");
     mkdirSync(ws, { recursive: true });
     const claimless: Placement = { home, userHome: home, workspace: ws, tree: ws };
-    const sibling = { tags: [join(repo, "sibling/AGENTS.md")], skills: ["sibling-skill"] };
     expect(under(claimless, join(repo, "sibling"))).toEqual(sibling);
     expect(under(claimless, "../sibling")).toEqual(sibling);
   });
@@ -1369,10 +1320,11 @@ test("an excluded child of a rule folder or a skill folder is never asked about,
   });
 });
 
-// A fenced run remakes a claimed workspace's top-level entry, so a personal folder climbing out of the claim lands
-// where nothing stands (measured on 1.6.7 for a marker above the claim); a claimless workspace under the same
-// sibling reads it, this host standing as it is.
-test("a personal folder climbing out of a claimed workspace reads nothing, where a claimless workspace reads the sibling", async () => {
+// agy on the real machine reads the personal folder wherever the root config points, a sibling of the workspace
+// included, so a claimed workspace's derive reads it through the placement's view like a claimless one, and the
+// launch declares the sibling's file for the fence to bind where it stands, so the fenced run quotes it too (GAPS
+// ancestors).
+test("a personal folder climbing out of a claimed workspace reads the sibling, which the launch declares, as a claimless workspace under the same sibling does", async () => {
   await withScratch((dir) => {
     const project = join(dir, "project");
     const home = join(dir, "home");
@@ -1394,11 +1346,17 @@ test("a personal folder climbing out of a claimed workspace reads nothing, where
       tree: join(project, "work"),
     };
 
-    expect(tagsOf(claimed).tags).toEqual([join(project, "work", "AGENTS.md")]);
+    expect(tagsOf(claimed).tags).toEqual([
+      join(project, "work", "AGENTS.md"),
+      join(project, "sibling", "AGENTS.md"),
+    ]);
     expect(tagsOf(claimless).tags).toEqual([
       join(project, "work", "AGENTS.md"),
       join(project, "sibling", "AGENTS.md"),
     ]);
+    expect(launch.configuredPaths(claimed).map((bind) => bind.at)).toContain(
+      join(project, "sibling", "AGENTS.md"),
+    );
   });
 });
 
@@ -1423,23 +1381,44 @@ test("a claimless workspace spelled through a linked ancestor still finds the re
   });
 });
 
-// A home laid apart that is itself a link under the claim is read at its real directory, never followed into the
-// laid tree, which may hold the same path.
-test("a home apart that is a link under the claim reads its own files, not the laid tree's at the link's target", async () => {
+// A `~` entry stands where the fence lays the home, under the sandbox's root, which no repository holds (the home
+// view's identities), so it names nothing: neither the home's own file behind a link inside the claim nor the bound
+// tree's file at the link's path.
+test("a `~` entry under a home that is a link inside the claim names nothing: the home stands under the sandbox's root, outside the repository", async () => {
   await withScratch((dir) => {
     const work = join(dir, "work");
     const tree = join(dir, "tree");
     const home = join(work, "home");
     layUnder(work, { "real/vendor/AGENTS.md": "rule: the home's own vendor\n" });
     layUnder(tree, {
-      "real/vendor/AGENTS.md": "rule: the tree's vendor, never\n",
+      "home/vendor/AGENTS.md": "rule: the tree's vendor at the link's path\n",
       ".agents/rules.json": manifest([{ path: "~/vendor" }]),
     });
     symlinkSync("real", home);
     const placement: Placement = { home, userHome: home, workspace: work, tree };
 
-    expect(tagsOf(placement).tags).toEqual([join(home, "vendor/AGENTS.md")]);
-    expect(rulesBlock(placement)).toContain("rule: the home's own vendor");
+    expect(tagsOf(placement).tags).toEqual([]);
+    expect(rulesBlock(placement)).toBeUndefined();
+  });
+});
+
+// The fence lays the home's rule files as copies under the sandbox's root, a link out of the home as the file it
+// reaches, so a home rule linked to the workspace's AGENTS.md is a second file inside the fence and agy lists both
+// rules; a link inside the home stays a link there, one file. The derive tells files apart as the fenced run does.
+test("a home rule linked to the workspace's AGENTS.md is a second rule, as the fence's copy is; one linked inside the home is the same file once", async () => {
+  await withScratch((dir) => {
+    const work = join(dir, "work");
+    const home = join(dir, "home");
+    layUnder(work, { "AGENTS.md": "rule: the workspace's top file\n" });
+    layUnder(home, { ".gemini/config/rules/own.md": ALWAYS("rule: the home's own") });
+    symlinkSync(join(work, "AGENTS.md"), join(home, ".gemini", "AGENTS.md"));
+    symlinkSync("own.md", join(home, ".gemini", "config", "rules", "twin.md"));
+    const placement: Placement = { home, userHome: home, workspace: work, tree: work };
+
+    const text = rulesBlock(placement) ?? "";
+    expect(text.match(/rule: the workspace's top file/g)).toHaveLength(2);
+    expect(text.match(/rule: the home's own/g)).toHaveLength(1);
+    expect(tagsOf(placement).tags.slice(0, 2)).toEqual(["user_global", join(work, "AGENTS.md")]);
   });
 });
 

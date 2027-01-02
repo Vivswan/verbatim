@@ -20,6 +20,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -39,6 +40,7 @@ import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
 import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { fenceStart } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
@@ -266,12 +268,12 @@ test("configuredPaths binds an absolute compaction prompt file from where it sta
   expect(launch.configuredPaths(laid)).toEqual([
     { from: join(realpathSync(home), "prompts", "compact.md"), at: join(prompts, "compact.md") },
   ]);
-  expect(configuredHomePaths(homeConfig(placement))).toEqual([]);
+  expect(configuredHomePaths(homeConfig(viewOf(placement), placement))).toEqual([]);
 
   const inside = `${workspace}/prompts/missing/../compact.md`;
   writeFileSync(config, `experimental_compact_prompt_file = ${JSON.stringify(inside)}\n`);
   expect(launch.configuredPaths(laid)).toEqual([]);
-  expect(configuredHomePaths(homeConfig({ ...roots, tree }))).toEqual([]);
+  expect(configuredHomePaths(homeConfig(viewOf(laid), laid))).toEqual([]);
 
   // A harness home inside the claim: the fence shows the laid tree at the claim whole and lays the home elsewhere,
   // so a prompt spelled under that home is the tree's file there, whatever stands on this host.
@@ -286,7 +288,7 @@ test("configuredPaths binds an absolute compaction prompt file from where it sta
     `experimental_compact_prompt_file = ${JSON.stringify(underHome)}\n`,
   );
   expect(launch.configuredPaths(nested)).toEqual([]);
-  expect(configuredHomePaths(homeConfig(nested))).toEqual([]);
+  expect(configuredHomePaths(homeConfig(viewOf(nested), nested))).toEqual([]);
 
   writeFileSync(
     config,
@@ -344,7 +346,7 @@ test("the compaction prompt behind a link out of the workspace reads where the l
     `experimental_compact_prompt_file = ${JSON.stringify(join(claimed, "link.md"))}\n`,
   );
   const placement = { home, userHome: real, workspace: claimed, tree: source };
-  const config = homeConfig(placement);
+  const config = homeConfig(viewOf(placement), placement);
 
   expect(layeredSettings(config, homeDiscovery(config), layerStack([])).compactPrompt).toBe(
     "CLAIM",
@@ -706,7 +708,7 @@ test("resume refuses a home whose sessions path cannot be read, rather than seed
   const dir = scratch.path;
   const home = join(dir, "home");
   const binary = { path: fakeCodex(dir), version: "9.9.9" };
-  await launch.seed(home);
+  mkdirSync(home, { recursive: true });
   writeFileSync(join(home, "sessions"), "not a directory");
 
   await expect(
@@ -735,7 +737,7 @@ test("resume runs the given binary in the workspace: the headless flags, the con
     model: "m",
     sessionId: SESSION,
   });
-  await launch.seed(home);
+  mkdirSync(home, { recursive: true });
   await launch.resume({
     home,
     userHome: dir,
@@ -825,7 +827,7 @@ test("resume on a home without the thread seeds one session_meta line under the 
   const dir = scratch.path;
   const home = join(dir, "home");
   const binary = { path: fakeCodex(dir), version: "9.9.9" };
-  await launch.seed(home);
+  mkdirSync(home, { recursive: true });
   await launch.resume({
     home,
     userHome: dir,
@@ -871,7 +873,7 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
   const dir = scratch.path;
   const home = join(dir, "home");
-  await launch.seed(home);
+  mkdirSync(home, { recursive: true });
   await launch.compact({
     home,
     userHome: dir,
@@ -1027,4 +1029,166 @@ test("binary declares the package a native codex reads its files from, codex-pac
     path: besideDir,
     version: "9.9.9",
   });
+});
+
+// A home skill root that is a link is read at its configured spelling, the place the fence lays the copy at, so the
+// shared tree behind it is declared nowhere: the copy carries it.
+test("configuredPaths declares nothing for the tree behind a linked home skill root", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const root = realpathSync(scratch.path);
+  const home = join(root, "home");
+  const shared = join(root, "shared");
+  const workspace = join(root, "work");
+  mkdirSync(home);
+  mkdirSync(workspace);
+  mkdirSync(join(shared, "demo"), { recursive: true });
+  writeFileSync(join(shared, "demo", "SKILL.md"), "---\nname: demo\ndescription: Shared.\n---\n");
+  symlinkSync(shared, join(home, "skills"));
+
+  expect(launch.configuredPaths({ home, userHome: root, workspace, tree: workspace })).toEqual([]);
+});
+
+// Codex's skill walk follows a directory link under a workspace root (`discovery.rs`), so a link leading out of the
+// workspace reads a directory the fence's fresh tree would hide: the launch runs the derive's walk over the one view
+// and declares the directory at its real place and the skill file read there (the directory link is the derive's
+// route to it; a file link is passed over, so none is declared for one).
+test("configuredPaths declares the directory a workspace skill root's link leads out to, and the skill file read there", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const root = realpathSync(scratch.path);
+  const home = join(root, "home");
+  const shared = join(root, "shared");
+  const workspace = join(root, "work");
+  mkdirSync(home);
+  mkdirSync(shared);
+  writeFileSync(join(shared, "SKILL.md"), "---\nname: demo\ndescription: Shared.\n---\n");
+  mkdirSync(join(workspace, ".agents", "skills"), { recursive: true });
+  symlinkSync(join("..", "..", "..", "shared"), join(workspace, ".agents", "skills", "demo"));
+  const roots = { home, userHome: join(root, "os-home"), workspace, tree: workspace };
+
+  expect(launch.configuredPaths(roots)).toEqual([
+    { at: shared, from: shared },
+    { at: join(shared, "SKILL.md"), from: join(shared, "SKILL.md") },
+  ]);
+});
+
+// Codex reads the project's AGENTS.md through a link (`std::fs::read` follows it, `agents_md.rs`); a target outside
+// the workspace is what a fence's fresh entry would hide, so it is declared from its real place at its spelling, and
+// the fence shows it read-only; a regular AGENTS.md is the tree's and declares nothing (GAPS symlink-out).
+test("configuredPaths declares the target of a linked AGENTS.md outside the workspace, from its real place at its spelling; a regular AGENTS.md declares nothing", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const root = realpathSync(scratch.path);
+  const home = join(root, "home");
+  const workspace = join(root, "ws");
+  mkdirSync(home);
+  mkdirSync(workspace);
+  const roots = { home, userHome: join(root, "os-home"), workspace, tree: workspace };
+
+  writeFileSync(join(workspace, "AGENTS.md"), "# Project\n");
+  expect(launch.configuredPaths(roots)).toEqual([]);
+
+  rmSync(join(workspace, "AGENTS.md"));
+  writeFileSync(join(root, "shared.md"), "# Shared\n");
+  symlinkSync(join("..", "shared.md"), join(workspace, "AGENTS.md"));
+  expect(launch.configuredPaths(roots)).toEqual([
+    { at: join(root, "shared.md"), from: join(root, "shared.md") },
+  ]);
+});
+
+// The document walk's budget is the one the fenced run's loader settles: the home's `project_doc_max_bytes` under a
+// trusted layer's (config/src/loader/mod.rs folds the project layers over the user layer; `layeredBudget`), so a
+// home reading nothing (0) and a trusted `.codex/config.toml` raising it to 1024 reads the document, and the launch
+// declares the file its link leads out to; under the home's value alone the walk read nothing and the fence lacked
+// the file the derive quoted. The one key is read whatever else the layer sets: beside a key the derive refuses
+// through a layer (`model_context_window`, unmeasured there), the live run the refusal points at still reads the
+// document, so the launch still binds it.
+test("configuredPaths declares a linked AGENTS.md's target under the budget a trusted layer sets over a home that reads nothing, a key the derive refuses beside it or not", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const root = realpathSync(scratch.path);
+  const home = join(root, "home");
+  const workspace = join(root, "ws");
+  mkdirSync(home);
+  mkdirSync(join(workspace, ".git"), { recursive: true });
+  writeFileSync(join(root, "note.md"), "# Note\n");
+  symlinkSync(join("..", "note.md"), join(workspace, "AGENTS.md"));
+  writeFileSync(
+    join(home, "config.toml"),
+    `project_doc_max_bytes = 0\n[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`,
+  );
+  const roots = { home, userHome: join(root, "os-home"), workspace, tree: workspace };
+
+  expect(launch.configuredPaths(roots)).toEqual([]);
+
+  mkdirSync(join(workspace, ".codex"));
+  const layer = join(workspace, ".codex", "config.toml");
+  const declared = [{ at: join(root, "note.md"), from: join(root, "note.md") }];
+  writeFileSync(layer, "project_doc_max_bytes = 1024\n");
+  expect(launch.configuredPaths(roots)).toEqual(declared);
+  writeFileSync(layer, "project_doc_max_bytes = 1024\nmodel_context_window = 200000\n");
+  expect(launch.configuredPaths(roots)).toEqual(declared);
+});
+
+// The home's markers and trust table are read apart from its budget, as Codex reads them: a home whose
+// `project_doc_max_bytes` Codex would refuse (-1) still names the root marker and trusts the project, so a trusted
+// layer's budget bounds the walk: raised to 1024 it reads the root's document, and the launch declares the marker
+// and the document; lowered to 0 it reads none, the marker alone declared, where the same layer untrusted (no
+// `projects` entry) leaves the home's refused value lending Codex's default, which reads the document. The one
+// refused value took the markers and the table with it before, and the launch declared nothing.
+test("configuredPaths declares the root's marker and document under a home whose refused budget a trusted layer raises, the marker alone under a trusted zero, both where the layer is not trusted", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const root = realpathSync(scratch.path);
+  const home = join(root, "home");
+  const repository = join(root, "repo");
+  const workspace = join(repository, "ws");
+  mkdirSync(home);
+  mkdirSync(join(repository, ".project"), { recursive: true });
+  mkdirSync(join(workspace, ".codex"), { recursive: true });
+  writeFileSync(join(repository, "AGENTS.md"), "# Repository\n");
+  const layer = join(workspace, ".codex", "config.toml");
+  const configured = (trusted: boolean): void =>
+    writeFileSync(
+      join(home, "config.toml"),
+      `project_doc_max_bytes = -1\nproject_root_markers = [".project"]\n${trusted ? `[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n` : ""}`,
+    );
+  const roots = { home, userHome: join(root, "os-home"), workspace, tree: workspace };
+  const marker = { at: join(repository, ".project"), from: join(repository, ".project") };
+  const document = { at: join(repository, "AGENTS.md"), from: join(repository, "AGENTS.md") };
+
+  writeFileSync(layer, "project_doc_max_bytes = 1024\n");
+  configured(true);
+  expect(launch.configuredPaths(roots)).toEqual([marker, document]);
+  writeFileSync(layer, "project_doc_max_bytes = 0\n");
+  expect(launch.configuredPaths(roots)).toEqual([marker]);
+  configured(false);
+  expect(launch.configuredPaths(roots)).toEqual([marker, document]);
+});
+
+// Codex loads no project document for a project the `projects` table marks untrusted (`load_project_instructions`
+// returns before the read; agents_md.rs), and neither does the derive, so the launch declares no ancestor AGENTS.md
+// for it, where a trusted one's is declared from its real place (GAPS ancestors).
+test("configuredPaths declares an ancestor AGENTS.md under the project root for a trusted workspace and the marker alone for one the projects table marks untrusted", () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
+  const root = realpathSync(scratch.path);
+  const home = join(root, "home");
+  const repository = join(root, "repo");
+  const workspace = join(repository, "ws");
+  mkdirSync(home);
+  mkdirSync(join(repository, ".git"), { recursive: true });
+  mkdirSync(workspace);
+  writeFileSync(join(repository, "AGENTS.md"), "# Repository\n");
+  const roots = { home, userHome: join(root, "os-home"), workspace, tree: workspace };
+  const configured = (level: string): void =>
+    writeFileSync(
+      join(home, "config.toml"),
+      `[projects.${JSON.stringify(workspace)}]\ntrust_level = ${JSON.stringify(level)}\n`,
+    );
+
+  // The marker directory the walk probes is declared whatever the trust, so the fenced Codex finds the same root.
+  const marker = { at: join(repository, ".git"), from: join(repository, ".git") };
+  configured("trusted");
+  expect(launch.configuredPaths(roots)).toEqual([
+    marker,
+    { at: join(repository, "AGENTS.md"), from: join(repository, "AGENTS.md") },
+  ]);
+  configured("untrusted");
+  expect(launch.configuredPaths(roots)).toEqual([marker]);
 });

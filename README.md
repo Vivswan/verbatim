@@ -62,7 +62,7 @@ A leaf the launcher owns (the harness's `launcher-owned` row in [GAPS.md](GAPS.m
 
 `request` derives for a placement of three roots. `--home` is the harness's own home (its config directory, or the home its store hangs from) and defaults to its place under `--user-home`, the `HOME` the harness reads its `~/...` paths by; `--workspace` is where the workspace's files come from; the session's cwd is the trajectory's recorded one, else that directory, where a live run's fence shows the files.
 
-`--user-home` and `--workspace` default to new temp directories, so a caller's home enters a request only when named, apart from what opencode reads above the session's cwd on this host (its skill roots and instruction files, [gaps/opencode.md](gaps/opencode.md)): `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`.
+`--user-home` and `--workspace` default to new temp directories, so a caller's home enters a request only when named, apart from what a harness reads above the session's cwd where that cwd stands on this host (an instruction file, a skill root, a repository marker: each harness's `ancestors` row under [gaps/](gaps/)): `verbatim request codex --atif run.atif.jsonl --turn "continue" --home ~/.codex --user-home ~ --live`.
 
 `to` and `verify` take `--user-home` the same way, since a harness that resolves a session's provider from the user's configuration (opencode) reads it there for the write, the derive and the check.
 

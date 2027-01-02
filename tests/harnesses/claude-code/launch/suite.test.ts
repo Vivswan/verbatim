@@ -29,6 +29,7 @@ const PLACEMENT = {
   home: "/tmp/example-home",
   userHome: "/tmp/example-home",
   workspace: "/tmp/example-work",
+  tree: "/tmp/example-work",
 };
 
 // The attachment rows a member plants, in step order.

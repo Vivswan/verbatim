@@ -7,21 +7,27 @@
 // fenced run reads (discovery.ts's `Reader`), the home's in this host's own; the folders, the markers, the personal
 // folder and the manifest reader are discovery.ts's, shared with the external-run reader.
 
-import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { sortBy, uniqBy } from "es-toolkit";
 import { rsort, valid } from "semver";
 import { parse as parseYaml } from "yaml";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { within } from "../../../shared/paths.ts";
+import {
+  holdsIn,
+  identityOf,
+  readTextAt,
+  type View,
+  viewOf,
+} from "../../contract/placement/view.ts";
 import type { HomePath, Placement } from "../../contract/records/records.ts";
 import {
   type AgentsFolder,
-  fileAt,
+  declared,
   foldersIn,
   homeReaderOf,
   isDirectoryAt,
+  isFileAt,
   linkedAt,
   type Manifest,
   type ManifestEntry,
@@ -31,6 +37,7 @@ import {
   placedAt,
   placedUnder,
   type Reader,
+  type ReadMode,
   RULES_MANIFEST,
   readerOf,
   repositoryDirectories,
@@ -143,10 +150,11 @@ interface ModularRule {
   readonly body: string;
 }
 
-/** A rule file located: the path agy names it by, and where this host holds its bytes. */
+/** A rule file located: the path agy names it by, the reader it was located through (which reads its text), and its identity inside the fence (`identityOf`), by which one named twice goes once. */
 interface Located {
   readonly named: string;
-  readonly hostPath: string;
+  readonly reader: Reader;
+  readonly identity: string;
 }
 
 /** A manifest with the folder it was read from, which its relative entries resolve beside. */
@@ -229,13 +237,13 @@ function capped(text: string): string {
 
 // A located rule file's text, whole, cut to the cap.
 function readRule(file: Located): string {
-  return capped(readFileSync(file.hostPath, "utf8"));
+  return capped(readTextAt(file.reader.view, file.named));
 }
 
 // A rule file read for its trigger: one without a trigger agy recognizes is nothing (measured: a bare file, a
 // `manual` and a `glob` rule left no trace).
 function modularRule(file: Located): ModularRule {
-  const { fields, body } = frontmatterOf(file.named, readFileSync(file.hostPath, "utf8"));
+  const { fields, body } = frontmatterOf(file.named, readTextAt(file.reader.view, file.named));
 
   return {
     trigger: typeof fields.trigger === "string" ? fields.trigger : undefined,
@@ -284,9 +292,10 @@ function nestedItems(entry: ManifestEntry): string[] {
 // that is itself a link included where `ownName` asks a listing's kind, which follows no link.
 function locatedFile(reader: Reader, spelling: string, ownName = false): Located | undefined {
   const stood = standing(reader, spelling);
-  if (stood?.kind !== "file" || (ownName && stood.linked)) return undefined;
+  if (stood?.kind !== "file" || (ownName && stood.linked && !reader.followsLinks)) return undefined;
 
-  return { named: spelling, hostPath: stood.hostPath };
+  declared(reader, spelling);
+  return { named: spelling, reader, identity: identityOf(reader.view, spelling) };
 }
 
 // The `.md` files of a rule folder, in name order, those `kept` refuses passed over before anything is asked of
@@ -355,6 +364,9 @@ function manifestsIn(reader: Reader, holders: readonly AgentsFolder[], file: str
     const manifest = manifestIn(reader, holder, file);
     if (manifest === undefined) return [];
     if (manifest.inherits) {
+      // The launch has declared the manifest; what the inherited one would add, agy reads inside the fence.
+      if (reader.mode === "launch") return [];
+
       throw new Error(
         `${under(reader, holder.folder, file)} inherits another manifest, which the derive does not follow; run with --live`,
       );
@@ -367,13 +379,14 @@ function manifestsIn(reader: Reader, holders: readonly AgentsFolder[], file: str
 // The scopes of a placement, in agy's order, each with its manifests of the kind `file` names: the repository
 // directories from the root down, the home (read in this host's own view), and the personal folder where the root
 // names one that is no directory already walked (the external-run reader counts such a folder once too).
-function scopesOf(placement: Placement, file: string): Scope[] {
-  const reader = readerOf(placement);
+function scopesOf(placement: Placement, file: string, view: View, mode: ReadMode): Scope[] {
+  const reader = readerOf(placement, view, mode);
   const directories = repositoryDirectories(reader);
   const root = directories[0] ?? reader.given;
   const personal = personalDirectory(reader, root);
   const own =
-    personal === undefined || directories.some((dir) => resolve(dir) === resolve(personal));
+    personal === undefined ||
+    directories.some((dir) => identityOf(reader.view, dir) === identityOf(reader.view, personal));
   const scope = (kind: Scope["kind"], dir: string, holders: readonly AgentsFolder[]): Scope => ({
     kind,
     dir,
@@ -385,7 +398,12 @@ function scopesOf(placement: Placement, file: string): Scope[] {
     ...directories.map((dir) =>
       scope("directory", dir, foldersIn(reader, dir, dir === root ? undefined : dir, root)),
     ),
-    { kind: "home", dir: resolve(placement.home), reader: homeReaderOf(placement), manifests: [] },
+    {
+      kind: "home",
+      dir: resolve(placement.home),
+      reader: homeReaderOf(placement, view, mode),
+      manifests: [],
+    },
     ...(own ? [] : [scope("personal", personal, foldersIn(reader, personal, undefined, root))]),
   ];
 }
@@ -424,7 +442,7 @@ function entryRuleFiles(
   if (!isDirectoryAt(reader, at)) return NO_FILES;
 
   const hiding = [...hidden, ...entry.exclude];
-  const atStandard = standard.has(resolve(at));
+  const atStandard = standard.has(identityOf(reader.view, at));
   const flat = atStandard ? [] : ruleFilesIn(reader, at, (name) => keptRule(entry, hidden, name));
   const nested = nestedItems(entry)
     .filter((item) => !listed(hiding, item) && !listed(hiding, basename(item)))
@@ -495,12 +513,13 @@ function scopeRules(
   };
 }
 
-// The rule folders the scopes list themselves, which an entry naming one leaves alone.
+// The rule folders the scopes list themselves, by their identities inside the fence, which an entry naming one
+// leaves alone.
 function standardFolders(scopes: readonly Scope[]): Set<string> {
   return new Set(
     scopes.flatMap((scope) =>
       (scope.kind === "home" ? [GLOBAL_RULE_DIR] : SCOPED_RULE_DIRS).map((folder) =>
-        resolve(scope.dir, folder),
+        identityOf(scope.reader.view, resolve(scope.dir, folder)),
       ),
     ),
   );
@@ -509,7 +528,7 @@ function standardFolders(scopes: readonly Scope[]): Set<string> {
 // The flat files each scope emits: a directory's own, with the personal manifest's files the directory holds
 // (the deepest directory holding a file takes it, sorted among the directory's own); the personal folder's those
 // under the personal folder itself (measured on 1.6.7 under one directory and under two). A file is held by the
-// spelling agy gives it, resolved for the lookup alone, so one under a home laid apart inside the claimed workspace
+// spelling agy gives it, resolved for the lookup alone, so one under a home inside the claimed workspace
 // is the workspace's, whatever separators the claim carries; the deepest holder takes it, a workspace inside the
 // personal folder included.
 function flatFiles(
@@ -518,10 +537,11 @@ function flatFiles(
 ): Map<ScopeRules, readonly Located[]> {
   const holders = rules.filter((scope) => scope.kind === "directory" || scope === personal);
   const spelled = (scope: ScopeRules): string => resolve(scope.dir);
-  // The deepest scope holding the file takes it, the personal folder no sooner than a directory under it.
+  // The deepest scope holding the file inside the fence takes it, the personal folder no sooner than a directory
+  // under it.
   const holderOf = (file: Located): ScopeRules | undefined =>
     holders
-      .filter((scope) => within(spelled(scope), resolve(file.named)))
+      .filter((scope) => holdsIn(file.reader.view, scope.dir, file.named))
       .sort((a, b) => spelled(b).length - spelled(a).length)[0];
   const moved = new Map<ScopeRules, Located[]>();
   for (const file of personal?.flat ?? []) {
@@ -602,12 +622,15 @@ function emissionOrder(scopes: EmissionScopes): Step[] {
 // personal folder's `.agents` files and manifest files, the last directory's rule folders where it stands below the
 // root, and the personal folder's rule folders. A file named twice goes where the first names it, one a scope
 // lists on its own there alone. A personal folder under three or more directories is unmeasured and refuses.
-function placementRules(placement: Placement): FolderRules {
-  const scopes = scopesOf(placement, RULES_MANIFEST);
+function placementRules(placement: Placement, view: View, mode: ReadMode): FolderRules {
+  const scopes = scopesOf(placement, RULES_MANIFEST, view, mode);
   const root = scopes[0]?.dir ?? placement.workspace;
   const hidden = hiddenBy(scopes);
   const standard = standardFolders(scopes);
   const rules = scopes.map((scope) => scopeRules(scope, root, hidden, standard));
+  // The launch has reached every rule file the derive reads (each declared as it was located); what the derive
+  // renders of them, or refuses, is the derive's alone.
+  if (mode === "launch") return { always: [], conditional: [] };
   const [rootRules, ...below] = rules.filter((scope) => scope.kind === "directory");
   const personal = rules.find((scope) => scope.kind === "personal");
   const homeRules = rules.find((scope) => scope.kind === "home");
@@ -634,8 +657,9 @@ function placementRules(placement: Placement): FolderRules {
   const conditional: ConditionalRule[] = [];
   // A standard location's file is reserved for that location, a manifest naming it adding it nowhere, the home's
   // files under their one tag included; a file two locations share (a personal folder at a standard folder) goes
-  // once, at the first; each file by the spelling agy gives it, resolved.
-  const key = (file: Located): string => resolve(file.named);
+  // once, at the first; each file as the fenced run tells it from every other (`identityOf`: resolved in its view,
+  // a home file linked out of the homes the fence's copy).
+  const key = (file: Located): string => file.identity;
   const reserved = new Set([
     ...global.map(key),
     ...rules.flatMap((scope) => [...scope.top, ...scope.dot, ...scope.folders].map(key)),
@@ -665,8 +689,11 @@ function placementRules(placement: Placement): FolderRules {
  * @throws {Error} a rules manifest inherits another, or a rules manifest or the repository's config holds a shape
  *   the discovery page does not give
  */
-export function rulesBlock(placement: Placement): string | undefined {
-  const rules = placementRules(placement);
+export function rulesBlock(
+  placement: Placement,
+  view: View = viewOf(placement, HOME_PATHS),
+): string | undefined {
+  const rules = placementRules(placement, view, "derive");
   if (rules.always.length === 0 && rules.conditional.length === 0) return undefined;
 
   const listed = rules.conditional.map((rule) => `- file://${rule.path}: ${rule.description}\n`);
@@ -678,8 +705,12 @@ export function rulesBlock(placement: Placement): string | undefined {
 
 // A skill's name and description are its SKILL.md frontmatter, read where this host holds the file; a missing name
 // falls back to the folder, a missing description is listed empty (measured).
-function skillOf(dir: string, hostPath: string, namedPath: string): Skill {
-  const { fields } = frontmatterOf(namedPath, readFileSync(hostPath, "utf8"));
+function skillOf(dir: string, reader: Reader, namedPath: string): Skill {
+  // The launch has reached the file; a frontmatter agy refuses is left to the binary, never rendered here.
+  const fields: Record<string, unknown> =
+    reader.mode === "launch"
+      ? {}
+      : frontmatterOf(namedPath, readTextAt(reader.view, namedPath)).fields;
 
   return {
     name: typeof fields.name === "string" ? fields.name : dir,
@@ -695,12 +726,10 @@ function skillFolders(reader: Reader, folder: string, hiding: readonly string[] 
     if (hiding.includes(name)) return false;
 
     const stood = standing(reader, under(reader, folder, name));
+    if (stood?.kind !== "directory" || (stood.linked && !reader.followsLinks)) return false;
 
-    return (
-      stood?.kind === "directory" &&
-      !stood.linked &&
-      fileAt(reader, under(reader, folder, name, SKILL_FILE)) !== undefined
-    );
+    declared(reader, under(reader, folder, name));
+    return isFileAt(reader, under(reader, folder, name, SKILL_FILE));
   });
 }
 
@@ -728,11 +757,12 @@ function versionOf(
 
   const stable = under(reader, folder, STABLE_CHANNEL);
   const channel = placedAt(reader, stable);
-  if (channel.kind === "missing" || channel.kind === "dangling") return highest;
+  if (channel === "missing") return highest;
 
-  const linked = linkedAt(reader, stable, channel);
-  if (channel.kind === "file" && !linked) return highest;
-  if (channel.kind === "directory") return linked ? versions[0] : undefined;
+  const linked = linkedAt(reader, stable);
+  if (channel === "file" && !linked) return highest;
+  if (channel === "directory") return linked ? versions[0] : undefined;
+  if (reader.mode === "launch") return highest;
 
   throw new Error(
     `${stable} is neither a directory, a file, nor a link to a directory, and which version agy then lists is unmeasured; run with --live`,
@@ -743,9 +773,8 @@ function versionOf(
 // package no manifest names included. The path is spelled under the root as agy names it.
 function skillIn(root: FolderRoot, name: string): Skill | undefined {
   const file = under(root.reader, root.named, name, SKILL_FILE);
-  const hostPath = fileAt(root.reader, file);
 
-  return hostPath === undefined ? undefined : skillOf(name, hostPath, file);
+  return isFileAt(root.reader, file) ? skillOf(name, root.reader, file) : undefined;
 }
 
 // The skill of one folder a manifest names: its own SKILL.md, else its version folder's, other skill folders
@@ -758,8 +787,7 @@ function namedSkill(root: NamedRoot): Skill | undefined {
 
   const name = basename(resolve(root.named));
   const direct = under(reader, root.named, SKILL_FILE);
-  const own = fileAt(reader, direct);
-  if (own !== undefined) return skillOf(name, own, direct);
+  if (isFileAt(reader, direct)) return skillOf(name, reader, direct);
 
   const version = versionOf(
     reader,
@@ -770,9 +798,8 @@ function namedSkill(root: NamedRoot): Skill | undefined {
   if (version === undefined) return undefined;
 
   const file = under(reader, root.named, version, SKILL_FILE);
-  const hostPath = fileAt(reader, file);
 
-  return hostPath === undefined ? undefined : skillOf(name, hostPath, file);
+  return isFileAt(reader, file) ? skillOf(name, reader, file) : undefined;
 }
 
 // The skills of a root: the one a named root stands for, else those of the folders one level under it in name
@@ -788,8 +815,9 @@ function skillsUnder(root: SkillRoot): Skill[] {
     .filter((name) => !root.hidden.includes(name))
     .flatMap((name) => {
       const stood = standing(root.reader, under(root.reader, root.named, name));
-      if (stood?.kind !== "directory" || stood.linked) return [];
+      if (stood?.kind !== "directory" || (stood.linked && !root.reader.followsLinks)) return [];
 
+      declared(root.reader, under(root.reader, root.named, name));
       const skill = skillIn(root, name);
 
       return skill === undefined ? [] : [skill];
@@ -819,7 +847,7 @@ function entrySkillRoots(
   // The entry's own SKILL.md is read before its children, which an unreadable child would refuse.
   const own = (): PlacedRoot[] =>
     keptSkill(entry, hidden, basename(resolve(at))) ? [named(at, at)] : [];
-  if (fileAt(reader, under(reader, at, SKILL_FILE)) !== undefined) return own();
+  if (isFileAt(reader, under(reader, at, SKILL_FILE))) return own();
 
   // A package named as the entry alone is the package; with `include_only` the names select its version folders
   // as children (measured on 1.6.7: `["1.0.0"]` listed that version, the package's own name nothing), so the census
@@ -833,7 +861,11 @@ function entrySkillRoots(
   const nested = nestedItems(entry)
     .filter((item) => !hiding.includes(item) && !hiding.includes(basename(item)))
     .flatMap((item) => placedUnder(reader, at, item, root) ?? [])
-    .filter((path) => resolve(path) !== resolve(at) && isDirectoryAt(reader, path))
+    .filter(
+      (path) =>
+        identityOf(reader.view, path) !== identityOf(reader.view, at) &&
+        isDirectoryAt(reader, path),
+    )
     .map((path) => named(path, path));
   if (entry.includeOnly === undefined) {
     const folder: FolderRoot = {
@@ -882,8 +914,12 @@ function manifestSkillRoots(scope: Scope, root: string, hidden: readonly string[
  * @throws {Error} a skills manifest inherits another, or a skills manifest or the repository's config holds a
  *   shape the discovery page does not give
  */
-export function skillRoots(placement: Placement): SkillRoot[] {
-  const scopes = scopesOf(placement, SKILLS_MANIFEST);
+export function skillRoots(
+  placement: Placement,
+  view: View = viewOf(placement, HOME_PATHS),
+  mode: ReadMode = "derive",
+): SkillRoot[] {
+  const scopes = scopesOf(placement, SKILLS_MANIFEST, view, mode);
   const root = scopes[0]?.dir ?? placement.workspace;
   const hidden = hiddenBy(scopes);
   const home = scopes.find((scope) => scope.kind === "home");
@@ -919,4 +955,15 @@ export function skillRoots(placement: Placement): SkillRoot[] {
 /** The skills under `roots`, one per name, the first root in precedence keeping a shared name. */
 export function placementSkills(roots: readonly SkillRoot[]): Skill[] {
   return uniqBy(roots.flatMap(skillsUnder), (skill) => skill.name);
+}
+
+/**
+ * The launch's reading of the placement's rules and skills over `view`: every rule file, skill root and skill file
+ * the derive reads, located through the view and declared where it stands (`reachedBinds`), nothing rendered and
+ * nothing the derive refuses refused (a frontmatter, an inherited manifest, an unmeasured channel: the binary's
+ * inside the fence).
+ */
+export function customizationReaches(placement: Placement, view: View): void {
+  placementRules(placement, view, "launch");
+  placementSkills(skillRoots(placement, view, "launch"));
 }

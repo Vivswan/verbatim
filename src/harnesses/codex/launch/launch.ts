@@ -23,15 +23,13 @@
 // is a resume too: at this version compaction fires at the start of the next turn once the last reported total
 // passed the limit, so that turn's first model call is the compaction.
 
-import { existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { identity } from "es-toolkit";
+import { identity, uniqBy } from "es-toolkit";
 import { outputFile } from "fs-extra/esm";
 import { stringify as stringifyToml } from "smol-toml";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
-import { isFileSync } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+import { errorCode } from "../../../shared/paths.ts";
 import type {
   CompactInput,
   EnvInput,
@@ -49,9 +47,32 @@ import {
   npmLaunch,
   type PlatformPackage,
 } from "../../contract/harness/launch.ts";
+import {
+  existsAt,
+  hostView,
+  isFileAt,
+  reachedBinds,
+  type View,
+  viewOf,
+} from "../../contract/placement/view.ts";
 import type { Placement, Rebind, Roots } from "../../contract/records/records.ts";
-import { CONFIG_FILE, homeTable } from "../config/file.ts";
-import { COMPACT_PROMPT_FILE_KEY, forwardedConfig } from "../config/settings.ts";
+import { CONFIG_FILE, type HomeConfig, homeConfig, homeTable } from "../config/file.ts";
+import { layeredBudget } from "../config/layers.ts";
+import {
+  COMPACT_PROMPT_FILE_KEY,
+  documentBounds,
+  forwardedConfig,
+  homeDiscovery,
+  type ProjectsTable,
+  projectTrust,
+} from "../config/settings.ts";
+import {
+  type CheckoutTrust,
+  checkoutTrustOf,
+  layerFiles,
+  trustedLayers,
+  trustLookup,
+} from "../config/trust.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
@@ -60,6 +81,7 @@ import {
   type MultiAgentRuntime,
   OPENAI_PROVIDER,
 } from "../harness/records.ts";
+import { agentsText, projectSkillRoots } from "../request/customizations.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 import { readRollout } from "../store/rollout.ts";
@@ -71,6 +93,7 @@ import {
   codexCatalogOf,
   freshRuntime,
 } from "./catalog.ts";
+import { placementPaths } from "./placement.ts";
 
 const BINARY_NAME = "codex";
 const VERSION_LINE = /codex-cli (\S+)/;
@@ -170,7 +193,7 @@ async function configuredProvider(
   asked: string | undefined,
 ): Promise<string> {
   const path = locate(home, sessionId);
-  if (!existsSync(path)) return launchedProvider(asked);
+  if (!existsAt(hostView(), path)) return launchedProvider(asked);
 
   return launchedProvider(await recordedProvider(path));
 }
@@ -297,7 +320,7 @@ function installRoot(path: string): string | undefined {
 
   const root = dirname(bin);
 
-  return isFileSync(join(root, PACKAGE_METADATA)) ? root : undefined;
+  return isFileAt(hostView(), join(root, PACKAGE_METADATA)) ? root : undefined;
 }
 
 // Every turn of the binary sees this process's environment, which carries the key `env` set, and the homes given
@@ -341,10 +364,10 @@ async function seedRuntime(
 // of its model takes (Codex resumes the seed, and a resumed thread naming none would run v1 whatever the
 // catalog says), so Codex resumes it under the table `env` wrote as a new thread of the model would run.
 async function turn(input: ResumeInput): Promise<void> {
-  const laid = homeTable(input);
+  const laid = homeTable(hostView(), input.home);
   const model = configuredString(laid, "model");
   const provider = configuredString(laid, "model_provider");
-  if (!existsSync(locate(input.home, input.sessionId))) {
+  if (!existsAt(hostView(), locate(input.home, input.sessionId))) {
     const runtime = await seedRuntime(input, model);
     await writeSeed(
       input.home,
@@ -373,6 +396,40 @@ async function turn(input: ResumeInput): Promise<void> {
   }
 }
 
+// A layer file looked up as a file, declared where one stands; a lookup the kernel fails otherwise than by absence
+// (a loop of links, a name it refuses) is no file there and nothing declared, as the derive's own read has it, and
+// a failure of this process's own is raised.
+function layerFileStands(view: View, path: string): void {
+  try {
+    isFileAt(view, path);
+  } catch (cause) {
+    if (errorCode(cause) === undefined) throw cause;
+  }
+}
+
+// Whether the `projects` table of the home's config.toml marks the active project untrusted, so Codex loads no
+// project document (`load_project_instructions` returns before reading, as the derive has it); a config.toml the
+// derivation refuses lends no table (`documentBounds`) and gates nothing.
+function untrusted(projects: ProjectsTable | undefined, view: View, trust: CheckoutTrust): boolean {
+  return projectTrust(projects, trustLookup(view, trust)) === "untrusted";
+}
+
+// The project-document budget as the fenced run's loader settles it: `project_doc_max_bytes` folded over the
+// trusted layers `trustedLayers` loads through the view (the layer files declared as they are read), the one key
+// alone (`layeredBudget`), so a layer raising or lowering it bounds the launch's walk as it bounds the run's, whatever
+// other key of the stack the derive refuses (a live run the derive's refusal pointed at still binds the documents
+// the run reads); what the home alone lends (`lent`, `documentBounds`) where the home's markers or a layer file
+// refuse before any key is read.
+function settledBudget(config: HomeConfig, view: View, trust: CheckoutTrust, lent: bigint): bigint {
+  try {
+    const discovery = homeDiscovery(config);
+
+    return layeredBudget(config, trustedLayers(discovery, view, trust));
+  } catch {
+    return lent;
+  }
+}
+
 /** The codex-cli launcher. */
 export const launch: Launch = {
   ...npmLaunch({
@@ -388,9 +445,8 @@ export const launch: Launch = {
     return join(userHome, DEFAULT_HOME_DIR);
   },
 
-  async seed(home: string): Promise<void> {
-    await mkdir(home, { recursive: true });
-  },
+  // Codex pulls nothing at start; the home it writes into stands before any hook runs (the sandbox makes it).
+  async seed(): Promise<void> {},
 
   providerBase,
 
@@ -399,7 +455,10 @@ export const launch: Launch = {
     // The home's config.toml as the placement laid it, read as the derivation reads it (`homeTable`), so a file
     // Codex could not load is refused by its path and position alone, no line of it quoted.
     const provider = await configuredProvider(input.home, input.sessionId, input.provider);
-    await outputFile(join(input.home, CONFIG_FILE), configText(input, provider, homeTable(input)));
+    await outputFile(
+      join(input.home, CONFIG_FILE),
+      configText(input, provider, homeTable(hostView(), input.home)),
+    );
 
     const keyVariable = provider === OPENAI_PROVIDER ? BUILT_IN_KEY_VARIABLE : API_KEY_VARIABLE;
 
@@ -411,12 +470,41 @@ export const launch: Launch = {
   // where nothing stands, which stops Codex on the host and in the fence alike. A relative one is laid under its
   // home by `placementPaths`.
   configuredPaths(placement: Placement): readonly Rebind[] {
-    const file = homeTable(placement)?.[COMPACT_PROMPT_FILE_KEY];
-    if (typeof file !== "string" || !isAbsolute(file)) return [];
+    // The home's config.toml, read once as the home is: the compaction prompt file it names by absolute path, walked
+    // as Codex walks it (a `..` collapsed first), and the home paths it has the fence lay.
+    const config = homeConfig(viewOf(placement), placement);
+    const file = config.table?.[COMPACT_PROMPT_FILE_KEY];
+    const prompt =
+      typeof file === "string" && isAbsolute(file) ? configuredRebind(placement, file) : undefined;
+    // What the derive's own walks reach outside the workspace, run over the one view the launch declares from: the
+    // project document walk (a document above the workspace under a root marker, the trust root's metadata), the
+    // skill walk (a root above the claim, a directory a link under any root leads out to, the files read there),
+    // every layer directory's `.codex/config.toml` and hooks file from the project root down (trusted or not, as
+    // Codex reads them), the target of a link a workspace file makes out of it, into a home included (GAPS
+    // `ancestors`, `symlink-out`). Each read records what it reaches and runs on its own. A config.toml the
+    // derivation refuses lends each walk Codex's own defaults (`documentBounds`); the document walk's budget is the
+    // one the fenced run's loader settles over the trusted layers (`settledBudget`). A project the `projects` table marks
+    // untrusted loads no document (`load_project_instructions` returns before reading, as the derive has it), so
+    // none is declared. A layer file is looked up as a file (`layerFileStands`).
+    const bounds = documentBounds(config);
+    const reached = reachedBinds(viewOf(placement, placementPaths(placement, config)), [
+      (view) => {
+        const trust = checkoutTrustOf(view);
+        const budget = untrusted(bounds.projects, view, trust)
+          ? 0n
+          : settledBudget(config, view, trust, bounds.budget);
+        agentsText(view, placement, budget, bounds.markers);
+      },
+      (view) => {
+        projectSkillRoots(view, bounds.markers, "launch");
+      },
+      (view) => {
+        const files = layerFiles(view, bounds.markers, checkoutTrustOf(view));
+        for (const path of files) layerFileStands(view, path);
+      },
+    ]);
 
-    const bind = configuredRebind(placement, file);
-
-    return bind === undefined ? [] : [bind];
+    return uniqBy([...(prompt === undefined ? [] : [prompt]), ...reached], (bind) => bind.at);
   },
 
   // The bundled catalog's entry for the model, read inside the fence through the listing's run: `debug models

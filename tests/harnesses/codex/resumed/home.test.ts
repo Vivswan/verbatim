@@ -23,6 +23,7 @@ import {
 } from "../../../../src/harnesses/codex/resumed/home.ts";
 import type { PlacedLine } from "../../../../src/harnesses/codex/store/ordinals.ts";
 import type { PlannedLine } from "../../../../src/harnesses/codex/store/plan.ts";
+import { viewOf } from "../../../../src/harnesses/contract/placement/view.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { PROFILE_LITE } from "../request/helpers.ts";
@@ -40,7 +41,7 @@ const LAID = laidTable("gpt-example", "verbatim");
 
 function difference(table: Record<string, unknown> | undefined, laid = LAID, recorded = true) {
   return homeDifference(
-    { path: PATH, table, placement: PLACEMENT, fileOf: () => PATH },
+    { path: PATH, table, placement: PLACEMENT, fileOf: () => PATH, view: viewOf(PLACEMENT) },
     laid,
     recorded,
   );

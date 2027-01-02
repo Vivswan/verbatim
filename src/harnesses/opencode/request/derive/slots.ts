@@ -1,11 +1,16 @@
 // The slot sites and values in this harness's spelling: where each slot's value stands in the prompt and the
 // head (slotSite), the shell line's prefix per platform, and the values a derivation fills under a placement.
 
-import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { platform } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { SlotName, SlotSites, SlotValues } from "../../../../profile/store/records.ts";
-import { isMissing, isUnderFile } from "../../../../shared/paths.ts";
+import {
+  FRESH,
+  hostRealOf,
+  hostView,
+  isMissingCode,
+  lstatOf,
+} from "../../../contract/placement/view.ts";
 import type { ProjectRoot } from "../../discovery/discovery.ts";
 import { DATE_NOW_PREFIX, dateText, type InstructionEpoch } from "./epoch.ts";
 
@@ -45,13 +50,13 @@ const GIT_TEXT: ReadonlyMap<string, string> = new Map([
   ["false", "no"],
 ]);
 
-// The entry at `path`, a link itself and not its target; nothing where no entry is there or a directory on the way is
-// not one.
-function entryAt(path: string): Stats | undefined {
+// Whether an entry stands at `path` on this host, a link itself and not its target; none where nothing is there or a
+// directory on the way is not one.
+function entryStands(path: string): boolean {
   try {
-    return lstatSync(path);
+    return lstatOf(hostView(), path) !== FRESH;
   } catch (error) {
-    if (isMissing(error) || isUnderFile(error)) return undefined;
+    if (isMissingCode(error)) return false;
 
     throw error;
   }
@@ -64,17 +69,17 @@ function entryAt(path: string): Stats | undefined {
 function resolvedWhenMade(path: string): string {
   const missing: string[] = [];
   let existing = path;
-  while (entryAt(existing) === undefined && dirname(existing) !== existing) {
+  while (!entryStands(existing) && dirname(existing) !== existing) {
     missing.unshift(basename(existing));
     existing = dirname(existing);
   }
-  const reached = statSync(existing, { throwIfNoEntry: false });
-  if (reached === undefined || !reached.isDirectory()) {
+  const reached = hostRealOf(existing);
+  if (reached === undefined || reached.kind !== "directory") {
     const kind = reached === undefined ? "a link to nothing" : "not a directory";
     throw new Error(`the harness makes its temp directory at ${path}, and ${existing} is ${kind}`);
   }
 
-  return join(realpathSync.native(existing), ...missing);
+  return join(reached.real, ...missing);
 }
 
 // The harness's temp directory as it renders it: its `opencode` child under the temp directory given, resolved whole

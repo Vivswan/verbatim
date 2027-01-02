@@ -38,21 +38,18 @@
 // The text follows `--`: a message opening with a dash may otherwise be read as options, the usage printed and no
 // turn run.
 
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mergeHeaders } from "@opencode/core/aisdk-native";
 import { Permission } from "@opencode/schema/permission";
 import { ServerEvent } from "@opencode/schema/server-event";
 import { SessionEvent } from "@opencode/schema/session-event";
 import { Record, Schema } from "effect";
-import { mapValues, omit } from "es-toolkit";
+import { mapValues, omit, uniqBy } from "es-toolkit";
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import { execa, type Result } from "execa";
 import { outputJsonSync } from "fs-extra/esm";
-import { processZone } from "../../../profile/measure/slots.ts";
 import { credentialHeader, KEY_HEADERS } from "../../../request/records.ts";
-import { harnessEnvironment, RECORDER_KEY } from "../../../sandbox/process/environment.ts";
-import { runtimeParent } from "../../../sandbox/process/home.ts";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
@@ -64,20 +61,18 @@ import type {
   EnvInput,
   Launch,
   ResumeInput,
-  RunStart,
 } from "../../contract/harness/harness.ts";
 import {
-  callerUser,
   headerLines,
   hostPlatform,
   npmLaunch,
   type PlatformPackage,
 } from "../../contract/harness/launch.ts";
-import type { Binary, Roots } from "../../contract/records/records.ts";
-import { ancestorSkillRoots } from "../discovery/discovery.ts";
+import { hostView, reachedBinds } from "../../contract/placement/view.ts";
+import type { Binary, Rebind, Roots } from "../../contract/records/records.ts";
+import { launchWalks } from "../discovery/discovery.ts";
 import {
   builtEntry,
-  CONFIG_PATH,
   configurationOf,
   OWN_PROVIDER,
   PIN,
@@ -85,9 +80,12 @@ import {
   pinnedModel,
   pinnedRow,
   providerEntryOf,
+  substitutedConfiguration,
+  tokenViews,
 } from "../harness/provider.ts";
 import {
   CONTEXT_LIMIT,
+  homeUnder,
   namedVariant,
   OUTPUT_LIMIT,
   referenceOf,
@@ -97,6 +95,8 @@ import {
 } from "../harness/records.ts";
 import { dialectOf, languageModelOf } from "../request/wire/wire.ts";
 import { standing } from "../session/locate.ts";
+import { homeEnv, launchVariables, startEnvironment } from "./environment.ts";
+import { preparedPlacement } from "./placement.ts";
 
 const BINARY_NAME = "opencode";
 const VERSION_LINE = /^opencode v?(\S+)/;
@@ -134,8 +134,8 @@ const readStreamed = Schema.decodeUnknownSync(STREAMED);
 const PERMISSION_REPLY = "once";
 // The shell's process daemon binds its socket at `<OPENCODE_PTY_SOCKET_DIR>/opencode-pty-<uid>/<32 hex>.sock`, under
 // /tmp whatever TMPDIR says (packages/process-daemon/src/daemon/unix.rs at v2.6.7), so the sandbox's runtime
-// directory names it. A Unix socket path holds 108 bytes on Linux and 104 on macOS, the NUL among them.
-const SOCKET_DIR_VARIABLE = "OPENCODE_PTY_SOCKET_DIR";
+// directory names it (environment.ts SOCKET_DIR_VARIABLE). A Unix socket path holds 108 bytes on Linux and 104 on
+// macOS, the NUL among them.
 const SOCKET_CHILD_PREFIX = "opencode-pty-";
 const SOCKET_FILE_LENGTH = 32 + ".sock".length;
 const SOCKET_PATH_LIMIT = (process.platform === "darwin" ? 104 : 108) - 1;
@@ -160,23 +160,6 @@ type Streamed = { readonly type: typeof CONNECTED } | typeof STREAMED.Type;
 
 /** An execution's end as the stream carries it: succeeded, failed with the harness's error, or interrupted with its reason. */
 type Ended = (typeof ENDED)[number]["Type"];
-
-/** The variables that confine the harness to the placement's homes; `OPENCODE_CONFIG` is where `env` writes the config. */
-interface HomeEnv extends Record<string, string> {
-  readonly OPENCODE_CONFIG: string;
-}
-
-// The store is the data directory under the harness home; the config, the cache, and the state are the user home's.
-function homeEnv(placement: Roots): HomeEnv {
-  return {
-    HOME: placement.userHome,
-    XDG_CONFIG_HOME: join(placement.userHome, ".config"),
-    XDG_DATA_HOME: join(placement.home, ".local", "share"),
-    XDG_CACHE_HOME: join(placement.userHome, ".cache"),
-    XDG_STATE_HOME: join(placement.userHome, ".local", "state"),
-    OPENCODE_CONFIG: join(placement.userHome, CONFIG_PATH),
-  };
-}
 
 // The provider's SDKs append the route alone to baseURL: `/messages` for the anthropic entrypoint, whose base then
 // takes `/v1`; `/responses` or `/chat/completions` for the OpenAI entrypoints, whose base goes as given.
@@ -576,60 +559,6 @@ export function socketPathLength(runtimeDir: string): {
   return { length: Buffer.byteLength(socket), limit: SOCKET_PATH_LIMIT };
 }
 
-/**
- * The variables the launch hands the harness beside the fence's base, what `env` returns once the pin is written:
- * the homes' (homeEnv), the key under the pin's variable, and the shell daemon's socket directory, the runtime
- * directory itself; a value alone, judged by `env` before it spawns (socketDir), never by a derive that spawns
- * nothing.
- */
-export function launchVariables(
-  input: Roots & { readonly runtimeDir: string; readonly key: string },
-): HomeEnv & Record<string, string> {
-  return {
-    ...homeEnv(input),
-    [PIN.keyVariable]: input.key,
-    [SOCKET_DIR_VARIABLE]: input.runtimeDir,
-  };
-}
-
-/**
- * The environment a fenced run's harness starts from, as the fence's program lays the launcher's variables `own`
- * over the run's start (sandbox/process/inside.ts): what a configuration read inside the fence is read under, the
- * account and zone the run was given among it.
- */
-export function startEnvironment(
-  run: RunStart,
-  own: Readonly<Record<string, string>>,
-): Readonly<Record<string, string>> {
-  return { ...run.environment, ...own };
-}
-
-/**
- * The environment a fenced run of this harness starts from over `roots`, composed as the fence's program composes
- * it (sandbox/process/inside.ts): the fence's base over this machine, then `env`'s variables over it, the two
- * builders the live run goes through, so a derive reading a project file's `{env:}` tokens reads what the harness
- * there reads, a variable the launch sets present and one it does not set absent by construction. `temp` is the
- * run's temp directory (the temp slot's); `runtimeDir` the sandbox's runtime directory, by default the parent the
- * sandbox makes its own under, so a derive's default differs from a fenced run's in OPENCODE_PTY_SOCKET_DIR alone
- * (the run's own directory is made per run); the key the recorder's, which every fenced run launches under; the
- * zone and the account this process's, as the fence takes them.
- */
-export function runEnvironmentOf(
-  roots: Roots,
-  temp: string,
-  runtimeDir: string = runtimeParent() ?? osTempDir(),
-): Readonly<Record<string, string>> {
-  const userHome = resolve(roots.userHome);
-
-  return harnessEnvironment(
-    process.env,
-    { userHome, configDir: join(userHome, ".config"), tempDir: temp },
-    launchVariables({ ...roots, userHome, runtimeDir, key: RECORDER_KEY }),
-    processZone(),
-    callerUser(),
-  );
-}
-
 // The socket directory for a run, the runtime directory itself; one whose socket path would not fit refuses by name.
 function socketDir(runtimeDir: string): string {
   const { length, limit } = socketPathLength(runtimeDir);
@@ -646,10 +575,7 @@ function socketDir(runtimeDir: string): string {
 export const launch: Launch = {
   ...npmLaunch({ binary: BINARY_NAME, versionLine: VERSION_LINE, platform: platformPackage }),
 
-  // The store and the config both hang from HOME through the XDG directories, so the harness home is the user home.
-  homeUnder(userHome: string): string {
-    return userHome;
-  },
+  homeUnder,
 
   async seed(): Promise<void> {},
 
@@ -666,8 +592,9 @@ export const launch: Launch = {
       key: input.endpoint.key,
     });
     // The entry is held to the serving row's package before the run, as the derive holds it after (builtEntry); the
-    // file's tokens are substituted under the environment the harness starts from, as the harness substitutes them.
-    const configuration = configurationOf(input.userHome, startEnvironment(input, env));
+    // file's tokens are substituted under the environment the harness starts from, as the harness substitutes them,
+    // every token's file read where it stands on this host, the fenced filesystem here, as the run reads it.
+    const configuration = configurationOf(input.userHome, startEnvironment(input, env), hostView());
     const { entry } = builtEntry(input.provider ?? OWN_PROVIDER, input.model, configuration);
     outputJsonSync(env.OPENCODE_CONFIG, config(input, entry, configuration?.written ?? {}), {
       spaces: 2,
@@ -677,9 +604,29 @@ export const launch: Launch = {
   },
 
   // The skill roots the harness reads above its working directory, which the fence shows read-only where they stand
-  // (GAPS `skills`); the OS home's roots are laid by `placementPaths`, and one inside the workspace is the laid
-  // tree's. A workspace inside one of those roots is refused by the walk, as the derive refuses it.
-  configuredPaths: ancestorSkillRoots,
+  // (GAPS `skills`), and what the derive's own reads reach outside the tree over the one view (an instruction file
+  // linked out of the workspace, a skill file under a root above, a file the user home's configuration names through
+  // a `{file:}` token the fenced run reads as spelled); the OS home's roots are laid by `placementPaths`, and one
+  // inside the workspace is the tree's. A workspace inside one of those roots is refused by the walk, as the derive
+  // refuses it. The stage prepares its views once (`preparedPlacement`) and reads the discovery once (`launchWalks`).
+  configuredPaths: (placement) => {
+    const { environment, references, view, homes } = preparedPlacement(placement, osTempDir());
+    let roots: Rebind[] = [];
+    const reached = reachedBinds(view, [
+      () => {
+        roots = launchWalks(view, placement, environment);
+      },
+      () => {
+        substitutedConfiguration(
+          placement.userHome,
+          environment,
+          tokenViews(references, view, homes),
+        );
+      },
+    ]);
+
+    return uniqBy([...roots, ...reached], (bind) => bind.at);
+  },
 
   async resume(input: ResumeInput): Promise<void> {
     const args = [

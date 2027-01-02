@@ -70,18 +70,11 @@ import {
   storeSession,
   type UnsupportedFieldsError,
 } from "../../contract/walk/walk.ts";
-import {
-  GitUnmodelled,
-  type ProjectRoot,
-  projectConfigurationsOf,
-  resolvedProject,
-} from "../discovery/discovery.ts";
+import { GitUnmodelled, type ProjectRoot, resolvedProject } from "../discovery/discovery.ts";
 import { stopReasonOf, withCalls } from "../harness/end-state.ts";
 import {
   type Configuration,
-  configurationOf,
   launchable,
-  refuseProjectOverrides,
   resolveProvider,
   withProvider,
 } from "../harness/provider.ts";
@@ -116,7 +109,7 @@ import {
   unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
-import { runEnvironmentOf } from "../launch/launch.ts";
+import { configurationUnder, preparedPlacement } from "../launch/placement.ts";
 import { hostProjectId } from "../launch/project.ts";
 import { isMessageModel } from "../store/record-schema.ts";
 import { admission, reachable, unsupportedFields } from "../walk/walk.ts";
@@ -1566,12 +1559,12 @@ export function admitted(
 export function admit(
   document: SessionDocument,
   _profile: Profile,
-  target: SessionTarget,
+  placement: Placement,
   model?: RequestModel,
 ): void {
   admitted(
     document,
-    configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+    configurationUnder(preparedPlacement(placement, osTempDir())),
     spelledProvider(model),
   );
 }
@@ -1617,7 +1610,9 @@ function namesRootModel(
  * keeps it, and the root's provider is the spelled one with the model as its source, so a refusal of it is the
  * argument's.
  *
- * A workspace whose project file sets any key but `$schema` is refused before any of it.
+ * The configuration is read under `placement` as every stage reads it (`configurationUnder`); a project file that
+ * sets any key but `$schema` is the request's to refuse, where its placement is prepared (`placementNotices`) and
+ * where the derive reads it.
  *
  * @throws {UnsupportedFieldsError} the store's refusal, whole (refusalOf), where the walk names the root's agent
  *   model or the record lending the root its provider and nothing dropped it
@@ -1625,23 +1620,15 @@ function namesRootModel(
  * @throws as `requestSpelling`, `withProvider` and `settledProvider`; as `refusedProvider` from the root's source: a
  *   provider the launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no
  *   package picks its wire)
- * @throws {Error} as `refuseProjectOverrides`
  */
 export function underProviders(
   document: SessionDocument,
-  target: SessionTarget & { readonly tree?: string },
+  placement: Placement,
   model?: RequestModel,
 ): ResolvedSession {
-  // The project files the harness would load are its discovery's over the view the caller's roots give: the tree
-  // bound at the workspace the session records, and the directories above that workspace on this host; none is
-  // read where no tree is named.
-  const environment = runEnvironmentOf(target, osTempDir());
-  if (target.tree !== undefined) {
-    refuseProjectOverrides(projectConfigurationsOf({ ...target, tree: target.tree }, environment));
-  }
   const spelled = model === undefined ? undefined : requestSpelling(model);
   const rootAt = rootIndex(document.trajectory);
-  const configuration = configurationOf(target.userHome, environment);
+  const configuration = configurationUnder(preparedPlacement(placement, osTempDir()));
   // Every trajectory the walk would write is resolved, as the walk resolves them, so a derive beside a live run
   // reads the caller's resolution for a child too, not the pin's; a model naming no provider that no entry lists
   // is that model's own refusal, here and in the walk alike, and no provider is read off another response for it.
@@ -1707,7 +1694,7 @@ export async function write(
   // provider, the launch's and the derive's reading alike.
   const walked = admitted(
     document,
-    configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
+    configurationUnder(preparedPlacement(target, osTempDir())),
     spelledProvider(model),
   );
 

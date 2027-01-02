@@ -18,10 +18,12 @@ import {
   type HomePath,
   type HomeRoot,
   isDefaultLayout,
+  normalizedClaim,
   type Placement,
   type PlacementRoot,
+  type Roots,
 } from "../../harnesses/contract/records/records.ts";
-import { repositoryRoot } from "../../shared/fs.ts";
+import { repositoryRoot, resolvedDirectory } from "../../shared/fs.ts";
 import { isMissing, isUnreached, within } from "../../shared/paths.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import type { HomeLaid, HomeLayout, LaidCopy } from "./records.ts";
@@ -303,10 +305,11 @@ function checkRepository(plugin: Plugin, tree: string): void {
 
 /**
  * Where the sandbox lays a caller's harness home: the default layout when it is the plug-in's own place under the
- * caller's user home, so the binary runs as a default install does, else apart from the user home's default tree.
+ * caller's user home (`homeUnder`, the plug-in's rule), so the binary runs as a default install does, else apart
+ * from the user home's default tree.
  */
-export function layoutOf(plugin: Plugin, placement: Placement): HomeLayout {
-  return isDefaultLayout(placement, plugin.launch.homeUnder) ? "default" : "apart";
+export function layoutOf(placement: Roots, homeUnder: (userHome: string) => string): HomeLayout {
+  return isDefaultLayout(placement, homeUnder) ? "default" : "apart";
 }
 
 /**
@@ -343,57 +346,159 @@ export async function placementLayout(
     });
 }
 
+/** A caller's homes as the `named` form takes them: the harness home, the user home, or both. */
+export type NamedHomes =
+  | { readonly home: string; readonly userHome?: string }
+  | { readonly home?: undefined; readonly userHome: string };
+
 /**
- * A placement for a request, every root resolved to an absolute path: each root the caller named, read as it is;
- * for the rest, an empty temp user home or workspace that goes when disposed, and the harness home where the plug-in
- * lays it under the user home. The tree is the caller's directory or the temp one; the workspace is `claim` as
- * spelled when the session claims a path of its own (the trajectory's recorded cwd), else the tree. Only a
- * directory under the temp root is made; the plug-in's default under a caller's user home is read as it is. The temp
- * root's removal is registered the moment it exists, so a failure while laying it out leaves nothing.
+ * What an operation asks the placement's resolver for, by the shape of its homes, which no call site decides.
+ * `directory`: a tree it binds or lays at the claim (`request`): the roots the caller named (`given`, each resolved
+ * as the kernel resolves it, the rest made empty under a temp root), a workspace inside a repository refused, and
+ * the claim where the session records one (the trajectory's recorded cwd), else the tree. The other two lay no
+ * tree, the claim itself read as it stands. `owned`: a harness home the operation made itself or is about to make
+ * (the one `to` makes, a laid target's), taken as it stands, with the user home named, resolved, or that home.
+ * `named`: a caller's homes (a field resume over the caller's), each resolved as every named root is, the harness
+ * home unnamed the plug-in's default under the user home, the user home unnamed an empty temp one that goes when
+ * disposed.
+ */
+export type PlacementAsk =
+  | { readonly kind: "directory"; readonly given: GivenPlacement; readonly claim?: string }
+  | {
+      readonly kind: "owned";
+      readonly claim: string;
+      readonly home: string;
+      readonly userHome?: string;
+    }
+  | ({ readonly kind: "named"; readonly claim: string } & NamedHomes);
+
+/**
+ * The placement an operation runs in, resolved once for every stage of it (the provider's resolution, the
+ * admission, the writer, the derive, the launch): each root the caller named as the kernel resolves it
+ * (`resolvedDirectory`, so a home spelled through a link and a `..` is the directory the spelling reaches, for
+ * every operation alike), a harness home an operation made itself taken as it stands; for the rest, under
+ * `directory` and `named`, an empty temp user home, and under `directory` an empty temp workspace, that go when
+ * disposed, and the harness home where the plug-in lays it under the user home, read as it is. The claim is
+ * absolute and normalized once here (`normalizedClaim`), so every reader of the record sees one spelling. The tree
+ * is the directory named or made, as the kernel resolves it, or, under `owned` and `named`, the claim itself. Only a
+ * directory under the temp root is made; its removal is registered the moment it exists, so a failure while laying
+ * it out leaves nothing.
  *
- * @throws {Error} a directory the caller named is missing or not a directory, or the workspace is inside a
- *   repository
+ * @throws {Error} a directory the caller named is missing, not a directory or outside UTF-8 once resolved; under
+ *   `directory`, the workspace is inside a repository
  */
 export async function placementOf(
   plugin: Plugin,
-  given: GivenPlacement,
-  claim?: string,
+  ask: PlacementAsk,
 ): Promise<Placement & AsyncDisposable> {
-  for (const root of Object.keys(ROOT_NAMES) as PlacementRoot[]) {
-    const dir = given[root];
-    if (dir !== undefined) await checkGiven(root, dir);
+  const named = await resolvedRoots(givenOf(ask));
+  if (ask.kind === "owned") {
+    return { ...ownedRoots(ask, named), [Symbol.asyncDispose]: async () => {} };
   }
 
   await using stack = new AsyncDisposableStack();
   const scratch =
-    given.userHome === undefined || given.workspace === undefined
+    named.userHome === undefined || (ask.kind === "directory" && named.workspace === undefined)
       ? stack.use(tempRoot("verbatim-request-")).path
       : undefined;
-  const dirs = await rootsOf(plugin, given, scratch, claim);
-  checkRepository(plugin, dirs.tree);
+  const dirs =
+    ask.kind === "directory"
+      ? await rootsOf(plugin, named, scratch, ask.claim)
+      : await namedRoots(plugin, named, scratch, ask.claim);
 
   const kept = stack.move();
 
   return { ...dirs, [Symbol.asyncDispose]: () => kept.disposeAsync() };
 }
 
-// The roots: each as given, resolved, else under the scratch and made there. The tree is the real path of the
-// directory as spelled (a `..` after a link is walked as the kernel walks it), so a path a derive canonicalizes
-// under it (a skill root, say) is still named under the workspace; the claim keeps the spelling the session claims.
+// The roots an ask names, which the resolver checks and resolves: the directory form's, the user home beside an
+// owned harness home, a caller's homes under `named`.
+function givenOf(ask: PlacementAsk): GivenPlacement {
+  if (ask.kind === "directory") return ask.given;
+
+  const { userHome } = ask;
+  const home = ask.kind === "named" ? ask.home : undefined;
+
+  return {
+    ...(home === undefined ? {} : { home }),
+    ...(userHome === undefined ? {} : { userHome }),
+  };
+}
+
+// Each named root checked as a directory this host has and resolved as the kernel resolves it.
+async function resolvedRoots(given: GivenPlacement): Promise<GivenPlacement> {
+  const resolved: [PlacementRoot, string][] = [];
+  for (const root of Object.keys(ROOT_NAMES) as PlacementRoot[]) {
+    const dir = given[root];
+    if (dir === undefined) continue;
+
+    await checkGiven(root, dir);
+    resolved.push([
+      root,
+      resolvedDirectory(dir, `name a ${ROOT_NAMES[root]} whose resolved path is UTF-8`),
+    ]);
+  }
+
+  return Object.fromEntries(resolved);
+}
+
+// The roots of the owned form: the claim, normalized, is the workspace and the tree; the harness home as spelled,
+// the user home resolved, or that home.
+function ownedRoots(
+  ask: Extract<PlacementAsk, { readonly kind: "owned" }>,
+  named: GivenPlacement,
+): Placement {
+  const workspace = normalizedClaim(ask.claim);
+  const home = resolve(ask.home);
+
+  return { userHome: named.userHome ?? home, home, workspace, tree: workspace };
+}
+
+// The homes of an ask that owns no harness home: each as named, else under the scratch and made there, the harness
+// home the plug-in's default under the user home where unnamed, made where that user home is the scratch one.
+async function homesOf(
+  plugin: Plugin,
+  named: GivenPlacement,
+  scratch: string | undefined,
+): Promise<Pick<Placement, "userHome" | "home">> {
+  const userHome = named.userHome ?? join(scratch ?? "", "user-home");
+  const home = resolve(named.home ?? plugin.launch.homeUnder(userHome));
+  for (const dir of [userHome, home]) {
+    if (scratch !== undefined && within(scratch, dir)) await mkdir(dir, { recursive: true });
+  }
+
+  return { userHome, home };
+}
+
+// The roots of the named form: the homes (`homesOf`), and the claim, normalized, as the workspace and the tree.
+async function namedRoots(
+  plugin: Plugin,
+  named: GivenPlacement,
+  scratch: string | undefined,
+  claim: string,
+): Promise<Placement> {
+  const workspace = normalizedClaim(claim);
+
+  return { ...(await homesOf(plugin, named, scratch)), workspace, tree: workspace };
+}
+
+// The roots of the directory form: the homes (`homesOf`) and the tree, as named, else under the scratch and made
+// there. The tree is the real path of the directory as spelled (a `..` after a link is walked as the kernel walks
+// it), so a path a derive canonicalizes under it (a skill root, say) is still named under the workspace, and one
+// inside a repository is refused (`checkRepository`); the claim keeps the spelling the session claims, normalized
+// once here (`normalizedClaim`), so every reader of the record sees one spelling.
 async function rootsOf(
   plugin: Plugin,
-  given: GivenPlacement,
+  named: GivenPlacement,
   scratch: string | undefined,
   claim: string | undefined,
 ): Promise<Placement> {
-  const under = (name: string): string => join(scratch ?? "", name);
-  const userHome = resolve(given.userHome ?? under("user-home"));
-  const home = resolve(given.home ?? plugin.launch.homeUnder(userHome));
-  const workspace = given.workspace ?? under("workspace");
-  for (const dir of [userHome, home, resolve(workspace)]) {
-    if (scratch !== undefined && within(scratch, dir)) await mkdir(dir, { recursive: true });
-  }
-  const tree = await realpath(workspace);
+  const homes = await homesOf(plugin, named, scratch);
+  const workspace = named.workspace ?? join(scratch ?? "", "workspace");
+  if (scratch !== undefined && within(scratch, workspace))
+    await mkdir(workspace, { recursive: true });
+  const real = await realpath(workspace);
+  checkRepository(plugin, real);
 
-  return { userHome, home, workspace: claim ?? tree, tree };
+  return { ...homes, workspace: claim === undefined ? real : normalizedClaim(claim), tree: real };
 }

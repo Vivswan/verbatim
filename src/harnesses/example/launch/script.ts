@@ -40,9 +40,11 @@ import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
 import { lines } from "../../../text/lines.ts";
+import { hostView } from "../../contract/placement/view.ts";
 import type { Turn } from "../../contract/records/records.ts";
 import { realInside } from "../../contract/view/resolve.ts";
 import {
+  AGENTS_FILE,
   ENDPOINT_VAR,
   EXAMPLE_COMPACTION_PROMPT,
   EXAMPLE_HEAD,
@@ -326,7 +328,7 @@ function homeTools(home: string): FunctionTool[] {
 // line, with the last line of its stderr, where a tool puts its reason, so a launcher reading the refusal's last
 // line keeps the file and the code.
 function hookOutput(home: string, workspace: string): string | undefined {
-  const hook = hookOf(home);
+  const hook = hookOf(hostView(), home);
   if (hook === undefined) return undefined;
 
   const ran = runCollectedSync([...SHELL, hook.command], { cwd: workspace, env: process.env });
@@ -343,7 +345,7 @@ function hookOutput(home: string, workspace: string): string | undefined {
 // The prompt as the placement shapes it: the workspace's AGENTS.md folded in, then the hook's output, each after a
 // blank line.
 function promptOf(home: string, workspace: string): string {
-  const prompt = promptFor(EXAMPLE_PROMPT, workspace);
+  const prompt = promptFor(EXAMPLE_PROMPT, readOptional(join(workspace, AGENTS_FILE)));
   const hooked = hookOutput(home, workspace);
 
   return hooked === undefined ? prompt : `${prompt}\n\n${hooked}`;

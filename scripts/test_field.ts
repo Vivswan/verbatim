@@ -15,9 +15,8 @@
 // root takes that root for every harness. A field run passes env() no probe window, so the harness keeps its own
 // compaction limits.
 
-import { cpSync, mkdirSync } from "node:fs";
 import { validateHeaderName, validateHeaderValue } from "node:http";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { Command, CommanderError, Option } from "commander";
 import { isString, trimEnd, uniq } from "es-toolkit";
 import {
@@ -26,6 +25,7 @@ import {
   renderRequest,
   request,
   resolveHarness,
+  type ToResult,
   type Verdict,
   type VerifyResult,
   verify,
@@ -35,11 +35,14 @@ import {
   binaryFor,
   bindHarness,
   type Notice,
-  requestModelOf,
   saidOnce,
 } from "../src/api/profile/harnesses.ts";
-import { sessionOf } from "../src/api/session/atif.ts";
-import { failedVerdict, skippedVerdict, stepCount } from "../src/api/session/verify.ts";
+import {
+  failedVerdict,
+  type HomePair,
+  skippedVerdict,
+  stepCount,
+} from "../src/api/session/verify.ts";
 import { refuseFlagValues, reportLines } from "../src/cli/app/util.ts";
 import {
   droppedOf,
@@ -55,7 +58,12 @@ import { settingsPin } from "../src/harnesses/claude-code/launch/launch.ts";
 import type { Harness } from "../src/harnesses/contract/harness/harness.ts";
 import { callerUser, headerLines } from "../src/harnesses/contract/harness/launch.ts";
 import { harnessNamed } from "../src/harnesses/contract/harness/registry.ts";
-import type { Endpoint, Header, Roots } from "../src/harnesses/contract/records/records.ts";
+import type {
+  Endpoint,
+  Header,
+  Placement,
+  Roots,
+} from "../src/harnesses/contract/records/records.ts";
 import { sessionDocumentOf } from "../src/harnesses/contract/records/stream.ts";
 import { pinnedModel } from "../src/harnesses/opencode/harness/provider.ts";
 import { processZone } from "../src/profile/measure/slots.ts";
@@ -67,7 +75,18 @@ import {
   requestHeaders,
 } from "../src/request/records.ts";
 import { harnessEnvironment } from "../src/sandbox/process/environment.ts";
-import { runtimeRoot } from "../src/sandbox/process/home.ts";
+import {
+  copySession,
+  makeHome,
+  runtimeRoot,
+  sandboxPlacement,
+} from "../src/sandbox/process/home.ts";
+import {
+  layoutOf,
+  type NamedHomes,
+  placementLayout,
+  placementOf,
+} from "../src/sandbox/process/placement.ts";
 import { firstLine, lastLine, runCollected } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { isPresent } from "../src/shared/fs.ts";
@@ -446,41 +465,105 @@ async function errorClassOf(response: Response): Promise<string> {
   return kinds.join(": ");
 }
 
-// The plug-in's provider hook on the laid session under `placement`, where the plug-in has one: a project
-// configuration the real harness would load over the pin is refused before the launch, as `request` refuses it,
-// under the model as the caller gave it (`given`, none where empty or absent), else the session's own.
-async function refuseOverrides(
-  plugin: Harness,
-  atif: string,
-  placement: Roots,
-  given: string | undefined,
-): Promise<void> {
-  const hook = plugin.session.underProviders;
-  if (hook === undefined) return;
+// The caller's homes a resume runs over, as the flags name them: the harness home, the user home, or both; none
+// where neither is named.
+function namedHomes(flags: Flags): NamedHomes | undefined {
+  const { home, userHome } = flags;
+  if (home !== undefined) return { home, ...(userHome === undefined ? {} : { userHome }) };
 
-  const laid = await sessionOf(atif);
-  hook(
-    laid,
-    { ...placement, tree: placement.workspace },
-    requestModelOf(given || undefined, laid.trajectory),
-  );
+  return userHome === undefined ? undefined : { userHome };
 }
 
-// The files of the caller's user home the plug-in reads under HOME (placementPaths: a configuration, the global
-// instruction files), copied into the scratch user home of `placement` where they exist, so the resume runs as the
-// caller's own harness would while writing nothing into the caller's home.
-function carryUserHome(plugin: Harness, from: string, placement: Roots): void {
-  const paths = plugin.placementPaths({ ...placement, userHome: from, tree: placement.workspace });
-  for (const entry of paths) {
-    if (entry.root !== "userHome") continue;
+/** The resume's placement, and the session's files where the resume reads them: `to`'s own under the laid target, or their copies under the scratch harness home. */
+interface PreparedResume extends AsyncDisposable {
+  readonly placement: Placement;
+  readonly files: readonly string[];
+}
 
-    const source = join(from, entry.path);
-    if (!isPresent(source)) continue;
+// The resume over the laid target's homes, `to`'s own (`owned`), the session's files where `to` wrote them.
+async function ownedResume(
+  plugin: Harness,
+  target: HomePair,
+  written: ToResult,
+  claim: string,
+): Promise<PreparedResume> {
+  const placement = await placementOf(plugin, {
+    kind: "owned",
+    claim,
+    home: target.home,
+    userHome: target.userHome,
+  });
 
-    const destination = join(placement.userHome, entry.path);
-    mkdirSync(dirname(destination), { recursive: true });
-    cpSync(source, destination, { recursive: true });
-  }
+  return {
+    placement,
+    files: written.paths,
+    [Symbol.asyncDispose]: () => placement[Symbol.asyncDispose](),
+  };
+}
+
+// The resume where the caller names a home: scratch homes laid from the caller's as a live run lays them
+// (`placementOf` over the caller's homes, `placementLayout`, `makeHome`, the claim bound as the tree since the
+// resume lays none), so the launch's pin and the harness's own writes land in the copies and the caller's files
+// stay as they were; the session `to` wrote under the laid target's harness home moves under the scratch one
+// (`copySession`), where the harness resumes it and the reply is read back.
+async function laidResume(
+  plugin: Harness,
+  homes: NamedHomes,
+  written: ToResult,
+  from: string,
+  claim: string,
+): Promise<PreparedResume> {
+  await using stack = new AsyncDisposableStack();
+  const source = stack.use(await placementOf(plugin, { kind: "named", claim, ...homes }));
+  const files = await placementLayout(plugin, source);
+  const { homeUnder } = plugin.launch;
+  const sandbox = stack.use(
+    await makeHome(layoutOf(source, homeUnder), homeUnder, {
+      kind: "bound",
+      tree: source.tree,
+      claim: source.workspace,
+      files,
+    }),
+  );
+  const placement = sandboxPlacement(sandbox.paths);
+  const copies = await copySession(
+    plugin.session.files(from, written.sessionId),
+    from,
+    placement.home,
+  );
+
+  const kept = stack.move();
+
+  return { placement, files: copies, [Symbol.asyncDispose]: () => kept.disposeAsync() };
+}
+
+// The resume's placement, resolved as every operation resolves one (`placementOf`), the claim the session's cwd as
+// `to` claimed it and the tree that cwd itself, since the resume lays no tree: where the caller names no home, the
+// laid target's homes (`ownedResume`); where the caller names one, scratch homes laid from the caller's
+// (`laidResume`). The resume runs at the session's cwd, where the real harness would load a project configuration
+// over the pin while the derive reads none: refused before the launch, as `request` refuses it where it prepares
+// its placement (the plug-in's `placementNotices`, which throws for an overriding file and says a dropped one).
+async function preparedResume(
+  plugin: Harness,
+  flags: Flags,
+  result: VerifyResult,
+  written: ToResult,
+  notice: Notice,
+): Promise<PreparedResume> {
+  await using stack = new AsyncDisposableStack();
+  const homes = namedHomes(flags);
+  const { target } = result.layout;
+  const claim = written.workspace.path;
+  const prepared = stack.use(
+    homes === undefined
+      ? await ownedResume(plugin, target, written, claim)
+      : await laidResume(plugin, homes, written, target.home, claim),
+  );
+  for (const line of plugin.placementNotices?.(prepared.placement) ?? []) notice(line);
+
+  const kept = stack.move();
+
+  return { ...prepared, [Symbol.asyncDispose]: () => kept.disposeAsync() };
 }
 
 // The harness's own turn on the written session; a reply is a step the store's reader gives back after the turn
@@ -660,24 +743,13 @@ async function realVerdicts(
   let resume: Verdict<"resume">;
   try {
     const binary = await binaryFor(harness, notice);
-    const { target } = result.layout;
-    const placement = {
-      home: target.home,
-      userHome: target.userHome,
-      workspace: written.workspace.path,
-    };
-    // The caller's user home enters the scratch one by the paths the plug-in reads under it (its configuration, its
-    // instruction files), so the launch resolves the session's entry and pins it there, the caller's files untouched.
-    if (flags.userHome !== undefined) carryUserHome(plugin, flags.userHome, placement);
-    // The resume runs at the session's cwd, where the real harness would load a project configuration over the
-    // pin while the derive reads none: refused before the launch, as `request` refuses it.
-    await refuseOverrides(plugin, result.layout.atif, placement, flags.model);
-    resume = await resumeVerdict(plugin, wiring, endpoint, placement, {
+    await using prepared = await preparedResume(plugin, flags, result, written, notice);
+    resume = await resumeVerdict(plugin, wiring, endpoint, prepared.placement, {
       binary: binary.path,
       model,
       provider: result.launchProvider,
       sessionId: written.sessionId,
-      files: written.paths,
+      files: prepared.files,
       turn: flags.turn,
     });
   } catch (error) {

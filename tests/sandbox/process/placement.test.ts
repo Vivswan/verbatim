@@ -13,6 +13,7 @@ import {
   accessSync,
   chmodSync,
   constants,
+  existsSync,
   mkdirSync,
   mkdtempDisposableSync,
   readdirSync,
@@ -33,6 +34,7 @@ import { harness as opencode } from "../../../src/harnesses/opencode/harness/har
 import { makeHome } from "../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../../../src/sandbox/process/placement.ts";
 import type { HomeLaid } from "../../../src/sandbox/process/records.ts";
+import { within } from "../../../src/shared/paths.ts";
 import { placedAt } from "../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
 import { tmpdirScope } from "../../helpers/host/env.ts";
@@ -123,7 +125,7 @@ test("a scratch placement makes its directories, the harness home where the plug
     launch: { ...example.launch, homeUnder: (userHome: string) => join(userHome, ".cfg") },
   };
 
-  const placement = await placementOf(configDir, {});
+  const placement = await placementOf(configDir, { kind: "directory", given: {} });
 
   expect(placement.home).toBe(join(placement.userHome, ".cfg"));
   expect(readdirSync(placement.userHome)).toEqual([".cfg"]);
@@ -201,7 +203,10 @@ test("every root of a placement comes back resolved: a relative caller's root ag
   const relativeWorkspace = relative(process.cwd(), given);
   expect(relativeWorkspace.startsWith("/")).toBe(false);
 
-  const placement = await placementOf(example, { workspace: relativeWorkspace, home: `${home}/` });
+  const placement = await placementOf(example, {
+    kind: "directory",
+    given: { workspace: relativeWorkspace, home: `${home}/` },
+  });
 
   expect(placement.workspace).toBe(realpathSync(given));
   expect(placement.home).toBe(home);
@@ -268,39 +273,98 @@ test("a placement path moves by its at() for the sandbox placement, a directory'
   ]);
 });
 
+// An operation laying no tree takes its homes in one of two shapes, which the resolver's input decides: a harness
+// home the operation owns (the one `to` makes, a laid target's) is taken as spelled, a caller's named homes are
+// resolved as the kernel resolves them, as the directory form resolves them for `request`, so a home spelled
+// through a link and a `..` is the directory it reaches on every path and a plug-in reads one layout for it; a
+// caller naming the user home alone gets the plug-in's default harness home under it, resolved.
+test("the claim forms resolve a caller's named homes through a link as request does and take an owned home as spelled", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const real = realpathSync.native(root.path);
+  const userHome = join(real, "user-home");
+  mkdirSync(join(userHome, ".cfg"), { recursive: true });
+  // The alias reaches a child of the home, so a `..` after it climbs to the home where the kernel walks it and to
+  // the root's directory where the text is normalized first; a spelling `join` would collapse.
+  symlinkSync(join(userHome, ".cfg"), join(real, "alias"));
+  const spelled = `${join(real, "alias")}/..`;
+  const configDir = {
+    ...example,
+    launch: { ...example.launch, homeUnder: (home: string) => join(home, ".cfg") },
+  };
+  const claim = join(real, "claimed");
+
+  await using named = await placementOf(configDir, {
+    kind: "named",
+    claim,
+    home: `${spelled}/.cfg`,
+    userHome: spelled,
+  });
+  await using defaulted = await placementOf(configDir, { kind: "named", claim, userHome: spelled });
+  await using owned = await placementOf(configDir, {
+    kind: "owned",
+    claim,
+    home: `${spelled}/.cfg`,
+    userHome: spelled,
+  });
+  await using laid = await placementOf(configDir, {
+    kind: "directory",
+    given: { home: `${spelled}/.cfg`, userHome: spelled, workspace: userHome },
+  });
+
+  expect(named).toMatchObject({
+    home: join(userHome, ".cfg"),
+    userHome,
+    workspace: claim,
+    tree: claim,
+  });
+  expect(defaulted).toMatchObject({ home: join(userHome, ".cfg"), userHome });
+  expect(owned).toMatchObject({ home: join(real, ".cfg"), userHome });
+  expect(laid).toMatchObject({ home: join(userHome, ".cfg"), userHome });
+  expect(layoutOf(named, configDir.launch.homeUnder)).toBe("default");
+  expect(layoutOf(owned, configDir.launch.homeUnder)).toBe("apart");
+});
+
+// A caller naming a harness home alone (a field resume under `--home`) gets an empty user home of the resolver's
+// own, gone when the placement is, so the home stands apart from it as the caller's does from a default install.
+test("the named form takes a harness home alone over an empty scratch user home that goes with the placement", async () => {
+  using root = tmpdirScope("verbatim-placement-");
+  const home = join(root.path, "harness-home");
+  mkdirSync(home);
+  const claim = join(root.path, "claimed");
+  let scratch: string;
+  {
+    await using alone = await placementOf(example, { kind: "named", claim, home });
+    scratch = alone.userHome;
+
+    expect(alone).toMatchObject({ home, workspace: claim, tree: claim });
+    expect(scratch === home || within(home, scratch) || within(scratch, home)).toBe(false);
+    expect(readdirSync(scratch)).toEqual([]);
+    expect(layoutOf(alone, example.launch.homeUnder)).toBe("apart");
+  }
+
+  expect(existsSync(scratch)).toBe(false);
+});
+
 // The sandbox's default layout runs the binary as a default install, which is right exactly when the caller's
 // harness home is the plug-in's own place under the caller's user home, in any spelling; a home elsewhere sits apart.
 test("the live layout is default for a harness home at the plug-in's place under the user home, apart for one elsewhere", () => {
-  const configDir = {
-    ...example,
-    launch: { ...example.launch, homeUnder: (userHome: string) => join(userHome, ".cfg") },
-  };
+  const configDir = (userHome: string): string => join(userHome, ".cfg");
   const workspace = "/tmp/example-work";
 
   expect(
-    layoutOf(configDir, {
-      home: "/tmp/example-os/.cfg/",
-      userHome: "/tmp/example-os",
-      workspace,
-      tree: workspace,
-    }),
+    layoutOf({ home: "/tmp/example-os/.cfg/", userHome: "/tmp/example-os", workspace }, configDir),
   ).toBe("default");
   expect(
-    layoutOf(configDir, {
-      home: "/tmp/example-custom",
-      userHome: "/tmp/example-os",
-      workspace,
-      tree: workspace,
-    }),
+    layoutOf({ home: "/tmp/example-custom", userHome: "/tmp/example-os", workspace }, configDir),
   ).toBe("apart");
-  expect(layoutOf(example, placedAt("/tmp/example-os", workspace))).toBe("default");
+  expect(layoutOf(placedAt("/tmp/example-os", workspace), example.launch.homeUnder)).toBe(
+    "default",
+  );
   expect(
-    layoutOf(example, {
-      home: "/tmp/example-custom",
-      userHome: "/tmp/example-os",
-      workspace,
-      tree: workspace,
-    }),
+    layoutOf(
+      { home: "/tmp/example-custom", userHome: "/tmp/example-os", workspace },
+      example.launch.homeUnder,
+    ),
   ).toBe("apart");
 });
 
@@ -313,7 +377,7 @@ test("a caller's root is read as given and never made, the plug-in's default und
   const given = join(root.path, "given-user-home");
   mkdirSync(given);
 
-  const placement = await placementOf(configDir, { userHome: given });
+  const placement = await placementOf(configDir, { kind: "directory", given: { userHome: given } });
 
   expect(placement.home).toBe(join(given, ".cfg"));
   expect(readdirSync(given)).toEqual([]);
@@ -328,12 +392,12 @@ test("a caller's root that is missing or a file is refused by its name before an
   const file = join(root.path, "not-a-directory");
   writeFileSync(file, "");
 
-  await expect(placementOf(example, { home: file })).rejects.toThrow(
+  await expect(placementOf(example, { kind: "directory", given: { home: file } })).rejects.toThrow(
     `the harness home ${file} is not a directory`,
   );
-  await expect(placementOf(example, { userHome: join(root.path, "missing") })).rejects.toThrow(
-    `the user home ${join(root.path, "missing")} does not exist`,
-  );
+  await expect(
+    placementOf(example, { kind: "directory", given: { userHome: join(root.path, "missing") } }),
+  ).rejects.toThrow(`the user home ${join(root.path, "missing")} does not exist`);
   expect(root.leftovers()).toEqual(["not-a-directory"]);
 });
 
@@ -679,7 +743,7 @@ test("the layout lays nothing of the workspace, a file nobody may read and a lin
 
 // A derive canonicalizes some of what it reads under the tree (a skill root, say), so the tree is the real path of
 // the directory named, and such a path is still named under the workspace; the claim keeps its spelling.
-test("the tree is the real path of the workspace named, through a link too; with nothing recorded it is the workspace, and a claim stands over it as spelled", async () => {
+test("the tree is the real path of the workspace named, through a link too; with nothing recorded it is the workspace, and a claim stands over it normalized", async () => {
   using root = tmpdirScope("verbatim-placement-");
   const nested = join(root.path, "nested");
   const files = join(nested, "inner");
@@ -687,16 +751,34 @@ test("the tree is the real path of the workspace named, through a link too; with
   mkdirSync(files, { recursive: true });
   symlinkSync(join("nested", "inner"), link);
 
-  await using unclaimed = await placementOf(example, { workspace: link });
-  await using claimed = await placementOf(example, { workspace: link }, "/home/example/project");
+  await using unclaimed = await placementOf(example, {
+    kind: "directory",
+    given: { workspace: link },
+  });
+  await using claimed = await placementOf(example, {
+    kind: "directory",
+    given: { workspace: link },
+    claim: "/home/example/project",
+  });
+  // A claim spelled with a trailing separator, or a repeated one, is the same working directory to the harness, so
+  // the record carries the one spelling every reader sees.
+  await using slashed = await placementOf(example, {
+    kind: "directory",
+    given: { workspace: link },
+    claim: "/home/example//project/",
+  });
   // A `..` after the link is walked as the kernel walks it, from the link's target, not from its own parent; the
   // spelling is kept apart from `join`, which would collapse it before the placement saw it.
-  await using above = await placementOf(example, { workspace: `${link}/..` });
+  await using above = await placementOf(example, {
+    kind: "directory",
+    given: { workspace: `${link}/..` },
+  });
 
   expect(unclaimed.tree).toBe(realpathSync(files));
   expect(unclaimed.workspace).toBe(unclaimed.tree);
   expect(claimed.tree).toBe(realpathSync(files));
   expect(claimed.workspace).toBe("/home/example/project");
+  expect(slashed.workspace).toBe("/home/example/project");
   expect(above.tree).toBe(realpathSync(nested));
 });
 
@@ -727,14 +809,17 @@ test("a workspace inside a repository, a .git directory or a linked worktree's .
     [insideMono, repository],
     [insideLinked, linked],
   ] as const) {
-    await expect(placementOf(example, { workspace })).rejects.toThrow(
+    await expect(placementOf(example, { kind: "directory", given: { workspace } })).rejects.toThrow(
       `the workspace ${realpathSync(workspace)} is inside the repository at ${realpathSync(above)}, which the fence does not carry: name a workspace that is a repository or stands in none`,
     );
   }
   expect(root.leftovers()).toEqual(["linked", "mono", "own", "plain"]);
 
-  await using owned = await placementOf(example, { workspace: own });
-  await using alone = await placementOf(example, { workspace: plain });
+  await using owned = await placementOf(example, { kind: "directory", given: { workspace: own } });
+  await using alone = await placementOf(example, {
+    kind: "directory",
+    given: { workspace: plain },
+  });
   expect(owned.tree).toBe(realpathSync(own));
   expect(alone.tree).toBe(realpathSync(plain));
 });
@@ -830,14 +915,22 @@ test("the repository refusal is by the plug-in's markers: a workspace under .hg 
   const refused = (workspace: string, above: string): string =>
     `the workspace ${realpathSync(workspace)} is inside the repository at ${realpathSync(above)}, which the fence does not carry: name a workspace that is a repository or stands in none`;
 
-  await expect(placementOf(opencode, { workspace: underHg })).rejects.toThrow(refused(underHg, hg));
+  await expect(
+    placementOf(opencode, { kind: "directory", given: { workspace: underHg } }),
+  ).rejects.toThrow(refused(underHg, hg));
   for (const plugin of [codex, antigravity]) {
-    await using placed = await placementOf(plugin, { workspace: underHg });
+    await using placed = await placementOf(plugin, {
+      kind: "directory",
+      given: { workspace: underHg },
+    });
     expect(placed.tree).toBe(realpathSync(underHg));
   }
-  await expect(placementOf(antigravity, { workspace: underJj })).rejects.toThrow(
-    refused(underJj, jj),
-  );
-  await using placed = await placementOf(opencode, { workspace: underJj });
+  await expect(
+    placementOf(antigravity, { kind: "directory", given: { workspace: underJj } }),
+  ).rejects.toThrow(refused(underJj, jj));
+  await using placed = await placementOf(opencode, {
+    kind: "directory",
+    given: { workspace: underJj },
+  });
   expect(placed.tree).toBe(realpathSync(underJj));
 });

@@ -1248,3 +1248,8 @@ export function uncarriedValue(value: unknown): string | undefined {
 
   return out[0]?.why;
 }
+
+/** The harness home under a user home: the user home itself, since the store and the config both hang from HOME through the XDG directories. */
+export function homeUnder(userHome: string): string {
+  return userHome;
+}

@@ -36,8 +36,6 @@ import { encode as encodeEntities } from "html-entities";
 import { v5, v7 } from "uuid";
 import { modelOf, rootTrajectory } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { userGitPaths } from "../../../git/config.ts";
-import { repositoryAt } from "../../../git/repository.ts";
 import { type FilledProfile, fillProfile, rulesOf } from "../../../profile/measure/slots.ts";
 import type {
   LiveRequest,
@@ -67,15 +65,11 @@ import {
   type RequestProfiles,
   type SlotProse,
 } from "../../contract/harness/harness.ts";
-import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
-import { CONFIG_FILE, type HomeConfig, homeConfig } from "../config/file.ts";
+import { homeViewOf, type View, viewOf } from "../../contract/placement/view.ts";
+import type { Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import { type HomeConfig, homeConfig } from "../config/file.ts";
 import { layeredSettings } from "../config/layers.ts";
-import {
-  type ConfiguredSettings,
-  configuredHomePaths,
-  homeDiscovery,
-  projectTrust,
-} from "../config/settings.ts";
+import { type ConfiguredSettings, homeDiscovery, projectTrust } from "../config/settings.ts";
 import {
   type CheckoutTrust,
   checkoutTrustOf,
@@ -96,6 +90,7 @@ import {
 } from "../harness/records.ts";
 import { storedExemplar } from "../launch/catalog.ts";
 import { launchedProvider } from "../launch/launch.ts";
+import { placementPaths } from "../launch/placement.ts";
 import { zoneRule } from "../launch/zone.ts";
 import {
   type CatalogUpdate,
@@ -154,16 +149,14 @@ import {
   uuidSpelled,
 } from "../store/util.ts";
 import {
-  AGENTS_FILES,
-  AGENTS_SKILLS,
   type AgentsDelta,
   agentsDelta,
   exemplarBlock,
   findExemplarBlock,
+  INSTALLATION_FILE,
   previousAgents,
   skillsBlock,
   textParts,
-  USER_SKILLS,
 } from "./customizations.ts";
 import {
   askedModelFields,
@@ -258,7 +251,6 @@ const XML_FORM = "xml";
 // the window and the installation, the identity the thread resumes under (its originator, and its parent where it
 // has one), the turn metadata string and the settled effort; and the head, where Codex repeats the thread's id and
 // some metadata values as headers.
-const INSTALLATION_FILE = "installation_id";
 
 /**
  * Where Codex prints a slot: the model in the body's `model` and, as ASCII JSON, inside the turn metadata string;
@@ -392,6 +384,9 @@ interface TurnMetadata {
   readonly ids: TurnIds;
   readonly identity: ThreadIdentity;
   readonly home: string;
+
+  /** The view the home's installation file is read through (`homeViewOf`). */
+  readonly view: View;
   readonly model: string;
   /** The compaction this request is, with the reason Codex names where another than the recorded one (the previous model's `comp_hash_changed` or `model_downshift`; none keeps the live string's); undefined for an ordinary turn. */
   readonly compaction: { readonly reason: string | undefined } | undefined;
@@ -450,8 +445,8 @@ function threadIdentity(header: JsonObject): ThreadIdentity {
 // startup, so they refuse by name); the text trimmed as Rust trims it is a UUID in any spelling its parser takes,
 // posted canonical, and a missing, empty or malformed file gets a fresh v4 (Codex writes it into the file; the
 // derivation writes nothing).
-function installationId(home: string): string {
-  const text = strictText(join(home, INSTALLATION_FILE), "the home's installation_id");
+function installationId(view: View, home: string): string {
+  const text = strictText(view, join(home, INSTALLATION_FILE), "the home's installation_id");
 
   return (text === undefined ? undefined : uuidSpelled(trimWhiteSpace(text))) ?? randomUUID();
 }
@@ -472,7 +467,7 @@ function withReason(object: JsonObject, reason: string): JsonObject {
 function clientMetadata(live: JsonObject, turn: TurnMetadata): JsonObject {
   const { identity, home, model, compaction, effort, extras } = turn;
   const { threadId, turnId, windows, contextWindow } = turn.ids;
-  const installation = installationId(home);
+  const installation = installationId(turn.view, home);
   const window = `${threadId}:${windows}`;
   // A parent-owned thread posts no fork (`responses_metadata_template`, turn_metadata.rs L533-538; the ordinal
   // follows the fork, session.rs L857-859).
@@ -674,6 +669,9 @@ interface DerivedFrom {
   readonly profiles: FilledProfile;
   readonly slots: SlotValues;
   readonly placement: Placement;
+
+  /** The placement's view, made once per request: every file the derive reads, it reads through it. */
+  readonly view: View;
   readonly configured: ConfiguredSettings;
   readonly trust: CheckoutTrust;
 }
@@ -752,13 +750,19 @@ function windowPrefix(
 // What the host section has to list: nothing under `skills.include_instructions` off, else the placement's listing,
 // or none where it lists no skill (skillsBlock).
 function hostListing(from: DerivedFrom): HostListing {
-  const { profiles, slots, placement, configured } = from;
+  const { profiles, slots, placement, view, configured } = from;
   if (!configured.skillsListing) return { kind: "hidden" };
 
-  const text = skillsBlock(profiles, placement, slots, slotSite, RULES, {
-    budget: skillsBudget(configured, catalogWindow(profiles.filled)),
-    markers: configured.rootMarkers,
-  });
+  const text = skillsBlock(
+    profiles,
+    view,
+    placement,
+    { slots, render: slotSite, rules: RULES },
+    {
+      budget: skillsBudget(configured, catalogWindow(profiles.filled)),
+      markers: configured.rootMarkers,
+    },
+  );
 
   return text === undefined ? { kind: "empty" } : { kind: "listed", text };
 }
@@ -769,12 +773,11 @@ function deltaBlocks(
   from: DerivedFrom,
   opened = false,
 ): Omit<Delta, "catalog"> {
-  const { profiles, placement, configured, history, trust } = from;
+  const { profiles, placement, view, configured, history, trust } = from;
   const profile = profiles.filled;
   // A project the `projects` table marks untrusted loads no project document (`load_project_instructions` returns
   // before reading), whatever the budget.
-  const untrusted =
-    projectTrust(configured.projects, trustLookup(placement, trust)) === "untrusted";
+  const untrusted = projectTrust(configured.projects, trustLookup(view, trust)) === "untrusted";
   const skills = hostListing(from);
   const permissions = profileWorld(profile).permissions;
   const samePermissions =
@@ -800,6 +803,7 @@ function deltaBlocks(
   ];
   const agents = agentsDelta(
     previousAgents(history, stored, opened),
+    view,
     placement,
     untrusted ? 0n : configured.budget,
     configured.rootMarkers,
@@ -1399,27 +1403,31 @@ function requestFill(
   return { profiles: { marked: profile, filled }, named };
 }
 
-/** What a placement settles before anything is composed: the home's configuration, its settings, and the checkout trust. */
+/** What a placement settles before anything is composed: its view, the home's configuration, its settings, and the checkout trust. */
 interface ConfiguredPlacement {
+  readonly view: View;
   readonly config: HomeConfig;
   readonly configured: ConfiguredSettings;
   readonly trust: CheckoutTrust;
 }
 
-// The placement read once for a derive: the home's config.toml, the checkout trust, and the trusted project layers
-// the home alone decides; what any of them names that Codex would start outside the process (the home's hooks.json,
-// a run table or hooks.json of a layer) refuses first, since the derive starts none of it, and the settings are
-// then read off the home's table under the layers' keys.
+// The placement read once for a derive: the home's config.toml (read once, the home paths it names laid by the
+// view), the checkout trust, and the trusted project layers the home alone decides, loaded over the view; what any
+// of them names that Codex would start outside the process (the home's hooks.json, a run table or hooks.json of a
+// layer) refuses first, since the derive starts none of it, and the settings are then read off the home's table
+// under the layers' keys.
 function configuredPlacement(placement: Placement): ConfiguredPlacement {
-  const config = homeConfig(placement);
+  const config = homeConfig(viewOf(placement), placement);
+  const view = viewOf(placement, placementPaths(placement, config));
   const discovery = homeDiscovery(config);
-  const homeHooks = hooksFileBeside(placement.home);
-  const trust = checkoutTrustOf(placement);
-  const stack = trustedLayers(discovery, placement, trust);
-  const run = hooksFileRun(homeHooks, homeHooks) ?? projectLayerRun(stack, placement);
+  const trust = checkoutTrustOf(view);
+  const stack = trustedLayers(discovery, view, trust);
+  const run =
+    hooksFileRun(homeViewOf(view, placement), hooksFileBeside(placement.home)) ??
+    projectLayerRun(stack, view);
   if (run !== undefined) throw new ExternalRunError(run);
 
-  return { config, configured: layeredSettings(config, discovery, stack), trust };
+  return { view, config, configured: layeredSettings(config, discovery, stack), trust };
 }
 
 // A compaction's string takes no execution metadata (`compaction_responses_metadata_for_window`), so it settles no
@@ -1447,6 +1455,7 @@ interface RestoredThread {
   readonly profiles: FilledProfile;
   readonly baseText: string | undefined;
   readonly placement: Placement;
+  readonly view: View;
   readonly slots: SlotValues;
   readonly configured: ConfiguredSettings;
   readonly trust: CheckoutTrust;
@@ -1491,7 +1500,7 @@ function restoredThread(
     new Date().toISOString(),
   );
   const trajectory: AdmittedTrajectory = { ...root, steps };
-  const { config, configured, trust } = configuredPlacement(placement);
+  const { view, config, configured, trust } = configuredPlacement(placement);
   const threadId = threadIdOf(trajectory.trajectory_id);
   const plan = planLines(trajectory.steps, context, laterHeaderOrdinals(kept));
   const builder = new ItemBuilder(filled, { id: threadId, steps: trajectory.steps, context });
@@ -1517,6 +1526,7 @@ function restoredThread(
     profiles,
     baseText,
     placement,
+    view,
     slots,
     configured,
     trust,
@@ -1560,8 +1570,9 @@ function previousOf(thread: RestoredThread): PreviousCompaction | undefined {
 // is neither rendered nor judged for it), and the turn's own entries, in the live body of the turn's kind under
 // the thread's metadata.
 function composeRequest(thread: RestoredThread, under: Composed): Request {
-  const { document, trajectory, header, placement, slots, configured, trust, threadId, replay } =
+  const { document, trajectory, header, placement, view, slots, configured, trust, threadId } =
     thread;
+  const { replay } = thread;
   const { profiles, asked, model } = under;
   const { filled } = profiles;
   // A compaction runs before the world state is diffed (`run_pre_sampling_compact`), so the thread's runtime
@@ -1581,7 +1592,6 @@ function composeRequest(thread: RestoredThread, under: Composed): Request {
   // The session's instructions are the asked model's whatever model composes the request
   // (`get_prompt_base_instructions`, the session's; compact.rs reads them for the previous model's compaction too).
   const text = instructionsOf(thread.provenance, openingOf(thread.own.liveInput), thread.baseText);
-  const stored = replay.world;
   const switched =
     asked.type === "compact"
       ? undefined
@@ -1592,8 +1602,8 @@ function composeRequest(thread: RestoredThread, under: Composed): Request {
         );
   const injected = turnInjected(asked, filled, minted, switched, !replay.reference, () =>
     checkedDelta(
-      stored,
-      { document, trajectory, history, profiles, slots, placement, configured, trust },
+      replay.world,
+      { document, trajectory, history, profiles, slots, placement, view, configured, trust },
       { carried, behind: replay, opening },
     ),
   );
@@ -1615,6 +1625,7 @@ function composeRequest(thread: RestoredThread, under: Composed): Request {
     ids: turnIds(threadId, minted, replay),
     identity: threadIdentity(header),
     home: placement.home,
+    view: homeViewOf(view, placement),
     model,
     ...executionOf(asked, settled, under.reason),
     extras: configured.metadata,
@@ -1805,29 +1816,4 @@ function originated(parsed: Request, input: readonly OriginatedItem[]): Request 
       ),
     ),
   });
-}
-
-/**
- * What Codex reads under the homes for a request: its own skills (the system root under them), its AGENTS.md, its
- * installation id, and its config.toml under the harness home, the `.agents/skills` host root under the user home,
- * git's user-level files under the user home, which its git reads for the workspaces object (`userGitPaths`), and
- * the files that config.toml names under either home (`configuredHomePaths`). The home's hooks.json, which the
- * hooks page places beside config.toml, is laid too.
- *
- * @throws {Error} the home's config.toml is not TOML, or names a relative path that walks out of its home or a
- *   directory; a user-level git configuration names a path outside the user home
- */
-export function placementPaths(placement: Placement): readonly HomePath[] {
-  return [
-    { root: "home", path: USER_SKILLS },
-    ...AGENTS_FILES.map((path) => ({ root: "home", path }) as const),
-    { root: "home", path: INSTALLATION_FILE },
-    { root: "home", path: CONFIG_FILE },
-    { root: "home", path: hooksFileBeside("") },
-    { root: "userHome", path: AGENTS_SKILLS },
-    ...userGitPaths(placement.userHome, repositoryAt(placement.tree)).map(
-      (path) => ({ root: "userHome", path }) as const,
-    ),
-    ...configuredHomePaths(homeConfig(placement)),
-  ];
 }
