@@ -227,8 +227,10 @@ test("agy output that is not one JSON result refuses by name without echoing it,
       binary: { path: fake, version: "0.0.0" },
     });
 
-    await expect(run).rejects.toThrow("printed no JSON result");
-    await expect(run).rejects.not.toThrow("Updating");
+    // The whole diagnostic: the refusal names the conversation and nothing agy printed.
+    await expect(run).rejects.toThrow(
+      /^agy --conversation e0e0e0e0-e0e0-4e0e-8e0e-e0e0e0e0e0e0 printed no JSON result$/,
+    );
 
     // stderr's first non-blank line alone is the diagnostic: the rest of stderr and all of stdout stay out of it.
     writeFileSync(
@@ -258,8 +260,8 @@ test("continuous starts the conversation where the home lacks it, drives one str
   await withScratch(async (dir) => {
     const fake = join(dir, "agy");
     const log = join(dir, "log.txt");
-    // A stand-in agy: its arguments on the log's first line, each stdin line after; an assistant event, then a
-    // result event per line, the one naming `fail` an error object.
+    // A stand-in agy: its arguments on the log's first line, each stdin line after, and a marker once its input
+    // ends; an assistant event, then a result event per line, the one naming `fail` an error object.
     writeFileSync(
       fake,
       [
@@ -275,6 +277,7 @@ test("continuous starts the conversation where the home lacks it, drives one str
         '    *) echo \'{"event":"result","result":{"status":"SUCCESS"}}\';;',
         "  esac",
         "done",
+        `printf 'EOF\\n' >> ${JSON.stringify(log)}`,
         "",
       ].join("\n"),
       { mode: 0o755 },
@@ -291,24 +294,27 @@ test("continuous starts the conversation where the home lacks it, drives one str
       sessionId,
     };
 
+    // The measured argument sequence, spelled out: both stream switches, the permission switch, the conversation.
+    const args = `--input-format stream-json --output-format stream-json --dangerously-skip-permissions --conversation ${sessionId}`;
     const driven = await continuous(input);
     try {
       expect(existsSync(locate(home, sessionId))).toBe(true);
       await driven.turn("Hello.");
       await driven.turn("Again.");
       await driven.close();
+      // Read once close resolved and before kill: the marker after the loop stands only where the input's end let
+      // the loop finish and the process exit on its own.
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+        args,
+        ...["Hello.", "Again."].map((content) =>
+          JSON.stringify({ event: "user", message: { content } }),
+        ),
+        "EOF",
+      ]);
     } finally {
       await driven.kill();
     }
-    // The measured argument sequence, spelled out: both stream switches, the permission switch, the conversation.
-    const args = `--input-format stream-json --output-format stream-json --dangerously-skip-permissions --conversation ${sessionId}`;
     expect(continuousArgs(sessionId).join(" ")).toBe(args);
-    expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
-      args,
-      ...["Hello.", "Again."].map((content) =>
-        JSON.stringify({ event: "user", message: { content } }),
-      ),
-    ]);
 
     // A failed turn names the status and the error as agy gave it: a string as it is, any other value as JSON,
     // none at all where agy gave none.
