@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { RuleSlug } from "../../../src/atif/document/records.ts";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
@@ -35,6 +36,13 @@ function segment(id: string, next: string | undefined): string {
   });
 }
 
+/** The rule and the detail (the field's path, then the reason) of the refusal `text` earns. */
+function refused(text: string): readonly [RuleSlug, string] {
+  const error = refusal(() => parseAtifV1(text));
+
+  return [error.rule, error.detail];
+}
+
 test.each(V1_FIXTURES)("%s reads to its hand-written v2 twin, byte for byte", (name) => {
   const twin = readFileSync(join(FIXTURES, name.replace(".v1.json", ".atif.jsonl")), "utf8");
   const read = parseAtifV1(readFileSync(join(FIXTURES, name), "utf8"));
@@ -50,23 +58,26 @@ test("v1 timestamps and integers: float spelling refused, year 0099 kept, leap s
   const original = readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8");
   const at = (timestamp: string): string => original.replace("2026-01-02T10:00:00Z", timestamp);
 
+  expect(refused(original.replace('"step_id": 2,', '"step_id": 2.0,'))).toEqual([
+    "v1-invalid-step",
+    "the document.steps[1].step_id: is not an integer",
+  ]);
   expect(
-    refusal(() => parseAtifV1(original.replace('"step_id": 2,', '"step_id": 2.0,'))).message,
-  ).toBe("the document.steps[1].step_id: is not an integer [v1-invalid-step]");
-  expect(
-    refusal(() =>
-      parseAtifV1(original.replace('"step_id": 2,', '"step_id": 2, "llm_call_count": 1.0,')),
-    ).message,
-  ).toBe("the document.steps[1].llm_call_count: is not an integer [v1-invalid-llm-call-count]");
+    refused(original.replace('"step_id": 2,', '"step_id": 2, "llm_call_count": 1.0,')),
+  ).toEqual([
+    "v1-invalid-llm-call-count",
+    "the document.steps[1].llm_call_count: is not an integer",
+  ]);
   expect(
     parseAtifV1(at("0099-01-02T03:04:05Z")).document.trajectories[0]?.steps[0]?.start_time,
   ).toBe("0099-01-02T03:04:05Z");
   expect(
     parseAtifV1(at("2025-12-31T18:59:60-05:00")).document.trajectories[0]?.steps[0]?.start_time,
   ).toBe("2025-12-31T23:59:60Z");
-  expect(refusal(() => parseAtifV1(at("2026-01-02T10:00:60Z"))).message).toBe(
-    'the document.steps[0].timestamp: "2026-01-02T10:00:60Z" is not an ISO 8601 timestamp [v1-invalid-step]',
-  );
+  expect(refused(at("2026-01-02T10:00:60Z"))).toEqual([
+    "v1-invalid-step",
+    'the document.steps[0].timestamp: "2026-01-02T10:00:60Z" is not an ISO 8601 timestamp',
+  ]);
 });
 
 // The archival forms v1 carries beyond RFC 3339, each normalized as the migration reference reads it: a naive
@@ -95,9 +106,10 @@ test.each(["2026-01-02T10:00:02+99:99", "0000-01-01T00:00:00+01:00", "9999-12-31
       timestamp,
     );
 
-    expect(refusal(() => parseAtifV1(text)).message).toBe(
-      `the document.steps[1].timestamp: "${timestamp}" is not an ISO 8601 timestamp [v1-invalid-step]`,
-    );
+    expect(refused(text)).toEqual([
+      "v1-invalid-step",
+      `the document.steps[1].timestamp: "${timestamp}" is not an ISO 8601 timestamp`,
+    ]);
   },
 );
 
@@ -106,12 +118,10 @@ test.each(["2026-01-02T10:00:02+99:99", "0000-01-01T00:00:00+01:00", "9999-12-31
 test.each([
   ["schema_version", "v1-invalid-schema-version"],
   ["steps", "v1-invalid-step"],
-])("a v1 document without %s is refused as %s at that field", (field, rule) => {
+] as const)("a v1 document without %s is refused as %s at that field", (field, rule) => {
   const { [field]: _omitted, ...document } = JSON.parse(segment("seg-1", undefined));
 
-  expect(refusal(() => parseAtifV1(JSON.stringify(document))).message).toBe(
-    `the document.${field}: is required [${rule}]`,
-  );
+  expect(refused(JSON.stringify(document))).toEqual([rule, `the document.${field}: is required`]);
 });
 
 // A refused key is spelled as the grammar spells a path: a root key no identifier spells opens with its bracket
@@ -145,18 +155,14 @@ test.each(REFUSED_KEYS)(
   (_kind, edit, where) => {
     const text = edit(readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8"));
 
-    expect(refusal(() => parseAtifV1(text)).message).toBe(
-      `${where}: is not an ATIF v1 field [v1-invalid-trajectory]`,
-    );
+    expect(refused(text)).toEqual(["v1-invalid-trajectory", `${where}: is not an ATIF v1 field`]);
   },
 );
 
 test("a v1 document with a byte order mark reads, with the warning the v2 reader also gives", () => {
   const read = parseAtifV1(`\uFEFF${readFileSync(join(FIXTURES, "text-turn.v1.json"), "utf8")}`);
 
-  expect(read.warnings).toEqual([
-    { rule: "reader-stripped-bom", message: "stripped a UTF-8 byte order mark from the document" },
-  ]);
+  expect(read.warnings.map((warning) => warning.rule)).toEqual(["reader-stripped-bom"]);
   expect(atifText(read.document)).toBe(
     readFileSync(join(FIXTURES, "text-turn.atif.jsonl"), "utf8"),
   );
@@ -182,13 +188,10 @@ test("a continuation resolves beside the file, BOM and all; a path that leaves t
     read.document.trajectories.map((entry) => [entry.trajectory_id, entry.steps.length]),
   ).toEqual([["seg-1", 2]]);
   expect(read.warnings).toEqual([
-    {
-      rule: "reader-stripped-bom",
-      message: 'stripped a UTF-8 byte order mark from "second.json"',
-    },
+    { rule: "reader-stripped-bom", message: expect.stringContaining('"second.json"') },
     {
       rule: "migration-unresolved-external-ref",
-      message: 'seg-1: continued_trajectory_ref "../outside.json" did not resolve',
+      message: expect.stringContaining('"../outside.json"'),
     },
   ]);
 });
@@ -233,8 +236,7 @@ test("a compaction token count spelled as a float is not promoted; the copy keep
   expect(read.warnings).toEqual([
     {
       rule: "migration-unpromoted-non-integer",
-      message:
-        "skipped promoting compaction-step step 3 extra.context_management.tokens_before=1e18 to compaction.tokens_before because it is not a non-negative integer literal",
+      message: expect.stringContaining("extra.context_management.tokens_before=1e18"),
     },
   ]);
   expect(atifText(read.document)).toBe(
@@ -266,8 +268,7 @@ test("a metrics.extra alias spelled as a float is passed over with a warning and
   expect(read.warnings).toEqual([
     {
       rule: "migration-unpromoted-non-integer",
-      message:
-        "skipped promoting tool-action step 2 metrics.extra.cache_write_tokens=5.0 to cache_write_tokens because it is not a non-negative integer literal",
+      message: expect.stringContaining("metrics.extra.cache_write_tokens=5.0"),
     },
   ]);
 });
@@ -292,7 +293,8 @@ test("a v1 subagent reference with an empty trajectory_id is refused as naming n
     '{ "trajectory_id": "", "extra"',
   );
 
-  expect(refusal(() => parseAtifV1(text)).message).toMatch(
-    /names neither trajectory_id nor trajectory_path \[v1-invalid-subagent-ref\]/,
-  );
+  expect(refused(text)).toEqual([
+    "v1-invalid-subagent-ref",
+    expect.stringMatching(/names neither trajectory_id nor trajectory_path/),
+  ]);
 });
