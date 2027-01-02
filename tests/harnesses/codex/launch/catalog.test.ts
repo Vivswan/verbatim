@@ -60,29 +60,33 @@ const PLAIN_EXEMPLAR = {
   default_reasoning_level: "medium",
 };
 
-test("the printed catalog is read at the boundary: text that is no JSON, an entry short of a field, an empty list, or a level without its effort is refused by one message, and the fields past the schema (an entry's prose among them) are dropped", () => {
-  expect(codexCatalogOf(JSON.stringify(CATALOG))).toEqual({
-    models: [
-      {
-        slug: "gpt-9-plain",
-        visibility: "list",
-        use_responses_lite: false,
-        priority: 2,
-        supported_reasoning_levels: PLAIN_EXEMPLAR.supported_reasoning_levels,
-        default_reasoning_level: "medium",
-      },
-      LITE_ENTRY,
-      SHORT_ENTRY,
-    ],
-  });
-  expect(() => codexCatalogOf('{"models":[]}')).toThrow("is not its catalog");
-  expect(() => codexCatalogOf('{"models":[{"slug":"gpt-9"}]}')).toThrow("is not its catalog");
-  expect(() => codexCatalogOf("not json")).toThrow("is not its catalog");
-  const unnamed = JSON.stringify({
-    models: [{ ...CATALOG.models[1], supported_reasoning_levels: [{ level: "low" }] }],
-  });
-  expect(() => codexCatalogOf(unnamed)).toThrow("is not its catalog");
-});
+test(
+  "the printed catalog is read at the boundary: text that is no JSON, an entry short of a field, an empty list, or a level without its effort " +
+    "is refused as not its catalog, and the fields past the schema (an entry's prose among them) are dropped",
+  () => {
+    expect(codexCatalogOf(JSON.stringify(CATALOG))).toEqual({
+      models: [
+        {
+          slug: "gpt-9-plain",
+          visibility: "list",
+          use_responses_lite: false,
+          priority: 2,
+          supported_reasoning_levels: PLAIN_EXEMPLAR.supported_reasoning_levels,
+          default_reasoning_level: "medium",
+        },
+        LITE_ENTRY,
+        SHORT_ENTRY,
+      ],
+    });
+    expect(() => codexCatalogOf('{"models":[]}')).toThrow("is not its catalog");
+    expect(() => codexCatalogOf('{"models":[{"slug":"gpt-9"}]}')).toThrow("is not its catalog");
+    expect(() => codexCatalogOf("not json")).toThrow("is not its catalog");
+    const unnamed = JSON.stringify({
+      models: [{ ...CATALOG.models[1], supported_reasoning_levels: [{ level: "low" }] }],
+    });
+    expect(() => codexCatalogOf(unnamed)).toThrow("is not its catalog");
+  },
+);
 
 test("the catalog exemplar of a model is its slug, its efforts in the catalog's order without their prose, and its default, each where the entry has it; a string no entry resolves keeps its slug with no level", () => {
   const catalog = codexCatalogOf(JSON.stringify(CATALOG));

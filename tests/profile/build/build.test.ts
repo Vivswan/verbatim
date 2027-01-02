@@ -974,7 +974,7 @@ test.concurrent(
   "a profile that cannot be filled fails the build with the fill's own error, never as a derive gap; the exact build, whose renderer answers, is the control",
   async () => {
     await expect(buildProfile(input(failingFill()))).rejects.toThrow(
-      "the prompt marks {model}, a spelling of the model slot this harness never prints",
+      new Error("the prompt marks {model}, a spelling of the model slot this harness never prints"),
     );
 
     const profile = await exactBuild();

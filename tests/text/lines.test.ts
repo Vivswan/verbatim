@@ -103,7 +103,9 @@ test("namedLines maps LineTooLongError from the first draw and a later one, pass
   await expect(Array.fromAsync(namedLines(tooLong(["a", "b"]), name))).rejects.toThrow(
     "file.jsonl:3: a line of more than 8 UTF-16 code units",
   );
-  await expect(Array.fromAsync(namedLines(broken(), name))).rejects.toThrow("the disk went away");
+  await expect(Array.fromAsync(namedLines(broken(), name))).rejects.toThrow(
+    new Error("the disk went away"),
+  );
 
   using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-lines-"));
   const file = join(dir.path, "rows.jsonl");

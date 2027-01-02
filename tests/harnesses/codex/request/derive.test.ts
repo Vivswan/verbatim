@@ -27,7 +27,11 @@ import {
   type StepExtension,
 } from "../../../../src/harnesses/codex/harness/records.ts";
 import { placementPaths } from "../../../../src/harnesses/codex/launch/placement.ts";
-import { deriveRequest, slotSite } from "../../../../src/harnesses/codex/request/derive.ts";
+import {
+  deriveRequest,
+  OWN_SLOT_RULES,
+  slotSite,
+} from "../../../../src/harnesses/codex/request/derive.ts";
 import { fragmentHash } from "../../../../src/harnesses/codex/resumed/updates.ts";
 import { read } from "../../../../src/harnesses/codex/session/read.ts";
 import { extensionOf } from "../../../../src/harnesses/codex/store/util.ts";
@@ -1417,7 +1421,7 @@ test("a profile marking the zone, derived with no zone value, is refused in the 
       PLACEMENT,
       RECORDED,
     ),
-  ).toThrow("no value for the timezone slot: the IANA zone the root names, as Codex reads it");
+  ).toThrow(new Error(`no value for the timezone slot: ${OWN_SLOT_RULES.timezone.note}`));
 });
 
 // The clock tool's two sentences name UTC whatever the zone (tools/handlers/current_time.rs at the tag), both under

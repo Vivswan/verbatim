@@ -434,8 +434,10 @@ test("a record the engine refuses to spell as one string comes in pieces that co
 test("a trajectory streamed under one numbering with a header declaring another is refused by the staged writer and by the fold alike", async () => {
   await expect(
     buffer(Readable.from(serializeAtifStream(misnumberedStream(), false))),
-  ).rejects.toThrow(MISNUMBERED_REFUSAL);
-  await expect(sessionDocumentOf(misnumberedStream())).rejects.toThrow(MISNUMBERED_REFUSAL);
+  ).rejects.toThrow(new Error(MISNUMBERED_REFUSAL));
+  await expect(sessionDocumentOf(misnumberedStream())).rejects.toThrow(
+    new Error(MISNUMBERED_REFUSAL),
+  );
 });
 
 // A refusal mid-way must return the store's generators, or what they hold open (a session file's handle in the

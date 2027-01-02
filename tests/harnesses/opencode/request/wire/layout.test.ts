@@ -360,7 +360,7 @@ test(
         { type: "user", text: "More." },
         place,
       ),
-    ).toThrow("Anthropic Messages does not know how to round-trip server tool result for read");
+    ).toThrow(/^Anthropic Messages does not know how to round-trip server tool result for read$/);
 
     const woven = underResponses(
       response(2, [

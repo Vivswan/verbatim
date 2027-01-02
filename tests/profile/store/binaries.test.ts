@@ -149,7 +149,7 @@ test("a fetch that fails leaves nothing under binaries/, not its staging sibling
   const fetched: string[] = [];
 
   await expect(cachedBinary(offline, "9.9.4", root, () => {})).rejects.toThrow(
-    "the registry is unreachable",
+    new Error("the registry is unreachable"),
   );
   expect(await readdir(dirname(folder))).toEqual([]);
 
