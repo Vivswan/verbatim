@@ -1,7 +1,7 @@
 {
-  // The library's type declarations: tsc's own emit over the api entry's closure, against Node's types alone as the
-  // node floor is, written under the directory the build names with --declarationDir. An ambient declaration for a
-  // package that ships none is reached by no import, so it is listed beside the entry.
+  // The library's declaration emit, against Node's types alone as the node floor is; scripts/build.ts rolls the
+  // entry's declarations up from it. An ambient declaration for a package that ships none is reached by no import,
+  // so it is listed beside the entry.
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": false,

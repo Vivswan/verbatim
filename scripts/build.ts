@@ -1,18 +1,30 @@
 // Bundles what the package ships, scripts/bundle_entries.ts's list: the programs (the bin and the sandbox's scripts),
 // one file each for node with every import inlined, at the paths src/sandbox/process/util.ts resolves a shipped
-// script by; the library entry the same way, without the program banner; and the library's type declarations, tsc's
-// own emit over the entry's closure under dist/types/. The version is not in a bundle: src/cli/app/version.ts reads the
-// package.json above it at run time, one level up from the bundle and three from the checkout.
+// script by; the library entry the same way, without the program banner; and the library's one declaration file at
+// the path package.json's exports map names, the declarations the public surface reaches and nothing else. The
+// version is not in a bundle: src/cli/app/version.ts reads the package.json above it at run time, one level up from
+// the bundle and three from the checkout.
 //
-// package.json's dependencies are the packages the bundles leave to run time, so the build reads the import records
-// each output keeps and refuses when the two lists differ: nothing is left today, and every package the code imports
-// is a devDependency. @vercel/nft reads the records from the written outputs: Bun's metafile lists no imports on an
-// output, an external one included.
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+// package.json's dependencies are the packages the bundles leave to run time and the declaration file leaves to the
+// consumer's type checker, so the build reads the imports each output keeps and refuses when the lists differ: nothing
+// is left today, and every package the code imports is a devDependency. @vercel/nft reads the records from the written
+// bundles: Bun's metafile lists no imports on an output, an external one included.
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { isBuiltin } from "node:module";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { nodeFileTrace } from "@vercel/nft";
 import { parse } from "parse-package-name";
+import { build } from "rolldown";
+import { parseSync, Visitor } from "rolldown/utils";
+import { dts } from "rolldown-plugin-dts";
 import manifest from "../package.json" with { type: "json" };
 import { pathsUnder } from "../src/shared/fs.ts";
 import {
@@ -26,13 +38,18 @@ import {
 } from "./bundle_entries.ts";
 
 const DIST = join(REPO_ROOT, "dist");
-const TSC = join(REPO_ROOT, "node_modules", ".bin", "tsc");
+const API_ENTRY = join(SRC, "api", "entry", "index.ts");
 const LIBRARY_TSCONFIG = join(REPO_ROOT, "tsconfig.library.json");
 const PROGRAM_FILES = PROGRAMS.map((name) => `${name}.js`);
 const LIBRARY_FILE = `${LIBRARY}.js`;
 const TYPES = "types";
 const TYPES_ENTRY = `${TYPES}/api/entry/index.d.ts`;
-const EXPECTED = [...PROGRAM_FILES, LIBRARY_FILE].sort();
+const EXPECTED = [...PROGRAM_FILES, LIBRARY_FILE, TYPES_ENTRY].sort();
+// Each shipped output's imports, as the drift names them.
+const OUTPUTS = [
+  ["bundles", "the bundles import"],
+  ["declarations", "the declaration file imports"],
+] as const;
 
 // js-yaml 3 requires esprima inside a try, through an aliased `require`, for its `!!js/function` type, which
 // gray-matter's safeLoad schema never reaches; the built program runs without it, so the specifier is no dependency.
@@ -81,20 +98,67 @@ export async function externalImports(paths: readonly string[]): Promise<string[
   return [...specifiers].sort();
 }
 
-/** One line per package on one side alone: an imported package `declared` does not name, and a declared name no specifier in `imports` belongs to. */
-export function dependencyDrift(declared: readonly string[], imports: readonly string[]): string[] {
-  const imported = new Set(imports.map((specifier) => parse(specifier).name));
+// A specifier a consumer resolves as a package or a builtin: neither relative nor absolute.
+function isBare(specifier: string): boolean {
+  return !specifier.startsWith(".") && !isAbsolute(specifier);
+}
+
+/**
+ * The packages the declaration text `code` names, node's builtins left out, sorted: its import declarations, its
+ * re-exports from a module, and its inline `import("pkg")` types, which TypeScript emits for an inferred type from a
+ * package and the rollup leaves as written, outside its chunk's import list. Text the parser cannot read is refused,
+ * never an empty list.
+ *
+ * @throws {Error} the parser reported an error
+ */
+export function declarationImports(code: string): string[] {
+  const { program, module, errors } = parseSync("index.d.ts", code);
+  if (errors.length > 0) {
+    const messages = errors.map((error) => error.message);
+    throw new Error(`the declaration text does not parse:\n${messages.join("\n")}`);
+  }
+
+  const specifiers = new Set(
+    module.staticImports.map((statement) => statement.moduleRequest.value),
+  );
+  for (const entry of module.staticExports.flatMap((statement) => statement.entries)) {
+    if (entry.moduleRequest !== null) specifiers.add(entry.moduleRequest.value);
+  }
+  new Visitor({
+    TSImportType(node) {
+      specifiers.add(node.source.value);
+    },
+  }).visit(program);
+
+  return [...specifiers].filter((specifier) => isBare(specifier) && !isBuiltin(specifier)).sort();
+}
+
+/** The packages the shipped outputs import, by output: the bundles' run-time imports and the declaration file's type imports. */
+export interface ShippedImports {
+  readonly bundles: readonly string[];
+  readonly declarations: readonly string[];
+}
+
+/** One line per package on one side alone: a package an output imports that `declared` does not name, by that output, and a declared name no output imports. */
+export function dependencyDrift(declared: readonly string[], imports: ShippedImports): string[] {
   const named = new Set(declared);
-  const unlisted = [...imported.difference(named)].sort();
+  const imported = new Set<string>();
+  const unlisted: string[] = [];
+  for (const [output, verb] of OUTPUTS) {
+    const names = [...new Set(imports[output].map((specifier) => parse(specifier).name))].sort();
+    for (const name of names) {
+      imported.add(name);
+      if (!named.has(name))
+        unlisted.push(`${verb} ${name}, which package.json's dependencies do not list`);
+    }
+  }
   const unused = [...named.difference(imported)].sort();
 
   return [
-    ...unlisted.map(
-      (name) => `the bundles import ${name}, which package.json's dependencies do not list`,
-    ),
+    ...unlisted,
     ...unused.map(
       (name) =>
-        `package.json's dependencies list ${name}, which the bundles inline or never import`,
+        `package.json's dependencies list ${name}, which the outputs inline or never import`,
     ),
   ];
 }
@@ -124,20 +188,59 @@ export async function bundle(
   return result.outputs.map((artifact) => resolve(outdir, artifact.path));
 }
 
-function emitDeclarations(outdir: string): void {
-  const argv = [
-    process.execPath,
-    TSC,
-    "-p",
-    LIBRARY_TSCONFIG,
-    "--declarationDir",
-    join(outdir, TYPES),
-  ];
-  const tsc = Bun.spawnSync(argv, { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" });
-  if (tsc.exitCode !== 0) {
-    process.stderr.write(`${tsc.stdout}${tsc.stderr}`);
-    fail("declaration emit failed");
+/**
+ * Writes the package's one declaration file at `TYPES_ENTRY` under `outdir` and returns the packages it names.
+ * Every bare specifier is external, so a third-party type the surface re-exports stays an import of that package,
+ * never an inlined copy; a warning from the rollup is a reading left incomplete: refused.
+ */
+async function emitDeclarations(outdir: string): Promise<string[]> {
+  const warnings: string[] = [];
+  const warned = (...message: unknown[]) => warnings.push(message.join(" "));
+  const { output } = await build({
+    input: API_ENTRY,
+    external: isBare,
+    onLog: (level, log) => {
+      if (level === "warn") warned(log.message);
+    },
+    // The timings advisory is a warning about this build's own plugin, not about the declarations.
+    checks: { bundlerTimings: false },
+    plugins: [
+      dts({
+        dtsOnly: true,
+        generator: "tsgo",
+        tsconfig: LIBRARY_TSCONFIG,
+        typecheck: true,
+        // The plugin's info line, the compiler it emits with, stays out of the build's file list.
+        logger: { info: () => undefined, warn: warned, error: warned },
+      }),
+    ],
+    write: false,
+    output: { format: "es" },
+  }).catch((error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    return fail("declaration emit failed");
+  });
+  const [rolled, ...others] = output;
+  if (warnings.length > 0 || others.length > 0) {
+    fail(
+      "the declaration rollup is incomplete",
+      ...warnings,
+      ...others.map((chunk) => chunk.fileName),
+    );
   }
+
+  const entry = join(outdir, TYPES_ENTRY);
+  mkdirSync(dirname(entry), { recursive: true });
+  writeFileSync(entry, rolled.code);
+
+  // The rollup's own import list is the reading's control: an import it lists that the reading missed is a gap in the reading.
+  const named = declarationImports(rolled.code);
+  const missed = rolled.imports.filter(
+    (specifier) => isBare(specifier) && !isBuiltin(specifier) && !named.includes(specifier),
+  );
+  if (missed.length > 0) fail("the declaration reading missed the rollup's own imports", ...missed);
+
+  return named;
 }
 
 if (import.meta.main) {
@@ -157,23 +260,21 @@ if (import.meta.main) {
 
   const outputs: string[] = [];
   for (const shipped of await bundles()) outputs.push(...(await bundle(outdir, shipped)));
-  const drift = dependencyDrift(Object.keys(manifest.dependencies), await externalImports(outputs));
+  const bundled = await externalImports(outputs);
+  const declarations = await emitDeclarations(outdir);
+  const drift = dependencyDrift(Object.keys(manifest.dependencies), {
+    bundles: bundled,
+    declarations,
+  });
   if (drift.length > 0) fail(...drift);
-  emitDeclarations(outdir);
 
   const built = pathsUnder(outdir, (entry) => entry.isFile());
-  const emitted = built.filter((file) => !file.startsWith(`${TYPES}/`));
-  const declarations = built.filter((file) => file.startsWith(`${TYPES}/`));
-  if (emitted.join("\n") !== EXPECTED.join("\n")) {
-    fail(`expected ${EXPECTED.join(", ")}, got ${emitted.join(", ")}`);
-  }
-  if (!declarations.includes(TYPES_ENTRY) || declarations.some((file) => !file.endsWith(".d.ts"))) {
-    fail(`expected ${TYPES_ENTRY} and declarations alone under ${TYPES}/`);
+  if (built.join("\n") !== EXPECTED.join("\n")) {
+    fail(`expected ${EXPECTED.join(", ")}, got ${built.join(", ")}`);
   }
 
   for (const file of PROGRAM_FILES) chmodSync(join(outdir, file), 0o755);
-  for (const file of [...emitted, TYPES_ENTRY]) {
+  for (const file of built) {
     process.stdout.write(`${file} ${statSync(join(outdir, file)).size} bytes\n`);
   }
-  process.stdout.write(`${TYPES}/ ${declarations.length} declaration files\n`);
 }

@@ -1,8 +1,9 @@
 // npm ships dist/ alone, and a program running from it resolves a shipped script at dist/<path under src>.js, so a
-// published package whose dist/ lacks a script has no executable to run; the library entry and its declarations
-// ship beside them, at the paths package.json's exports map names. Its dependencies are the packages the bundles
-// leave to run time, so the build refuses a list that differs from the outputs' import records. Each program starts
-// under node, the runtime the package ships for; a start under bun, the test runner, proves nothing about it.
+// published package whose dist/ lacks a script has no executable to run; the library entry and its one declaration
+// file ship beside them, at the paths package.json's exports map names. Its dependencies are the packages the bundles
+// leave to run time and the declaration file leaves to the consumer's type checker, so the build refuses a list that
+// differs from the outputs' imports. Each program starts under node, the runtime the package ships for; a start under
+// bun, the test runner, proves nothing about it.
 import { aroundAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
   copyFileSync,
@@ -17,9 +18,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
+import { parseSync } from "rolldown/utils";
 import manifest from "../../../package.json" with { type: "json" };
-import { dependencyDrift, externalImports } from "../../../scripts/build.ts";
+import { declarationImports, dependencyDrift, externalImports } from "../../../scripts/build.ts";
 import { GIT_WORKER_SCRIPT } from "../../../src/git/sync.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
@@ -51,10 +53,16 @@ const PROGRAMS = ["cli.js", ...SCRIPTS.map((name) => `${name}.js`)];
 // relative to that root: the old programs ran on it (the inner one to an unknown harness, the command one to a type
 // error) where the codecs refuse it by name before anything runs.
 const FOREIGN_INPUT = "foreign.json";
-// A consumer of the published declarations through the exports map's types path, as the map spells it, on the
-// ES2025 lib with Node's types alone, the declarations it loads checked.
+// Every name the entry exports, type exports and renames included, so the consumer names each one and a name the
+// rollup lost reads red.
+const ENTRY = join(REPO_ROOT, "src", "api", "entry", "index.ts");
+const EXPORTED = parseSync(ENTRY, readFileSync(ENTRY, "utf8"))
+  .module.staticExports.flatMap((statement) => statement.entries)
+  .flatMap((entry) => entry.exportName.name ?? []);
+// A consumer of the shipped declaration file through the exports map's types path, as the map spells it, on the
+// ES2025 lib with Node's types alone, the file checked.
 const CONSUMER = [
-  `import type { JsonValue, NumberLiteral } from "${manifest.exports["."].types}";`,
+  `import type { ${EXPORTED.join(", ")} } from "${manifest.exports["."].types}";`,
   "",
   'export const literal: NumberLiteral["rawJSON"] | undefined = undefined;',
   "export const value: JsonValue = 1;",
@@ -89,6 +97,22 @@ const OUTPUT = [
   'var tar = __require("tar");',
   'var lazy = () => import("yaml");',
   "export { equal, fs, lazy, other, paths, readFileSync, tar, which };",
+  "",
+].join("\n");
+// A rolled declaration as the plugin writes one. Its inline import types and re-exports escape the chunk's import
+// list, and each form names a different package, so a form the reading misses reads as a missing name.
+const DECLARATION = [
+  'import { Stats } from "node:fs";',
+  'import type { Options } from "csv-parse";',
+  'export type * from "smol-toml";',
+  'export type { Change } from "diff";',
+  'export declare function parsed(): import("yaml").Document.Parsed<string>;',
+  'export declare function lines(): import("js-jsonl").Reader;',
+  "export interface Reading {",
+  "  readonly stats: Stats;",
+  "  readonly options: Options;",
+  '  readonly inner: import("./inner.js").Inner;',
+  "}",
   "",
 ].join("\n");
 
@@ -170,13 +194,12 @@ describe("the built package", () => {
     return runCollectedSync(argv, { cwd: root, env: process.env });
   }
 
-  test("the build emits the cli, every script the sandbox resolves and the library, the programs executable under the shebang, and the declarations where the exports map points", () => {
+  test("the build emits the cli, every script the sandbox resolves, the library and its one declaration file where the exports map points, the programs executable under the shebang", () => {
     const built = pathsUnder(dist, (entry) => entry.isFile());
     const exported = manifest.exports["."];
+    const mapped = [exported.default, exported.types].map((path) => posix.relative("dist", path));
 
-    expect(built.filter((file) => !file.startsWith("types/"))).toEqual(
-      [...PROGRAMS, "index.js"].sort(),
-    );
+    expect(built).toEqual([...PROGRAMS, ...mapped].sort());
     for (const file of PROGRAMS) {
       const path = join(dist, file);
       expect(statSync(path).mode & EXECUTABLE).toBe(EXECUTABLE);
@@ -184,12 +207,6 @@ describe("the built package", () => {
     }
     expect(readFileSync(join(dist, "index.js"), "utf8").startsWith(SHEBANG)).toBe(false);
     expect(statSync(join(dist, "index.js")).mode & EXECUTABLE).toBe(0);
-    expect(
-      built.filter((file) => file.startsWith("types/")).every((file) => file.endsWith(".d.ts")),
-    ).toBe(true);
-    for (const path of [exported.types, exported.default]) {
-      expect(existsSync(join(root, path))).toBe(true);
-    }
   });
 
   // The bundle ships no sources, so the derive digests it reads are the build's stamp: each output's text pairs each
@@ -209,10 +226,9 @@ describe("the built package", () => {
   });
 
   // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,
-  // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the declarations the
-  // entry reaches, in a scratch of its own that links the shared dist. The rest of dist/types/ is the entry's
-  // implementation closure, which no consumer loads through the exports map.
-  test("the declarations a consumer reaches from the exports map's types path compile on ES2025 with Node's types alone", () => {
+  // es2026.json's) passes here and fails every consumer on ES2025; one such consumer compiles the shipped file, in a
+  // scratch of its own that links the shared dist.
+  test("the shipped declaration file compiles on ES2025 with Node's types alone, every name the entry exports reachable from it", () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
     symlinkSync(join(REPO_ROOT, "node_modules"), join(scratch.path, "node_modules"));
     symlinkSync(dist, join(scratch.path, "dist"));
@@ -244,7 +260,7 @@ test("every program the build emits has a case that starts it", () => {
 });
 
 // The gate's controls; the build above is its positive case on the real bundles and the real list.
-test("the reading keeps an output's package specifiers, bun's require binding included, drops builtins and a string holding a require, refuses an output it cannot parse, and the drift names each package once", async () => {
+test("the reading keeps an output's package specifiers, bun's require binding included, drops builtins and a string holding a require, refuses an output it cannot parse, and the drift names each package once by its output", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
   const output = join(scratch.path, "cli.js");
   const broken = join(scratch.path, "broken.js");
@@ -255,15 +271,30 @@ test("the reading keeps an output's package specifiers, bun's require binding in
   const imports = await externalImports([output]);
 
   expect(imports).toEqual(["@scope/pkg/other", "@scope/pkg/sub", "tar", "which", "yaml"]);
-  expect(dependencyDrift(["@scope/pkg", "tar", "which", "yaml"], imports)).toEqual([]);
-  expect(dependencyDrift(["which"], imports)).toEqual([
+  const shipped = { bundles: imports, declarations: ["js-jsonl", "yaml"] };
+
+  expect(dependencyDrift(["@scope/pkg", "js-jsonl", "tar", "which", "yaml"], shipped)).toEqual([]);
+  expect(dependencyDrift(["which"], shipped)).toEqual([
     "the bundles import @scope/pkg, which package.json's dependencies do not list",
     "the bundles import tar, which package.json's dependencies do not list",
     "the bundles import yaml, which package.json's dependencies do not list",
+    "the declaration file imports js-jsonl, which package.json's dependencies do not list",
+    "the declaration file imports yaml, which package.json's dependencies do not list",
   ]);
-  expect(dependencyDrift(["@scope/pkg", "diff", "tar", "which", "yaml"], imports)).toEqual([
-    "package.json's dependencies list diff, which the bundles inline or never import",
+  expect(
+    dependencyDrift(["@scope/pkg", "diff", "js-jsonl", "tar", "which", "yaml"], shipped),
+  ).toEqual(["package.json's dependencies list diff, which the outputs inline or never import"]);
+});
+
+test("the declaration reading keeps a package named by an import declaration, a re-export or an inline import type, drops builtins and relative modules, and refuses text it cannot parse", () => {
+  expect(declarationImports(DECLARATION)).toEqual([
+    "csv-parse",
+    "diff",
+    "js-jsonl",
+    "smol-toml",
+    "yaml",
   ]);
+  expect(() => declarationImports("export declare function f(;;;")).toThrow("does not parse");
 });
 
 /**

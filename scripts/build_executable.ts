@@ -100,7 +100,7 @@ async function writeAssets(out: string): Promise<ReadonlyMap<string, string>> {
   const [programs] = await bundles();
   if (programs === undefined) fail("the bundle list names no programs");
   const outputs = await bundle(dist, programs);
-  const drift = dependencyDrift([], await externalImports(outputs));
+  const drift = dependencyDrift([], { bundles: await externalImports(outputs), declarations: [] });
   if (drift.length > 0) fail(drift.join("\n"));
   const declared = { name: manifest.name, version: manifest.version, type: "module" };
   writeFileSync(join(root, MANIFEST_ASSET), `${JSON.stringify(declared)}\n`);
