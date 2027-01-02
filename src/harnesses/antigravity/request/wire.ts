@@ -129,6 +129,14 @@ const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 const BYTE_STEP = 1024;
 const BYTE_COUNT = /^(?:0|[1-9]\d*)$/;
 
+// One decimal, a tie to the even digit as Go's %.1f prints it: a count over a power of two is exact in a double.
+const BYTE_DECIMAL = new Intl.NumberFormat("en-US", {
+  roundingMode: "halfEven",
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+  useGrouping: false,
+});
+
 // agy lists the scope items a user step's record mentions beside its text, in the item order; a slash command is
 // listed by its name with the text agy shows the model for it (measured on 1.6.5 with one and two commands).
 const MENTIONS_HEADER =
@@ -678,17 +686,7 @@ function humanBytes(bytes: number): string {
   while (unit < BYTE_UNITS.length - 1 && bytes >= BYTE_STEP ** (unit + 1)) unit += 1;
   if (unit === 0) return `${bytes} B`;
 
-  // Twenty times the value is exact where the division by a power of two terminates, so a tie is an odd count of
-  // twentieths, settled to the even tenth; anything else is nearer one tenth than the other.
-  const scale = BYTE_STEP ** unit;
-  const twentieths = (bytes * 20) / scale;
-  const lower = (twentieths - 1) / 2;
-  const tenths =
-    Number.isInteger(twentieths) && twentieths % 2 === 1
-      ? lower + (lower % 2)
-      : Math.round((bytes * 10) / scale);
-
-  return `${(tenths / 10).toFixed(1)} ${BYTE_UNITS[unit]}`;
+  return `${BYTE_DECIMAL.format(bytes / BYTE_STEP ** unit)} ${BYTE_UNITS[unit]}`;
 }
 
 // The line agy appends to a kept image result's text under a chat-completions gateway, where the image itself is
