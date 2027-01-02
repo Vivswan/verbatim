@@ -5,7 +5,7 @@
 // identity the plug-in declares (keyFileName, the store's own spelling), so the two routes of a string never share an
 // entry.
 // The two digests are the ones the build writes into the profile, what `profile build` keeps a stored one by.
-// probeDigest (src/profile/build/build.ts) hashes, under the model: the probe suites, the dialect, the suite
+// probeDigest (src/profile/store/digest.ts) hashes, under the model: the probe suites, the dialect, the suite
 // trajectories and members, the slot rules' identity, the unstable-span leaves, the declared providers and the
 // continuous-history derivations.
 // rulesDigest (src/harnesses/contract/harness/rules.ts) hashes every source the plug-in's harness.ts and the measure
@@ -18,7 +18,7 @@ import { readFileSync } from "node:fs";
 import { Argument, Command } from "commander";
 import { rulesDigest } from "../src/harnesses/contract/harness/rules.ts";
 import { printHarnessRef } from "../src/harnesses/contract/records/records.ts";
-import { probeDigest } from "../src/profile/build/build.ts";
+import { probeDigest } from "../src/profile/store/digest.ts";
 import {
   cacheRoot,
   type Fence,

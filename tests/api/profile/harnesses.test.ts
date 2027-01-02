@@ -25,8 +25,8 @@ import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { INSTALLED, printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
-import { probeDigest } from "../../../src/profile/build/build.ts";
 import { cachedBinary } from "../../../src/profile/store/binaries.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import {
   binaryDir,
   cacheRoot,

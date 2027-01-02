@@ -26,7 +26,7 @@ import {
   TOOLS_FILE,
 } from "../../../../src/harnesses/example/harness/records.ts";
 import { renderSessionFile } from "../../../../src/harnesses/example/session/write.ts";
-import { probeDigest } from "../../../../src/profile/build/build.ts";
+import { probeDigest } from "../../../../src/profile/store/digest.ts";
 import {
   type LiveRequests,
   PROBE_MODEL,

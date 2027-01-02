@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
-import { COMPACTION_KIND, unmeasuredCompaction } from "../../../src/profile/build/build.ts";
+import { COMPACTION_KIND, unmeasuredCompaction } from "../../../src/profile/build/gaps.ts";
 import type { ProbeSuite } from "../../../src/profile/probe/runner/records.ts";
 import { compactsRemotely } from "../../../src/profile/probe/runner/run.ts";
 import { PROBE_MODEL, printKeyModel } from "../../../src/profile/store/records.ts";

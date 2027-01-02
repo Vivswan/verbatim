@@ -65,7 +65,7 @@ import {
   sweepStaleHomes,
 } from "../../../scripts/run_tests.ts";
 import { socketPathLength } from "../../../src/harnesses/opencode/launch/launch.ts";
-import { MOST_SANDBOXES } from "../../../src/profile/build/build.ts";
+import { MOST_SANDBOXES } from "../../../src/profile/build/pool.ts";
 import { runtimeAbsent } from "../../../src/sandbox/fence/backends/container.ts";
 import { toolAbsent } from "../../../src/sandbox/fence/select/util.ts";
 import { RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";

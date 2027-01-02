@@ -1,5 +1,5 @@
 // The derive rules' identity: a digest of the repository sources a derive runs, which every profile records as
-// `rules_digest`, so an edited rule rebuilds a stored profile on first use or refuses it (build.ts, staleDigests).
+// `rules_digest`, so an edited rule rebuilds a stored profile on first use or refuses it (store/digest.ts, staleDigests).
 //
 // The sources are the entries and what they import, transitively: the plug-in's harness.ts (the plug-in as it runs,
 // its launch included, since the profile was measured under that launch) and every module under profile/measure and
@@ -18,7 +18,7 @@
 //
 // A checkout parses through the installed typescript's own process. The bundle never loads this module:
 // scripts/bundle_entries.ts stamps the digests in its place. The cases sit beside the probe digest's in
-// tests/profile/build/build.test.ts, the bundle's control in tests/scripts/build/build.test.ts.
+// tests/profile/store/digest.test.ts, the bundle's control in tests/scripts/build/build.test.ts.
 import { createHash, type Hash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";

@@ -4,8 +4,8 @@ import { uniq } from "es-toolkit";
 import type { Harness } from "../../harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
 import type { HarnessRef } from "../../harnesses/contract/records/records.ts";
-import { concurrencyOf } from "../../profile/build/build.ts";
 import { checkProfile, type Drift } from "../../profile/build/check.ts";
+import { concurrencyOf } from "../../profile/build/pool.ts";
 import {
   buildProfiles,
   type ProfileBuildOutcome,

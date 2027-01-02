@@ -14,7 +14,7 @@ import { readTrajectory } from "../../../../src/harnesses/antigravity/session/re
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { variedLeaves } from "../../../../src/profile/build/build.ts";
+import { variedLeaves } from "../../../../src/profile/build/variation.ts";
 import { alignRequest, compareRequests } from "../../../../src/profile/measure/compare.ts";
 import { spanNamer } from "../../../../src/profile/measure/unstable.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";

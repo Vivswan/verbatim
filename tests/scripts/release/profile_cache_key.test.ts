@@ -11,7 +11,7 @@ import { parse } from "yaml";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { probeDigest } from "../../../src/profile/build/build.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import {
   cacheRoot,
   keyFileName,

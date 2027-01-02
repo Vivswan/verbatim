@@ -28,8 +28,9 @@ import {
 } from "../../harnesses/contract/records/records.ts";
 import { type Removed, removalOf, stripFields } from "../../harnesses/contract/walk/paths.ts";
 import { refusalOf, UnsupportedFieldsError } from "../../harnesses/contract/walk/walk.ts";
-import { buildProfile, storedState } from "../../profile/build/build.ts";
+import { buildProfile } from "../../profile/build/build.ts";
 import { cachedBinary, fetchedBinaries } from "../../profile/store/binaries.ts";
+import { storedState } from "../../profile/store/digest.ts";
 import {
   cacheRoot,
   changedClause,

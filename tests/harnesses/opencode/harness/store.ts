@@ -20,7 +20,7 @@ import { pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import { write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { probeDigest } from "../../../../src/profile/build/build.ts";
+import { probeDigest } from "../../../../src/profile/store/digest.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";

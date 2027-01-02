@@ -52,7 +52,7 @@ import { lockSync } from "proper-lockfile";
 import which from "which";
 import { HARNESSES } from "../src/harnesses/contract/harness/registry.ts";
 import { socketPathLength } from "../src/harnesses/opencode/launch/launch.ts";
-import { MOST_SANDBOXES, THREADS_VARIABLE } from "../src/profile/build/build.ts";
+import { MOST_SANDBOXES, THREADS_VARIABLE } from "../src/profile/build/pool.ts";
 import { RUNTIME_PREFIX, runtimeParent } from "../src/sandbox/process/home.ts";
 import { messageOf } from "../src/shared/error.ts";
 import { directoryStandsAt, errorCode, isMissing, resolvedDirectory } from "../src/shared/fs.ts";

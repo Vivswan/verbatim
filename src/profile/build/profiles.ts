@@ -23,6 +23,7 @@ import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import { messageOf } from "../../shared/error.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import { cachedBinary } from "../store/binaries.ts";
+import { storedState } from "../store/digest.ts";
 import {
   AmbiguousLabelError,
   binaryDir,
@@ -36,7 +37,8 @@ import {
   profilePath,
 } from "../store/records.ts";
 import { storedModel, writeProfile } from "../store/store.ts";
-import { buildProfile, type Concurrency, settledInOrder, storedState } from "./build.ts";
+import { buildProfile } from "./build.ts";
+import { type Concurrency, settledInOrder } from "./pool.ts";
 
 const KEPT_EVIDENCE = "evidence";
 

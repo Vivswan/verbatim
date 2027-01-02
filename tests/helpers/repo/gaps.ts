@@ -7,7 +7,7 @@
 // path the row does not name is a failure of the row. The rows are read by the parser both tiers share,
 // tests/helpers/repo/gaps_rows.ts.
 import { uniq } from "es-toolkit";
-import { MEMBER_LABELS } from "../../../src/profile/build/build.ts";
+import { MEMBER_LABELS } from "../../../src/profile/build/gaps.ts";
 import {
   type Profile,
   printUnstableRow,

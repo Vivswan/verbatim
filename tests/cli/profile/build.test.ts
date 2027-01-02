@@ -17,7 +17,7 @@ import { escapeRegExp } from "es-toolkit";
 import which from "which";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
-import { THREADS_VARIABLE } from "../../../src/profile/build/build.ts";
+import { THREADS_VARIABLE } from "../../../src/profile/build/pool.ts";
 import {
   cacheRoot,
   type OpenHistory,

@@ -141,7 +141,7 @@ On a machine running several test runs at once, `VERBATIM_TEST_LANES=<n>` names 
 
 The launcher also passes that budget, at most the default ceiling of a fence's pool, to `bun test --max-concurrency`, so a file runs at most that many `test.concurrent` tests at once and a concurrent build test's clock covers its own build beside at most that many siblings.
 
-A CLI or release binary a test spawns inherits `VERBATIM_THREADS` by default; a test whose premise is the host's own count clears it for that child, as the one-thread build test does. A build asking no `--concurrency` sizes its sandbox pool from it (`sandboxCap` in `src/profile/build/build.ts`).
+A CLI or release binary a test spawns inherits `VERBATIM_THREADS` by default; a test whose premise is the host's own count clears it for that child, as the one-thread build test does. A build asking no `--concurrency` sizes its sandbox pool from it (`sandboxCap` in `src/profile/build/pool.ts`).
 
 The bound is per process and per fence: one pool per fence in each process that builds (bun's `--parallel` workers each have their own), one sandbox per fence-weighted thread, at most eight, so a pool is the lesser of the lane share and the fence's clamp.
 

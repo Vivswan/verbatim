@@ -17,10 +17,11 @@ import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_HEAD } from "../../../src/harnesses/example/harness/records.ts";
-import { type BuildInput, probeDigest } from "../../../src/profile/build/build.ts";
+import type { BuildInput } from "../../../src/profile/build/capture.ts";
 import type { SuiteTrajectory } from "../../../src/profile/probe/suite/records.ts";
 import { SUITE_TRAJECTORIES } from "../../../src/profile/probe/suite/trajectories.ts";
 import { underModel } from "../../../src/profile/probe/suite/util.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import type {
   Gap,
   Profile,

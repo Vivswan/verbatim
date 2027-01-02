@@ -70,7 +70,7 @@ interface PlatformCache {
 
 /**
  * A digest a profile is built under and serves derived under: `probe` over the probe suites, their trajectories,
- * the slot rules, and the leaves the plug-in declares, its grammar's and its launcher's (build.ts, probeDigest);
+ * the slot rules, and the leaves the plug-in declares, its grammar's and its launcher's (digest.ts, probeDigest);
  * `rules` over the sources the derived request follows (contract/harness/rules.ts).
  */
 export type DigestKind = "probe" | "rules";

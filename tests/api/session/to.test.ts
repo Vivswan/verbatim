@@ -35,9 +35,9 @@ import { harness as codex } from "../../../src/harnesses/codex/harness/harness.t
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
-import { probeDigest } from "../../../src/profile/build/build.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
 import { underModel } from "../../../src/profile/probe/suite/util.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import { cacheRoot, PROBE_MODEL, profilePath } from "../../../src/profile/store/records.ts";
 import { describeKey, writeProfile } from "../../../src/profile/store/store.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";

@@ -14,12 +14,12 @@ import { INSTALLED, printHarnessRef } from "../../../src/harnesses/contract/reco
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_PROMPT } from "../../../src/harnesses/example/harness/records.ts";
 import { read as readExampleSession } from "../../../src/harnesses/example/session/read.ts";
-import { probeDigest } from "../../../src/profile/build/build.ts";
 import {
   type BuildProfilesOptions,
   buildProfiles,
   type ProfileBuildOutcome,
 } from "../../../src/profile/build/profiles.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import {
   AmbiguousLabelError,
   binaryDir,

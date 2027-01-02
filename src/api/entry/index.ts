@@ -104,12 +104,8 @@ export {
   type UnsupportedField,
   UnsupportedFieldsError,
 } from "../../harnesses/contract/walk/walk.ts";
-export {
-  type Concurrency,
-  ConcurrencyError,
-  concurrencyOf,
-} from "../../profile/build/build.ts";
 export type { Drift } from "../../profile/build/check.ts";
+export { type Concurrency, ConcurrencyError, concurrencyOf } from "../../profile/build/pool.ts";
 export type {
   BuiltOutcome,
   ProfileBuildOutcome,

@@ -43,7 +43,8 @@ import {
   type UnverifiedGap,
   wireKey,
 } from "../store/records.ts";
-import { type Concurrency, measureProfile } from "./build.ts";
+import { measureProfile } from "./build.ts";
+import type { Concurrency } from "./pool.ts";
 
 // Not diffed: identity by construction, and the measurement itself, which the rules below read.
 const SET_ASIDE: readonly (readonly string[])[] = [

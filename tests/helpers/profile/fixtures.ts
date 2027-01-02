@@ -9,7 +9,7 @@ import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
-import { probeDigest } from "../../../src/profile/build/build.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import type { Profile } from "../../../src/profile/store/records.ts";
 import { exampleProfile } from "../../harnesses/example/harness/fixtures.ts";
 import { FIXTURES_PATH } from "../repo/authored.ts";
