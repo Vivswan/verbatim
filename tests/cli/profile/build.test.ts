@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { escapeRegExp } from "es-toolkit";
 import which from "which";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
@@ -26,6 +26,7 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { runCollected } from "../../../src/sandbox/process/util.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { unreachableRegistry } from "../../helpers/host/npm.ts";
@@ -39,6 +40,11 @@ import { verbatimThrough, verbatimWith } from "../app/run.ts";
 const PINNED_CPU = existsSync("/proc/self/status")
   ? /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1]
   : undefined;
+// The cap a bun under the pin reads for the none fence, printed by that child: the one-thread case's premise.
+const PINNED_CAP = `
+  import { sandboxCap } from ${JSON.stringify(resolve(import.meta.dir, "..", "..", "..", "src", "profile", "build", "pool.ts"))};
+  console.log(sandboxCap("none"));
+`;
 
 // Every case launches the CLI, most of them twice, so the file runs under the CLI cap; a build keeps its own.
 setDefaultTimeout(CLI_CAP);
@@ -152,22 +158,31 @@ test.each(["0", "-1", "0.99999999999999999", "1e0", "x"])(
 
 // A sandbox leaf holds one permit of the fence's semaphore and nothing else, so a host with one thread, where the
 // cap is one permit, still builds two strings; a leaf waiting on a permit a waiting leaf holds would stall here for
-// good. taskset pins the child to one allowed CPU, and the case's measured premise is that node and bun then report
-// one available thread, which the cap reads once VERBATIM_THREADS is cleared for the child (the launcher hands the
-// run's whole budget down, which the pin does not change, and the cap reads the variable ahead of the host's
-// count); a host without taskset, or with no allowed list, has nothing to pin with.
+// good. taskset pins the child to one allowed CPU; the premise, that the cap then reads one permit, is read off a bun
+// under the same pin before the build, which runs under the none fence the probe reads, VERBATIM_THREADS cleared for
+// both children (the launcher hands the run's whole budget down, which the pin does not change, and the cap reads the
+// variable ahead of the host's count). A host without taskset, or with no allowed list, has nothing to pin with.
 test.skipIf(which.sync("taskset", { nothrow: true }) === null || PINNED_CPU === undefined)(
   "two model strings build under one host thread, where the fence's cap is one permit",
   async () => {
     const env = { XDG_CACHE_HOME: cache.path, [THREADS_VARIABLE]: undefined };
     const under = join(cache.path, "verbatim", "profiles", "example@1.0.0");
+    const pin = ["taskset", "-c", PINNED_CPU ?? ""];
+
+    const cap = await runCollected([...pin, "bun", "-e", PINNED_CAP], {
+      cwd: process.cwd(),
+      env: { ...process.env, ...env },
+    });
+    expect([cap.code, cap.stderr, cap.stdout]).toEqual([0, "", "1\n"]);
 
     const outcome = await verbatimThrough(
-      ["taskset", "-c", PINNED_CPU ?? ""],
+      pin,
       env,
       "profile",
       "build",
       "example@installed",
+      "--fence",
+      "none",
       "--model",
       "a-model",
       "--model",
