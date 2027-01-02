@@ -22,8 +22,11 @@ import {
 import { shownTree } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { FenceBackend, FencedProgram } from "../../../../src/sandbox/fence/select/records.ts";
 
-// The network control's reading under a fence that holds: the loopback up, the outbound route unreachable.
-const PASSING_CHECK = { loopback: true, outbound: { reading: "unreachable", code: "ENETUNREACH" } };
+/** The network control's reading under a fence that holds: the loopback up, the outbound route unreachable. */
+export const PASSING_CHECK = {
+  loopback: true,
+  outbound: { reading: "unreachable", code: "ENETUNREACH" },
+};
 
 // The reading under a fence that leaks: the outbound route reachable.
 const LEAKING_CHECK = { loopback: true, outbound: { reading: "reachable", code: "connected" } };
@@ -85,15 +88,22 @@ export function scripted(tool: string, log: string[], script: Scripted): FenceBa
   };
 }
 
-/** A runtime stub named `tool` under `dir`: it appends its arguments to `<tool>.log` there and exits as `exits` says for its first argument, 1 for any other, so a command the case did not expect shows. */
+// What a runtime stub answers a command with: its exit code, or what it prints on stdout and then its exit code.
+type StubAnswer = number | { readonly prints: string; readonly exit: number };
+
+/** A runtime stub named `tool` under `dir`: it appends its arguments to `<tool>.log` there and answers its first argument as `answers` says, exiting 1 for any other command, so one the case did not expect shows. */
 export function stubRuntime(
   dir: string,
   tool: string,
-  exits: Readonly<Record<string, number>>,
+  answers: Readonly<Record<string, StubAnswer>>,
 ): void {
-  const arms = Object.entries(exits).map(
-    ([command, exit]) => `  ${quote(command)}) exit ${exit} ;;\n`,
-  );
+  const arms = Object.entries(answers).map(([command, answer]) => {
+    const { prints, exit } =
+      typeof answer === "number" ? { prints: undefined, exit: answer } : answer;
+    const say = prints === undefined ? "" : `printf '%s' ${quote(prints)}; `;
+
+    return `  ${quote(command)}) ${say}exit ${exit} ;;\n`;
+  });
   const log = quote(join(dir, `${tool}.log`));
   const script = `#!/bin/sh\necho "$*" >> ${log}\ncase "$1" in\n${arms.join("")}esac\nexit 1\n`;
   writeFileSync(join(dir, tool), script, { mode: 0o755 });

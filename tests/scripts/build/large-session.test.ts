@@ -92,15 +92,17 @@ const RETAINED_BYTES = 100 * 1024 * 1024;
 const WHOLE_READ = "require('node:fs').readFileSync(process.argv[1], 'utf8')";
 const TOO_LONG = `Cannot create a string longer than ${V8_CAP_HEX} characters`;
 // The read-back of the written document through the reader, by the source under node (no shipped operation reads an
-// ATIF file back without a session writer or a profile): per trajectory, each step's source and the digest of every
-// part's text (a part without text by its type), so a step whose text came back changed shows whatever its length.
+// ATIF file back without a session writer or a profile): per trajectory, each step's source, start time and parts,
+// a text part by the digest of its text and any other by its type, so a step whose text or time came back changed
+// shows whatever the text's length; what the store's reader adds of its own (the step's extensions, codex's end
+// time) is left out.
 const STEPS_BACK = `
   const { createHash } = await import("node:crypto");
   const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/read.ts"))});
   const { document } = await readAtifFile(process.argv[1]);
   const digest = (text) => createHash("sha256").update(text).digest("hex");
   process.stdout.write(JSON.stringify(document.trajectories.map((entry) => entry.steps.map((step) =>
-    [step.source, (step.content ?? []).map((part) => part.type === "text" ? digest(part.text) : part.type)]))));
+    [step.source, step.start_time, (step.content ?? []).map((part) => part.type === "text" ? digest(part.text) : part.type)]))));
 `;
 // The lineage's write-back by the source under node: the leaf read with its base, laid into another home through
 // the writer under the hand profile, the written files' paths printed.
@@ -118,6 +120,7 @@ const LINEAGE_THREAD = "55555555-5555-4555-8555-555555555555";
 const LINEAGE_ROLLOUT = "00000000-0000-7000-8000-000000000055";
 const LINEAGE_ROWS = 6;
 const LINEAGE_LAST = "Last question.";
+const LINEAGE_LAST_TIME = "2026-03-04T09:10:01.000Z";
 // The write's memory, pinned two ways: a heap under its output, so a writer holding the output in the heap dies at
 // the limit, and a peak RSS under that heap plus a one-row write plus what the streams hold outside the heap, so
 // a writer holding the output in Buffers reads over it. The write's rows are the retained rows three times, so the
@@ -149,7 +152,8 @@ const WRITE_OFF_HEAP = 128 * 1024 * 1024;
 // What node prints when the heap limit stops it.
 const HEAP_EXHAUSTED = "JavaScript heap out of memory";
 
-// Every run's trampoline: bun spawns through vfork, so a child's rusage floors at its spawner's high-water mark.
+// Every run's trampoline: a child this process spawns directly reads this process's high-water mark as its own
+// floor, so each run is a fresh bun's child.
 const MEASURED = `
   const child = Bun.spawnSync(Bun.argv.slice(1), { stdout: "pipe", stderr: "pipe" });
   if (child.resourceUsage === undefined) throw new Error("the child's resource usage was not read");
@@ -183,13 +187,18 @@ const CAP = scaled(PACKAGE_BUILD_MS + 300_000);
 const TO_TRAJECTORY_ID = "55555555-5555-4555-8555-555555555555";
 // The bytes whose base64 is exactly the limit: one more byte spells past it alone, three fewer fit alone.
 const BASE64_LIMIT_BYTES = (V8_MAX_STRING_LENGTH / 4) * 3;
+// The fraction a reader spells a step's start time back with: the thousandths the fixture lays, or the nanoseconds
+// antigravity's store keeps.
+const MILLIS = ".000";
+const NANOS = ".000000000";
 // Every shipped store, with whether its writer needs the document to name a model (codex writes one on every
-// turn context; the other three carry none for a session no response wrote).
-const STORES: readonly (readonly [name: string, modeled: boolean])[] = [
-  ["claude-code", false],
-  ["codex", true],
-  ["opencode", false],
-  ["antigravity", false],
+// turn context; the other three carry none for a session no response wrote) and the fraction its reader spells a
+// step's start time back with.
+const STORES: readonly (readonly [name: string, modeled: boolean, fraction: string])[] = [
+  ["claude-code", false, MILLIS],
+  ["codex", true, MILLIS],
+  ["opencode", false, MILLIS],
+  ["antigravity", false, NANOS],
 ];
 const EXAMPLE = "example";
 // The lineage case reads its 629 MB prefix three times (the CLI, the source's read-back, the write-back's read) and
@@ -254,14 +263,19 @@ function retainedText(index: number): string {
   return String(index).padEnd(RETAINED_BYTES, "a");
 }
 
+// The start time of retained step `index`, one second apart, with `fraction` after the seconds.
+function retainedTime(index: number, fraction = MILLIS): string {
+  return `2026-03-04T09:00:${String(index).padStart(2, "0")}${fraction}Z`;
+}
+
 // The sha256 of `text` in hex, as the read-back prints a text part.
 function digestOf(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-// The read-back of user steps of one text part each, by the parts' digests.
-function userSteps(digests: readonly string[]): (readonly [string, readonly string[]])[] {
-  return digests.map((digest) => ["user", [digest]]);
+// The read-back of a user step of one text part: its source, its start time and the part's digest.
+function userStep(time: string, digest: string): readonly [string, string, readonly string[]] {
+  return ["user", time, [digest]];
 }
 
 // The read's lines: one row, then PAD_LINES blank lines of PAD_BYTES.
@@ -345,7 +359,7 @@ function* retainedLines(rows: number): Generator<string> {
       ...USER_ROW,
       parentUuid,
       uuid,
-      timestamp: `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`,
+      timestamp: retainedTime(index),
       sessionId: WRITE_SESSION_ID,
       message: { role: "user", content: retainedText(index) },
     };
@@ -415,11 +429,7 @@ function* baseLines(): Generator<string> {
   yield codexHeader(0, "2026-03-04T09:00:00.000Z", {});
   yield codexTurnContext(1, "2026-03-04T09:00:00.500Z");
   for (let index = 1; index <= LINEAGE_ROWS; index += 1) {
-    yield codexUserLine(
-      index + 1,
-      `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`,
-      retainedText(index - 1),
-    );
+    yield codexUserLine(index + 1, retainedTime(index), retainedText(index - 1));
   }
 }
 
@@ -435,7 +445,7 @@ function childText(baseBytes: number): string {
     },
   });
 
-  return header + codexUserLine(cut + 1, "2026-03-04T09:10:01.000Z", LINEAGE_LAST);
+  return header + codexUserLine(cut + 1, LINEAGE_LAST_TIME, LINEAGE_LAST);
 }
 
 function node(args: readonly string[], env: Readonly<Record<string, string>> = {}): Run {
@@ -670,8 +680,8 @@ test(
       expect([written.stderr, written.code, written.stdout]).toEqual(["", 0, `${out}\n`]);
       const { size } = statSync(out);
       expect(size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
-      // The empty node's reading is its own only because this process, which laid the rows, peaks over one row's
-      // text (resourceUsage reports kilobytes): a reading floored at the parent's would read over.
+      // The empty node's reading is not floored at this process's peak: this process, having laid the rows, peaks
+      // over one row's text (resourceUsage reports kilobytes), and the node under it reads below that.
       expect(process.resourceUsage().maxRSS * 1024).toBeGreaterThan(RETAINED_BYTES);
       expect(node(["-e", ""]).maxRSS).toBeLessThan(RETAINED_BYTES);
       const floor = node(from(FLOOR_SESSION_ID, floorOut));
@@ -710,7 +720,9 @@ test(
 
       const back = node(["--input-type=module", "-e", STEPS_BACK, out]);
       expect([back.stderr, back.code]).toEqual(["", 0]);
-      expect(JSON.parse(back.stdout)).toEqual([userSteps(retainedDigests)]);
+      expect(JSON.parse(back.stdout)).toEqual([
+        retainedDigests.map((digest, index) => userStep(retainedTime(index), digest)),
+      ]);
     } finally {
       for (const target of [home, out, floorOut]) rmSync(target, { recursive: true, force: true });
     }
@@ -740,7 +752,7 @@ function retainedDocument(modeled: boolean): AtifTrajectory {
   const steps = Array.from({ length: RETAINED_ROWS }, (_, index) => ({
     source: "user" as const,
     content: [{ type: "text" as const, text: retainedText(index) }],
-    start_time: `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`,
+    start_time: retainedTime(index),
   }));
 
   return toDocument(steps, modeled);
@@ -787,7 +799,7 @@ function expectWrittenPastTheLimit(written: Written): void {
 
 test.each(STORES)(
   "the built CLI under node writes a document whose text sums past the engine's maximum string length into the %s store, and `from` reads every step back as given",
-  async (name, modeled) => {
+  async (name, modeled, fraction) => {
     const atif = await retainedAtif(`to-${name}`, modeled);
     const written = to(name, atif, join(scratch.path, `to-${name}-home`));
     expectWrittenPastTheLimit(written);
@@ -811,7 +823,11 @@ test.each(STORES)(
     expect([read.stderr, read.code, read.stdout]).toEqual(["", 0, `${back}\n`]);
     const steps = node(["--input-type=module", "-e", STEPS_BACK, back]);
     expect([steps.stderr, steps.code]).toEqual(["", 0]);
-    expect(JSON.parse(steps.stdout)).toEqual([userSteps(retainedDigests.slice(0, RETAINED_ROWS))]);
+    expect(JSON.parse(steps.stdout)).toEqual([
+      retainedDigests
+        .slice(0, RETAINED_ROWS)
+        .map((digest, index) => userStep(retainedTime(index, fraction), digest)),
+    ]);
 
     for (const path of [atif, back, written.home]) rmSync(path, { recursive: true, force: true });
   },
@@ -897,7 +913,12 @@ test(
     const whole = node(["-e", WHOLE_READ, base]);
     expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
 
-    const steps = userSteps([...retainedDigests.slice(0, LINEAGE_ROWS), digestOf(LINEAGE_LAST)]);
+    const steps = [
+      ...retainedDigests
+        .slice(0, LINEAGE_ROWS)
+        .map((digest, index) => userStep(retainedTime(index + 1), digest)),
+      userStep(LINEAGE_LAST_TIME, digestOf(LINEAGE_LAST)),
+    ];
     const out = join(scratch.path, "lineage.atif.jsonl");
     const read = node([
       join(dist, "cli.js"),
