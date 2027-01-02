@@ -86,10 +86,13 @@ test("a kept image result replays its stored text and agy's omitted-image line, 
         harness: "antigravity",
         path: `${at}.media`,
       });
-    await refusal("two", [imageEntry(), imageEntry()]);
-    await expect(outputOf("two-again", [imageEntry(), imageEntry()])).rejects.toThrow(
-      "2 media entries (image/png, image/png)",
-    );
+    // The two-entry refusal names the count and the types beside the path, on the one rejection.
+    await expect(outputOf("two", [imageEntry(), imageEntry()])).rejects.toMatchObject({
+      name: "UnwritableDocumentError",
+      harness: "antigravity",
+      path: `${at}.media`,
+      message: expect.stringContaining("2 media entries (image/png, image/png)"),
+    });
     await refusal("audio", [imageEntry({ mime_type: "audio/wav", display_name: "clip.wav" })]);
     await refusal("negative", sized("-1"));
     await expect(outputOf("no-text", [imageEntry()], "")).rejects.toMatchObject({
