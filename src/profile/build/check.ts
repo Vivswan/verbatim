@@ -4,8 +4,8 @@
 // (a piece folded after the last of them riding with them), each request's own session is a placement, a body that
 // carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, the first turn's framing is
 // held to the grammar, and an undeclared-site row one build alone lists at a leaf either measured as varying is
-// that build's own reading of it. The build time, the binary path, and the sessions are each build's own and
-// expected; every other difference is drift.
+// that build's own reading of it. The build time, the binary path, the kernel the build ran under, and the sessions
+// are each build's own and expected; every other difference is drift.
 
 import { difference, differenceBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
@@ -50,6 +50,7 @@ import type { Concurrency } from "./pool.ts";
 const SET_ASIDE: readonly (readonly string[])[] = [
   ["built_at"],
   ["binary"],
+  ["os"],
   ["sessions"],
   ["unstable_leaves"],
   ["owned_leaves"],

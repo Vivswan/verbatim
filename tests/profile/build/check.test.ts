@@ -1,6 +1,7 @@
-// The check's comparison decides the `profile check` exit code: a build time, a binary path, or the harness's own
-// run-to-run variation (an id minted at the turn, the text quoted in its unstable rows) counted as drift would fail
-// every healthy check of such a harness, and a changed prompt not counted would let the harness move unseen.
+// The check's comparison decides the `profile check` exit code: a build time, a binary path, the kernel the build
+// ran under, or the harness's own run-to-run variation (an id minted at the turn, the text quoted in its unstable
+// rows) counted as drift would fail every healthy check of such a harness, and a changed prompt not counted would
+// let the harness move unseen.
 import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
@@ -934,11 +935,12 @@ test("a stored profile built under other derive rules shows rules_digest as drif
   expect(drift.report).toContain(`\n+${await rulesDigest(example.name)}\n`);
 });
 
-test("a rebuild that differs only in built_at and binary is no drift", () => {
+test("a rebuild that differs only in built_at, binary and os is no drift", () => {
   const stored = exampleProfile();
   const rebuilt = exampleProfile({
     built_at: "2026-01-03T00:00:00.000Z",
     binary: "/tmp/x/example",
+    os: "linux 7.0.0-1024-azure",
   });
 
   expect(profileDrift(stored, rebuilt, example)).toEqual({ entries: [], report: "" });
