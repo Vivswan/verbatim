@@ -3,19 +3,19 @@
 // turn on another day, and that notice lifted back out of a captured request, so a build across midnight stores
 // what one inside a day stores. The epoch is the store's, not the document's (GAPS `instruction-epoch`).
 import { mapValues } from "es-toolkit";
-import type { LiveRequest, TurnValues } from "../../../profile/store/records.ts";
-import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { CapturedUnder } from "../../contract/harness/harness.ts";
-import type { Turn } from "../../contract/records/records.ts";
-import { DATE_SOURCE } from "../harness/records.ts";
-import { instructionEpoch } from "../session/read.ts";
-import { initiatorOver } from "./wire.ts";
+import type { LiveRequest, TurnValues } from "../../../../profile/store/records.ts";
+import { isJsonObject, type JsonObject, type JsonValue } from "../../../../shared/json.ts";
+import type { CapturedUnder } from "../../../contract/harness/harness.ts";
+import type { Turn } from "../../../contract/records/records.ts";
+import { DATE_SOURCE } from "../../harness/records.ts";
+import { instructionEpoch } from "../../session/read.ts";
+import { initiatorOver } from "../wire/wire.ts";
 
 const DATE_VALUE = /^(?<year>\d{4})-\d{2}-(?<day>\d{2})$/;
 // The day of a `Date.toDateString()` text, the form the epoch's date blob holds.
 const DATE_TEXT = /^[A-Z][a-z]{2} (?<month>[A-Z][a-z]{2}) (?<day>\d{2}) (?<year>\d{4})$/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-/** The text before the day in the notice the harness stores before a turn on another day than the epoch's (instructions/builtins.ts, the date source's `changed`), which it replays as a system message: a site of the date slot (derive.ts slotSite). */
+/** The text before the day in the notice the harness stores before a turn on another day than the epoch's (instructions/builtins.ts, the date source's `changed`), which it replays as a system message: a site of the date slot (slots.ts slotSite). */
 export const DATE_NOW_PREFIX = "Today's date is now: ";
 // How the compilers lay a system update on the wire at 2.7.0: bare where the model takes a native update (a system
 // or developer message of its own), else wrapped as protocols/shared.ts wrapSystemUpdate spells it, which the

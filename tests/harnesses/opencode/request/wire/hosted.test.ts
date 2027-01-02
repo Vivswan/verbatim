@@ -1,11 +1,11 @@
 // What hosted.ts replays a provider-run call as: the provider's own item where the result encodes one it knows.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import type { Step } from "../../../../src/atif/document/records.ts";
-import { DIALECTS } from "../../../../src/request/dialects.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
-import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { RESPONSES_PROFILE } from "../harness/store.ts";
+import type { Step } from "../../../../../src/atif/document/records.ts";
+import { DIALECTS } from "../../../../../src/request/dialects.ts";
+import type { JsonObject } from "../../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../../helpers/host/constants.ts";
+import { RESPONSES_PROFILE } from "../../harness/store.ts";
 import {
   derive,
   type Item,
@@ -15,7 +15,7 @@ import {
   stored,
   USER_STEP,
   withSteps,
-} from "./helpers.ts";
+} from "../derive/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 

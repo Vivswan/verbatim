@@ -1,18 +1,24 @@
 // What layout.ts names each wire message by: the built message it renders, under the protocols' own shape rules.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import type { Step } from "../../../../src/atif/document/records.ts";
-import { PACKAGES } from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { layoutOrigins, type Route } from "../../../../src/harnesses/opencode/request/layout.ts";
-import { switchedBuilt, textBuilt } from "../../../../src/harnesses/opencode/request/render.ts";
-import { anthropic } from "../../../../src/request/anthropic.ts";
-import { DIALECTS } from "../../../../src/request/dialects.ts";
-import type { Message, Origin } from "../../../../src/request/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
-import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
+import { sha256Urn } from "../../../../../src/atif/document/blobs.ts";
+import type { Step } from "../../../../../src/atif/document/records.ts";
+import { PACKAGES } from "../../../../../src/harnesses/opencode/harness/provider.ts";
+import { compactionOutcomeOf } from "../../../../../src/harnesses/opencode/harness/records.ts";
+import {
+  switchedBuilt,
+  textBuilt,
+} from "../../../../../src/harnesses/opencode/request/history/render.ts";
+import {
+  layoutOrigins,
+  type Route,
+} from "../../../../../src/harnesses/opencode/request/wire/layout.ts";
+import { anthropic } from "../../../../../src/request/anthropic.ts";
+import { DIALECTS } from "../../../../../src/request/dialects.ts";
+import type { Message, Origin } from "../../../../../src/request/records.ts";
+import type { JsonObject } from "../../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../../helpers/host/constants.ts";
+import { CHAT_PROFILE, RESPONSES_PROFILE } from "../../harness/store.ts";
 import {
   blocks,
   CHAT_MODEL,
@@ -25,7 +31,7 @@ import {
   stored,
   USER_STEP,
   withSteps,
-} from "./helpers.ts";
+} from "../derive/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 

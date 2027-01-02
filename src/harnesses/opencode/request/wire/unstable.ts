@@ -1,6 +1,6 @@
 // What varies in this harness's text between two probe runs, by the token the store's grammar owns around it.
 
-import { spanNamer, type UnstableRule } from "../../../profile/measure/unstable.ts";
+import { spanNamer, type UnstableRule } from "../../../../profile/measure/unstable.ts";
 
 const UNSTABLE_RULES: readonly UnstableRule[] = [
   { pattern: /(?<![0-9A-Za-z_])ses_[0-9A-Za-z]+/g, kind: "session-id" },

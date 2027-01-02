@@ -18,13 +18,13 @@ import {
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
-import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
-import { blocks, derive, scratch, shapes, wire, withSteps } from "./helpers.ts";
+} from "../../../../../src/atif/document/records.ts";
+import type { SessionDocument } from "../../../../../src/harnesses/contract/records/records.ts";
+import { compactionOutcomeOf } from "../../../../../src/harnesses/opencode/harness/records.ts";
+import type { JsonObject } from "../../../../../src/shared/json.ts";
+import { STORE_CAP } from "../../../../helpers/host/constants.ts";
+import { CHAT_PROFILE, RESPONSES_PROFILE } from "../../harness/store.ts";
+import { blocks, derive, scratch, shapes, wire, withSteps } from "../derive/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 

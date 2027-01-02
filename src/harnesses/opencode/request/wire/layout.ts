@@ -11,10 +11,10 @@ import {
   type Message,
   type Origin,
   type Part,
-} from "../../../request/records.ts";
-import { PACKAGES } from "../harness/provider.ts";
+} from "../../../../request/records.ts";
+import { PACKAGES } from "../../harness/provider.ts";
+import type { Built, Naming } from "../history/render.ts";
 import { isHostedItem, PERSISTENT_ITEMS } from "./hosted.ts";
-import type { Built, Naming } from "./render.ts";
 
 /** The result the compiler supplies for a call nothing answered (tool-history.ts MISSING_TOOL_RESULT). */
 const MISSING_TOOL_RESULT = "Tool result missing";

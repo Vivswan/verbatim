@@ -4,10 +4,10 @@
 // longer digit run is no epoch, whichever part of it varied.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { unstableSpan } from "../../../../src/harnesses/opencode/request/unstable.ts";
-import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { vary } from "../../../helpers/profile/variation.ts";
-import { gapRows } from "../../../helpers/repo/gaps_rows.ts";
+import { unstableSpan } from "../../../../../src/harnesses/opencode/request/wire/unstable.ts";
+import { STORE_CAP } from "../../../../helpers/host/constants.ts";
+import { vary } from "../../../../helpers/profile/variation.ts";
+import { gapRows } from "../../../../helpers/repo/gaps_rows.ts";
 
 setDefaultTimeout(STORE_CAP);
 

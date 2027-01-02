@@ -25,8 +25,8 @@ import { getInUnsafe } from "@thi.ng/paths";
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect";
 import { HttpClient, HttpTraceContext } from "effect/http";
 import { mapValues, omit } from "es-toolkit";
-import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
-import { verbatimExtension } from "../../../atif/document/records.ts";
+import type { TrajectoryWithSteps } from "../../../../atif/document/records.ts";
+import { verbatimExtension } from "../../../../atif/document/records.ts";
 import type {
   DialectName,
   Head,
@@ -34,21 +34,26 @@ import type {
   Params,
   Request,
   SystemBlock,
-} from "../../../request/records.ts";
-import { fieldPath, isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import type { CapturedUnder } from "../../contract/harness/harness.ts";
-import { RECORD_KEYS } from "../../contract/walk/walk.ts";
+} from "../../../../request/records.ts";
+import {
+  fieldPath,
+  isJsonObject,
+  type JsonObject,
+  type JsonValue,
+} from "../../../../shared/json.ts";
+import type { CapturedUnder } from "../../../contract/harness/harness.ts";
+import { RECORD_KEYS } from "../../../contract/walk/walk.ts";
 import {
   COPILOT_PROVIDER,
   OWN_PROVIDER,
   PACKAGES,
   type ProviderEntry,
   providerEntryOf,
-} from "../harness/provider.ts";
-import { refusal } from "../harness/records.ts";
-import { sessionIdOf } from "../session/write.ts";
+} from "../../harness/provider.ts";
+import { refusal } from "../../harness/records.ts";
+import { sessionIdOf } from "../../session/write.ts";
+import type { Built } from "../history/render.ts";
 import type { Route } from "./layout.ts";
-import type { Built } from "./render.ts";
 
 // The headers 2.6.7 names a session in (measured under the probe name; session/model-request.ts): the session's own
 // id in one, in three the session the provider's cache follows (session/affinity.ts), and the project's id in one;
@@ -473,7 +478,7 @@ function freeformFieldOf(name: string, history: readonly Built[]): string {
   return "input";
 }
 
-/** The schema the compiler declares a custom tool over: its one free-form string field, required (openai-freeform.ts resolve reads the field off it); the estimate counts the same schema (derive.ts definitionOf). */
+/** The schema the compiler declares a custom tool over: its one free-form string field, required (openai-freeform.ts resolve reads the field off it); the estimate counts the same schema (history.ts definitionOf). */
 export function freeformSchema(field: string): JsonObject {
   return { type: "object", properties: { [field]: { type: "string" } }, required: [field] };
 }

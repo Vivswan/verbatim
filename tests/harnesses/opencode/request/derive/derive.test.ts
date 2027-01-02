@@ -25,9 +25,9 @@ import { estimate as coreEstimate } from "@opencode/core/util/token";
 import { Hash } from "@opencode/util/hash";
 import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { attempt, omit } from "es-toolkit";
-import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { sha256Urn } from "../../../../../src/atif/document/blobs.ts";
 
-import { modelOf } from "../../../../src/atif/document/model.ts";
+import { modelOf } from "../../../../../src/atif/document/model.ts";
 
 import {
   type ContentPart,
@@ -36,14 +36,14 @@ import {
   type StepMetrics,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/document/records.ts";
+} from "../../../../../src/atif/document/records.ts";
 import type {
   Placement,
   SessionDocument,
   Turn,
-} from "../../../../src/harnesses/contract/records/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
-import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
+} from "../../../../../src/harnesses/contract/records/records.ts";
+import { RECORD_KEYS } from "../../../../../src/harnesses/contract/walk/walk.ts";
+import { harness } from "../../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   CONFIG_PATH,
   COPILOT_PROVIDER,
@@ -51,34 +51,36 @@ import {
   OWN_PROVIDER,
   PACKAGES,
   providerEntryOf,
-} from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
+} from "../../../../../src/harnesses/opencode/harness/provider.ts";
+import { compactionOutcomeOf } from "../../../../../src/harnesses/opencode/harness/records.ts";
+import { runEnvironmentOf } from "../../../../../src/harnesses/opencode/launch/launch.ts";
 import {
   deriveRequest,
   placementPaths,
+} from "../../../../../src/harnesses/opencode/request/derive/derive.ts";
+import {
   shellPrefix,
   slotSite,
-} from "../../../../src/harnesses/opencode/request/derive.ts";
-import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
-import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { findSlots, localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
-import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
-import { DIALECTS } from "../../../../src/request/dialects.ts";
-import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
-import { layoutOf, placementLayout } from "../../../../src/sandbox/process/placement.ts";
-import { within } from "../../../../src/shared/fs.ts";
+} from "../../../../../src/harnesses/opencode/request/derive/slots.ts";
+import { databasePath } from "../../../../../src/harnesses/opencode/session/util.ts";
+import { sessionIdOf, write } from "../../../../../src/harnesses/opencode/session/write.ts";
+import { findSlots, localDate, slotValues } from "../../../../../src/profile/measure/slots.ts";
+import type { LiveRequest, Profile } from "../../../../../src/profile/store/records.ts";
+import { DIALECTS } from "../../../../../src/request/dialects.ts";
+import { makeHome, sandboxPlacement } from "../../../../../src/sandbox/process/home.ts";
+import { layoutOf, placementLayout } from "../../../../../src/sandbox/process/placement.ts";
+import { within } from "../../../../../src/shared/fs.ts";
 import {
   fieldPath,
   isJsonObject,
   type JsonObject,
   type JsonValue,
-} from "../../../../src/shared/json.ts";
-import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
-import { placedAt } from "../../../helpers/contract/placement.ts";
-import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
-import { CHILD_CAP, scaled } from "../../../helpers/host/constants.ts";
-import { spelledDirectory } from "../../../helpers/host/fs.ts";
+} from "../../../../../src/shared/json.ts";
+import { osTempDir, tempRoot } from "../../../../../src/shared/temp.ts";
+import { placedAt } from "../../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../../helpers/contract/profile-reads.ts";
+import { CHILD_CAP, scaled } from "../../../../helpers/host/constants.ts";
+import { spelledDirectory } from "../../../../helpers/host/fs.ts";
 import {
   git,
   initRepository,
@@ -87,16 +89,16 @@ import {
   REWRITTEN_ORIGIN,
   rewrittenRepository,
   SPELLED_ORIGIN,
-} from "../../../helpers/host/git.ts";
-import { keysTo, planted } from "../../census/record-contract.ts";
-import { laySandbox } from "../discovery/laid.ts";
-import { FRESH, PIXEL } from "../harness/foreign.ts";
+} from "../../../../helpers/host/git.ts";
+import { keysTo, planted } from "../../../census/record-contract.ts";
+import { laySandbox } from "../../discovery/laid.ts";
+import { FRESH, PIXEL } from "../../harness/foreign.ts";
 import {
   ACTION_REFUSALS,
   expectRefused,
   expectUnwritable,
   PARENTED_ROOT,
-} from "../harness/refusals.ts";
+} from "../../harness/refusals.ts";
 import {
   buildStore,
   CHAT_PROFILE,
@@ -111,7 +113,7 @@ import {
   type SchemaFixture,
   SECOND_PIXEL,
   tableRows,
-} from "../harness/store.ts";
+} from "../../harness/store.ts";
 import {
   bigImages,
   blocks,

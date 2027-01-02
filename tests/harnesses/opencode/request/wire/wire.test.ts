@@ -15,10 +15,10 @@ import { Hash } from "@opencode/util/hash";
 import { Effect, Option, Schema } from "effect";
 import { Headers, HttpTraceContext } from "effect/http";
 import { omit, pick } from "es-toolkit";
-import { rootTrajectory } from "../../../../src/atif/document/model.ts";
-import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
+import { rootTrajectory } from "../../../../../src/atif/document/model.ts";
+import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../../src/atif/document/records.ts";
+import type { SessionDocument } from "../../../../../src/harnesses/contract/records/records.ts";
+import { RECORD_KEYS } from "../../../../../src/harnesses/contract/walk/walk.ts";
 import {
   BEDROCK_PROFILE_ONLY_IDS,
   OWN_PROVIDER,
@@ -26,22 +26,22 @@ import {
   providerEntryOf,
   providerFor,
   registeredRows,
-} from "../../../../src/harnesses/opencode/harness/provider.ts";
+} from "../../../../../src/harnesses/opencode/harness/provider.ts";
 import {
   dialectOf,
   headOf,
   languageModelOf,
-} from "../../../../src/harnesses/opencode/request/wire.ts";
-import { sessionIdOf } from "../../../../src/harnesses/opencode/session/write.ts";
-import type { Profile } from "../../../../src/profile/store/records.ts";
-import { DIALECTS } from "../../../../src/request/dialects.ts";
-import type { Head } from "../../../../src/request/records.ts";
-import type { JsonObject } from "../../../../src/shared/json.ts";
-import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
-import { keysTo, planted } from "../../census/record-contract.ts";
-import { expectUnwritable } from "../harness/refusals.ts";
-import { PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
-import { derive, scratch, wire } from "./helpers.ts";
+} from "../../../../../src/harnesses/opencode/request/wire/wire.ts";
+import { sessionIdOf } from "../../../../../src/harnesses/opencode/session/write.ts";
+import type { Profile } from "../../../../../src/profile/store/records.ts";
+import { DIALECTS } from "../../../../../src/request/dialects.ts";
+import type { Head } from "../../../../../src/request/records.ts";
+import type { JsonObject } from "../../../../../src/shared/json.ts";
+import { STORE_CAP, scaled } from "../../../../helpers/host/constants.ts";
+import { keysTo, planted } from "../../../census/record-contract.ts";
+import { expectUnwritable } from "../../harness/refusals.ts";
+import { PROFILE, RESPONSES_PROFILE } from "../../harness/store.ts";
+import { derive, scratch, wire } from "../derive/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 

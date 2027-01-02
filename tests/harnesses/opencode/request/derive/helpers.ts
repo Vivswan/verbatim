@@ -14,39 +14,40 @@ import {
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message";
 import { Effect } from "effect";
 import { omit } from "es-toolkit";
-import { type Blobs, sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import { modelOf } from "../../../../src/atif/document/model.ts";
+import { type Blobs, sha256Urn } from "../../../../../src/atif/document/blobs.ts";
+import { modelOf } from "../../../../../src/atif/document/model.ts";
 import {
   type Action,
   type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/document/records.ts";
-import { reduceSession } from "../../../../src/harnesses/contract/harness/harness.ts";
+} from "../../../../../src/atif/document/records.ts";
+import { reduceSession } from "../../../../../src/harnesses/contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
-} from "../../../../src/harnesses/contract/records/records.ts";
-import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
+} from "../../../../../src/harnesses/contract/records/records.ts";
+import { harness } from "../../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   OWN_PROVIDER,
   providerEntryOf,
-} from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { unfinishedAs } from "../../../../src/harnesses/opencode/harness/records.ts";
-import { deriveRequest, renderHistory } from "../../../../src/harnesses/opencode/request/derive.ts";
-import { prepared } from "../../../../src/harnesses/opencode/request/render.ts";
-import { languageModelOf } from "../../../../src/harnesses/opencode/request/wire.ts";
-import { admitted, write } from "../../../../src/harnesses/opencode/session/write.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
-import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
-import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
-import { anthropic } from "../../../../src/request/anthropic.ts";
-import { DIALECTS } from "../../../../src/request/dialects.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { tempRoot } from "../../../../src/shared/temp.ts";
-import { placedAt } from "../../../helpers/contract/placement.ts";
-import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
+} from "../../../../../src/harnesses/opencode/harness/provider.ts";
+import { unfinishedAs } from "../../../../../src/harnesses/opencode/harness/records.ts";
+import { deriveRequest } from "../../../../../src/harnesses/opencode/request/derive/derive.ts";
+import { renderHistory } from "../../../../../src/harnesses/opencode/request/history/history.ts";
+import { prepared } from "../../../../../src/harnesses/opencode/request/history/render.ts";
+import { languageModelOf } from "../../../../../src/harnesses/opencode/request/wire/wire.ts";
+import { admitted, write } from "../../../../../src/harnesses/opencode/session/write.ts";
+import { unsupportedFields } from "../../../../../src/harnesses/opencode/walk/walk.ts";
+import { localDate, slotValues } from "../../../../../src/profile/measure/slots.ts";
+import type { Profile, SlotValues } from "../../../../../src/profile/store/records.ts";
+import { anthropic } from "../../../../../src/request/anthropic.ts";
+import { DIALECTS } from "../../../../../src/request/dialects.ts";
+import { isJsonObject, type JsonObject } from "../../../../../src/shared/json.ts";
+import { tempRoot } from "../../../../../src/shared/temp.ts";
+import { placedAt } from "../../../../helpers/contract/placement.ts";
+import { ownProfile } from "../../../../helpers/contract/profile-reads.ts";
 import {
   buildStore,
   CHAT_PROFILE,
@@ -57,7 +58,7 @@ import {
   readStore,
   type SchemaFixture,
   tableRows,
-} from "../harness/store.ts";
+} from "../../harness/store.ts";
 
 export const MEMORY = "# Example memory\n\nKeep answers short.\n";
 

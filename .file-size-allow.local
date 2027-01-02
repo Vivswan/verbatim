@@ -1,3 +1,3 @@
 # Files over a cap, each with the reason a reader accepts; an entry whose file is under every cap is stale.
 src/harnesses/claude-code/request/derive.ts # composes one turn under both histories; the continuous pieces that stand alone moved to request/continuous.ts, the ones reading derive-local kinds (the turn inputs, the pieces, the task and budget rows) go with those kinds when they move out, which removes this entry
-tests/harnesses/opencode/request/derive.test.ts # the request folder is at the layout's eight-name cap and the mirror rule allows no derive folder, so the file stays whole under an allowance; a regroup of the opencode request tests removes this entry
+tests/harnesses/opencode/request/derive/derive.test.ts # the derive folder's tests in one file over the test cap, read beside the folder's modules; their split by module, a pure move of its own, removes this entry

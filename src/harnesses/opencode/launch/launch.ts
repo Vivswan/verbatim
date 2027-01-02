@@ -87,7 +87,7 @@ import {
   sameReference,
   TOKENS_BEFORE_COMPACT,
 } from "../harness/records.ts";
-import { dialectOf, languageModelOf } from "../request/wire.ts";
+import { dialectOf, languageModelOf } from "../request/wire/wire.ts";
 import { standing } from "../session/locate.ts";
 
 const BINARY_NAME = "opencode";

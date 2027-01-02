@@ -7,7 +7,7 @@
 
 import { isNativeCompaction, NativeWindow } from "@opencode/core/session/history";
 import { Option, Schema } from "effect";
-import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import { isJsonObject, type JsonObject } from "../../../../shared/json.ts";
 import { type Built, type Row, rowsBuilt, sessionRow } from "./render.ts";
 
 // A provider compaction's window decodes as the harness reads it (history.ts NativeWindow): canonical messages

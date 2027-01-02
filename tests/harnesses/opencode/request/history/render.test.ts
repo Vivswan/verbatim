@@ -6,22 +6,22 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
-import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
+import { sha256Urn } from "../../../../../src/atif/document/blobs.ts";
 import {
   type Action,
   type ContentPart,
   type Step,
   VERBATIM_EXTENSION_NAMESPACE,
   verbatimExtension,
-} from "../../../../src/atif/document/records.ts";
-import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
-import { CONFIG_PATH } from "../../../../src/harnesses/opencode/harness/provider.ts";
-import { unsupportedFields } from "../../../../src/harnesses/opencode/walk/walk.ts";
-import { anthropic } from "../../../../src/request/anthropic.ts";
-import { DIALECTS } from "../../../../src/request/dialects.ts";
-import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
-import { STORE_CAP, scaled } from "../../../helpers/host/constants.ts";
-import { CHAT_PROFILE, RESPONSES_PROFILE } from "../harness/store.ts";
+} from "../../../../../src/atif/document/records.ts";
+import type { SessionDocument } from "../../../../../src/harnesses/contract/records/records.ts";
+import { CONFIG_PATH } from "../../../../../src/harnesses/opencode/harness/provider.ts";
+import { unsupportedFields } from "../../../../../src/harnesses/opencode/walk/walk.ts";
+import { anthropic } from "../../../../../src/request/anthropic.ts";
+import { DIALECTS } from "../../../../../src/request/dialects.ts";
+import { isJsonObject, type JsonObject } from "../../../../../src/shared/json.ts";
+import { STORE_CAP, scaled } from "../../../../helpers/host/constants.ts";
+import { CHAT_PROFILE, RESPONSES_PROFILE } from "../../harness/store.ts";
 import {
   bigImages,
   blocks,
@@ -47,7 +47,7 @@ import {
   unfinished,
   wire,
   withSteps,
-} from "./helpers.ts";
+} from "../derive/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 

@@ -12,7 +12,7 @@ import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message";
 import { type Capabilities, Ref } from "@opencode/schema/model";
 import type { Info as SessionRow } from "@opencode/schema/session-message";
 import { Schema } from "effect";
-import type { Origin } from "../../../request/records.ts";
+import type { Origin } from "../../../../request/records.ts";
 
 const decodeRef = Schema.decodeUnknownSync(Ref);
 
@@ -103,7 +103,7 @@ export function userBuilt(row: Row, origin: Origin, replay: Replay): Built | und
 /**
  * A response as the harness builds it over the step's row and its parts (to-llm-message.ts assistant): its own
  * message where it keeps a meaningful part, then the tool messages of the calls it ran locally. The row is the one
- * the harness reads, settled on resume where the settlement reaches it (derive.ts readRow).
+ * the harness reads, settled on resume where the settlement reaches it (history.ts readRow).
  */
 export function agentBuilt(row: Row, stepId: number, replay: Replay): AgentBuilt {
   const { model, pinned, key } = replay;
