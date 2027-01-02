@@ -9,9 +9,8 @@
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { text } from "node:stream/consumers";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import Ajv2020 from "ajv/dist/2020.js";
 import Ajv from "ajv/dist/jtd.js";
@@ -33,7 +32,7 @@ import {
   KEY_HEADERS,
   requestHeaders,
 } from "../../../request/records.ts";
-import { lastLine, runCollectedSync } from "../../../sandbox/process/util.ts";
+import { isEntry, lastLine, runCollectedSync } from "../../../sandbox/process/util.ts";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
@@ -659,6 +658,6 @@ export async function program(
   await asProgram(() => main(argv, env, cwd, version));
 }
 
-if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   await program(process.argv.slice(2), process.env, process.cwd());
 }

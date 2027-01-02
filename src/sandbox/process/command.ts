@@ -4,8 +4,6 @@
 // the inner program's does, so the outer process tells a command that never started from one that ran.
 
 import { platform, release } from "node:os";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { messageOf } from "../../shared/error.ts";
 import { provedFence } from "../fence/control/network.ts";
 import { harnessEnvironment } from "./environment.ts";
@@ -15,7 +13,7 @@ import {
   commandInputFile,
   commandResultFile,
 } from "./records.ts";
-import { answerFiles, runCollected, SANDBOX_SCRIPTS } from "./util.ts";
+import { answerFiles, isEntry, runCollected, SANDBOX_SCRIPTS } from "./util.ts";
 
 /** Prove the fence, then run the command; a control that fails stops the run before the binary starts. */
 export async function runCommandInside(input: CommandInput): Promise<CommandResult> {
@@ -37,7 +35,7 @@ export async function runCommandInside(input: CommandInput): Promise<CommandResu
   }
 }
 
-if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   await answerFiles(
     SANDBOX_SCRIPTS.command,
     process.argv.slice(2),

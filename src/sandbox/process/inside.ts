@@ -4,8 +4,7 @@
 // the outer process tells a run that stopped short from a fence that never launched it.
 
 import { platform, release } from "node:os";
-import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import type { Harness, RunStart } from "../../harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
 import type { SlotInputs } from "../../harnesses/contract/records/records.ts";
@@ -27,7 +26,7 @@ import {
   type ProcessTurn,
   type SlotReading,
 } from "./records.ts";
-import { answerFiles, SANDBOX_SCRIPTS } from "./util.ts";
+import { answerFiles, isEntry, SANDBOX_SCRIPTS } from "./util.ts";
 
 // Where a process run copies the session's files after each turn, under the log directory, one folder per turn.
 const TURN_DIR = "turn";
@@ -218,7 +217,7 @@ export async function runInside(input: InsideInput): Promise<InsideResult> {
   }
 }
 
-if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
+if (isEntry(import.meta.url)) {
   await answerFiles(
     SANDBOX_SCRIPTS.inside,
     process.argv.slice(2),

@@ -6,7 +6,7 @@
 // and src/ on a checkout.
 
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execa, execaSync, type Result, type SyncResult } from "execa";
 import pRetry from "p-retry";
@@ -31,6 +31,13 @@ const COLLECT_OPTIONS = {
 export interface ProgramFiles<Input, Result> {
   readonly input: { read(text: string): Input | undefined };
   readonly result: { write(record: Result): string };
+}
+
+// import.meta.main is the platform's own entry test, refused on one output: Bun's bundler for node emits it as
+// `__require.main == __require.module`. That reads true in an imported bundle too, so the built guard would be none.
+/** Whether the module at `url` is the process's entry: the script the process was started with. */
+export function isEntry(url: string): boolean {
+  return resolve(process.argv[1] ?? "") === fileURLToPath(url);
 }
 
 /**
