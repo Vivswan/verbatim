@@ -1,13 +1,16 @@
 // The probe suite in the harness's own vocabulary: every tool call names a tool the 2.7.0 request lists under the
-// model and spells its arguments as that tool's schema does, file paths are absolute through the workspace
-// placeholder, the compaction is answered with the template the harness checks, and the two members differ in the
-// placement text the prompt quotes. A wrong name runs under a repair note, a wrong key fails as invalid arguments, a
-// summary off the template fails the compaction, and identical placements would let a cloned prompt pass as
-// derived. The edit step follows the tool the harness offers: patch under the gpt ids it gates, edit elsewhere.
+// model, the ones its policy hides there (modelTools) left out, and spells the argument keys that tool's schema requires, file
+// paths are absolute through the workspace placeholder, the compaction is answered with the template the harness
+// checks, and the two members differ in the placement text the prompt quotes. A wrong name runs under a repair note,
+// a hidden one is refused, a missing key fails as invalid arguments, a summary off the template fails the compaction,
+// and identical placements would let a cloned prompt pass as derived. The edit step follows the tool the harness
+// offers: patch under the gpt ids it gates, edit elsewhere.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { modelTools } from "@opencode/core/tool/model-policy";
+import type { Model } from "@opencode/schema/model";
 import { Glob } from "bun";
 import { parse as parseYaml } from "yaml";
 import { probe } from "../../../../src/harnesses/opencode/launch/probe.ts";
@@ -67,6 +70,15 @@ function modelSteps(model: string): ModelStep[] {
 
 const isEdit = (name: string): boolean => name === "edit" || name === "patch";
 
+// The tools the vendor's policy hides under an id, read as editToolOf reads it (the id as `id` and `modelID` both).
+function hiddenUnder(model: string): ReadonlySet<string> {
+  return modelTools({
+    model: { id: model, modelID: model } as Model.Info,
+    websearch: false,
+    fullCodeMode: false,
+  }).hidden;
+}
+
 // The names of a member's edit-tool calls, in step order.
 function editCallsOf(suite: ProbeSuite | undefined): string[] {
   return modelStepsOf(suite?.steps ?? []).flatMap((step) =>
@@ -102,11 +114,13 @@ function listable(suite: ProbeSuite, before: number): string[] {
 }
 
 test.each(MODELS)(
-  "every tool call under %s names a known tool and spells its required arguments",
+  "every tool call under %s names a tool the harness offers that model, none its policy hides there, and spells its required arguments",
   (model) => {
+    const hidden = hiddenUnder(model);
     for (const call of modelSteps(model).flatMap((step) => step.tool_calls)) {
       const required = TOOLS[call.name];
       expect(required, `${call.name} is not a tool the harness lists`).toBeDefined();
+      expect(hidden.has(call.name), `${call.name} is hidden under ${model}`).toBe(false);
       for (const key of required ?? [])
         expect(Object.keys(call.arguments), `${call.name} lacks ${key}`).toContain(key);
     }
