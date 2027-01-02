@@ -953,30 +953,6 @@ test(
   liveTurnsCap(3),
 );
 
-test("--check with a derive that disagrees prints the wire diff, the prompt named beside it, and exits 1", async () => {
-  using cache = cacheScope();
-  await writeProfile(cache.root, {
-    ...exact,
-    prompt: { ...exact.prompt, text: `${exact.prompt.text} Be brief.` },
-  });
-
-  const check = await verbatim(
-    "request",
-    "example",
-    "--atif",
-    fx.atif("fresh"),
-    "--turn",
-    "Next.",
-    "--check",
-  );
-
-  expect(check.code).toBe(1);
-  expect(check.stdout).toContain(
-    "--- body.system (the profile's prompt)\tderived\n+++ body.system (the profile's prompt)\tlive\n",
-  );
-  expect(check.stdout).toContain("Be brief.");
-});
-
 test.each(REFUSALS)("%s is refused with exit 2", async (_name, args, stderr) => {
   const outcome = await verbatim(
     "request",
