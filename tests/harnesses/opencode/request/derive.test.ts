@@ -2901,6 +2901,8 @@ test("the media bound runs over the whole history before a compaction cuts the k
   ]);
 });
 
+// Four attachments over two byte strings: the records are laid in the reverse order and three share one digest,
+// told apart by name and by mime, so a pairing by bytes alone, or by bytes and one of the two, labels the wrong one.
 test("the checkpoint's attachment labels pair each attachment with its record by bytes, mime and name, as the writer does, so a nameless attachment is named by its own record's uri", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
@@ -2919,10 +2921,11 @@ test("the checkpoint's attachment labels pair each attachment with its record by
   pngB.set([(pngA.at(-1) ?? 0) ^ 1], pngA.length - 1);
   const digests = { a: sha256Urn(pngA), b: sha256Urn(pngB) };
   const blobs = new Map([...place.document.blobs, [digests.a, pngA], [digests.b, pngB]]);
-  const file = (digest: string, uri: string): JsonObject => ({
+  const file = (digest: string, uri: string, rest: JsonObject = {}): JsonObject => ({
     data: digest,
     mime: "image/png",
     source: { type: "uri", uri },
+    ...rest,
   });
   const looked: Step = {
     ...firstStep,
@@ -2930,13 +2933,23 @@ test("the checkpoint's attachment labels pair each attachment with its record by
       { type: "text", text: "look" },
       { type: "image", source: { media_type: "image/png", digest: digests.a } },
       { type: "image", source: { media_type: "image/png", digest: digests.b } },
+      {
+        type: "image",
+        source: { media_type: "image/png", digest: digests.a, filename: "named.png" },
+      },
+      { type: "image", source: { media_type: "image/jpeg", digest: digests.a } },
     ],
     extensions: {
       [VERBATIM_EXTENSION_NAMESPACE]: {
         record: {
           ...header,
           text: "look",
-          files: [file(digests.b, "file:///b.png"), file(digests.a, "file:///a.png")],
+          files: [
+            file(digests.a, "file:///a.jpg", { mime: "image/jpeg" }),
+            file(digests.a, "file:///named.png", { name: "named.png" }),
+            file(digests.b, "file:///b.png"),
+            file(digests.a, "file:///a.png"),
+          ],
         },
       },
     },
@@ -2956,7 +2969,15 @@ test("the checkpoint's attachment labels pair each attachment with its record by
     place,
   ).messages as JsonObject[];
   expect(String(blocks(messages, 0)[0]?.text)).toContain(
-    "<recent-context>\n[User]: look\n[Attached image/png: file:///a.png]\n[Attached image/png: file:///b.png]\n</recent-context>",
+    [
+      "<recent-context>",
+      "[User]: look",
+      "[Attached image/png: file:///a.png]",
+      "[Attached image/png: file:///b.png]",
+      "[Attached image/png: named.png]",
+      "[Attached image/jpeg: file:///a.jpg]",
+      "</recent-context>",
+    ].join("\n"),
   );
 });
 

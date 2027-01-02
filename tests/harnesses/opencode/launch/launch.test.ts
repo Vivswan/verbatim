@@ -386,9 +386,9 @@ test(
 );
 
 // A real provider's endpoint: the SDK appends /messages alone to baseURL, so the Anthropic base takes /v1; the key
-// stays out of the file behind the variable the authorization header names, which follows the given headers (a
-// repeated name's values joined); and the model carries no limit, so the harness keeps its own window.
-test("env spells a real endpoint: baseURL is the URL with /v1 appended, the authorization header names the key's variable after the given headers, and the model carries no limit", async () => {
+// stays out of the whole file behind the variable the authorization header names (a repeated name's values
+// joined); and the model carries no limit, so the harness keeps its own window. The line order is pinned below.
+test("env spells a real endpoint: baseURL is the URL with /v1 appended, the authorization header names the key's variable, and the model carries no limit", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-env-"));
   const root = scratch.path;
   const home = join(root, "home");
@@ -406,9 +406,11 @@ test("env spells a real endpoint: baseURL is the URL with /v1 appended, the auth
     model: "probe-model",
     sessionId: SESSION,
   });
-  const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as JsonObject;
+  const text = readFileSync(env.OPENCODE_CONFIG ?? "", "utf8");
+  const config = JSON.parse(text) as JsonObject;
 
   expect(env.VERBATIM_API_KEY).toBe(REAL_ENDPOINT.key);
+  expect(text).not.toContain(REAL_ENDPOINT.key);
   expect(config.providers).toEqual({
     anthropic: {
       settings: { baseURL: "https://gateway.example.com/llm/v1" },
@@ -949,9 +951,10 @@ test("a variant-suffixed model pins its row under the bare id, the selection kee
 });
 
 // A real provider's endpoint under each key form: the SDK appends /messages alone to baseURL, so the Anthropic base
-// takes /v1; the key stays out of the file behind the variable the one credential line names, authorization as
-// Bearer or x-api-key bare by the form, which follows the given headers (a repeated name's values joined); and the
-// model carries no limit, so the harness keeps its own window.
+// takes /v1. The key stays out of the whole file behind the variable the one credential line names, authorization
+// as Bearer or x-api-key bare by the form. That line is written last, after the given headers (the names lowercase
+// in Headers' order, a repeated name's values joined). The model carries no limit, so the harness keeps its own
+// window.
 test.each([
   ["authorization", REAL_ENDPOINT, { authorization: "Bearer {env:VERBATIM_API_KEY}" }],
   ["x-api-key", X_API_KEY_ENDPOINT, { "x-api-key": "{env:VERBATIM_API_KEY}" }],
@@ -975,13 +978,14 @@ test.each([
       model: "claude-opus-5",
       sessionId: SESSION,
     });
-    const config = JSON.parse(readFileSync(env.OPENCODE_CONFIG ?? "", "utf8")) as {
+    const text = readFileSync(env.OPENCODE_CONFIG ?? "", "utf8");
+    const config = JSON.parse(text) as {
       providers: Record<
         string,
         {
           settings: Record<string, unknown>;
           headers: Record<string, string>;
-          models: Record<string, Record<string, unknown>>;
+          models: Record<string, { headers?: Record<string, string> }>;
         }
       >;
     };
@@ -989,13 +993,14 @@ test.each([
     const [entry] = Object.values(config.providers);
 
     expect(env.VERBATIM_API_KEY).toBe(endpoint.key);
+    expect(text).not.toContain(endpoint.key);
     expect(Object.keys(config.providers)).toEqual(["anthropic"]);
     expect(entry?.settings).toEqual({ baseURL: "https://gateway.example.com/llm/v1" });
-    expect(entry?.models["claude-opus-5"]?.headers).toEqual({
-      "anthropic-beta": "feature-one, feature-two",
-      "x-test": "1",
-      ...credential,
-    });
+    expect(Object.entries(entry?.models["claude-opus-5"]?.headers ?? {})).toEqual([
+      ["anthropic-beta", "feature-one, feature-two"],
+      ["x-test", "1"],
+      ...Object.entries(credential),
+    ]);
     expect(entry?.models["claude-opus-5"]).not.toHaveProperty("limit");
   },
 );

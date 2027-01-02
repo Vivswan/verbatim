@@ -8,7 +8,7 @@ import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getInUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { attemptAsync, omit } from "es-toolkit";
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
 import {
   type Action,
@@ -50,6 +50,7 @@ import {
   switchedRow,
   tableRows,
   toolRecord,
+  turnRow,
   U2,
   withBlob,
   withRows,
@@ -1257,15 +1258,32 @@ function seededRows(switched: Record<string, unknown>, before: string): RowsFixt
   };
 }
 
-// The store seeded with `switched` before the message `before`, built and read: the document, the step the row
-// rides on (-1 for the header's leading rows) and the row's position among that holder's idle rows.
-async function switchedDocument(
+/** The switch row as the reader keeps it: its holder step (-1 for the header's leading rows), its position among the holder's idle rows, and the row. */
+interface RetainedSwitch {
+  readonly holder: number;
+  readonly position: number;
+  readonly row: JsonObject | undefined;
+}
+
+/** One store's three readings: the switch row retained, the source database, and the write as attemptAsync's tuple (the refusal and null, or null and the files written). */
+interface SwitchedRoundTrip {
+  readonly retained: RetainedSwitch;
+  readonly source: string;
+  readonly write: [unknown, null] | [null, Awaited<ReturnType<typeof write>>];
+}
+
+// The store seeded with `planted` before the message `before`, built once, read, and written again.
+async function switchedRoundTrip(
   home: string,
-  switched: Record<string, unknown>,
-  before: string = U2,
-): Promise<{ document: SessionDocument; holder: number; position: number }> {
-  buildStore(home, fixture<SchemaFixture>("schema.json"), seededRows(switched, before));
-  const document = await readStore(home);
+  planted: Record<string, unknown>,
+  before: string,
+): Promise<SwitchedRoundTrip> {
+  const source = buildStore(
+    join(home, "source"),
+    fixture<SchemaFixture>("schema.json"),
+    seededRows(planted, before),
+  );
+  const document = await readStore(join(home, "source"));
   const entry = document.trajectory.trajectories[0];
   const idleOf = (owner: unknown, key: string): JsonObject[] =>
     (getInUnsafe(owner, ["extensions", NS, "record", key]) as JsonObject[] | undefined) ?? [];
@@ -1274,8 +1292,15 @@ async function switchedDocument(
     holder === -1
       ? idleOf(entry?.trajectory, "leading_idle")
       : idleOf(entry?.steps[holder], "idle");
+  const written = await attemptAsync(() =>
+    write(document, PROFILE, placedAt(join(home, "target"), WORKSPACE)),
+  );
 
-  return { document, holder, position: held.findIndex(isSwitch) };
+  return {
+    retained: { holder, position: held.findIndex(isSwitch), row: held.find(isSwitch) },
+    source,
+    write: written,
+  };
 }
 
 // The seeded switched row, switching from `previous` to `model`.
@@ -1287,11 +1312,16 @@ function switchedTo(model: JsonObject, previous: JsonObject): Record<string, unk
 
 const PROBE = { id: "probe-model", providerID: "anthropic" };
 const SWITCHED = switchedRow("ses_example000000000000000000root", 29);
-// Each shape a model-switched row takes: a switch of provider or of model, which 2.7.0 replays as nothing, and one
+// Each shape a model-switched row takes: a switch of provider or of model, which 2.7.0 replays as nothing, one
 // within a model, its variant changed, kept, or a word 2.7.0 does not know, which it replays by the variants
-// (`switched-variant`); the store holds each as read.
+// (`switched-variant`), and one from a null model column, which carries no `previous` (`moved-store`); the store
+// holds each as read.
 const SWITCHES = [
   { name: "a switch of provider", row: SWITCHED },
+  {
+    name: "a switch from a null model column, no previous",
+    row: { ...SWITCHED, data: omit(dataOf(SWITCHED), ["previous"]) },
+  },
   {
     name: "a switch of model under one provider",
     row: switchedTo(PROBE, { ...PROBE, id: "other-model" }),
@@ -1311,39 +1341,39 @@ const SWITCHES = [
 ];
 
 // Every shape of a model-switched row is a turn row: 2.7.0 replays a switch within one model by its variants
-// (`switched-variant`), which the derive builds, so the reader keeps the row on the step before it, the walk
-// names nothing on it, and the writer gives it back byte for byte; before the second prompt and leading the
-// session. A reader or a walk refusing the within-model shapes, as they once did, shows here.
-test("every shape of a model-switched row reads back on the step before it, is refused by neither the reader nor the walk, and rewrites as read", async () => {
+// (`switched-variant`), which the derive builds, so the reader keeps the row as planted on the step before it, the
+// walk names nothing on it, and the writer gives it back byte for byte; before the second prompt and leading the
+// session. One store per shape and place carries the three readings. A reader or a walk refusing the within-model
+// shapes, as they once did, shows here.
+test("every shape of a model-switched row reads back as planted on the step before it, is refused by neither the reader nor the walk, and rewrites as read", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-switches-"));
   const steps = (await fixtureDocument()).trajectory.trajectories[0]?.steps ?? [];
   const secondPrompt = steps.findIndex((step, index) => step.source === "user" && index > 0);
   const verdicts = [];
+  const expected = [];
+  const written: [string, string][] = [];
   for (const [i, { name, row }] of SWITCHES.entries()) {
-    const onStep = await switchedDocument(join(root.path, `step-${i}`), row);
-    const leading = await switchedDocument(join(root.path, `leading-${i}`), { ...row, seq: 4 }, U1);
+    const leading = { ...row, seq: 4 };
+    const onStep = await switchedRoundTrip(join(root.path, `step-${i}`), row, U2);
+    const led = await switchedRoundTrip(join(root.path, `leading-${i}`), leading, U1);
     verdicts.push({
       name,
-      holders: [onStep.holder, leading.holder, leading.position],
-      refused: [
-        await refusalOf(onStep.document, join(root.path, `walk-step-${i}`)),
-        await refusalOf(leading.document, join(root.path, `walk-leading-${i}`)),
-      ],
+      holders: [onStep.retained.holder, led.retained.holder, led.retained.position],
+      rows: [onStep.retained.row, led.retained.row],
+      refused: [onStep.write[0], led.write[0]],
     });
-    for (const [label, before] of [
-      ["rewrite-step", U2],
-      ["rewrite-leading", U1],
-    ] as const) {
-      const rows = seededRows(label === "rewrite-step" ? row : { ...row, seq: 4 }, before);
-      const { source, target } = await rewritten(rows, join(root.path, `${label}-${i}`));
-      expectSameRows(source, target);
-    }
-  }
-  expect(verdicts).toEqual(
-    SWITCHES.map(({ name }) => ({
+    expected.push({
       name,
       holders: [secondPrompt - 1, -1, 0],
-      refused: [undefined, undefined],
-    })),
-  );
+      rows: [turnRow(row), turnRow(leading)],
+      refused: [null, null],
+    });
+    for (const built of [onStep, led]) {
+      const [, files] = built.write;
+      if (files !== null) written.push([built.source, files.paths[0] ?? ""]);
+    }
+  }
+  expect(verdicts).toEqual(expected);
+  expect(written).toHaveLength(SWITCHES.length * 2);
+  for (const [source, target] of written) expectSameRows(source, target);
 });

@@ -38,8 +38,23 @@ function buildFixtureStore(home: string): void {
   buildStore(home, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
 }
 
-test("mint gives an id with the harness's prefix, the time in hex, and a random tail", () => {
-  expect(mint()).toMatch(SESSION_ID);
+// The harness mints a session id as Session.ID.create (@opencode/schema/session-id): `ses_`, Identifier.create's
+// descending spelling of the instant and a counter in twelve hex digits, then fourteen random characters. With the
+// clock held at one instant, the first nine hex digits are that instant's alone; the counter's digits and the
+// random tail differ between two mints.
+test("mint gives an id with the harness's prefix, the harness's spelling of the instant, and a random tail", () => {
+  const instant = Date.parse("2026-02-01T08:00:00.000Z");
+  using clock = spyOn(Date, "now").mockReturnValue(instant);
+  const minted = [mint(), mint()];
+  const spelled = Identifier.create(true, instant).slice(0, 9);
+
+  expect(clock).toHaveBeenCalled();
+  for (const id of minted) {
+    expect(id).toMatch(SESSION_ID);
+    expect(id.slice(4, 13)).toBe(spelled);
+  }
+  expect(minted[0]?.slice(13, 16)).not.toBe(minted[1]?.slice(13, 16));
+  expect(minted[0]?.slice(16)).not.toBe(minted[1]?.slice(16));
 });
 
 // 2.7.0 mints a message id as Identifier.ascending (@opencode/schema/identifier): the instant's low bits and a

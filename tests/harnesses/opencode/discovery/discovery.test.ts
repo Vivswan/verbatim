@@ -516,8 +516,9 @@ test("a skill root above the claim linked to the claim reads the tree on this ho
 });
 
 // A relative link under a linked ancestor is relative to the link's real holder, as the kernel reads it: the home's
-// entry reached through the linked home and its own spelling resolve to one place, listed once on both placements.
-test("a relative link under a linked user home resolves from its real holder, the home's root read once on both placements", async () => {
+// entry reached through the linked home and its own spelling resolve to one place, so each placement lists the
+// shared skill once, under one id, and the launch declares no root.
+test("a relative link under a linked user home resolves from its real holder: each placement lists the shared skill once and the launch declares no root", async () => {
   using place = planted();
   const real = join(place.root, "b", "real-home");
   const link = join(place.root, "a", "home-link");
@@ -737,9 +738,9 @@ test("a sandbox that claims nothing carries the host's table with the fence's re
   expect(mounts?.binds).toContainEqual({ from: claimed.sandbox.tree, at: place.workspace });
 });
 
-// A claim under the caller's home: the roots above it are read the same on both placements, the home's own as the
-// home's on both (the caller's from its home, the sandbox's from the laid copy), so the nearer root above wins.
-test("a claim under the caller's user home lists the roots above it on both placements, the home's own read once as the home's", async () => {
+// A claim under the caller's home: both placements list the project root's skill and, for an id the home's root and
+// a root above the home both hold, the one above the home.
+test("a claim under the caller's user home lists the roots above it alike on both placements, the root above the home winning an id the home's root holds too", async () => {
   using place = planted();
   const workspace = join(place.userHome, "code", "app");
   mkdirSync(workspace, { recursive: true });

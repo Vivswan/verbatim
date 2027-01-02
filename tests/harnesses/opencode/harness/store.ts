@@ -347,6 +347,13 @@ export function withBlob(database: string): void {
   writeFileSync(join(dirname(database), "blobs", MEDIA_HASH), MEDIA_BYTES);
 }
 
+/** A turn row as the reader keeps it: the row's identity and data, its kind on it. */
+export function turnRow(row: Record<string, unknown>): JsonObject {
+  const { data, ...identity } = omit(row, ["session_id"]);
+
+  return { ...identity, ...(data as JsonObject) } as JsonObject;
+}
+
 /** The model-switched row 2.7.0 stores on a resume under another model, hand authored to its measured shape: the time, the model moved to, the one before. */
 export function switchedRow(sessionId: string, seq: number): Record<string, unknown> {
   return {

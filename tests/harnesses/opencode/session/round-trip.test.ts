@@ -5,6 +5,7 @@
 // reorders, shows up here as a row diff before a resume of the written session would fail. An edit's rows are
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +64,7 @@ import {
   TABLES,
   tableRows,
   toolRecord,
+  turnRow,
   U2,
   withRows,
   writtenData,
@@ -1120,19 +1122,26 @@ test("a .git that is no git directory to git (an empty directory) is refused by 
 });
 
 // The Responses body names the session in prompt_cache_key, so the derive must name the session the write gives
-// the document: the id follows the trajectory id and its start, never a draw.
-test("a document whose id is no ses_ one writes under the same session id in two homes, derived from the id and the first step's start, else its digest, and one with a ses_ id keeps it", async () => {
+// the document: the id follows the trajectory id and its start, never a draw. The session's and the trajectory's
+// starts are set before the first step's, so the id shows which of the two it read.
+test("a document whose id is no ses_ one writes under the same session id in two homes, derived from the id and the header's start, else the first step's, else its digest, and one with a ses_ id keeps it", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-ids-"));
 
+  const headerStart = "2026-02-01T07:59:00.000Z";
   const foreign: SessionDocument = {
     ...FRESH,
     trajectory: {
       ...FRESH.trajectory,
-      sessions: FRESH.trajectory.sessions.map((session) => ({ ...session, session_id: "doc-1" })),
+      sessions: FRESH.trajectory.sessions.map((session) => ({
+        ...session,
+        session_id: "doc-1",
+        session: { ...session.session, start_time: headerStart },
+      })),
       trajectories: FRESH.trajectory.trajectories.map((trajectory) => ({
         ...trajectory,
         session_id: "doc-1",
         trajectory_id: "doc-1",
+        trajectory: { ...trajectory.trajectory, start_time: headerStart },
       })),
     },
   };
@@ -1146,14 +1155,15 @@ test("a document whose id is no ses_ one writes under the same session id in two
   expect(first.sessionId).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
   expect(sessionIdOf({ ...trajectory, trajectory_id: "doc-2" })).not.toBe(first.sessionId);
 
-  // The time half is the trajectory's start, else its first step's, else the digest's: never the clock, which
-  // the derive could not repeat.
+  // The time half is the trajectory's start, else its first step's, else the first six bytes of the id's digest:
+  // never the clock, which the derive could not repeat.
   const tail = first.sessionId.slice(16);
   const at = (iso: string) => Date.parse(iso).toString(16).padStart(12, "0");
   const withoutStart = omit(trajectory.trajectory, ["start_time"]);
-  expect(first.sessionId).toBe(`ses_${at(trajectory.trajectory.start_time ?? "")}${tail}`);
+  expect(first.sessionId).toBe(`ses_${at(headerStart)}${tail}`);
   const [firstStep] = trajectory.steps;
   if (firstStep?.start_time === undefined) throw new Error("the fixture's first step has no start");
+  expect(firstStep.start_time).not.toBe(headerStart);
   expect(sessionIdOf({ ...trajectory, trajectory: withoutStart })).toBe(
     `ses_${at(firstStep.start_time)}${tail}`,
   );
@@ -1162,19 +1172,12 @@ test("a document whose id is no ses_ one writes under the same session id in two
     trajectory: withoutStart,
     steps: trajectory.steps.map((step) => omit(step, ["start_time"])),
   };
-  expect(sessionIdOf(timeless)).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
-  expect(sessionIdOf(timeless).slice(16)).toBe(tail);
+  const digest = createHash("sha256").update("doc-1").digest();
+  expect(sessionIdOf(timeless)).toBe(`ses_${digest.subarray(0, 6).toString("hex")}${tail}`);
 
   const kept = await write(FRESH, PROFILE, placedAt(join(root.path, "kept"), WORKSPACE));
   expect(kept.sessionId).toBe("ses_fresh00000000000000000000001");
 });
-
-// A turn row as the reader keeps it: the row's identity and data, its kind on it.
-function turnRow(row: Record<string, unknown>): JsonObject {
-  const { data, ...identity } = omit(row, ["session_id"]);
-
-  return { ...identity, ...(data as JsonObject) } as JsonObject;
-}
 
 // 2.7.0 stores an agent-switched row when a session is resumed under another agent (`--agent`), before the turn's
 // prompt, naming the agent the session row's column had where it had one; the fixture holds one with it. A switch
