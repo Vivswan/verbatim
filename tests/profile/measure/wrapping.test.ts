@@ -26,17 +26,16 @@ function request(messages: Message[]): Request {
   };
 }
 
-let calls = 0;
-
-// Each result gets a call id of its own, as distinct tool calls do; a repeated history repeats the ids.
-function resultTurn(...texts: string[]): Request {
+// Each result stands under the call id its key names, as distinct tool calls do; a repeated history repeats the ids.
+function resultTurn(results: Readonly<Record<string, string>>): Request {
   return request([
     {
       role: "user",
-      parts: texts.map((text) => {
-        calls += 1;
-        return { type: "tool_result", call_id: `c${calls}`, parts: [{ type: "text", text }] };
-      }),
+      parts: Object.entries(results).map(([callId, text]) => ({
+        type: "tool_result",
+        call_id: callId,
+        parts: [{ type: "text", text }],
+      })),
     },
   ]);
 }
@@ -54,7 +53,11 @@ const COMPACTION = request([
 const FULL: WrappingEvidence = {
   first: FIRST,
   firstUserText: "Say hello.",
-  all: [FIRST, resultTurn("<r>alpha</r>", "<r>beta gamma</r>"), resultTurn("<r>x</r>")],
+  all: [
+    FIRST,
+    resultTurn({ c1: "<r>alpha</r>", c2: "<r>beta gamma</r>" }),
+    resultTurn({ c3: "<r>x</r>" }),
+  ],
   compaction: COMPACTION,
 };
 
@@ -108,7 +111,7 @@ test.each([
 });
 
 test("a prefix and a suffix that overlap inside the shortest result do not both claim its text", () => {
-  const reading = wrappingOf({ ...FULL, all: [resultTurn("abab", "ab")] });
+  const reading = wrappingOf({ ...FULL, all: [resultTurn({ c1: "abab", c2: "ab" })] });
 
   expect(reading.wrapping.tool_result).toEqual({ prefix: "ab", suffix: "" });
 });
@@ -145,12 +148,12 @@ test("a compaction request whose last message has no text leaves the prompt empt
 });
 
 test("a result repeated through later requests' history, or two results with one text, is one result", () => {
-  const repeated = resultTurn("<r>alpha</r>");
+  const repeated = resultTurn({ c1: "<r>alpha</r>" });
   const twice = {
     ...repeated,
     messages: [...(repeated.messages ?? []), ...(repeated.messages ?? [])],
   };
-  const sameText = wrappingOf({ ...FULL, all: [resultTurn("same", "same")] });
+  const sameText = wrappingOf({ ...FULL, all: [resultTurn({ c1: "same", c2: "same" })] });
 
   expect(wrappingOf({ ...FULL, all: [repeated, twice] }).wrapping.tool_result).toEqual({
     prefix: "",
@@ -163,7 +166,10 @@ test("a result repeated through later requests' history, or two results with one
 });
 
 test("a framing is cut at code points, so a shared surrogate half is never framing", () => {
-  const reading = wrappingOf({ ...FULL, all: [resultTurn("\u{1F600}a", "\u{1F601}b")] });
+  const reading = wrappingOf({
+    ...FULL,
+    all: [resultTurn({ c1: "\u{1F600}a", c2: "\u{1F601}b" })],
+  });
 
   expect(reading.wrapping.tool_result).toEqual({ prefix: "", suffix: "" });
 });
@@ -172,7 +178,7 @@ test("what the evidence lacks is empty and listed as unverified, one line each",
   const reading = wrappingOf({
     first: userTurn("Hello there."),
     firstUserText: "Say hello.",
-    all: [resultTurn("only one")],
+    all: [resultTurn({ c1: "only one" })],
     compaction: undefined,
   });
 
