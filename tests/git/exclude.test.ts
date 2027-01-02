@@ -296,6 +296,8 @@ function checkIgnore(tree: string, home: string): boolean[] {
     expect(path).toBe(PATHS[verdicts.length] as string);
     verdicts.push(source !== "" && !pattern.startsWith("!"));
   }
+  // A short output would otherwise read as an undefined verdict on the last subjects.
+  expect(verdicts).toHaveLength(PATHS.length);
 
   return verdicts;
 }
@@ -361,7 +363,6 @@ function libraryVerdicts(text: string, ignoreCase: boolean): (boolean | undefine
 function holdText(trees: Trees, home: string, text: string, ignoreCase: boolean): void {
   for (const tree of Object.values(trees)) writeFileSync(join(tree, ".gitignore"), text);
   const expected = gitVerdicts(trees, home);
-  expect(expected.length).toBe(PATHS.length * 2);
   const read = readerVerdicts(text, ignoreCase);
   const held = expected.map(
     ([subject, ignored], at): Verdict => [
