@@ -56,11 +56,13 @@ import {
   callerText,
 } from "../../../src/api/request/request.ts";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../src/atif/document/model.ts";
-import type {
-  AtifTrajectory,
-  ContentPart,
-  ModelMetadata,
-  Step,
+import {
+  ATIF_SCHEMA_VERSION,
+  type AtifTrajectory,
+  type ContentPart,
+  type ModelMetadata,
+  type Step,
+  VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
@@ -83,7 +85,7 @@ import {
   HOOKS_FILE,
   MODEL_VAR,
 } from "../../../src/harnesses/example/harness/records.ts";
-import { CONFIG_PATH } from "../../../src/harnesses/opencode/harness/provider.ts";
+import { CONFIG_PATH, OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { localDate } from "../../../src/profile/measure/slots.ts";
 import {
@@ -1101,6 +1103,140 @@ test(
     } finally {
       await writeProfile(root, exact);
     }
+  },
+  STORE_CAP,
+);
+
+// A hand-authored document in the trajectory format alone, no store record on it: a user step, an agent step and a
+// user step, the shape a trajectory converted from another harness has at its next turn.
+function plainDocument(): AtifTrajectory {
+  return {
+    meta: { schema_version: ATIF_SCHEMA_VERSION, document_type: "trajectories" },
+    sessions: [],
+    trajectories: [
+      {
+        type: "trajectory",
+        trajectory_id: "plain-three-steps",
+        trajectory: {
+          agent: {
+            name: "verbatim-probe",
+            version: "0",
+            model: { name: OPENCODE_PROFILE.model, provider: OWN_PROVIDER },
+          },
+        },
+        steps: [
+          {
+            source: "user",
+            start_time: "2026-01-02T10:00:00.000Z",
+            content: [{ type: "text", text: "One." }],
+          },
+          {
+            source: "agent",
+            start_time: "2026-01-02T10:00:01.000Z",
+            content: [{ type: "text", text: "Two." }],
+            stop_reason: "completed",
+          },
+          {
+            source: "user",
+            start_time: "2026-01-02T10:00:02.000Z",
+            content: [{ type: "text", text: "Three." }],
+          },
+        ],
+      },
+    ],
+    extensions: [],
+  };
+}
+
+// The hand-authored document marked with the harness's name and version alone, as `from` marks a document it read,
+// with no session record under the mark.
+function markedDocument(): AtifTrajectory {
+  const [root] = plainDocument().trajectories;
+  if (root === undefined) throw new Error("the plain document has no trajectory");
+
+  return {
+    ...plainDocument(),
+    trajectories: [
+      {
+        ...root,
+        trajectory: {
+          ...root.trajectory,
+          extensions: {
+            [VERBATIM_EXTENSION_NAMESPACE]: { harness: { name: "opencode", version: "2.7.0" } },
+          },
+        },
+      },
+    ],
+  };
+}
+
+// opencode serves the continuous history (gaps/opencode.md's continuous-history row), where it refused by name
+// before a build drove one process: a hand-authored document asked under it derives from the process body; a
+// session opencode itself wrote is met by its rows, so it composes under the resumed history whatever was asked,
+// and a profile open under the continuous history alone still serves it where the hand-authored document is
+// refused by that row; a compaction under the continuous history refuses by name, the process having been fed
+// plain turns alone.
+test(
+  "opencode derives a hand-authored document under the continuous history, gates a session it wrote by the resumed rows whatever was asked, and refuses a compaction under the continuous history by name",
+  async () => {
+    using cache = cacheScope();
+    await writeProfile(cache.root, OPENCODE_PROFILE);
+    const authored = join(fx.work, "opencode-authored.atif.jsonl");
+    await writeFile(authored, atifText(plainDocument()));
+    const home = join(fx.work, "opencode-written-home");
+    buildStore(home, opencodeFixture("schema.json"), opencodeFixture("session.json"));
+    const written = await sessionDocumentOf(await from({ harness: { name: "opencode" }, home }));
+    const writtenAtif = join(fx.work, "opencode-written.atif.jsonl");
+    await writeAtifFile(writtenAtif, written.trajectory, written.blobs);
+    const workspace = join(fx.work, "opencode-authored-workspace");
+    await mkdir(workspace, { recursive: true });
+    const continuous = { harness: OPENCODE, turn: TURN, history: "continuous" } as const;
+
+    // The fixture's process body is its turn body, so the one derive reads the same under both histories, the
+    // trace context aside, which it mints per call.
+    const derived = await request({ ...continuous, atif: authored, workspace });
+    const resumed = await request({ harness: OPENCODE, atif: authored, turn: TURN, workspace });
+    const minted = ["b3", "traceparent"];
+    expect({ ...derived.request, headers: omit(derived.request.headers, minted) }).toEqual({
+      ...resumed.request,
+      headers: omit(resumed.request.headers, minted),
+    });
+    await expect(
+      request({ ...continuous, atif: authored, turn: { type: "compact" } }),
+    ).rejects.toThrow(/^the continuous history is measured on one process fed plain turns/);
+    // The harness's mark alone, with no session record under it, is a document from elsewhere all the same.
+    const marked = join(fx.work, "opencode-marked.atif.jsonl");
+    await writeFile(marked, atifText(markedDocument()));
+    await expect(
+      request({ ...continuous, atif: marked, turn: { type: "compact" } }),
+    ).rejects.toThrow(/^the continuous history is measured on one process fed plain turns/);
+
+    // The same open row under the hand-authored document's profile and under the written session's own model.
+    const opened = (profile: Profile): Profile => {
+      const { gaps, ...fields } = omit(profile, ["derived_exact"]);
+
+      return profileOf(fields, {
+        ...gaps,
+        open: [
+          {
+            kind: "messages",
+            note: "session user turn 2 as one process: differs",
+            history: "continuous",
+          },
+        ],
+      });
+    };
+    const writtenModel = modelOf(written.trajectory);
+    if (writtenModel === undefined) throw new Error("the opencode fixture names no model");
+    await writeProfile(cache.root, opened(OPENCODE_PROFILE));
+    await writeProfile(cache.root, opened(profileUnder(writtenModel)));
+    await expect(request({ ...continuous, atif: authored })).rejects.toThrow(
+      /^the derived request under the continuous history is off for opencode@[^:]+: open gaps messages \(messages: /,
+    );
+    const served = await request({ ...continuous, atif: writtenAtif, home });
+    expect(served.request.messages?.map((message) => message.origin)).toContainEqual({
+      from: "turn",
+    });
   },
   STORE_CAP,
 );

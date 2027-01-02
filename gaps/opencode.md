@@ -44,8 +44,6 @@ The two runs' prompts agreed to the byte. Of these, the session and project ids 
 
 ### unverified
 
-- `continuous-history` `request --history continuous` is refused by name: no build has driven one continuous process of this harness, so what its later turns carry is unmeasured; the instructions and the skill listing ride in the system prompt of every request, so the two histories may coincide
-  - the fence drives this harness one `run` per turn, and the launch declares no continuous process to drive; one would be `serve` with prompts posted to its session route, unbuilt, so the fence measures no continuous turn
 - `ancestors` whether the harness reads instruction files or a repository root above its cwd is unmeasured; the fence shows the workspace's tree alone and the home under the sandbox root, so a workspace inside a repository (a `.git` or `.hg` above it, the markers the plug-in's own resolve walks to) is refused before either side runs, where skill roots above the workspace are shown (`skills`)
   - the project root the instruction walk stops at over the view is the resolve's (project.ts resolve, the walk its `Project.root`): the parent of the first `.git` or `.hg` upward (an entry of any kind), a `.git` read by the repository layer as git reads it from there, else the working directory itself
   - the `.git` at the marker is read by the repository layer (src/git) from the files as git reads them, at the marker's host place (a gitfile's target walked in the view first, as the fenced kernel walks it), a work tree or a bare directory, each place git names shown by the fence at a spelling mapping back onto it (`git-modelled`)
@@ -82,6 +80,8 @@ The two runs' prompts agreed to the byte. Of these, the session and project ids 
 
 ### settled
 
+- `continuous-history` `request --history continuous` derives one process from the first step, measured on one (2.7.0): the build drives each probe suite through one `serve`, each user turn posted to its prompt route, and holds the derive to that process's later turns, which equal a resume's once the placement's paths are aligned, but for the session, project and trace ids; exact on every user turn of both suites
+  - the process is fed plain turns up to the suite's first compact step, so a compaction under the continuous history refuses by name; a session this store wrote is met by its rows, so it composes under the resumed history whatever was asked
 - `freeform-tools` a model its entry's row lists with `capabilities.freeform` (the gpt ids of the openai and github-copilot rows) is sent `patch` as a Responses custom tool under the lark grammar 2.7.0 declares and `execute` as one of free text; measured at 2.7.0 with `gpt-6.3-astra` under `openai` and under `github-copilot`, derived exact under both (`wire`)
   - the recorder answers a scripted call of such a tool as a `custom_tool_call` item whose input is the call's one string argument, and its dialect reads the `custom_tool_call_output` the harness sends back as the call's result (answered as a function call, the harness ran the tool and the runner saw no result), so a build under either entry runs the edit step through `patch`
   - the derive compiles the tool from the live format over the field the session's calls of it carry, `input` where none calls it (wire.ts toolsOf), so the derived tools equal the live and a replayed call's input is its text

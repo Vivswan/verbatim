@@ -1,7 +1,8 @@
 // How OpenCode is started: found on PATH or fetched from the npm registry the vendor's installer pulls from
 // (`latest` is its tag for this platform's package), its config written into the user home's XDG config directory
-// and its store kept under the harness home's XDG data directory, then run headless for one more turn, or asked
-// over its own HTTP API for a compaction.
+// and its store kept under the harness home's XDG data directory, then run headless for one more turn, asked over
+// its own HTTP API for a compaction, or served as one process fed every turn over that API (GAPS
+// `continuous-history`).
 //
 // The config's provider entry carries the endpoint's URL and headers, and names the key through a variable in its
 // credential header, x-api-key or Authorization by the endpoint's form, so the key is in no file (GAPS `key-header`).
@@ -40,8 +41,12 @@
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { mergeHeaders } from "@opencode/core/aisdk-native";
-import { Record } from "effect";
+import { Permission } from "@opencode/schema/permission";
+import { ServerEvent } from "@opencode/schema/server-event";
+import { SessionEvent } from "@opencode/schema/session-event";
+import { Record, Schema } from "effect";
 import { mapValues, omit } from "es-toolkit";
+import { EventSourceParserStream } from "eventsource-parser/stream";
 import { execa, type Result } from "execa";
 import { outputJsonSync } from "fs-extra/esm";
 import { processZone } from "../../../profile/measure/slots.ts";
@@ -49,10 +54,13 @@ import { credentialHeader, KEY_HEADERS } from "../../../request/records.ts";
 import { harnessEnvironment, RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { runtimeParent } from "../../../sandbox/process/home.ts";
 import { type Collected, neverRan, runCollected } from "../../../sandbox/process/util.ts";
+import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { osTempDir, rootWriter } from "../../../shared/temp.ts";
 import type {
   CompactInput,
+  ContinuousInput,
+  ContinuousProcess,
   EnvInput,
   Launch,
   ResumeInput,
@@ -106,7 +114,24 @@ const SERVER_PASSWORD = /server password (\S+)/;
 const SERVER_USER = "opencode";
 const SERVER_START_MS = 30000;
 const RUN_MS = 300000;
+const SIGTERM_EXIT = 143;
 const SERVE_ARGS = ["serve", "--hostname", "127.0.0.1", "--port", "0"];
+const EVENT_PATH = "/api/event";
+// The events one process reads off the server: the connected one that opens the stream, which the stream alone
+// defines (the protocol's event group gives it an id, a type and its data, no creation time, so the bus-side
+// definition cannot decode it and its type is read instead), then an ask and the three ends of an execution as the
+// vendor's schema declares them; and the reply `run --auto` gives an ask the harness does not mark required
+// (cli/src/run/noninteractive.ts at v2.7.0).
+const CONNECTED = ServerEvent.Connected.type;
+const ASKED = Permission.Event.Asked;
+const ENDED = [
+  SessionEvent.Execution.Succeeded,
+  SessionEvent.Execution.Failed,
+  SessionEvent.Execution.Interrupted,
+] as const;
+const STREAMED = Schema.Union([ASKED, ...ENDED]);
+const readStreamed = Schema.decodeUnknownSync(STREAMED);
+const PERMISSION_REPLY = "once";
 // The shell's process daemon binds its socket at `<OPENCODE_PTY_SOCKET_DIR>/opencode-pty-<uid>/<32 hex>.sock`, under
 // /tmp whatever TMPDIR says (packages/process-daemon/src/daemon/unix.rs at v2.6.7), so the sandbox's runtime
 // directory names it. A Unix socket path holds 108 bytes on Linux and 104 on macOS, the NUL among them.
@@ -118,11 +143,23 @@ const SOCKET_PATH_LIMIT = (process.platform === "darwin" ? 104 : 108) - 1;
 interface Server {
   readonly url: string;
   readonly password: string;
-  stop(): Promise<void>;
+  stop(): Promise<Stopped>;
+}
+
+/** How the server ended at a stop: its exit, and whether the stop's signal reached it (false once it had ended on its own). */
+interface Stopped {
+  readonly ended: Result;
+  readonly requested: boolean;
 }
 
 /** What the server prints at start, each on a line of its own. */
 type Address = Pick<Server, "url" | "password">;
+
+/** One event of the stream: the connected one by its type alone, the rest decoded as the vendor declares them. */
+type Streamed = { readonly type: typeof CONNECTED } | typeof STREAMED.Type;
+
+/** An execution's end as the stream carries it: succeeded, failed with the harness's error, or interrupted with its reason. */
+type Ended = (typeof ENDED)[number]["Type"];
 
 /** The variables that confine the harness to the placement's homes; `OPENCODE_CONFIG` is where `env` writes the config. */
 interface HomeEnv extends Record<string, string> {
@@ -322,9 +359,10 @@ async function startServer(binary: Binary, placement: Roots): Promise<Server> {
   // The server writes under the sandbox's roots, so it is on record until it ends.
   const writer = rootWriter(child);
   const ended = child.finally(() => writer[Symbol.dispose]());
-  const stop = async (): Promise<void> => {
-    child.kill();
-    await ended;
+  const stop = async (): Promise<Stopped> => {
+    const requested = child.kill();
+
+    return { ended: await ended, requested };
   };
   const starting = new AbortController();
   const outcome = await Promise.race([
@@ -342,20 +380,189 @@ async function startServer(binary: Binary, placement: Roots): Promise<Server> {
   );
 }
 
-async function post(server: Server, path: string): Promise<void> {
+// The server's credentials: its fixed user and the password it printed.
+function authorization(server: Server): string {
+  return `Basic ${Buffer.from(`${SERVER_USER}:${server.password}`).toString("base64")}`;
+}
+
+async function post(server: Server, path: string, body: JsonObject = {}): Promise<void> {
   const response = await fetch(`${server.url}${path}`, {
     method: "POST",
-    headers: {
-      authorization: `Basic ${Buffer.from(`${SERVER_USER}:${server.password}`).toString("base64")}`,
-      "content-type": "application/json",
-    },
-    body: "{}",
+    headers: { authorization: authorization(server), "content-type": "application/json" },
+    body: JSON.stringify(body),
   });
   if (!response.ok) {
     throw new Error(
       `POST ${path} answered ${response.status}: ${(await response.text()).slice(0, 300)}`,
     );
   }
+}
+
+// The server's event stream narrowed to the events one process reads (the connected one opens it), each decoded
+// as the vendor declares it, one it does not read named by its type; it ends when the server ends or `signal`
+// aborts.
+async function* events(server: Server, signal: AbortSignal): AsyncGenerator<Streamed> {
+  const types = [ASKED.type, ...ENDED.map((event) => event.type)];
+  const query = new URLSearchParams(types.map((type) => ["types", type]));
+  const response = await fetch(`${server.url}${EVENT_PATH}?${query}`, {
+    headers: { authorization: authorization(server) },
+    signal,
+  });
+  if (!response.ok || response.body === null) {
+    throw new Error(
+      `GET ${EVENT_PATH} answered ${response.status}: ${(await response.text()).slice(0, 300)}`,
+    );
+  }
+
+  const messages = response.body
+    .pipeThrough(new TextDecoderStream())
+    .pipeThrough(new EventSourceParserStream());
+  for await (const message of messages) {
+    const event: unknown = JSON.parse(message.data);
+    if (isJsonObject(event) && event.type === CONNECTED) {
+      yield { type: CONNECTED };
+      continue;
+    }
+    try {
+      yield readStreamed(event);
+    } catch (error) {
+      const type = isJsonObject(event) ? String(event.type) : typeof event;
+      throw new Error(
+        `opencode serve streamed a ${type} event its schema does not read: ${messageOf(error)}`,
+      );
+    }
+  }
+}
+
+// An ask answered as `run --auto` answers it: approved once, unless the harness marks it required, which the run
+// rejects with feedback whose rendering to the model is unmeasured, so it ends the turn by name instead.
+async function answer(server: Server, ask: typeof ASKED.Type): Promise<void> {
+  const { sessionID, action, resources, metadata, id } = ask.data;
+  if (metadata?.required === true) {
+    throw new Error(
+      `opencode serve asked a required permission for ${action} on ${resources.join(", ")} in session ${sessionID}, which one process cannot approve`,
+    );
+  }
+
+  await post(server, `/api/session/${sessionID}/permission/${id}/reply`, {
+    decision: PERMISSION_REPLY,
+  });
+}
+
+// The turn's end as the server streams it: the session's next execution end, its asks on the way answered, the
+// connected event and other sessions' events passing; a stream that ends first is the server gone.
+async function executionEnd(
+  stream: AsyncIterator<Streamed>,
+  server: Server,
+  sessionId: string,
+): Promise<Ended> {
+  for (;;) {
+    const next = await stream.next();
+    if (next.done) {
+      throw new Error(
+        `opencode serve ended its event stream during a turn of session ${sessionId}`,
+      );
+    }
+    const event = next.value;
+    if (event.type === CONNECTED || event.data.sessionID !== sessionId) continue;
+    if (event.type === ASKED.type) {
+      await answer(server, event);
+      continue;
+    }
+
+    return event;
+  }
+}
+
+// A turn's end that is no success, in the server's words: the failure's message, or the interruption's reason.
+function failedTurn(
+  sessionId: string,
+  end: Exclude<Ended, typeof SessionEvent.Execution.Succeeded.Type>,
+): Error {
+  if (end.type === SessionEvent.Execution.Failed.type) {
+    return new Error(
+      `opencode serve failed a turn of session ${sessionId}: ${end.data.error.message}`,
+    );
+  }
+
+  return new Error(`opencode serve interrupted a turn of session ${sessionId}: ${end.data.reason}`);
+}
+
+// A new session as `run --session <id> --title` starts one: the id, the launch's title, and the pin as its model
+// where the pin names a variant (otherwise the config's default model, which the harness resolves without the
+// suffix).
+function newSession(input: ContinuousInput): JsonObject {
+  const pin = pinnedModel(homeEnv(input).OPENCODE_CONFIG);
+  const variant = namedVariant(pin.variant);
+
+  return {
+    id: input.sessionId,
+    title: SESSION_TITLE,
+    ...(variant === undefined
+      ? {}
+      : { model: { providerID: pin.providerID, id: pin.id, variant } }),
+  };
+}
+
+// The harness answers the stop's SIGTERM with the shell's code for that signal, 128 plus 15 (measured on 2.7.0 in
+// the fence), where a process may die by that signal itself or exit 0; any other end, another signal's included,
+// is a failure of its own.
+function cleanExit(ended: Result): boolean {
+  return ended.exitCode === 0 || ended.exitCode === SIGTERM_EXIT || ended.signal === "SIGTERM";
+}
+
+/**
+ * One `serve` on the session `sessionId`: the session created under the id and the launch's title, then the event
+ * stream read before the first prompt (its connected event first), each turn posted to the prompt route and done
+ * when the stream carries the execution's end, then the wait route; the prompt, the reply `once` to an ask of the
+ * session and the wait are what `run --auto` sends a server session (cli/src/run/noninteractive.ts at v2.7.0). The
+ * process the continuous history is measured on (GAPS `continuous-history`). The server has no input to end, so
+ * `close` stops it as a compaction's server is stopped and rejects where the server had ended on its own before
+ * the stop or answered it with a failure; `kill` never rejects.
+ */
+export async function continuous(input: ContinuousInput): Promise<ContinuousProcess> {
+  const { sessionId } = input;
+  const server = await startServer(input.binary, input);
+  const reading = new AbortController();
+  // The generator runs from its first `next`, so the subscription follows the session's creation.
+  const stream = events(server, reading.signal)[Symbol.asyncIterator]();
+  const stop = async (): Promise<Stopped> => {
+    reading.abort();
+    await stream.return?.(undefined).catch(() => undefined);
+
+    return server.stop();
+  };
+  try {
+    await post(server, "/api/session", newSession(input));
+    if ((await stream.next()).done) {
+      throw new Error("opencode serve ended its event stream before connecting");
+    }
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+
+  return {
+    async turn(text) {
+      await post(server, `/api/session/${sessionId}/prompt`, { text });
+      const end = await executionEnd(stream, server, sessionId);
+      if (end.type !== SessionEvent.Execution.Succeeded.type) throw failedTurn(sessionId, end);
+      await post(server, `/api/experimental/session/${sessionId}/wait`);
+    },
+    async close() {
+      const { ended, requested } = await stop();
+      const end = ended.signal ?? `exit ${ended.exitCode}`;
+      if (!requested) {
+        throw new Error(`opencode serve had ended with ${end} on its own before it was stopped`);
+      }
+      if (!cleanExit(ended)) {
+        throw new Error(
+          `opencode serve ended with ${end}, neither a clean exit nor the stop's signal`,
+        );
+      }
+    },
+    kill: () => stop().then(() => undefined),
+  };
 }
 
 /** The byte length the shell daemon's socket path has under `runtimeDir`, and the most a Unix socket path holds on this platform: what sizes a runtime directory, the test launcher's as the sandbox's. */
@@ -435,7 +642,7 @@ function socketDir(runtimeDir: string): string {
   return runtimeDir;
 }
 
-/** This harness's launch: `run --standalone` for a turn, `serve` plus its compact route for a compaction. */
+/** This harness's launch: `run --standalone` for a turn, `serve` plus its compact route for a compaction; one `serve` fed every turn is `continuous`. */
 export const launch: Launch = {
   ...npmLaunch({ binary: BINARY_NAME, versionLine: VERSION_LINE, platform: platformPackage }),
 

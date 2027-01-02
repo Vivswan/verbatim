@@ -152,7 +152,7 @@ Where no fence can, the run refuses and names each fence's reason, never running
 
 `request --history` says how the harness met the steps before the turn (`history` in the library). `resumed`, the default, is a process opened on the written session at the turn, as `--live` runs one: its session-start pieces (the project file, the memory index, the context pieces) ride with the turn.
 
-`continuous` is one process from the first step: those pieces ride with the first step, and the turn carries only what a running process adds. A session claude-code itself wrote composes from its own rows under the resumed history and is gated by that history's open rows, whatever `--history` says; antigravity's store records no history, so a session it wrote follows `--history`.
+`continuous` is one process from the first step: those pieces ride with the first step, and the turn carries only what a running process adds. A session claude-code or opencode itself wrote composes from its own rows under the resumed history and is gated by that history's open rows, whatever `--history` says; antigravity's store records no history, so a session it wrote follows `--history`.
 
 `--check` and `--live` give the resumed history alone and refuse the other by name. A plug-in that derives the resumed history alone refuses by its `continuous-history` row in [GAPS.md](GAPS.md).
 

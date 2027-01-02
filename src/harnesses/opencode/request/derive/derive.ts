@@ -10,7 +10,11 @@
 import { type FilledProfile, fillProfile } from "../../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../../profile/store/records.ts";
 import { DIALECTS } from "../../../../request/dialects.ts";
-import { type Request, withOrigins } from "../../../../request/records.ts";
+import {
+  type Request,
+  type History as TurnHistory,
+  withOrigins,
+} from "../../../../request/records.ts";
 import { osTempDir } from "../../../../shared/temp.ts";
 import type { RequestProfiles } from "../../../contract/harness/harness.ts";
 import type {
@@ -25,7 +29,7 @@ import { HARNESS_NAME } from "../../harness/records.ts";
 import { runEnvironmentOf } from "../../launch/launch.ts";
 import { GIT_CONFIGURATION_PATHS } from "../../session/project.ts";
 import { admitted, sessionIdOf, writtenProjectId } from "../../session/write.ts";
-import { turnHistory } from "../history/compaction.ts";
+import { refuseContinuousCompaction, turnHistory } from "../history/compaction.ts";
 import { anchorMatches, renderHistory, settledFromOf, sizingOf } from "../history/history.ts";
 import type { RowDefaults } from "../history/render.ts";
 import { layoutOrigins } from "../wire/layout.ts";
@@ -69,6 +73,7 @@ export function deriveRequest(
   turn: Turn,
   placement: Placement,
   slots: SlotValues,
+  asked: TurnHistory = "resumed",
 ): Request {
   // The discovery over the placement once for the request: its view, its refusal and its walks serve the project
   // configuration's refusal, the skills, the instructions, the project; the user home's configuration and the project
@@ -79,7 +84,7 @@ export function deriveRequest(
   // The walk admits the document first, as the writer does: the history is built from the root as admitted, the
   // providers resolved under the same configuration.
   const { root } = admitted(document, configuration);
-  const { steps } = root;
+  refuseContinuousCompaction(asked, turn, root.steps);
   const rules = sessionRules(root.entry.trajectory);
   const policy = policyOf(rules);
   // The project is the discovery's (builtins.ts, location.project.directory): its root over the view names the
@@ -107,20 +112,21 @@ export function deriveRequest(
     moved: movedFor(root, turn, selection, configuration),
     epochStart: epoch.start,
   });
-  const site: Regenerated = { discovered, model, dialect, policy, slots: values };
+  const site: Regenerated = { discovered, model, dialect, policy, slots: values, asked };
   const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
   refuseUnbuiltDenies(policy, rules, live.marked.join("\n"));
   const { chosen, history, maxTokens } = turnHistory({
     history: rendered,
-    rows: { steps, profile: filled, settledFrom: settledFromOf(steps) },
+    rows: { steps: root.steps, profile: filled, settledFrom: settledFromOf(root.steps) },
     sizing,
     turn,
     live,
     compact: () => namedForEntry(cloneLive(profiles, "compact", site, harness), printed, running),
-    matching: (from) => anchorMatches(steps, from, selection, defaults),
+    matching: (from) => anchorMatches(root.steps, from, selection, defaults),
     profiles,
     slots: values,
     notice: dateNotice(epoch, turn, slots.date),
+    asked,
   });
   const ids = sessionIdsOf(root.entry);
   const compiled = compile(
@@ -136,8 +142,7 @@ export function deriveRequest(
     writtenProjectId(root.entry, project, placement.workspace),
     compiledUnder(entry, languageModel, compiled, chosen.kind),
   );
-  const { body } = compiled;
-  const parsed = DIALECTS[dialect].parse(body, harness, head);
+  const parsed = DIALECTS[dialect].parse(compiled.body, harness, head);
 
   return withOrigins(
     { ...parsed, model: entry.modelID },

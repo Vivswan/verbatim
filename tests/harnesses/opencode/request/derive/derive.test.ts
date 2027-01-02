@@ -1226,6 +1226,69 @@ test("a user turn whose prompt reached the ceiling opens with the harness's own 
   ]);
 });
 
+// The continuous history clones the process body the build kept of one `serve` fed every turn (`requestsUnder`),
+// the resumed history the turn's, so a process head that differs shows in the derived head alone (the trace
+// context aside, which the derive mints per call); a profile holding no process body refuses the continuous
+// history by name.
+//
+// A compaction under that history refuses by name: asked as the turn or standing in the trajectory (the fixture
+// session holds one) before any body is cloned, and reached past the ceiling at the turn's plan, since the process
+// the history is measured on was fed plain turns before any compaction (gaps/opencode.md's continuous-history row).
+test("the continuous history clones the process body and refuses a compaction by name, where the resumed history clones the turn body", async () => {
+  using place = await scratch();
+  const [root] = place.document.trajectory.trajectories;
+  if (root === undefined) throw new Error("the fixture has no trajectory");
+  const turn = { type: "user", text: "And now?" } as const;
+  const plain = withSteps(
+    place.document,
+    root.steps.slice(
+      0,
+      root.steps.findIndex((step) => step.compaction !== undefined),
+    ),
+  );
+  const profile: Profile = {
+    ...PROFILE,
+    request: {
+      ...PROFILE.request,
+      process: {
+        ...PROFILE.request.turn,
+        headers: { ...PROFILE.request.turn.headers, "x-example-process": "one process" },
+      },
+    },
+  };
+  const continuous = derive(plain, turn, place, {}, profile, { history: "continuous" });
+  const resumed = derive(plain, turn, place, {}, profile);
+  const minted = ["b3", "traceparent"];
+
+  expect(continuous.headers["x-example-process"]).toBe("one process");
+  expect({
+    ...continuous,
+    headers: omit(continuous.headers, ["x-example-process", ...minted]),
+  }).toEqual({ ...resumed, headers: omit(resumed.headers, minted) });
+
+  const processless: Profile = { ...PROFILE, request: { ...PROFILE.request, process: null } };
+  expect(() => derive(plain, turn, place, {}, processless, { history: "continuous" })).toThrow(
+    /^the profile holds no process body: it was built before the plug-in drove one process/,
+  );
+
+  // The compact turn's refusal comes before any body is cloned: a profile without a compaction body refuses by the
+  // history.
+  const refusal =
+    "the continuous history is measured on one process fed plain turns before any compaction, so a compaction at the turn, or a trajectory holding one, runs under --history resumed, or run with --live";
+  const compactless: Profile = { ...profile, request: { ...profile.request, compact: null } };
+  expect(() =>
+    derive(plain, { type: "compact" }, place, {}, compactless, { history: "continuous" }),
+  ).toThrow(refusal);
+  expect(() =>
+    derive(counted(place.document, root.steps.slice(0, 6), 83988), turn, place, {}, profile, {
+      history: "continuous",
+    }),
+  ).toThrow(refusal);
+  expect(() => derive(place.document, turn, place, {}, profile, { history: "continuous" })).toThrow(
+    refusal,
+  );
+});
+
 test.each([
   {
     case: "50000 input, 40000 of them cached",
@@ -3578,7 +3641,7 @@ test("a session under a configured entry speaking the anthropic package derives 
 
   lay(entry);
   const control = derive(place.document, turn, place);
-  const derived = derive(under, turn, place, {}, PROFILE, true);
+  const derived = derive(under, turn, place, {}, PROFILE, { asWritten: true });
   const asOwn = (request: unknown): unknown =>
     JSON.parse(
       JSON.stringify(request).replaceAll(
@@ -3605,7 +3668,7 @@ test("a session under a configured entry speaking the anthropic package derives 
   // A row naming its model prints that name on the block's Name line (plugin/identity.ts prints model.name), the
   // provider line following the entry as before; the rest stands.
   lay({ ...entry, models: { [named.name]: { name: "Gateway Model" } } });
-  const titled = derive(under, turn, place, {}, PROFILE, true);
+  const titled = derive(under, turn, place, {}, PROFILE, { asWritten: true });
   const titledSystem = JSON.stringify(titled.system);
   expect(titledSystem.split("- Name: Gateway Model\\n- Provider ID: my-gateway\\n")).toHaveLength(
     2,
@@ -3628,25 +3691,27 @@ test("a session under a configured entry speaking the anthropic package derives 
     ...entry,
     models: { [named.name]: { name: "Gateway {env:TERM}{env:VERBATIM_EXAMPLE_CALLER_ONLY}" } },
   });
-  const tokened = JSON.stringify(derive(under, turn, place, {}, PROFILE, true).system);
+  const tokened = JSON.stringify(
+    derive(under, turn, place, {}, PROFILE, { asWritten: true }).system,
+  );
   expect(tokened.split("- Name: Gateway dumb\\n- Provider ID: my-gateway\\n")).toHaveLength(2);
 
   lay({ ...entry, headers: { "anthropic-version": "2024-01-01" } });
-  expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
+  expect(() => derive(under, turn, place, {}, PROFILE, { asWritten: true })).toThrow(
     "the my-gateway entry sets the header anthropic-version, which the measured head carries; what the harness sends under the name is unmeasured; drop it or run with --live",
   );
 
   lay({ ...entry, package: "@ai-sdk/openai-compatible" });
-  expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
+  expect(() => derive(under, turn, place, {}, PROFILE, { asWritten: true })).toThrow(
     `the my-gateway entry is ${file}'s alone and speaks ${PACKAGES.compatible} for ${named.name}, which no profile identity speaks (anthropic (${PACKAGES.anthropic}), openai (${PACKAGES.responses})); a configured entry is served through the catalog row of its package`,
   );
 
   lay(entry);
   expectUnwritable(
-    () => derive(under, turn, place, {}, RESPONSES_PROFILE, true),
+    () => derive(under, turn, place, {}, RESPONSES_PROFILE, { asWritten: true }),
     "agent.model.provider",
   );
-  expect(() => derive(under, turn, place, {}, RESPONSES_PROFILE, true)).toThrow(
+  expect(() => derive(under, turn, place, {}, RESPONSES_PROFILE, { asWritten: true })).toThrow(
     "the session runs under my-gateway, a configured entry the catalog's anthropic row serves, while the profile was built under openai",
   );
 
@@ -3686,7 +3751,7 @@ test("a session under a configured entry speaking the anthropic package derives 
     place,
     fastTurn,
     fast,
-    true,
+    { asWritten: true },
   );
   const unminted = (request: typeof fastDerived) => ({
     ...request,
@@ -3712,7 +3777,7 @@ test("a session under a configured entry speaking the anthropic package derives 
     place,
     opusTurn,
     spelled(opusName),
-    true,
+    { asWritten: true },
   );
   once(unlisted, pair(opusName, "my-gateway"));
   expect(
@@ -3737,7 +3802,7 @@ test("a session under a configured entry speaking the anthropic package derives 
     place,
     fastTurn,
     fast,
-    true,
+    { asWritten: true },
   );
   once(written, pair("claude-opus-5-fast", "my-gateway"));
   expect(
@@ -3757,7 +3822,7 @@ test("a session under a configured entry speaking the anthropic package derives 
   // The negative control: the entry named by no configuration is no entry at all (the writer's own refusal for it,
   // "cannot launch under", is underProviders's, held in provider.test.ts).
   rmSync(file);
-  expect(() => derive(under, turn, place, {}, PROFILE, true)).toThrow(
+  expect(() => derive(under, turn, place, {}, PROFILE, { asWritten: true })).toThrow(
     'no provider entry "my-gateway": no configuration names none and the catalog OpenCode 2.7.0 carries has no such row',
   );
 });

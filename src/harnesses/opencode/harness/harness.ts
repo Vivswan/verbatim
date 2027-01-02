@@ -1,13 +1,22 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
 import { attempt } from "es-toolkit";
+import { rootTrajectory } from "../../../atif/document/model.ts";
+import { verbatimExtension } from "../../../atif/document/records.ts";
 import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import { type Harness, refusedProvider } from "../../contract/harness/harness.ts";
+import type { SessionDocument } from "../../contract/records/records.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discovery.ts";
-import { launch, launchVariables, runEnvironmentOf, startEnvironment } from "../launch/launch.ts";
+import {
+  continuous,
+  launch,
+  launchVariables,
+  runEnvironmentOf,
+  startEnvironment,
+} from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths } from "../request/derive/derive.ts";
 import { instructionEpochOf, withoutDateNotice } from "../request/derive/epoch.ts";
@@ -37,6 +46,15 @@ import {
   requestSpelling,
   unservedRequested,
 } from "./records.ts";
+
+// A document this store was read into carries the session row's record on its root trajectory (session/read.ts);
+// a hand-authored one, or one marked with the harness's name alone, carries none.
+function readFromStore(document: SessionDocument): boolean {
+  return (
+    verbatimExtension("trajectory", rootTrajectory(document.trajectory).trajectory)?.record !==
+    undefined
+  );
+}
 
 /** OpenCode: the dialect its provider entry's package speaks, one SQLite store under the home, headless through `run` and `serve`. */
 export const harness: Harness = {
@@ -143,15 +161,14 @@ export const harness: Harness = {
   // The date notice a turn on a later day than its epoch's drew, lifted from a captured request (GAPS `instruction-epoch`).
   withoutNotices: withoutDateNotice,
   unstableSpan,
-  // The instructions and the skill listing ride in the system prompt of every request, so the two histories may
-  // coincide; a derive from a trajectory without the store's records is unmeasured against the probe's turn-N
-  // captures (GAPS `continuous-history`).
+  // One `serve` fed every turn over its prompt route sends each later turn as a resume of the written session
+  // does, the instructions and the skill listing riding in every request's system prompt (GAPS
+  // `continuous-history`, measured on 2.7.0 in the fence). A session this store wrote is met by its rows, so it
+  // composes under the resumed history whatever was asked, as the contract reads a written session.
   continuousHistory: {
-    derived: false,
-    why:
-      "no build has driven one continuous process of this harness, so what its later turns carry is " +
-      "unmeasured; the instructions and the skill listing ride in the system prompt of every request, so the " +
-      "two histories may coincide (GAPS continuous-history)",
+    derived: true,
+    run: continuous,
+    history: (document, asked) => (readFromStore(document) ? "resumed" : asked),
   },
   namedModels: () => [],
   deriveRequest,

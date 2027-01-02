@@ -116,14 +116,20 @@ export type Roots = Pick<Scratch, "home" | "userHome" | "workspace" | "temp"> & 
   readonly store?: string;
 };
 
-/** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them; `asWritten` keeps the document's providers as they stand (an entry the placement's configuration defines). */
+/** How a derivation departs from the CLI's default: `asWritten` keeps the document's providers as they stand (an entry the placement's configuration defines); `history` names the other history than the resumed one. */
+interface DeriveOptions {
+  readonly asWritten?: boolean;
+  readonly history?: Parameters<typeof deriveRequest>[5];
+}
+
+/** The derivation as the CLI runs it: the slot values from the rules under the caller's, the profile as built beside them, departing from the CLI's defaults as `options` say. */
 export function derive(
   document: SessionDocument,
   turn: Parameters<typeof deriveRequest>[2],
   place: Roots,
   slots: SlotValues = {},
   profile: Profile = PROFILE,
-  asWritten = false,
+  options: DeriveOptions = {},
 ): ReturnType<typeof deriveRequest> {
   const placement: Placement = {
     home: place.home,
@@ -145,11 +151,12 @@ export function derive(
     ...slots,
   };
   return deriveRequest(
-    asWritten ? document : underProvider(document, profile, model),
+    options.asWritten === true ? document : underProvider(document, profile, model),
     ownProfile(profile),
     turn,
     placement,
     values,
+    options.history ?? "resumed",
   );
 }
 

@@ -7,11 +7,12 @@ import { outputLimit, WINDOW_HEADROOM } from "@opencode/core/session/model-reque
 import { estimate as estimateTokens } from "@opencode/core/util/token";
 import { type FilledProfile, fillText } from "../../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../../profile/store/records.ts";
-import type { Origin } from "../../../../request/records.ts";
+import type { Origin, History as TurnHistory } from "../../../../request/records.ts";
 import { fieldPath, type JsonObject } from "../../../../shared/json.ts";
 import type { Turn } from "../../../contract/records/records.ts";
 import { PIN } from "../../harness/provider.ts";
 import { CONTEXT_LIMIT, refusal } from "../../harness/records.ts";
+import type { AdmittedStep } from "../../session/admitted.ts";
 import { slotSite } from "../derive/slots.ts";
 import type { Cloned } from "../wire/wire.ts";
 import {
@@ -221,6 +222,26 @@ interface TurnInput {
   readonly slots: SlotValues;
   /** The date notice row the runner stores before a user turn's prompt, where the turn's day is not the epoch's (dateNotice). */
   readonly notice: JsonObject | undefined;
+  readonly asked: TurnHistory;
+}
+
+/**
+ * The continuous history's refusal of a compaction, by name: the process it is measured on was fed plain turns before
+ * any compaction, so a compaction turn, a trajectory holding a compaction, or a user turn due past the ceiling (`due`)
+ * runs under the resumed history or live.
+ */
+export function refuseContinuousCompaction(
+  asked: TurnHistory,
+  turn: Turn,
+  steps: readonly AdmittedStep[],
+  due = false,
+): void {
+  if (asked !== "continuous") return;
+  if (turn.type === "user" && !due && steps.every((entry) => entry.kind !== "compaction")) return;
+
+  throw new Error(
+    "the continuous history is measured on one process fed plain turns before any compaction, so a compaction at the turn, or a trajectory holding one, runs under --history resumed, or run with --live",
+  );
 }
 
 /** What a turn sends: the live body it clones, its messages within the media bound, and the output limit fitted to the prompt. */
@@ -257,6 +278,7 @@ export function turnHistory(input: TurnInput): TurnPlan {
   // it (compaction.ts due).
   const countable = boundary?.native !== true || size.measured > 0;
   const due = countable && size.measured + size.estimated >= ceilingOf();
+  refuseContinuousCompaction(input.asked, turn, rows.steps, due);
   if (turn.type === "user" && !due) {
     return {
       chosen: live,

@@ -10,7 +10,7 @@ import type { Trajectory } from "../../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../../atif/document/records.ts";
 import { fillSpliced, fillText, type Splice } from "../../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../../profile/store/records.ts";
-import type { DialectName, Message } from "../../../../request/records.ts";
+import type { DialectName, Message, History as TurnHistory } from "../../../../request/records.ts";
 import { fieldPath, isJsonObject } from "../../../../shared/json.ts";
 import type { Placement } from "../../../contract/records/records.ts";
 import { RECORD_KEYS } from "../../../contract/walk/walk.ts";
@@ -175,6 +175,7 @@ export interface Regenerated {
   readonly dialect: DialectName;
   readonly policy: PermissionPolicy.Policy;
   readonly slots: SlotValues;
+  readonly asked: TurnHistory;
 }
 
 /**

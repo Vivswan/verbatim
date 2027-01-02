@@ -16,7 +16,11 @@
 // A compaction goes over the server's HTTP API: the stand-in `serve` prints the address on one stream and the
 // password on the other, as the launcher reads both, and records the SIGTERM that stops it; the routes are answered
 // by a server the test runs, which records what the launcher sent.
-import { expect, setDefaultTimeout, test } from "bun:test";
+//
+// The continuous run drives one `serve` through the same routes as `run --auto` drives a server session: the stand-in
+// API feeds the event stream from the prompts it receives, so the driver's replies and its reading of a turn's end
+// are on record.
+import { expect, setDefaultTimeout, test, vi } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -27,6 +31,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { escapeRegExp } from "es-toolkit";
 import { callerUser, hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import type { Binary } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
@@ -42,6 +47,7 @@ import {
   SESSION_TITLE,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import {
+  continuous,
   launch,
   launchVariables,
   runEnvironmentOf,
@@ -264,9 +270,30 @@ for (const held of HELD_CASES) {
 const SERVER_PASSWORD = "pw-example";
 
 // A stand-in `opencode serve` at `origin`: a bun script, since the unit tier's PATH has bun and no sleep; alive
-// until SIGTERM, which it records at `stopped` before exiting.
-function fakeServe(dir: string, origin: string, stopped: string): Binary {
+// until SIGTERM, which it records at `stopped` before ending as `end` says (an exit code, or its own SIGKILL);
+// under `early` it records its pid at `stopped` instead and exits with the harness's 143 on its own.
+function fakeServe(
+  dir: string,
+  origin: string,
+  stopped: string,
+  end: number | "SIGKILL" | "early" = 0,
+): Binary {
   const path = join(dir, BINARY);
+  const ending =
+    end === "SIGKILL" ? '  process.kill(process.pid, "SIGKILL");' : `  process.exit(${end});`;
+  const life =
+    end === "early"
+      ? [
+          `require("node:fs").writeFileSync(${JSON.stringify(stopped)}, String(process.pid));`,
+          "setTimeout(() => process.exit(143), 100);",
+        ]
+      : [
+          'process.on("SIGTERM", () => {',
+          `  require("node:fs").writeFileSync(${JSON.stringify(stopped)}, "stopped");`,
+          ending,
+          "});",
+          "setInterval(() => {}, 1000);",
+        ];
   writeFileSync(
     path,
     [
@@ -274,11 +301,7 @@ function fakeServe(dir: string, origin: string, stopped: string): Binary {
       'if (process.argv[2] !== "serve") process.exit(9);',
       `console.log("opencode server listening on ${origin}");`,
       `console.error("server password ${SERVER_PASSWORD}");`,
-      'process.on("SIGTERM", () => {',
-      `  require("node:fs").writeFileSync(${JSON.stringify(stopped)}, "stopped");`,
-      "  process.exit(0);",
-      "});",
-      "setInterval(() => {}, 1000);",
+      ...life,
       "",
     ].join("\n"),
     { mode: 0o755 },
@@ -452,6 +475,275 @@ test("compact starts the server, posts the compaction and then the wait under it
     expect(requests).toHaveLength(2);
   } finally {
     await api.stop(true);
+  }
+});
+
+/** A stand-in API for the continuous run: every request on record with its body, and the event stream fed from the prompts it receives. */
+interface FakeApi {
+  readonly origin: string;
+  readonly requests: string[];
+  readonly bodies: JsonObject[];
+  stop(): Promise<void>;
+}
+
+// The ask the first prompt raises on the session, answered on its reply route; another session's ask passes by.
+const ASK_ID = "per_ask";
+const OTHER_SESSION = "ses_other000000000000000000";
+
+// An event in the vendor's envelope: the connected one carries its id, type and data alone (the stream's own
+// struct), an ephemeral one the time too, a durable one its aggregate as well.
+function envelope(type: string, data: JsonObject, durable: boolean, serial: number): JsonObject {
+  return {
+    id: `evt_${serial}`,
+    ...(type === "server.connected" ? {} : { created: serial }),
+    type,
+    data,
+    ...(durable
+      ? { durable: { aggregateID: String(data.sessionID), seq: serial, version: 1 } }
+      : {}),
+  };
+}
+
+// The events one prompt draws, by its text: an ask on the first turn, then the execution's end as the text names it.
+function promptEvents(
+  sessionId: string,
+  text: string,
+  turn: number,
+): [string, JsonObject, boolean][] {
+  const asks: [string, JsonObject, boolean][] =
+    turn === 1
+      ? [
+          [
+            "permission.asked",
+            { id: "per_other", sessionID: OTHER_SESSION, action: "shell", resources: ["ls"] },
+            false,
+          ],
+          [
+            "permission.asked",
+            { id: ASK_ID, sessionID: sessionId, action: "shell", resources: ["printf x"] },
+            false,
+          ],
+        ]
+      : [];
+  const ends: Record<string, [string, JsonObject, boolean]> = {
+    fail: [
+      "session.execution.failed",
+      { sessionID: sessionId, error: { type: "ProviderError", message: "gateway down" } },
+      true,
+    ],
+    interrupt: ["session.execution.interrupted", { sessionID: sessionId, reason: "user" }, true],
+    require: [
+      "permission.asked",
+      {
+        id: "per_required",
+        sessionID: sessionId,
+        action: "shell",
+        resources: ["rm x"],
+        metadata: { required: true },
+      },
+      false,
+    ],
+  };
+
+  return [...asks, ends[text] ?? ["session.execution.succeeded", { sessionID: sessionId }, true]];
+}
+
+function fakeApi(sessionId: string): FakeApi {
+  const requests: string[] = [];
+  const bodies: JsonObject[] = [];
+  const encoder = new TextEncoder();
+  let feed: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let turns = 0;
+  let serial = 0;
+  const emit = (type: string, data: JsonObject, durable: boolean): void => {
+    serial += 1;
+    feed?.enqueue(
+      encoder.encode(`data: ${JSON.stringify(envelope(type, data, durable, serial))}\n\n`),
+    );
+  };
+  const api = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname, searchParams } = new URL(request.url);
+      const query = pathname === "/api/event" ? `?${searchParams}` : "";
+      requests.push(
+        `${request.method} ${pathname}${query} ${request.headers.get("authorization")}`,
+      );
+      if (request.method === "GET") {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            feed = controller;
+            emit("server.connected", { stream: "one" }, false);
+          },
+        });
+
+        return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+      }
+
+      const body = JSON.parse(await request.text()) as JsonObject;
+      bodies.push(body);
+      if (pathname === `/api/session/${sessionId}/prompt`) {
+        turns += 1;
+        for (const [type, data, durable] of promptEvents(sessionId, String(body.text), turns)) {
+          emit(type, data, durable);
+        }
+
+        return Response.json({ data: { id: `msg_${turns}` } });
+      }
+      if (pathname === "/api/session") return Response.json({ data: { id: sessionId } });
+
+      return new Response(null, { status: 204 });
+    },
+  });
+
+  return { origin: api.url.origin, requests, bodies, stop: () => api.stop(true) };
+}
+
+// The continuous run is one `serve` on the session (measured on 2.7.0 in the fence): the session created under the
+// id and the launch's title, the pin as its model where the pin names a variant, then the event stream read from
+// its connected event before the first prompt.
+//
+// Each turn is posted to the prompt route and answered when the stream carries the execution's end in the vendor's
+// envelope, the session's ask answered `once` on the way and another session's passed by, then the wait.
+//
+// Close stops the server and rejects where the server ended with a failure of its own or had gone before the
+// stop; a failed execution, an interrupted one and a required ask end the turn by name.
+test("continuous drives one serve through its routes, reads the stream to each execution end, stops the server on close, and names a failed or interrupted execution, a required ask and a server that exited on its own", async () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-serve-"));
+  const workspace = join(dir.path, "ws");
+  mkdirSync(workspace);
+  const stopped = join(dir.path, "stopped");
+  const config = join(dir.path, CONFIG_PATH);
+  const pin = (model: string): void => {
+    mkdirSync(dirname(config), { recursive: true });
+    writeFileSync(config, JSON.stringify({ model }));
+  };
+  pin("anthropic/probe-model");
+  const input = { home: dir.path, userHome: dir.path, workspace, sessionId: SESSION };
+  const api = fakeApi(SESSION);
+  try {
+    const binary = fakeServe(dir.path, api.origin, stopped);
+    const driven = await continuous({ ...input, binary });
+    try {
+      await driven.turn("Hello.");
+      await driven.turn("Again.");
+      await driven.close();
+      expect(readFileSync(stopped, "utf8")).toBe("stopped");
+    } finally {
+      await driven.kill();
+    }
+
+    const credentials = `Basic ${Buffer.from(`opencode:${SERVER_PASSWORD}`).toString("base64")}`;
+    const types = [
+      "permission.asked",
+      "session.execution.succeeded",
+      "session.execution.failed",
+      "session.execution.interrupted",
+    ]
+      .map((type) => `types=${type}`)
+      .join("&");
+    expect(api.requests).toEqual([
+      `POST /api/session ${credentials}`,
+      `GET /api/event?${types} ${credentials}`,
+      `POST /api/session/${SESSION}/prompt ${credentials}`,
+      `POST /api/session/${SESSION}/permission/${ASK_ID}/reply ${credentials}`,
+      `POST /api/experimental/session/${SESSION}/wait ${credentials}`,
+      `POST /api/session/${SESSION}/prompt ${credentials}`,
+      `POST /api/experimental/session/${SESSION}/wait ${credentials}`,
+    ]);
+    expect(api.bodies).toEqual([
+      { id: SESSION, title: SESSION_TITLE },
+      { text: "Hello." },
+      { decision: "once" },
+      {},
+      { text: "Again." },
+      {},
+    ]);
+
+    // A pin naming a variant is the new session's model, as a resume passes it with --model; `default` names none.
+    for (const [model, expected] of [
+      [
+        "anthropic/probe-model#high",
+        { providerID: "anthropic", id: "probe-model", variant: "high" },
+      ],
+      ["anthropic/probe-model#default", undefined],
+    ] as const) {
+      pin(model);
+      const variant = await continuous({ ...input, binary });
+      await variant.kill();
+      expect(api.bodies.at(-1), model).toEqual({
+        id: SESSION,
+        title: SESSION_TITLE,
+        ...(expected === undefined ? {} : { model: expected }),
+      });
+    }
+
+    for (const [text, ending] of [
+      ["fail", `opencode serve failed a turn of session ${SESSION}: gateway down`],
+      ["interrupt", `opencode serve interrupted a turn of session ${SESSION}: user`],
+      [
+        "require",
+        `opencode serve asked a required permission for shell on rm x in session ${SESSION}, which one process cannot approve`,
+      ],
+    ] as const) {
+      const failing = await continuous({ ...input, binary });
+      try {
+        await expect(failing.turn(text), text).rejects.toThrow(
+          new RegExp(`^${escapeRegExp(ending)}$`),
+        );
+      } finally {
+        await failing.kill();
+      }
+    }
+
+    // The harness answers the stop's SIGTERM with the signal's shell code, a clean end (measured in the fence); a
+    // server that answers with a code of its own, dies by another signal, or had gone on its own before the stop is
+    // named by close; kill never rejects.
+    const signalled = await continuous({
+      ...input,
+      binary: fakeServe(dir.path, api.origin, stopped, 143),
+    });
+    await signalled.close();
+    const failingServer = await continuous({
+      ...input,
+      binary: fakeServe(dir.path, api.origin, stopped, 9),
+    });
+    await expect(failingServer.close()).rejects.toThrow(
+      /^opencode serve ended with exit 9, neither a clean exit nor the stop's signal$/,
+    );
+    await failingServer.kill();
+    const killed = await continuous({
+      ...input,
+      binary: fakeServe(dir.path, api.origin, stopped, "SIGKILL"),
+    });
+    await expect(killed.close()).rejects.toThrow(
+      /^opencode serve ended with SIGKILL, neither a clean exit nor the stop's signal$/,
+    );
+    await killed.kill();
+    const pidFile = join(dir.path, "early-pid");
+    const gone = await continuous({
+      ...input,
+      binary: fakeServe(dir.path, api.origin, pidFile, "early"),
+    });
+    // The stand-in's own exit, waited on through its pid: gone once this process has reaped it (signal 0 answers
+    // ESRCH from then on), which is when a stop's signal reaches nothing.
+    const pid = Number(
+      await vi.waitUntil(() => existsSync(pidFile) && readFileSync(pidFile, "utf8"), {
+        interval: 20,
+        timeout: CHILD_CAP,
+      }),
+    );
+    await vi.waitFor(
+      () => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })),
+      { interval: 20, timeout: CHILD_CAP },
+    );
+    await expect(gone.close()).rejects.toThrow(
+      /^opencode serve had ended with exit 143 on its own before it was stopped$/,
+    );
+    await gone.kill();
+  } finally {
+    await api.stop();
   }
 });
 

@@ -4,8 +4,9 @@
 import { modelOf, rootModelProvider } from "../../../../atif/document/model.ts";
 import type { FilledProfile } from "../../../../profile/measure/slots.ts";
 import type { LiveRequest, Profile, SlotValues } from "../../../../profile/store/records.ts";
+import { requestsUnder } from "../../../../profile/store/records.ts";
 import { DIALECTS } from "../../../../request/dialects.ts";
-import type { DialectName } from "../../../../request/records.ts";
+import type { DialectName, History as TurnHistory } from "../../../../request/records.ts";
 import { fieldPath, type JsonObject } from "../../../../shared/json.ts";
 import type { SessionDocument, Turn } from "../../../contract/records/records.ts";
 import { rootIndex } from "../../../contract/walk/paths.ts";
@@ -46,8 +47,9 @@ import {
 import { fillInjected, isDeveloper, keptTool, promptMessage, type Regenerated } from "./prompt.ts";
 import { MODEL_NAME_PREFIX, PROVIDER_ID_PREFIX } from "./slots.ts";
 
-function liveRequest(profile: Profile, kind: Turn["type"]): LiveRequest {
-  const live = kind === "user" ? profile.request.turn : profile.request.compact;
+function liveRequest(profile: Profile, kind: Turn["type"], history: TurnHistory): LiveRequest {
+  const { request } = requestsUnder(profile, history);
+  const live = kind === "user" ? request.turn : request.compact;
   if (live === null) {
     throw new Error(
       `profile ${profile.harness.name}@${profile.harness.version} holds no live ${kind} request to clone`,
@@ -74,7 +76,7 @@ export function cloneLive(
   harness: { readonly name: string; readonly version: string },
 ): Cloned {
   const dialect = DIALECTS[site.dialect];
-  const live = liveRequest(profiles.filled, kind);
+  const live = liveRequest(profiles.filled, kind, site.asked);
   const parsed = dialect.parse(live.body, harness, live);
   // The tools the session's rules leave (keptTool); the compiler marks the last one for the cache itself.
   const request =
@@ -86,7 +88,7 @@ export function cloneLive(
             (tool) => tool.type !== "function" || keptTool(tool.name, site.policy),
           ),
         };
-  const markedLive = liveRequest(profiles.marked, kind);
+  const markedLive = liveRequest(profiles.marked, kind, site.asked);
   const marked = dialect.parse(markedLive.body, harness, markedLive);
   const messages = marked.messages ?? [];
   const leading = messages.findIndex((message) => !isDeveloper(message));
