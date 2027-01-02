@@ -423,6 +423,8 @@ export interface LineageRoots {
   readonly depth: RootDepth;
 }
 
+// A walk of its own, not the shared `pathsUnder`: a root that is not there holds none where pathsUnder throws,
+// the `directory` depth reads one level where it reads the tree, and the order is Codex's where it sorts paths.
 function entriesUnder(root: string, depth: RootDepth): Dirent[] {
   try {
     return readdirSync(root, { recursive: depth === "tree", withFileTypes: true });
