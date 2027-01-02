@@ -124,13 +124,17 @@ test("the reader keeps the spec's two leniencies, each with a warning: a byte or
 });
 
 test.each([
-  ["events.atif-e.jsonl", "invalid-record-type", /events document/],
+  [
+    "events.atif-e.jsonl",
+    "invalid-record-type",
+    /events document \(meta\.document_type "events"\)/,
+  ],
   ["headerless-events.atif-e.jsonl", "invalid-meta-header", /headerless ATIF events stream/],
-])("%s is refused as %s, naming what it is", async (name, rule, message) => {
+])("%s is refused as %s, naming what it is", async (name, rule, detail) => {
   await expect(readAtifFile(join(FIXTURES, name))).rejects.toMatchObject({
     name: "AtifError",
     rule,
-    message: expect.stringMatching(message),
+    detail: expect.stringMatching(detail),
   });
 });
 
@@ -141,39 +145,43 @@ test.each([
   [
     "9007199254740993",
     "invalid-json",
-    /"input_tokens" 9007199254740993 exceeds 2\^53 - 1.*inside int64/,
+    /^"input_tokens" 9007199254740993 exceeds 2\^53 - 1\b.*inside int64\b/,
   ],
-  ["9223372036854775807", "invalid-json", /9223372036854775807 exceeds 2\^53 - 1.*inside int64/],
-  ["-9223372036854775808", "invalid-json", /-9223372036854775808 exceeds 2\^53 - 1.*inside int64/],
+  [
+    "9223372036854775807",
+    "invalid-json",
+    /^"input_tokens" 9223372036854775807 exceeds 2\^53 - 1\b.*inside int64\b/,
+  ],
+  [
+    "-9223372036854775808",
+    "invalid-json",
+    /^"input_tokens" -9223372036854775808 exceeds 2\^53 - 1\b.*inside int64\b/,
+  ],
   [
     "9223372036854775808",
     "integer-out-of-range",
-    /"input_tokens" 9223372036854775808 is outside int64/,
+    /^"input_tokens" 9223372036854775808 is outside int64$/,
   ],
   [
     "9007199254740993e0",
     "schema-violation",
-    /input_tokens is written as 9007199254740993e0, not an integer/,
+    /^input_tokens is written as 9007199254740993e0, not an integer$/,
   ],
   [
     "9007199254740993.0",
     "schema-violation",
-    /input_tokens is written as 9007199254740993.0, not an integer/,
+    /^input_tokens is written as 9007199254740993\.0, not an integer$/,
   ],
-  ["12.0", "schema-violation", /input_tokens is written as 12.0, not an integer/],
-  ["1e400", "invalid-json", /"input_tokens" is not a finite number \(1e400\)/],
-])("an input_tokens literal of %s is refused as %s, never rounded", (literal, rule, message) => {
+  ["12.0", "schema-violation", /^input_tokens is written as 12\.0, not an integer$/],
+  ["1e400", "invalid-json", /^"input_tokens" is not a finite number \(1e400\)$/],
+])("an input_tokens literal of %s is refused as %s, never rounded", (literal, rule, detail) => {
   const text = fixture("text-turn.atif.jsonl").replace(
     '"input_tokens":12',
     `"input_tokens":${literal}`,
   );
   const error = refusal(() => parseAtifV2(text));
 
-  expect([error.rule, error.line, error.message]).toEqual([
-    rule,
-    5,
-    expect.stringMatching(message),
-  ]);
+  expect([error.rule, error.line, error.detail]).toEqual([rule, 5, expect.stringMatching(detail)]);
 });
 
 // JSON.parse makes 1.00000000000000001 into 1 before anything can see the fraction, so the spelling is what an
@@ -183,24 +191,28 @@ test("an integer field refuses a fractional spelling; float fields and opaque pa
   const fractionalStep = original.replace('"step_id":1,', '"step_id":1.00000000000000001,');
   const fractionalDuration = original.replaceAll(
     '"total_duration_ms":2000',
-    '"total_duration_ms":2000.0',
+    '"total_duration_ms":2000.25',
   );
   const avogadro = original.replace(
     '"message_was_string":true}}}}\n{"type":"step"',
     '"message_was_string":true,"count":6.02214076e23}}}}\n{"type":"step"',
   );
+  const refused = refusal(() => parseAtifV2(fractionalStep));
   const read = parseAtifV2(fractionalDuration);
 
-  expect(refusal(() => parseAtifV2(fractionalStep)).message).toBe(
-    "line 4: step_id is written as 1.00000000000000001, not an integer [schema-violation]",
-  );
-  // Read as 2000 at both records with no warning. The writer's rollup would fill a dropped field back in.
+  expect([refused.rule, refused.line, refused.detail]).toEqual([
+    "schema-violation",
+    4,
+    "step_id is written as 1.00000000000000001, not an integer",
+  ]);
+  // The writer's hydrate rolls a dropped final_metrics up again from the steps and the timestamps.
+  // 2000.25 is off the 2000 that rollup gives, so the text round trip tells a read from it.
   expect(read.warnings).toEqual([]);
   expect([
     read.document.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
     read.document.sessions[0]?.session.final_metrics?.total_duration_ms,
-  ]).toEqual([2000, 2000]);
-  expect(atifText(read.document)).toBe(original);
+  ]).toEqual([2000.25, 2000.25]);
+  expect(atifText(read.document)).toBe(fractionalDuration);
   expect(
     parseAtifV2(avogadro).document.trajectories[0]?.steps[0]?.extensions?.["com.harborframework.v1"]
       ?.count,
@@ -713,7 +725,7 @@ const CROSS_LINE_RULES: readonly CrossLineRule[] = [
     fixture: "say-hello.atif.jsonl",
     rule: "non-contiguous-step-id",
     line: 5,
-    detail: /Delta trajectory "retry" omits steps 1 to 5 but its parent chain supplies no step 3/,
+    detail: /^Delta trajectory "retry" omits steps 1 to 5 but its parent chain supplies no step 3$/,
     broken: (records) => {
       records.push({
         type: "trajectory",
@@ -932,7 +944,7 @@ test("a 400-deep Delta chain reads and a gap in it is refused; a 5000-deep child
   expect([gap.rule, gap.line, gap.detail]).toEqual([
     "non-contiguous-step-id",
     403,
-    expect.stringMatching(/"retry-200" omits steps 1 to 202 .* no step 202/),
+    'Delta trajectory "retry-200" omits steps 1 to 202 but its parent chain supplies no step 202',
   ]);
   expect([tree.warnings, tree.document.trajectories.length]).toEqual([[], 5001]);
   expect(deepest?.trajectory.trajectory_depth).toBe(5000);
