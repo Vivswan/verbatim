@@ -20,7 +20,7 @@ import {
 } from "../../harnesses/contract/records/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import { deepestError } from "../../shared/ajv.ts";
-import { isMissing } from "../../shared/fs.ts";
+import { isMissing } from "../../shared/paths.ts";
 import profileSchema from "./profile.schema.json" with { type: "json" };
 import {
   type CacheRoot,

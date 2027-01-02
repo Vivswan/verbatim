@@ -26,7 +26,7 @@ import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { compact } from "../../../request/util.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { framed, type StagedWrite, stageWrite } from "../../../shared/lines.ts";
+import { framed, type StagedWrite, stageWrite } from "../../../text/lines.ts";
 import type {
   Placement,
   SessionDocument,

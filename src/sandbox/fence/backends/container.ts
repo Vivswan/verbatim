@@ -29,7 +29,7 @@ import { join } from "node:path";
 import { stringify } from "csv-stringify/sync";
 import { execa, execaSync } from "execa";
 import { messageOf } from "../../../shared/error.ts";
-import { rebased } from "../../../shared/fs.ts";
+import { rebased } from "../../../shared/paths.ts";
 import { firstLine } from "../../process/util.ts";
 import { mountTable } from "../select/plan.ts";
 import type {

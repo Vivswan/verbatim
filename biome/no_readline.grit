@@ -1,6 +1,6 @@
 // node's readline, and FileHandle.readLines on top of it, take U+2028 and U+2029 for line endings, which JSON
 // leaves unescaped inside a string: a store row holding one read as two broken rows. A JSON Lines file reads
-// through src/shared/lines.ts, which splits on the newline alone. The rule names the readLines member call, which
+// through src/text/lines.ts, which splits on the newline alone. The rule names the readLines member call, which
 // no import shows; the module's own functions are refused by their import (noRestrictedImports in biome.local.jsonc,
 // which scopes both to src/). A reader of our own named readLines takes `// biome-ignore lint/plugin/no_readline:
 // <reason>`, which leaves the other plugins live on that line.
@@ -8,7 +8,7 @@
 language js(typescript)
 
 predicate report($span) {
-  register_diagnostic(span=$span, message="node's readline splits a line at U+2028 and U+2029, which JSON leaves unescaped in a string: read the lines through src/shared/lines.ts, or from src/cli/ through the library behind src/api/entry/index.ts", severity="error")
+  register_diagnostic(span=$span, message="node's readline splits a line at U+2028 and U+2029, which JSON leaves unescaped in a string: read the lines through src/text/lines.ts, or from src/cli/ through the library behind src/api/entry/index.ts", severity="error")
 }
 
 // The member, bare or wrapped in parentheses or a non-null assertion, as `(handle.readLines)()` and

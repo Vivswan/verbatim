@@ -1,6 +1,6 @@
 // The Codex plug-in as the registry lists it: the six names joined under the one name the CLI uses.
 
-import { GIT_MARKER } from "../../../shared/fs.ts";
+import { GIT_MARKER } from "../../../shared/paths.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { launch } from "../launch/launch.ts";

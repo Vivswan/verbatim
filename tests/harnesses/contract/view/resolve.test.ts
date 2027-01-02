@@ -28,7 +28,7 @@ import {
   realInside,
   resolvePath,
 } from "../../../../src/harnesses/contract/view/resolve.ts";
-import { within } from "../../../../src/shared/fs.ts";
+import { within } from "../../../../src/shared/paths.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 
 setDefaultTimeout(CHILD_CAP);

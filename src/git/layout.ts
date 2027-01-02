@@ -11,7 +11,7 @@ import * as promises from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { GitIndexManager } from "isomorphic-git/managers";
 import { FileSystem } from "isomorphic-git/models";
-import { errorCode } from "../shared/fs.ts";
+import { errorCode } from "../shared/paths.ts";
 import { PER_WORKTREE_REF_PREFIXES, type Repository, SHA1_FORMAT } from "./repository.ts";
 
 // The files git keeps per worktree (common_list in path.c): HEAD, the index and its shared parts, HEAD's log, the

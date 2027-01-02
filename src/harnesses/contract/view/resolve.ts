@@ -28,7 +28,8 @@ import { _setVFSConfig } from "@zenfs/core/vfs/config.js";
 import { caches } from "@zenfs/core/vfs/vcache.js";
 import { up } from "empathic/walk";
 import { uniq } from "es-toolkit";
-import { directoryStandsAt, rebased, within } from "../../../shared/fs.ts";
+import { directoryStandsAt } from "../../../shared/fs.ts";
+import { rebased, within } from "../../../shared/paths.ts";
 
 /** The kernel's limit on symlink hops in one path resolution, 40 on Linux, where the record's reading ends. */
 const MAX_LINK_HOPS = 40;

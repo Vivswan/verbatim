@@ -5,7 +5,7 @@
 // a token over the UTF-8 bytes), so every count here is in bytes, and every cut lands on a character boundary.
 
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
-import { ceilBoundary, floorBoundary } from "../../../shared/utf8.ts";
+import { ceilBoundary, floorBoundary } from "../../../text/utf8.ts";
 import { approximateTokens, BYTES_PER_TOKEN, textTokens } from "../request/listing.ts";
 
 // The ellipsis around a removed middle's notice is U+2026, as Codex writes it (`plan_token_truncation`).

@@ -14,14 +14,14 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { up } from "empathic/walk";
 import { memoize, trimEnd, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
+import { type JsonObject, loadedJson, spelledField } from "../../../shared/json.ts";
 import {
   GIT_MARKER,
   isMissing,
   isUnderFile,
   type RepositoryMarker,
   within,
-} from "../../../shared/fs.ts";
-import { type JsonObject, loadedJson, spelledField } from "../../../shared/json.ts";
+} from "../../../shared/paths.ts";
 import { callerUser } from "../../contract/harness/launch.ts";
 import { type Placement, spelledUnder } from "../../contract/records/records.ts";
 import {

@@ -9,7 +9,8 @@ import type {
   SessionStream,
   SessionTail,
 } from "../../harnesses/contract/records/records.ts";
-import { isMissing, resolvedDirectory } from "../../shared/fs.ts";
+import { resolvedDirectory } from "../../shared/fs.ts";
+import { isMissing } from "../../shared/paths.ts";
 import { type Notice, SILENT } from "../profile/harnesses.ts";
 
 /**

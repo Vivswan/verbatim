@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { outputFileSync } from "fs-extra/esm";
 import { create, entriesSync, WriteEntry } from "tar";
 import { messageOf } from "../../shared/error.ts";
-import { beside } from "../../shared/fs.ts";
+import { beside } from "../../shared/paths.ts";
 import { AtifError, type Sha256Urn, type SizedLines } from "./records.ts";
 import { utf8Lines } from "./util.ts";
 

@@ -4,9 +4,10 @@
 // and again as it is written, so no string ever holds a document whole. Same document, same bytes.
 import { Record } from "effect";
 import { pick } from "es-toolkit";
-import { hasLastComponent, isDirectory } from "../../shared/fs.ts";
+import { isDirectory } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import { framed, writeStaged } from "../../shared/lines.ts";
+import { hasLastComponent } from "../../shared/paths.ts";
+import { framed, writeStaged } from "../../text/lines.ts";
 import { type Blobs, writeArchive, writeBlobDirectory } from "../document/blobs.ts";
 import { type StepNumbering, stepIdAt } from "../document/model.ts";
 import {

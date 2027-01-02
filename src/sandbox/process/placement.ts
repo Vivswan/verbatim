@@ -21,7 +21,8 @@ import {
   type Placement,
   type PlacementRoot,
 } from "../../harnesses/contract/records/records.ts";
-import { isMissing, isUnreached, repositoryRoot, within } from "../../shared/fs.ts";
+import { repositoryRoot } from "../../shared/fs.ts";
+import { isMissing, isUnreached, within } from "../../shared/paths.ts";
 import { tempRoot } from "../../shared/temp.ts";
 import type { HomeLaid, HomeLayout, LaidCopy } from "./records.ts";
 import { listedThenMissing } from "./util.ts";

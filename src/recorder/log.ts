@@ -3,7 +3,7 @@
 // leaves no file, which reads as no calls.
 import { appendFile, readFile } from "node:fs/promises";
 import { jsonl } from "js-jsonl";
-import { isMissing } from "../shared/fs.ts";
+import { isMissing } from "../shared/paths.ts";
 import type { Recorded } from "./records.ts";
 
 /** The log's file name under the recorder's directory. */

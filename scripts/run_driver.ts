@@ -19,7 +19,8 @@ import {
 import { insideResultOf } from "../src/sandbox/process/run.ts";
 import { SANDBOX_SCRIPTS } from "../src/sandbox/process/util.ts";
 import { messageOf } from "../src/shared/error.ts";
-import { isMissing, isPresent } from "../src/shared/fs.ts";
+import { isPresent } from "../src/shared/fs.ts";
+import { isMissing } from "../src/shared/paths.ts";
 import { textTurn } from "../tests/harnesses/example/harness/fixtures.ts";
 
 const USAGE = "usage: bun run driver <dist directory>";

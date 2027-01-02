@@ -9,7 +9,7 @@ import {
   serializeAtif,
   writeAtif,
 } from "../../api/entry/index.ts";
-import { errorCode } from "../../shared/fs.ts";
+import { errorCode } from "../../shared/paths.ts";
 import { EXIT_OK } from "../app/records.ts";
 import { action, type FlagsOf, notice } from "../app/util.ts";
 

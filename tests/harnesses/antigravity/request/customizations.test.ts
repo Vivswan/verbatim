@@ -12,7 +12,8 @@ import {
   skillRoots,
 } from "../../../../src/harnesses/antigravity/request/customizations.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
-import { repositoryDirectories, within } from "../../../../src/shared/fs.ts";
+import { repositoryDirectories } from "../../../../src/shared/fs.ts";
+import { within } from "../../../../src/shared/paths.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";

@@ -4,7 +4,8 @@
 import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { messageOf } from "../../../shared/error.ts";
-import { errorCode, isFileSync, isMissing } from "../../../shared/fs.ts";
+import { isFileSync } from "../../../shared/fs.ts";
+import { errorCode, isMissing } from "../../../shared/paths.ts";
 import { type ResolvedPath, resolvePath, type View } from "../../contract/view/resolve.ts";
 
 // Absent, or a directory where a file is read: Codex lists no skill for a SKILL.md that is a directory.

@@ -23,7 +23,7 @@ import {
   lines,
   namedLines,
   writeStaged,
-} from "../../src/shared/lines.ts";
+} from "../../src/text/lines.ts";
 import { fifoReader, interruptedWrite, READY_THEN_HOLD } from "../helpers/host/child.ts";
 import { CHILD_CAP } from "../helpers/host/constants.ts";
 
@@ -32,7 +32,7 @@ setDefaultTimeout(CHILD_CAP);
 // A child under node, the shipped runtime, writing lines that never end, so a signal finds the write in flight:
 // the first line written, then a pause the signal lands in, then lines without end.
 const ENDLESS_WRITE = `
-  const { writeStaged } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/shared/lines.ts"))});
+  const { writeStaged } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/text/lines.ts"))});
   function* endless() {
     yield "1\\n";
     ${READY_THEN_HOLD}
@@ -43,7 +43,7 @@ const ENDLESS_WRITE = `
 // A child under node writing two lines to /dev/stdout, as `verbatim from --out /dev/stdout` does, behind a shell's
 // pipe into a second node that forwards them: a spawned child's own stdout is a socket, which no open reaches.
 const STDOUT_WRITE = `
-  const { framed, writeStaged } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/shared/lines.ts"))});
+  const { framed, writeStaged } = await import(${JSON.stringify(resolve(import.meta.dir, "../../src/text/lines.ts"))});
   await writeStaged("/dev/stdout", framed([1, 2]));
 `;
 const FORWARD = "process.stdin.pipe(process.stdout);";

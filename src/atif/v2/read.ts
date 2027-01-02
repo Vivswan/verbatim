@@ -14,9 +14,9 @@ import * as Option from "effect/Option";
 import { pick } from "es-toolkit";
 import pointer from "json-pointer";
 import stripBom from "strip-bom";
-import { beside } from "../../shared/fs.ts";
 import { isJsonObject, type JsonObject, ownValue } from "../../shared/json.ts";
-import { lines, namedLines } from "../../shared/lines.ts";
+import { beside } from "../../shared/paths.ts";
+import { lines, namedLines } from "../../text/lines.ts";
 import {
   ARCHIVE_MAGIC_BYTES,
   type BlobStore,

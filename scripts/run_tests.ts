@@ -55,8 +55,9 @@ import { socketPathLength } from "../src/harnesses/opencode/launch/launch.ts";
 import { MOST_SANDBOXES, THREADS_VARIABLE } from "../src/profile/build/pool.ts";
 import { RUNTIME_PREFIX, runtimeParent } from "../src/sandbox/process/home.ts";
 import { messageOf } from "../src/shared/error.ts";
-import { directoryStandsAt, errorCode, isMissing, resolvedDirectory } from "../src/shared/fs.ts";
+import { directoryStandsAt, resolvedDirectory } from "../src/shared/fs.ts";
 import { integerOf } from "../src/shared/json.ts";
+import { errorCode, isMissing } from "../src/shared/paths.ts";
 import { isRunning, tempVariables } from "../src/shared/temp.ts";
 import { CAP_SCALE, SCALE_VARIABLE } from "../tests/helpers/host/constants.ts";
 

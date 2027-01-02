@@ -2,7 +2,7 @@
 // folder, and which files a plug-in's holds. The pins bump rewrites them, the registry census reads them against the
 // pin, and the fixture profile helper reads them under the current digests.
 import { join } from "node:path";
-import { isMissing } from "../../../src/shared/fs.ts";
+import { isMissing } from "../../../src/shared/paths.ts";
 
 /** The fixture folders, one per shipped plug-in, from the repository root. */
 export const FIXTURES_PATH = "tests/fixtures/sessions";

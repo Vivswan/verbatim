@@ -20,7 +20,7 @@ import { anthropic } from "../../../request/anthropic.ts";
 import type { Metrics } from "../../../request/records.ts";
 import { isDirectorySync, pathsUnder } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { framed, writeStaged } from "../../../shared/lines.ts";
+import { framed, writeStaged } from "../../../text/lines.ts";
 import type { ProfilesUnder, RecordedProfiles } from "../../contract/harness/harness.ts";
 import {
   type HarnessRef,

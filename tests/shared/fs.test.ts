@@ -17,30 +17,23 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { mapValues } from "es-toolkit";
 import {
-  ancestorDirectories,
-  beside,
   claimedDirectory,
   copySqlite,
-  errorCode,
   freshDirectory,
-  GIT_MARKER,
-  hasLastComponent,
   isDirectorySync,
   isFile,
   isFileSync,
-  isMissing,
   isPresent,
   madeDirectory,
-  type RepositoryMarker,
   repositoryDirectories,
   repositoryRoot,
   unmade,
 } from "../../src/shared/fs.ts";
+import { errorCode, GIT_MARKER, type RepositoryMarker } from "../../src/shared/paths.ts";
 import { CHILD_CAP } from "../helpers/host/constants.ts";
 import {
   byteNamesTaken,
@@ -57,10 +50,11 @@ const BYTE_NAMES = byteNamesTaken();
 const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 const FS_PATH = join(REPO_ROOT, "src", "shared", "fs.ts");
 const FS_MODULE = pathToFileURL(FS_PATH).href;
-// What node may read to load the module: the module, the manifest that types it, and its one package. A temp
-// directory inside the checkout would gain nothing from these.
+// What node may read to load the module: the module, the paths module it imports, the manifest that types it, and
+// its one package. A temp directory inside the checkout would gain nothing from these.
 const MODULE_GRANTS = [
   FS_PATH,
+  join(REPO_ROOT, "src", "shared", "paths.ts"),
   join(REPO_ROOT, "package.json"),
   join(REPO_ROOT, "node_modules", "empathic"),
 ].map((path) => `--allow-fs-read=${path}`);
@@ -72,7 +66,7 @@ const ROOT_UNDER_NODE = `
   process.stdout.write(repositoryRoot(process.argv[2], markers) ?? "none");
 `;
 
-test("a missing path is absent, a present one present, and a path under a file raises its lookup; a regular file is a file, a directory, a missing path, or a path under a file is not; absence is ENOENT alone", async () => {
+test("a missing path is absent, a present one present, and a path under a file raises its lookup; a regular file is a file, a directory, a missing path, or a path under a file is not", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
   const file = join(scratch.path, "file");
   writeFileSync(file, "");
@@ -90,37 +84,6 @@ test("a missing path is absent, a present one present, and a path under a file r
   expect(isFileSync(scratch.path)).toBe(false);
   expect(isFileSync(join(scratch.path, "missing"))).toBe(false);
   expect(isFileSync(join(file, "below"))).toBe(false);
-  expect(isMissing(Object.assign(new Error("gone"), { code: "ENOENT" }))).toBe(true);
-  expect(isMissing(Object.assign(new Error("not a dir"), { code: "ENOTDIR" }))).toBe(false);
-  expect(isMissing(Object.assign(new Error("denied"), { code: "EACCES" }))).toBe(false);
-  expect(isMissing("ENOENT")).toBe(false);
-});
-
-// beside keeps the directory as spelled: a `..` after a linked directory must reach the kernel for it to walk, where
-// join collapses it lexically into another directory; a bare name and a name at the root have a sibling too.
-test.each([
-  ["/a/linked/../out/run.atif.jsonl", "/a/linked/../out/blobs/x"],
-  ["run.atif.jsonl", "blobs/x"],
-  ["/run.atif.jsonl", "/blobs/x"],
-])("beside lands a sibling of %s in the directory as spelled", (document, sibling) => {
-  expect(beside(document, "blobs/x")).toBe(sibling);
-});
-
-// The writer's own tests refuse `out/.` and `out/..` under a matcher that takes the missing-name refusal and the
-// directory refusal alike, so the spellings are told apart here: nothing, the root, and a dot segment name no entry,
-// and a name that begins with dots is a name, not a dot segment.
-test("hasLastComponent reads an empty path, the root, and a dot segment as no name, and a name of leading dots as a name", () => {
-  const spellings = {
-    "": false,
-    "/": false,
-    ".": false,
-    "..": false,
-    "a/.": false,
-    "a/..": false,
-    "..x": true,
-  };
-
-  expect(mapValues(spellings, (_, path) => hasLastComponent(path))).toEqual(spellings);
 });
 
 // The directory predicate's one case beyond absence: a file where a directory was asked for is no directory there,
@@ -141,9 +104,8 @@ test("a directory is a directory, a file or a missing path is not, and a path un
 // traverse reads as no marker, and the walk goes on to the next root (a stat through the symlink raises EACCES,
 // which the walk never does). The scratch root is a `.git` root of its own, so the walk never climbs past it
 // whatever holds the temp directory; a process the mode does not stop (one with CAP_DAC_READ_SEARCH) sees the
-// marker, so the hidden case runs only where the lookup is denied. The ancestor chain ends at the stop, inclusive,
-// or at the filesystem root, and a stop off the chain is refused where the library's walk would run to the root.
-test("repositoryDirectories reads a permission-hidden marker as none, and ancestorDirectories walks to the stop or to the root and refuses a stop off the chain", () => {
+// marker, so the hidden case runs only where the lookup is denied.
+test("repositoryDirectories reads a permission-hidden marker as none", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fs-test-"));
   const hidden = join(scratch.path, "hidden");
   const repo = join(scratch.path, "repo");
@@ -170,14 +132,6 @@ test("repositoryDirectories reads a permission-hidden marker as none, and ancest
     chmodSync(hidden, 0o700);
   }
   expect(repositoryDirectories(workspace)).toEqual([repo, workspace]);
-
-  expect(ancestorDirectories(workspace, repo)).toEqual([workspace, repo]);
-  const unstopped = ancestorDirectories(workspace);
-  expect(unstopped[0]).toBe(workspace);
-  expect(unstopped.at(-1)).toBe(sep);
-  expect(() => ancestorDirectories(repo, workspace)).toThrow(
-    `${workspace} is not ${repo} or a directory above it`,
-  );
 });
 
 // The nearest across markers is this module's rule, where the library checks one name at a time, so a `.git` file

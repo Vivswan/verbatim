@@ -11,7 +11,7 @@ import pointer from "json-pointer";
 import { deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { fileLines, lines, namedLines } from "../../../shared/lines.ts";
+import { fileLines, lines, namedLines } from "../../../text/lines.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
   type BodyLine,

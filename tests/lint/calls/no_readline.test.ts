@@ -24,7 +24,7 @@ const RESTRICTED = "lint/style/noRestrictedImports";
 // readLines call still shows the merge plugin's diagnostic on its line.
 const PLUGIN = "plugin";
 const READLINE = "plugin/no_readline";
-const READLINE_POINTER = "src/shared/lines.ts";
+const READLINE_POINTER = "src/text/lines.ts";
 const MERGE = "plugin/no_assignment_merge";
 const MERGE_POINTER = "Object.fromEntries";
 

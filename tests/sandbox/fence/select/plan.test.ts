@@ -33,7 +33,7 @@ import type {
   PlanMount,
   RootPlan,
 } from "../../../../src/sandbox/fence/select/records.ts";
-import { within } from "../../../../src/shared/fs.ts";
+import { within } from "../../../../src/shared/paths.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, withVariable } from "../../../helpers/host/env.ts";
 import { CLAIMABLE, OUTSIDE_ENTRY } from "../../process/fixtures.ts";

@@ -13,7 +13,7 @@
 // capability over these mounts, so it cannot lift them. Without a plan no mount namespace opens, and the temp
 // variables alone point the harness at the sandbox's temp directory.
 
-import { rebased } from "../../../shared/fs.ts";
+import { rebased } from "../../../shared/paths.ts";
 import { TEMP_ENTRY } from "../select/plan.ts";
 import {
   CONTROL_FAILED,

@@ -8,18 +8,16 @@
 import { existsSync, lstatSync, readFileSync, realpathSync, type Stats, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { omit, trimStart } from "es-toolkit";
+import { directoryStandsAt, isFileSync, repositoryDirectories } from "../../../shared/fs.ts";
+import { fieldPath, isJsonObject } from "../../../shared/json.ts";
 import {
   ancestorDirectories,
-  directoryStandsAt,
   errorCode,
   GIT_MARKER,
-  isFileSync,
   isMissing,
   rebased,
-  repositoryDirectories,
   within,
-} from "../../../shared/fs.ts";
-import { fieldPath, isJsonObject } from "../../../shared/json.ts";
+} from "../../../shared/paths.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, laidPath, type Placement } from "../../contract/records/records.ts";
 import {

@@ -31,8 +31,8 @@ import type {
   ResultOrders,
 } from "../../../request/records.ts";
 import { messageOf } from "../../../shared/error.ts";
-import type { RepositoryMarker } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
+import type { RepositoryMarker } from "../../../shared/paths.ts";
 import {
   type Binary,
   type Endpoint,

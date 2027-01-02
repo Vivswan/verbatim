@@ -57,9 +57,9 @@ import {
   withOrigins,
 } from "../../../request/records.ts";
 import { wire } from "../../../request/util.ts";
-import { errorCode } from "../../../shared/fs.ts";
 import type { JsonObject, JsonValue } from "../../../shared/json.ts";
 import { isJsonObject, parsedObject } from "../../../shared/json.ts";
+import { errorCode } from "../../../shared/paths.ts";
 import {
   ExternalRunError,
   InexactProfileError,

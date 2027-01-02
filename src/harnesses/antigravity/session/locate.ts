@@ -6,13 +6,8 @@
 import { readdirSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import {
-  copySqlite,
-  isDirectorySync,
-  isMissing,
-  isPresent,
-  SQLITE_SIDECARS,
-} from "../../../shared/fs.ts";
+import { copySqlite, isDirectorySync, isPresent, SQLITE_SIDECARS } from "../../../shared/fs.ts";
+import { isMissing } from "../../../shared/paths.ts";
 import { CONVERSATION_ID_GRAMMAR, STORE_DIR } from "../harness/records.ts";
 
 const CONVERSATIONS_DIR = "conversations";

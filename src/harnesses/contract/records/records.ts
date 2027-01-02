@@ -14,7 +14,7 @@ import type {
   StreamTail,
 } from "../../../atif/document/records.ts";
 import type { Credential } from "../../../request/records.ts";
-import { within } from "../../../shared/fs.ts";
+import { within } from "../../../shared/paths.ts";
 
 // parse-package-name 1.0.0 is not this grammar: a bare name is latest there, and a scope or a path passes.
 const REF_GRAMMAR =

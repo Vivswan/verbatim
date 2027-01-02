@@ -48,7 +48,6 @@ import {
   viewRemove,
   viewWrite,
 } from "../../../sandbox/view/view.ts";
-import { asciiFolded, within } from "../../../shared/fs.ts";
 import {
   byUtf8Bytes,
   type FieldKey,
@@ -57,6 +56,7 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../../../shared/json.ts";
+import { asciiFolded, within } from "../../../shared/paths.ts";
 import { claimedPath, type Placement, spelledUnder } from "../../contract/records/records.ts";
 import { fencedView, isStanding, type View } from "../../contract/view/resolve.ts";
 import {

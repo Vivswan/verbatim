@@ -18,13 +18,13 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { omit } from "es-toolkit";
 import { SaxesParser } from "saxes";
 import { v5 } from "uuid";
-import { asciiFolded } from "../../../shared/fs.ts";
 import {
   isJsonObject,
   type JsonObject,
   type JsonValue,
   parsedObject,
 } from "../../../shared/json.ts";
+import { asciiFolded } from "../../../shared/paths.ts";
 import {
   PASSTHROUGH_KEY,
   type PairKind,

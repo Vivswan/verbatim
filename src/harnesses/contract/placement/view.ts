@@ -21,7 +21,7 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, resolve, sep } from "node:path";
-import { errorCode, rebased, within } from "../../../shared/fs.ts";
+import { errorCode, rebased, within } from "../../../shared/paths.ts";
 import type { Placement, PlacementMounts, Rebind } from "../records/records.ts";
 import {
   errnoError,

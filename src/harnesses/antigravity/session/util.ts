@@ -13,7 +13,7 @@ import { base64 } from "rfc4648";
 import type { Action, ContentPart, StepMetrics } from "../../../atif/document/records.ts";
 import { type Mutable, parseTimestamp } from "../../../atif/document/util.ts";
 import { byUtf8Bytes, isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { ceilBoundary, floorBoundary } from "../../../shared/utf8.ts";
+import { ceilBoundary, floorBoundary } from "../../../text/utf8.ts";
 import type { ProtoTimestamp, UsageCounts } from "../harness/records.ts";
 
 // The seconds RFC 3339 can spell, years 0000 through 9999, and the nanos in one of them.

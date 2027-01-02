@@ -23,7 +23,7 @@ import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Subprocess } from "bun";
 import { TimeoutError, withTimeout } from "es-toolkit";
-import { errorCode } from "../../../src/shared/fs.ts";
+import { errorCode } from "../../../src/shared/paths.ts";
 import { CHILD_CAP } from "./constants.ts";
 
 /** The runtime the package ships for, package.json's one engine: the `node` on PATH, which CI pins to the engines floor. */

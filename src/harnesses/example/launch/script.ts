@@ -39,7 +39,7 @@ import { checkKeyword, deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
-import { lines } from "../../../shared/lines.ts";
+import { lines } from "../../../text/lines.ts";
 import type { Turn } from "../../contract/records/records.ts";
 import { realInside } from "../../contract/view/resolve.ts";
 import {

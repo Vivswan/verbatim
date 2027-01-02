@@ -13,8 +13,8 @@ import { access, chmod, lstat, open, rename, writeFile } from "node:fs/promises"
 import { StringDecoder } from "node:string_decoder";
 import { comp, map, wordWrap } from "@thi.ng/transducers";
 import { iterator } from "@thi.ng/transducers-async";
-import { beside, hasLastComponent, isMissing } from "./fs.ts";
-import { stagedPath } from "./temp.ts";
+import { beside, hasLastComponent, isMissing } from "../shared/paths.ts";
+import { stagedPath } from "../shared/temp.ts";
 
 // How much text a piece gathers before it goes out, about one write stream buffer.
 const CHUNK_CHARS = 64 * 1024;

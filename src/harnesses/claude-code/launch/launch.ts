@@ -10,8 +10,9 @@ import { isAbsolute, join } from "node:path";
 import { identity, pick } from "es-toolkit";
 import { KEY_HEADERS, type KeyHeader } from "../../../request/records.ts";
 import { driveLines, runCollected } from "../../../sandbox/process/util.ts";
-import { isFile, isFileSync, isMissing } from "../../../shared/fs.ts";
+import { isFile, isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, jsonFileOf, loadedJson } from "../../../shared/json.ts";
+import { isMissing } from "../../../shared/paths.ts";
 import type {
   CompactInput,
   ContinuousInput,

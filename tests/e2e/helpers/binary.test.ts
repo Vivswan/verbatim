@@ -21,7 +21,7 @@ import type { Binary } from "../../../src/harnesses/contract/records/records.ts"
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { EXAMPLE_VERSION } from "../../../src/harnesses/example/harness/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
-import { within } from "../../../src/shared/fs.ts";
+import { within } from "../../../src/shared/paths.ts";
 import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { withRegistry } from "../../helpers/host/npm.ts";
 import { type Cause, disposition, type Resolution, resolveBinary } from "./binary.ts";

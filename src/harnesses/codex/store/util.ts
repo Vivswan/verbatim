@@ -18,8 +18,8 @@ import {
 } from "../../../atif/document/records.ts";
 import { instantOf, parseTimestamp } from "../../../atif/document/util.ts";
 import { dataUrlOf, isMediaType } from "../../../shared/data-url.ts";
-import { ancestorDirectories, isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import { ancestorDirectories, isMissing, within } from "../../../shared/paths.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";
 import { encodable } from "../../contract/walk/walk.ts";
 import {

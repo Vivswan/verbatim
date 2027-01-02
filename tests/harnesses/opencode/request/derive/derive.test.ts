@@ -70,13 +70,13 @@ import type { LiveRequest, Profile } from "../../../../../src/profile/store/reco
 import { DIALECTS } from "../../../../../src/request/dialects.ts";
 import { makeHome, sandboxPlacement } from "../../../../../src/sandbox/process/home.ts";
 import { layoutOf, placementLayout } from "../../../../../src/sandbox/process/placement.ts";
-import { within } from "../../../../../src/shared/fs.ts";
 import {
   fieldPath,
   isJsonObject,
   type JsonObject,
   type JsonValue,
 } from "../../../../../src/shared/json.ts";
+import { within } from "../../../../../src/shared/paths.ts";
 import { osTempDir, tempRoot } from "../../../../../src/shared/temp.ts";
 import { placedAt } from "../../../../helpers/contract/placement.ts";
 import { ownProfile } from "../../../../helpers/contract/profile-reads.ts";

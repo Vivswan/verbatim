@@ -21,7 +21,6 @@ import type { SchemaObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { compact, keyBy, mapValues, memoize, partition, uniq } from "es-toolkit";
 import { deepestError } from "../../../shared/ajv.ts";
-import { within } from "../../../shared/fs.ts";
 import {
   childrenOf,
   fieldPath,
@@ -29,6 +28,7 @@ import {
   jsonFileOf,
   spelledField,
 } from "../../../shared/json.ts";
+import { within } from "../../../shared/paths.ts";
 import type { ExternalRun } from "../../contract/harness/harness.ts";
 import { claimedHostPath, type Placement } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";

@@ -20,7 +20,8 @@ import {
 } from "../../harnesses/contract/records/records.ts";
 import type { HarnessId } from "../../request/records.ts";
 import { lockedFolder } from "../../sandbox/process/util.ts";
-import { errorCode, isMissing, isPresent, within } from "../../shared/fs.ts";
+import { isPresent } from "../../shared/fs.ts";
+import { errorCode, isMissing, within } from "../../shared/paths.ts";
 import { stagedPath } from "../../shared/temp.ts";
 import { binaryDir, type CacheRoot } from "./records.ts";
 import { versionsUnder } from "./store.ts";

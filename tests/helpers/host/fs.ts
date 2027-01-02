@@ -18,7 +18,8 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { outputFileSync } from "fs-extra/esm";
-import { errorCode, pathsUnder } from "../../../src/shared/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
+import { errorCode } from "../../../src/shared/paths.ts";
 
 /** Writes each of `files` under `root` at its relative path, the directories made as needed: the one way a test lays a placement's files. */
 export function layUnder(root: string, files: Readonly<Record<string, string>>): void {

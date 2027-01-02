@@ -79,6 +79,7 @@ function rows({ up, reaches }: Depth): readonly PlantedRow[] {
     ['import { packageDirectorySync } from "package-directory";', RESTRICTED],
     [`import { to } from "${up}api/entry/index.ts";`, library],
     [`import type { JsonObject } from "${up}shared/json.ts";`, library],
+    [`import { errorCode } from "${up}shared/paths.ts";`, library],
     [`import { VERSION } from "${up}shared/version.ts";`, RESTRICTED],
     ['import { EXIT_OK } from "./records.ts";', undefined],
     ['import { toCommand } from "../session/to.ts";', undefined],
@@ -108,7 +109,7 @@ function rows({ up, reaches }: Depth): readonly PlantedRow[] {
     [`// import { y } from "${up}atif/read.ts";`, undefined],
     ['const USAGE = "usage: verbatim from <harness> --home <dir>";', undefined],
     [
-      "console.log(parseArgs, readFile, Command, to, EXIT_OK, toCommand, ABOVE, lazy, parseHarnessRef, run, Ajv, Ajv2020, paths, packageDirectorySync, VERSION, test, required, builtin, future, settle, dotted, detoured, USAGE);",
+      "console.log(parseArgs, readFile, Command, to, EXIT_OK, toCommand, ABOVE, lazy, parseHarnessRef, run, Ajv, Ajv2020, paths, packageDirectorySync, VERSION, errorCode, test, required, builtin, future, settle, dotted, detoured, USAGE);",
       undefined,
     ],
     ["export type { JsonObject, Harness, Profile };", undefined],

@@ -17,7 +17,7 @@ import {
 } from "../../../src/harnesses/claude-code/harness/records.ts";
 import { sessionPath } from "../../../src/harnesses/claude-code/session/locate.ts";
 import { sidechainDestination } from "../../../src/harnesses/claude-code/store/retained.ts";
-import { framed } from "../../../src/shared/lines.ts";
+import { framed } from "../../../src/text/lines.ts";
 
 /** The session id the generated session files take. */
 export const GENERATED_SESSION_ID = "66666666-6666-4666-8666-666666666666";

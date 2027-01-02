@@ -21,8 +21,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import git, { Errors } from "isomorphic-git";
-import { asciiFolded, errorCode } from "../shared/fs.ts";
 import { byUtf8Bytes } from "../shared/json.ts";
+import { asciiFolded, errorCode } from "../shared/paths.ts";
 import {
   binarySpelled,
   booleanOf,

@@ -30,7 +30,7 @@ const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 // The resolver's path under either tree.
 const UTIL = join("sandbox", "process", "util.ts");
 // The modules util.ts imports from outside its folder, copied beside it so a scratch tree resolves them.
-const SHARED = [join("shared", "fs.ts"), join("shared", "temp.ts")];
+const SHARED = [join("shared", "fs.ts"), join("shared", "paths.ts"), join("shared", "temp.ts")];
 
 // Each tree a shipped script may be read from, with the extension its copy carries there.
 const TREES: readonly [tree: string, extension: string][] = [

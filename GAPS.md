@@ -70,7 +70,7 @@ A harness binary inside that checkout (the example's script, a launcher installe
 
 The pick reads a refusal off a fence tool's own exit alone: under `unshare`, unshare's 1 (a namespace the kernel refused) and mount's 32 (a mount it refused), with 127 a program not found and 70 a step of the prelude's or the control's own; bwrap's 1 covers any fatal setup error of its own, so under bwrap the refusal carries bwrap's line.
 
-Across harnesses, a path reaches the kernel as spelled: the staged sibling and the blobs/ tree stand beside the document by its spelling, last component replaced (src/shared/fs.ts), so a `..` after a linked directory or a name outside UTF-8 lands where the kernel puts the document; the temp root sits under the OS temp directory as realpathSync.native resolves it, and one whose resolved name is outside UTF-8 is refused.
+Across harnesses, a path reaches the kernel as spelled: the staged sibling and the blobs/ tree stand beside the document by its spelling, last component replaced (src/shared/paths.ts), so a `..` after a linked directory or a name outside UTF-8 lands where the kernel puts the document; the temp root sits under the OS temp directory as realpathSync.native resolves it, and one whose resolved name is outside UTF-8 is refused.
 
 Across harnesses, a version taken from no binary on PATH (a bare name's, or a named one PATH lacks) is fetched into the cache's `binaries/<harness>@<version>/` folder (src/profile/store/binaries.ts), staged beside and renamed in, so a failed fetch leaves nothing; later builds and live runs reuse it; nothing under it enters a profile or the package. A folder holding an earlier fetch the version does not pin is fetched again.
 

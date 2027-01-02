@@ -25,7 +25,7 @@ import {
   type SlotValueRule,
 } from "../../harnesses/contract/records/records.ts";
 import type { Span } from "../../request/records.ts";
-import { isDirectorySync, within } from "../../shared/fs.ts";
+import { isDirectorySync } from "../../shared/fs.ts";
 import {
   type JsonKeys,
   type JsonObject,
@@ -34,6 +34,7 @@ import {
   ownValue,
   stringLeaves,
 } from "../../shared/json.ts";
+import { within } from "../../shared/paths.ts";
 import {
   type LiveRequest,
   memberNameOf,

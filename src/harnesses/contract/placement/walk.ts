@@ -5,7 +5,7 @@
 
 import { closeSync, constants, lstatSync, openSync, readlinkSync, type Stats } from "node:fs";
 import { sep } from "node:path";
-import { errorCode } from "../../../shared/fs.ts";
+import { errorCode } from "../../../shared/paths.ts";
 
 /** The kernel's limit on symlink hops in one path resolution, 40 on Linux, which every walk here mirrors. */
 const MAX_LINK_HOPS = 40;

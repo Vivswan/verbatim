@@ -13,7 +13,7 @@
 // UID 0 caller's included, which bwrap would otherwise let it keep, so the mounts stay.
 
 import { uniq } from "es-toolkit";
-import { rebased } from "../../../shared/fs.ts";
+import { rebased } from "../../../shared/paths.ts";
 import { remadeTable, TEMP_ENTRY } from "../select/plan.ts";
 import type {
   FailureKind,

@@ -11,7 +11,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { messageOf, UnservedVersionError } from "../../../src/shared/error.ts";
-import { errorCode, within } from "../../../src/shared/fs.ts";
+import { errorCode, within } from "../../../src/shared/paths.ts";
 import { onPath, pathWith } from "../../helpers/host/env.ts";
 import { failuresOf, publishSummary } from "./report.ts";
 

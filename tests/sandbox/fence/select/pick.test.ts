@@ -40,7 +40,7 @@ import {
   shippedScript,
 } from "../../../../src/sandbox/process/util.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
-import { within } from "../../../../src/shared/fs.ts";
+import { within } from "../../../../src/shared/paths.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, tmpdirScope } from "../../../helpers/host/env.ts";
 import { scripted, stubRuntime } from "./fixtures.ts";

@@ -20,7 +20,7 @@ import {
   resolvePath,
 } from "../../../harnesses/contract/view/resolve.ts";
 import type { Fence } from "../../../profile/store/records.ts";
-import { rebased, within } from "../../../shared/fs.ts";
+import { rebased, within } from "../../../shared/paths.ts";
 import {
   BINDINGS,
   type Binding,

@@ -46,7 +46,8 @@ import {
   isTypeOnlyImportDeclaration,
 } from "typescript/ast/is";
 import { API } from "typescript/async";
-import { isFileSync, pathsUnder, within } from "../../../shared/fs.ts";
+import { isFileSync, pathsUnder } from "../../../shared/fs.ts";
+import { within } from "../../../shared/paths.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = dirname(dirname(dirname(HERE)));

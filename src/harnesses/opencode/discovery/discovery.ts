@@ -51,7 +51,7 @@ import {
   GIT_MARKER,
   type RepositoryMarker,
   within,
-} from "../../../shared/fs.ts";
+} from "../../../shared/paths.ts";
 import {
   bytesOf,
   type Entry,

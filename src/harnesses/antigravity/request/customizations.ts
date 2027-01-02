@@ -13,8 +13,8 @@ import { sortBy, uniqBy } from "es-toolkit";
 import { rsort, valid } from "semver";
 import { parse as parseYaml } from "yaml";
 import { messageOf } from "../../../shared/error.ts";
-import { within } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
+import { within } from "../../../shared/paths.ts";
 import type { HomePath, Placement } from "../../contract/records/records.ts";
 import {
   type AgentsFolder,

@@ -31,7 +31,7 @@ import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.
 import { containers } from "../../../../src/sandbox/fence/backends/container.ts";
 import { LINK_OUTSIDE } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { FenceBackend } from "../../../../src/sandbox/fence/select/records.ts";
-import { within } from "../../../../src/shared/fs.ts";
+import { within } from "../../../../src/shared/paths.ts";
 import { osTempDir, tempRoot } from "../../../../src/shared/temp.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { git, initRepository } from "../../../helpers/host/git.ts";

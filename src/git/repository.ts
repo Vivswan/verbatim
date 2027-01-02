@@ -19,7 +19,8 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import which from "which";
-import { isDirectorySync, isFileSync, isUnderFile, within } from "../shared/fs.ts";
+import { isDirectorySync, isFileSync } from "../shared/fs.ts";
+import { isUnderFile, within } from "../shared/paths.ts";
 import {
   booleanOf,
   type ClaimedRepository,

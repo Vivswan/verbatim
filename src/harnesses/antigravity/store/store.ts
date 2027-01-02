@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import { base64 } from "rfc4648";
 import type { Mutable } from "../../../atif/document/util.ts";
 import { messageOf } from "../../../shared/error.ts";
-import { errorCode } from "../../../shared/fs.ts";
+import { errorCode } from "../../../shared/paths.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import type {
   Conversation,

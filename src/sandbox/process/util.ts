@@ -12,7 +12,7 @@ import { execa, execaSync, type Result, type SyncResult } from "execa";
 import pRetry from "p-retry";
 import { packageDirectorySync } from "package-directory";
 import type { LockOptions } from "proper-lockfile";
-import { within } from "../../shared/fs.ts";
+import { within } from "../../shared/paths.ts";
 import { rootWriter, stopGroup } from "../../shared/temp.ts";
 
 // Where this module runs: src/sandbox/process/ on a checkout, or the directory of the dist/ bundle it was inlined into.

@@ -71,7 +71,8 @@ import { runtimeAbsent } from "../../../src/sandbox/fence/backends/container.ts"
 import { toolAbsent } from "../../../src/sandbox/fence/select/util.ts";
 import { RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
 import { lastLine } from "../../../src/sandbox/process/util.ts";
-import { isMissing, pathsUnder } from "../../../src/shared/fs.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
+import { isMissing } from "../../../src/shared/paths.ts";
 import { isRunning, stagedPath } from "../../../src/shared/temp.ts";
 import { CAP_SCALE, CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { byteNamesTaken, spelledDirectory } from "../../helpers/host/fs.ts";

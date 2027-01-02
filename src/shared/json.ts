@@ -20,7 +20,7 @@ import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
 import { visit } from "tree-visit";
 import { messageOf } from "./error.ts";
-import { errorCode, isMissing } from "./fs.ts";
+import { errorCode, isMissing } from "./paths.ts";
 
 // How deep a wire body may nest. A parse with a reviver meets an engine limit some thousands of levels in (V8
 // recurses through its internalization and runs out about two thousand levels in, JavaScriptCore guards its

@@ -6,12 +6,7 @@
 import { readFileSync } from "node:fs";
 import { messageOf } from "../../../shared/error.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import {
-  fileLines,
-  type LineTooLongError,
-  namedLines,
-  tooLongText,
-} from "../../../shared/lines.ts";
+import { fileLines, type LineTooLongError, namedLines, tooLongText } from "../../../text/lines.ts";
 import { verifiedAt } from "../../contract/harness/harness.ts";
 import {
   type ChainKind,

@@ -5,7 +5,7 @@ import { lstatSync, realpathSync, type Stats, statSync } from "node:fs";
 import { platform } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { SlotName, SlotSites, SlotValues } from "../../../../profile/store/records.ts";
-import { isMissing, isUnderFile } from "../../../../shared/fs.ts";
+import { isMissing, isUnderFile } from "../../../../shared/paths.ts";
 import type { ProjectRoot } from "../../discovery/discovery.ts";
 import { DATE_NOW_PREFIX, dateText, type InstructionEpoch } from "./epoch.ts";
 

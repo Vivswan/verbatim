@@ -12,8 +12,8 @@ import { pipeline } from "node:stream/promises";
 import { stringifyChunked } from "@discoveryjs/json-ext";
 import { transform } from "neotraverse/safe";
 import { isNumberLiteral, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import { chunked, framed } from "../../shared/lines.ts";
 import { tempRoot } from "../../shared/temp.ts";
+import { chunked, framed } from "../../text/lines.ts";
 import { type Blobs, writeArchive } from "../document/blobs.ts";
 import { numberedAlike } from "../document/model.ts";
 import type {

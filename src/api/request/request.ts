@@ -81,8 +81,9 @@ import type {
 } from "../../sandbox/process/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
-import { freshDirectory, rebased, resolvedDirectory } from "../../shared/fs.ts";
+import { freshDirectory, resolvedDirectory } from "../../shared/fs.ts";
 import type { FieldKey, JsonObject } from "../../shared/json.ts";
+import { rebased } from "../../shared/paths.ts";
 import { osTempDir } from "../../shared/temp.ts";
 import {
   type BoundHarness,

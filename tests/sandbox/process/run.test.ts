@@ -72,7 +72,7 @@ import {
   type Sandbox,
 } from "../../../src/sandbox/process/run.ts";
 import { packageRoot } from "../../../src/sandbox/process/util.ts";
-import { within } from "../../../src/shared/fs.ts";
+import { within } from "../../../src/shared/paths.ts";
 import { isRunning } from "../../../src/shared/temp.ts";
 import {
   documentWith,

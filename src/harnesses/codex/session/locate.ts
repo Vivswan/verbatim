@@ -10,7 +10,7 @@ import { copyFile, mkdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { validate } from "uuid";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { fileLines, type LineTooLongError, namedLines } from "../../../shared/lines.ts";
+import { fileLines, type LineTooLongError, namedLines } from "../../../text/lines.ts";
 import { ARCHIVED_SESSIONS_DIR, SESSIONS_DIR } from "../harness/records.ts";
 import {
   freshRolloutName,

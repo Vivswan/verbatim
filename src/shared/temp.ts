@@ -8,7 +8,8 @@ import { mkdtempDisposableSync, readFileSync, rmSync, writeSync } from "node:fs"
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
-import { errorCode, resolvedDirectory } from "./fs.ts";
+import { resolvedDirectory } from "./fs.ts";
+import { errorCode } from "./paths.ts";
 
 // The signals the handler is on for while a root or a writer is live.
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;

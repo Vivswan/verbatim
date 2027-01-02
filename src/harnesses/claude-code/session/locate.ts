@@ -17,7 +17,7 @@ import { Schema } from "effect";
 import { v5 } from "uuid";
 import { isDirectorySync, isPresent, pathsUnder } from "../../../shared/fs.ts";
 import { isJsonObject } from "../../../shared/json.ts";
-import { fileLines, type LineTooLongError, namedLines } from "../../../shared/lines.ts";
+import { fileLines, type LineTooLongError, namedLines } from "../../../text/lines.ts";
 import { isChainKind, PROJECTS_DIR, SESSION_SUFFIX } from "../harness/records.ts";
 import { taskDirectory } from "../store/tasks.ts";
 

@@ -10,7 +10,7 @@
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import stripBom from "strip-bom";
-import { asciiFolded, errorCode, isMissing, isUnderFile, within } from "../shared/fs.ts";
+import { asciiFolded, errorCode, isMissing, isUnderFile, within } from "../shared/paths.ts";
 import type { Repository } from "./repository.ts";
 
 // git's system file where its build puts it on a host laid out by the filesystem hierarchy standard, what the

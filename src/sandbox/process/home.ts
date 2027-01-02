@@ -28,7 +28,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { copy } from "fs-extra/esm";
 import type { Placement } from "../../harnesses/contract/records/records.ts";
-import { isMissing, isUnreached, within } from "../../shared/fs.ts";
+import { isMissing, isUnreached, within } from "../../shared/paths.ts";
 import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
 import {
   type HomeLayout,
