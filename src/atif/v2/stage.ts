@@ -9,7 +9,6 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { StringDecoder } from "node:string_decoder";
 import { stringifyChunked } from "@discoveryjs/json-ext";
 import { transform } from "neotraverse/safe";
 import { isNumberLiteral, type JsonObject, type JsonValue } from "../../shared/json.ts";
@@ -239,12 +238,7 @@ function summaryDocument(
 async function* rangePieces(file: string, start: number, end: number): AsyncGenerator<string> {
   if (end <= start) return;
 
-  const decoder = new StringDecoder("utf8");
-  for await (const chunk of createReadStream(file, { start, end: end - 1 })) {
-    yield decoder.write(chunk as Buffer);
-  }
-  const last = decoder.end();
-  if (last.length > 0) yield last;
+  yield* createReadStream(file, { start, end: end - 1, encoding: "utf8" });
 }
 
 /** The document's header and extension lines, in file order around the staged steps. */
