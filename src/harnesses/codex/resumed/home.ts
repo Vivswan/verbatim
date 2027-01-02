@@ -14,13 +14,14 @@ import { stringify as stringifyToml } from "smol-toml";
 import type { Step } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue, ownValue } from "../../../shared/json.ts";
+import { type homeConfig, parsedConfig } from "../config/file.ts";
+import { FORWARDED_KEYS } from "../config/settings.ts";
 import {
   type CompactionExtension,
   MULTI_AGENT_RUNTIMES,
   type MultiAgentRuntime,
 } from "../harness/records.ts";
 import { laidConfig } from "../launch/launch.ts";
-import { FORWARDED_KEYS, type homeConfig, parsedConfig } from "../request/settings.ts";
 import type { PlannedLine } from "../store/plan.ts";
 import { extensionOf, threadIdOf, uuidSpelled } from "../store/util.ts";
 import { exemplarResume } from "./laid.ts";

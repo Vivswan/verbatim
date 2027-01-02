@@ -27,15 +27,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { jsonl } from "js-jsonl";
 import { parse as parseToml } from "smol-toml";
-import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
-import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
+import { homeConfig } from "../../../../src/harnesses/codex/config/file.ts";
+import { layeredSettings, layerStack } from "../../../../src/harnesses/codex/config/layers.ts";
 import {
   configuredHomePaths,
-  homeConfig,
   homeDiscovery,
-  layeredSettings,
-  layerStack,
-} from "../../../../src/harnesses/codex/request/settings.ts";
+} from "../../../../src/harnesses/codex/config/settings.ts";
+import { harness } from "../../../../src/harnesses/codex/harness/harness.ts";
+import { launch, platformPackage } from "../../../../src/harnesses/codex/launch/launch.ts";
 import { locate } from "../../../../src/harnesses/codex/session/locate.ts";
 import { hostPlatform } from "../../../../src/harnesses/contract/harness/launch.ts";
 import { messageOf } from "../../../../src/shared/error.ts";

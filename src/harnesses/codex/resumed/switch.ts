@@ -15,7 +15,7 @@ import {
   MODEL_INSTRUCTIONS_KIND,
   MODEL_SWITCH_KIND,
 } from "../harness/records.ts";
-import type { CountedContext } from "../request/settings.ts";
+import type { CountedContext } from "../request/settle.ts";
 import type { OriginatedItem } from "../request/wire.ts";
 import { trimTrailingWhiteSpace, trimWhiteSpace } from "../store/util.ts";
 import { isModelSwitchText, MODEL_SWITCH_MARKERS, type PreviousTurnSettings } from "./replay.ts";

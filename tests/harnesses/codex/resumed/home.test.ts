@@ -9,8 +9,8 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { setInUnsafe } from "@thi.ng/paths";
 import { stringify as stringifyToml } from "smol-toml";
 import { type Step, VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { parsedConfig } from "../../../../src/harnesses/codex/config/file.ts";
 import { laidConfig } from "../../../../src/harnesses/codex/launch/launch.ts";
-import { parsedConfig } from "../../../../src/harnesses/codex/request/settings.ts";
 import {
   homeDifference,
   laidTable,

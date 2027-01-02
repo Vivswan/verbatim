@@ -31,18 +31,15 @@ import {
   type View,
 } from "../../contract/view/resolve.ts";
 import { strictText, unreadable, utf8Text, walkedOrNothing } from "../harness/files.ts";
+import { CONFIG_FILE, type ProjectLayer, parsedConfig } from "./file.ts";
+import { type LayerStack, layerStack } from "./layers.ts";
 import {
-  CONFIG_FILE,
   externalRunOf,
   type HomeDiscovery,
-  type LayerStack,
-  layerStack,
-  type ProjectLayer,
   type ProjectsTable,
-  parsedConfig,
   SETTINGS_ROW,
   type TrustLevel,
-} from "../request/settings.ts";
+} from "./settings.ts";
 
 // The most a `.git` file, a worktree's `gitdir` or `commondir` may hold for the trust root walk to read it
 // (`MAX_GIT_METADATA_FILE_BYTES` in `git-utils/src/trust.rs`).

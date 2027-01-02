@@ -7,6 +7,7 @@ import { XMLParser } from "fast-xml-parser";
 import { v7 } from "uuid";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
+import type { ConfiguredSettings } from "../config/settings.ts";
 import { SKILLS_INSTRUCTIONS_CLOSE, SKILLS_INSTRUCTIONS_OPEN } from "../harness/blocks.ts";
 import {
   COMMAND_SESSIONS_KIND,
@@ -14,7 +15,6 @@ import {
   type MODEL_INSTRUCTIONS_KIND,
   type MODEL_SWITCH_KIND,
 } from "../harness/records.ts";
-import type { ConfiguredSettings } from "../request/settings.ts";
 import type { Minted, OriginatedItem } from "../request/wire.ts";
 import { trimWhiteSpace } from "../store/util.ts";
 import { type CatalogBlockKind, type CatalogUpdate, exposesTool } from "./catalog.ts";

@@ -50,6 +50,8 @@ import {
   type PlatformPackage,
 } from "../../contract/harness/launch.ts";
 import type { Placement, Rebind, Roots } from "../../contract/records/records.ts";
+import { CONFIG_FILE, homeTable } from "../config/file.ts";
+import { COMPACT_PROMPT_FILE_KEY, forwardedConfig } from "../config/settings.ts";
 import {
   AUTO_COMPACT_TOKEN_LIMIT,
   COMPACTION_TURN_TEXT,
@@ -58,12 +60,6 @@ import {
   type MultiAgentRuntime,
   OPENAI_PROVIDER,
 } from "../harness/records.ts";
-import {
-  COMPACT_PROMPT_FILE_KEY,
-  CONFIG_FILE,
-  forwardedConfig,
-  homeTable,
-} from "../request/settings.ts";
 import { locate } from "../session/locate.ts";
 import { writeSeed } from "../session/write.ts";
 import { readRollout } from "../store/rollout.ts";

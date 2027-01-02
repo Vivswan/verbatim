@@ -68,6 +68,14 @@ import {
   type SlotProse,
 } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import { CONFIG_FILE, type HomeConfig, homeConfig } from "../config/file.ts";
+import { layeredSettings } from "../config/layers.ts";
+import {
+  type ConfiguredSettings,
+  configuredHomePaths,
+  homeDiscovery,
+  projectTrust,
+} from "../config/settings.ts";
 import {
   type CheckoutTrust,
   checkoutTrustOf,
@@ -169,24 +177,16 @@ import {
 } from "./metadata.ts";
 import {
   askedTurn,
-  CONFIG_FILE,
-  type ConfiguredSettings,
   type CountedContext,
   catalogWindow,
-  configuredHomePaths,
   countedContext,
-  type HomeConfig,
-  homeConfig,
-  homeDiscovery,
-  layeredSettings,
-  projectTrust,
   type ResumeState,
   refuseStrippedPersonality,
   resumeState,
   type SettledRequest,
   settleRequest,
   skillsBudget,
-} from "./settings.ts";
+} from "./settle.ts";
 import {
   BLOCK_ATTRIBUTION,
   CONFIGURATION_UPDATE_TYPE,

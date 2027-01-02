@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
+import { pick } from "es-toolkit";
 import { validate, version } from "uuid";
 import { modelOf } from "../../../../src/atif/document/model.ts";
 import { ATIF_SCHEMA_VERSION } from "../../../../src/atif/document/records.ts";
@@ -27,6 +28,7 @@ import { isJsonObject, type JsonObject } from "../../../../src/shared/json.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
+import { withRoot } from "../harness/fixtures.ts";
 
 export const FIXTURES = resolve(import.meta.dir, "../../../fixtures/sessions/codex");
 
@@ -309,4 +311,63 @@ export function settingsEvent(
       },
     },
   };
+}
+
+export const GO_ON: Turn = { type: "user", text: "Go on." };
+
+// The placement tests start from a stepless document the walk admits whole, no model name on it since a stepless
+// document writes no turn context to carry one (NO_TURN_LINE), and name the model through the slot, as the CLI's
+// request does after its one drop (`requestFor`).
+export const stepless = () =>
+  withRoot(fresh(), (root) => ({
+    ...root,
+    trajectory: { ...root.trajectory, agent: { name: "codex" } },
+  }));
+export const NAMED = { ...RECORDED, model: "m" };
+
+// The texts of the blocks the derivation injected at this turn under `kind`: the items it minted, whose origin is
+// the injection itself, the history's recorded blocks (a step's) aside.
+export function injectedTexts(request: ReturnType<typeof deriveRequest>, kind: string): string[] {
+  return (request.messages ?? [])
+    .filter((message) => message.origin?.from === "injected")
+    .flatMap((message) =>
+      message.parts.flatMap((part) =>
+        part.type === "text" && part.origin?.from === "injected" && part.origin.kind === kind
+          ? [part.text]
+          : [],
+      ),
+    );
+}
+
+/** The keys of a body the thread's settings shape, read off a derived request. */
+export function settingsOf(request: ReturnType<typeof deriveRequest>): JsonObject {
+  return pick(bodyOf(request), ["reasoning", "text", "service_tier", "stream_options", "include"]);
+}
+
+// The home's config.toml of the project-layer tests, the four request settings at values a layer can beat.
+const HOME =
+  'model_reasoning_effort = "low"\nmodel_reasoning_summary = "concise"\nmodel_verbosity = "low"\nservice_tier = "default"\n';
+
+// The home's config.toml written to trust `directory` at `level`: `top` (HOME unless given), then `lines`, then
+// the projects table.
+export function trusting(
+  laid: Placement,
+  directory: string,
+  level: string,
+  lines = "",
+  top = HOME,
+): void {
+  writeFileSync(
+    join(laid.home, "config.toml"),
+    `${top}${lines}[projects.${JSON.stringify(directory)}]\ntrust_level = "${level}"\n`,
+  );
+}
+
+// A read document claims the cwd `request` places it at (its recorded one, which the walk holds to the placement's
+// workspace); these derive it at the laid tree, so the document claims that workspace.
+export function claiming(document: SessionDocument, placement: Placement): SessionDocument {
+  return withRoot(document, (own) => ({
+    ...own,
+    trajectory: { ...own.trajectory, environments: [{ cwd: placement.workspace }] },
+  }));
 }
