@@ -3,7 +3,7 @@
 // edits every fixture every way the schema allows and holds the writer's refusal to this list.
 import { isDeepStrictEqual } from "node:util";
 import { frequencies } from "@thi.ng/transducers";
-import Ajv2020, { type ValidateFunction } from "ajv/dist/2020.js";
+import Ajv2020, { type ErrorObject, type ValidateFunction } from "ajv/dist/2020.js";
 import { omit, pick } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import { rootTrajectory, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
@@ -453,6 +453,32 @@ const PAIR_BY_KIND: Readonly<Record<string, "function" | "custom" | "search">> =
   tool_search_output: "search",
 };
 
+// The retained records, held to the schema the reader's records are written to (extension.schema.json, with the
+// rollout's own line and item shapes) and to what JSON gives back as given, since a record is read whole:
+// another shape, or a leaf spelled otherwise anywhere in it, goes whole, and the holder is read as keeping none.
+type RecordKind = "step" | "action" | "part" | "trajectory";
+// The action definitions a rendered local shell or web search action is held to, beside the record kinds.
+type ValidatedKind = RecordKind | "local_shell_call" | "web_search_call";
+
+// Ajv over the reader's two schemas.
+const AJV = new Ajv2020({
+  allErrors: false,
+  strict: true,
+  strictRequired: false,
+  discriminator: true,
+})
+  .addSchema(rollout, "rollout")
+  .addSchema(extension, "extension");
+// The validators over this fixed roster, compiled once at load.
+const VALIDATORS: Readonly<Record<ValidatedKind, ValidateFunction>> = {
+  step: AJV.compile({ $ref: "extension#/$defs/step" }),
+  action: AJV.compile({ $ref: "extension#/$defs/action" }),
+  part: AJV.compile({ $ref: "extension#/$defs/part" }),
+  trajectory: AJV.compile({ $ref: "extension#/$defs/trajectory" }),
+  local_shell_call: AJV.compile({ $ref: "rollout#/$defs/localShellAction" }),
+  web_search_call: AJV.compile({ $ref: "rollout#/$defs/webSearchAction" }),
+};
+
 // What answers a call item, or what an output answers: the pairing and a string call id, none otherwise.
 function pairKeyOf(item: JsonObject): { kind: string; id: string } | undefined {
   const kind = PAIR_BY_KIND[String(item.type)];
@@ -464,40 +490,21 @@ function pairKeyOf(item: JsonObject): { kind: string; id: string } | undefined {
 
 type Owner = { readonly extensions?: Record<string, unknown> } | undefined;
 
-// The retained records, held to the schema the reader's records are written to (extension.schema.json, with the
-// rollout's own line and item shapes) and to what JSON gives back as given, since a record is read whole:
-// another shape, or a leaf spelled otherwise anywhere in it, goes whole, and the holder is read as keeping none.
-type RecordKind = "step" | "action" | "part" | "trajectory";
-// The action definitions a rendered local shell or web search action is held to, beside the record kinds.
-type ValidatedKind = RecordKind | "local_shell_call" | "web_search_call";
-let compiled: Readonly<Record<ValidatedKind, ValidateFunction>> | undefined;
+/** A validator's verdict over one value, its errors taken at the call: Ajv keeps a call's errors on the function until its next call, so nothing reads them from the function later. */
+interface Verdict {
+  readonly valid: boolean;
+  readonly errors: readonly ErrorObject[];
+}
 
-// The validators compile on the first record checked, as the writer's do.
-function validators(): Readonly<Record<ValidatedKind, ValidateFunction>> {
-  if (compiled !== undefined) return compiled;
+function shaped(kind: ValidatedKind, value: unknown): Verdict {
+  const validate = VALIDATORS[kind];
+  const valid = validate(value) === true;
 
-  const ajv = new Ajv2020({
-    allErrors: false,
-    strict: true,
-    strictRequired: false,
-    discriminator: true,
-  });
-  ajv.addSchema(rollout, "rollout");
-  ajv.addSchema(extension, "extension");
-  compiled = {
-    step: ajv.compile({ $ref: "extension#/$defs/step" }),
-    action: ajv.compile({ $ref: "extension#/$defs/action" }),
-    part: ajv.compile({ $ref: "extension#/$defs/part" }),
-    trajectory: ajv.compile({ $ref: "extension#/$defs/trajectory" }),
-    local_shell_call: ajv.compile({ $ref: "rollout#/$defs/localShellAction" }),
-    web_search_call: ajv.compile({ $ref: "rollout#/$defs/webSearchAction" }),
-  };
-
-  return compiled;
+  return { valid, errors: validate.errors ?? [] };
 }
 
 function recordShaped(kind: RecordKind, value: unknown): boolean {
-  return validators()[kind](value) === true && spelledDeep(value);
+  return shaped(kind, value).valid && spelledDeep(value);
 }
 
 // A path under `at` in the writer's grammar: the keys as fieldPath spells them (a key no identifier spells in
@@ -1092,7 +1099,7 @@ function spelledThroughout(value: unknown): boolean {
 // Whether a rendered action object is one Codex reads by the item kind's own definition, and every leaf is
 // spelled as JSON gives it back (the writer's actionFault).
 function actionFits(kind: "local_shell_call" | "web_search_call", action: unknown): boolean {
-  return validators()[kind](action) === true && spelledThroughout(action);
+  return shaped(kind, action).valid && spelledThroughout(action);
 }
 
 // Why a retained call's output has no line of its own kind: a web search has no output item, and a local shell
