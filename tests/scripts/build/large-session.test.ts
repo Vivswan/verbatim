@@ -3,7 +3,9 @@
 // every line fits. The shipped program runs under node, the one runtime with that limit, so the built CLI reads
 // and writes such a session here, each planted line by line; node's whole read of each file is the control.
 //   read  -> one row and six 100 MB blank lines: the reader skips a blank line, so the measure is the read alone
-//   write -> six rows of 100 MB of text each, which the reader gives back step by step
+//   write -> eighteen rows of 100 MB of text each, streamed under a heap below the output with a bounded peak, which
+//            the reader gives back step by step; a writer holding the staged output whole, in Buffers or in the
+//            heap, is the control
 //   to    -> six steps of 100 MB of text each into every store, row by row, each read back as given; the
 //            example's file is one JSON string, so it refuses the document, or a blob whose base64 alone passes,
 //            by name with the limit
@@ -33,6 +35,7 @@ import { EXIT_USAGE } from "../../../src/cli/app/records.ts";
 import { HARNESSES, harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { cacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { tempVariables } from "../../../src/shared/temp.ts";
 import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { fixtureProfile } from "../../helpers/profile/fixtures.ts";
 import { buildPackage, PACKAGE_BUILD_CAP, PACKAGE_BUILD_MS } from "../../helpers/repo/build.ts";
@@ -63,6 +66,7 @@ if (
 const V8_CAP_HEX = `0x${V8_MAX_STRING_LENGTH.toString(16)}`;
 const READ_SESSION_ID = "33333333-3333-4333-8333-333333333333";
 const WRITE_SESSION_ID = "44444444-4444-4444-8444-444444444444";
+const FLOOR_SESSION_ID = "44444444-4444-4444-8444-444444444445";
 const LONG_LINE_SESSION_ID = "55555555-5555-4555-8555-555555555556";
 const WIDE_STEP_SESSION_ID = "55555555-5555-4555-8555-555555555557";
 // The side rows a response carries on its record: each a file-history snapshot holding SNAPSHOT_BYTES of text,
@@ -110,15 +114,67 @@ const LINEAGE_THREAD = "55555555-5555-4555-8555-555555555555";
 const LINEAGE_ROLLOUT = "00000000-0000-7000-8000-000000000055";
 const LINEAGE_ROWS = 6;
 const LINEAGE_LAST = "Last question.";
-// The write's peak over the output's size: the rows as read, the document, and the reader's copy of it on the way
-// out are each the text's size, and the runtime's slack is the rest.
-const WRITE_RSS_FACTOR = 6;
+// The write's memory, pinned two ways: a heap under its output, so a writer holding the output in the heap dies at
+// the limit, and a peak RSS under that heap plus a one-row write plus what the streams hold outside the heap, so
+// a writer holding the output in Buffers reads over it. The write's rows are the retained rows three times, so the
+// output alone is past both, while the lines in flight (one read, one spelled, one parsed back) stay well under.
+
+// The rows of the write's session.
+const WRITE_ROWS = 3 * RETAINED_ROWS;
+
+// The old space the write runs under, in MiB.
+const WRITE_HEAP_MIB = 1024;
+
+// What node's heap holds under that flag, read from node: the old space plus the spaces V8 sizes itself.
+const HEAP_LIMIT = Bun.spawnSync([
+  "node",
+  `--max-old-space-size=${WRITE_HEAP_MIB}`,
+  "-p",
+  "require('node:v8').getHeapStatistics().heap_size_limit",
+]);
+const WRITE_HEAP_LIMIT = Number(HEAP_LIMIT.stdout.toString());
+if (HEAP_LIMIT.exitCode !== 0 || !Number.isSafeInteger(WRITE_HEAP_LIMIT) || WRITE_HEAP_LIMIT <= 0) {
+  throw new Error(
+    "node's heap limit under the write's flag could not be read, so its bound cannot be set",
+  );
+}
+
+// Outside the heap at the write's peak, in bytes: a few chunks on each stream and the allocator's slack, with room.
+const WRITE_OFF_HEAP = 128 * 1024 * 1024;
+
+// What node prints when the heap limit stops it.
+const HEAP_EXHAUSTED = "JavaScript heap out of memory";
+
+// Every run's trampoline: bun spawns through vfork, so a child's rusage floors at its spawner's high-water mark.
+const MEASURED = `
+  const child = Bun.spawnSync(Bun.argv.slice(1), { stdout: "pipe", stderr: "pipe" });
+  if (child.resourceUsage === undefined) throw new Error("the child's resource usage was not read");
+  process.stdout.write(JSON.stringify({
+    code: child.exitCode,
+    stdout: child.stdout.toString(),
+    stderr: child.stderr.toString(),
+    maxRSS: child.resourceUsage.maxRSS,
+  }));
+`;
+
+// The write's control by the source under node: the staged output's pieces held whole, as bytes or as text.
+const HOLDING_WRITE = `
+  const { writeFile } = await import("node:fs/promises");
+  const { readById } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/harnesses/claude-code/session/read.ts"))});
+  const { serializeAtifStream } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/stage.ts"))});
+  const [home, id, out, how] = process.argv.slice(1);
+  const decoder = new TextDecoder();
+  const hold = how === "buffers" ? (piece) => piece : (piece) => decoder.decode(piece);
+  const held = await Array.fromAsync(serializeAtifStream(await readById(home, id), false), hold);
+  await writeFile(out, held);
+`;
+
 // A store write's peak over the store's size, far over the peaks measured (the document as read, a writer's own copy
 // of its rows, one row's spelling, SQLite's pages of one transaction, and the runtime's slack): a writer buffering
 // copies of the whole file shows past it.
 const TO_RSS_FACTOR = 10;
-// The cap holds the package build, the 629 MB write and read, and the 629 MB document written, read whole, and
-// read back.
+// The cap holds the package build, the 1.9 GB write with its floor and two controls and its read, and the 629 MB
+// document written, read whole, and read back.
 const CAP = scaled(PACKAGE_BUILD_MS + 300_000);
 const TO_TRAJECTORY_ID = "55555555-5555-4555-8555-555555555555";
 // The bytes whose base64 is exactly the limit: one more byte spells past it alone, three fewer fit alone.
@@ -272,11 +328,11 @@ function* wideStepLines(sessionId: string, snapshots: number): Generator<string>
   })}\n`;
 }
 
-// The write's lines: RETAINED_ROWS user rows chained by uuid, each carrying RETAINED_BYTES of text the reader keeps.
-function* retainedLines(): Generator<string> {
+// The write's lines: `rows` user rows chained by uuid, each carrying RETAINED_BYTES of text the reader keeps.
+function* retainedLines(rows: number): Generator<string> {
   const text = "a".repeat(RETAINED_BYTES);
   let parentUuid: string | null = null;
-  for (let index = 0; index < RETAINED_ROWS; index += 1) {
+  for (let index = 0; index < rows; index += 1) {
     const uuid = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
     const row = {
       ...USER_ROW,
@@ -373,20 +429,20 @@ function childText(baseBytes: number): string {
 }
 
 function node(args: readonly string[], env: Readonly<Record<string, string>> = {}): Run {
-  const child = Bun.spawnSync(["node", ...args], {
+  const measured = Bun.spawnSync([process.execPath, "-e", MEASURED, "node", ...args], {
     cwd: dist,
     env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
-  if (child.resourceUsage === undefined) throw new Error("the child's resource usage was not read");
-
-  return {
-    code: child.exitCode ?? -1,
-    stdout: child.stdout.toString(),
-    stderr: child.stderr.toString(),
-    maxRSS: child.resourceUsage.maxRSS,
+  if (measured.exitCode !== 0) {
+    throw new Error(`the run was not measured: ${measured.stderr.toString()}`);
+  }
+  const run = JSON.parse(measured.stdout.toString()) as Omit<Run, "code"> & {
+    readonly code: number | null;
   };
+
+  return { ...run, code: run.code ?? -1 };
 }
 
 beforeAll(async () => {
@@ -572,38 +628,81 @@ test(
   CAP,
 );
 
+// The write streams: it runs under a heap below its output, and its peak stays under that heap plus the one-row
+// write's (the baseline) plus what the streams hold outside it. An empty node is the measurement's control: it reads
+// under one row's text, which this process, having laid the rows, is over. Each control holds the staged output
+// whole: in Buffers, which reads over the bound by the output's own size; in the heap, which the limit stops.
 test(
-  "the built CLI under node writes a session whose retained text sums past the engine's maximum string length, which node's whole read of the output refuses, and the reader gives every step back",
+  "the built CLI under node writes a session whose retained text sums past the engine's maximum string length under a heap below its output, which node's whole read of the output refuses, and the reader gives every step back",
   async () => {
     const home = join(scratch.path, "write-home");
-    await plantSession(home, WORKSPACE, WRITE_SESSION_ID, retainedLines());
+    await plantSession(home, WORKSPACE, WRITE_SESSION_ID, retainedLines(WRITE_ROWS));
+    await plantSession(home, WORKSPACE, FLOOR_SESSION_ID, [
+      `${JSON.stringify({ ...USER_ROW, sessionId: FLOOR_SESSION_ID })}\n`,
+    ]);
     const out = join(scratch.path, "written.atif.jsonl");
-
-    const written = node([
+    const floorOut = join(scratch.path, "floor.atif.jsonl");
+    const from = (id: string, to: string): string[] => [
+      `--max-old-space-size=${WRITE_HEAP_MIB}`,
       join(dist, "cli.js"),
       "from",
       "claude-code",
       "--home",
       home,
       "--id",
-      WRITE_SESSION_ID,
+      id,
       "--out",
-      out,
-    ]);
-    expect([written.stderr, written.code, written.stdout]).toEqual(["", 0, `${out}\n`]);
-    const { size } = statSync(out);
-    expect(size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
-    expect(written.maxRSS).toBeGreaterThan(size);
-    expect(written.maxRSS).toBeLessThan(WRITE_RSS_FACTOR * size);
+      to,
+    ];
 
-    const whole = node(["-e", WHOLE_READ, out]);
-    expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
+    try {
+      const written = node(from(WRITE_SESSION_ID, out));
+      expect([written.stderr, written.code, written.stdout]).toEqual(["", 0, `${out}\n`]);
+      const { size } = statSync(out);
+      expect(size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+      expect(node(["-e", ""]).maxRSS).toBeLessThan(RETAINED_BYTES);
+      const floor = node(from(FLOOR_SESSION_ID, floorOut));
+      expect([floor.stderr, floor.code]).toEqual(["", 0]);
+      const bound = WRITE_HEAP_LIMIT + floor.maxRSS + WRITE_OFF_HEAP;
+      expect(written.maxRSS).toBeLessThan(bound);
+      expect(size).toBeGreaterThan(bound);
 
-    const back = node(["--input-type=module", "-e", READ_BACK, out]);
-    expect([back.stderr, back.code]).toEqual(["", 0]);
-    expect(JSON.parse(back.stdout)).toEqual([
-      Array.from({ length: RETAINED_ROWS }, () => RETAINED_BYTES),
-    ]);
+      {
+        using temp = mkdtempDisposableSync(join(scratch.path, "holding-"));
+        const holding = (how: string): Run =>
+          node(
+            [
+              `--max-old-space-size=${WRITE_HEAP_MIB}`,
+              "--input-type=module",
+              "-e",
+              HOLDING_WRITE,
+              home,
+              WRITE_SESSION_ID,
+              join(temp.path, `${how}.atif.jsonl`),
+              how,
+            ],
+            tempVariables(temp.path),
+          );
+        const buffered = holding("buffers");
+        expect([buffered.stderr, buffered.code]).toEqual(["", 0]);
+        expect(buffered.maxRSS).toBeGreaterThan(bound);
+        rmSync(join(temp.path, "buffers.atif.jsonl"));
+        const held = holding("strings");
+        expect(held.code).not.toBe(0);
+        expect(held.stderr).toContain(HEAP_EXHAUSTED);
+      }
+
+      const whole = node(["-e", WHOLE_READ, out]);
+      expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
+
+      const back = node(["--input-type=module", "-e", READ_BACK, out]);
+      expect([back.stderr, back.code]).toEqual(["", 0]);
+      expect(JSON.parse(back.stdout)).toEqual([
+        Array.from({ length: WRITE_ROWS }, () => RETAINED_BYTES),
+      ]);
+    } finally {
+      for (const target of [home, out, floorOut]) rmSync(target, { recursive: true, force: true });
+    }
   },
   CAP,
 );
