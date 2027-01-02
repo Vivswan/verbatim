@@ -501,7 +501,9 @@ async function listenAt(path: string, servers: AsyncDisposableStack): Promise<vo
   await once(server, "listening");
 }
 
-// Each kind planted in `dir`, with what it needs beside it, by the name the cell is read at.
+// Each kind planted in `dir`, with what it needs beside it, by the name the cell is read at. The empty directory
+// stands behind a file laid before it in the same walk, so its cells tell an empty directory by what lay under it,
+// not by the walk having laid nothing yet.
 const PLANTERS: Record<Kind, (dir: string, servers: AsyncDisposableStack) => Promise<string>> = {
   file: async (dir) => {
     plant(join(dir, "file"), "text");
@@ -522,6 +524,7 @@ const PLANTERS: Record<Kind, (dir: string, servers: AsyncDisposableStack) => Pro
     return "dir";
   },
   empty: async (dir) => {
+    plant(join(dir, "before"), "text");
     mkdirSync(join(dir, "empty"));
     return "empty";
   },
