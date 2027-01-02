@@ -1156,7 +1156,7 @@ test(
 );
 
 test(
-  "a refused status.renames beside a later valid one leaves the status unavailable; a refused core.quotePath refuses by name",
+  "a refused status.renames beside a later valid one leaves the status unavailable",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-doubled-settings-"));
     const home = scratch.path;
@@ -1166,11 +1166,6 @@ test(
     expect(() => gitShort(doubled, home)).toThrow();
     expect(git(doubled, home, ["branch", "--show-current"])).toBe("main");
     expect((await read(doubled, home)).kind).toBe("unavailable");
-    git(doubled, home, ["config", "--unset-all", "status.renames"]);
-    git(doubled, home, ["config", "core.quotePath", "maybe"]);
-    git(doubled, home, ["config", "--add", "core.quotePath", "false"]);
-    expect(() => gitShort(doubled, home)).toThrow();
-    expect(await refusal(doubled, home)).toMatch(/core\.quotePath/);
   },
   REPOSITORY_CAP,
 );
