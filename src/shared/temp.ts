@@ -4,7 +4,7 @@
 // SIGINT, SIGTERM, SIGHUP, and exit are on while a root or a staged path is live or a writer registered, and the
 // signal handler stops the writers, removes every live path, and re-raises the signal. SIGKILL cannot be caught, so a
 // path is left behind under it.
-import { mkdtempSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { mkdtempDisposableSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -301,14 +301,18 @@ export function tempRootUnder(parent: string, prefix: string): TempRoot {
     parent,
     "set TMPDIR, or XDG_RUNTIME_DIR, to a directory whose resolved path is UTF-8",
   );
-  const path = mkdtempSync(join(directory, prefix));
+  // node's disposable maker: its remove is the sync dispose, over the path it keeps absolute. The signal and exit
+  // handlers remove the root too (live), which no maker's dispose reaches, and the promise maker's remove comes only
+  // with a directory of its own, so the async dispose removes through rm.
+  const made = mkdtempDisposableSync(join(directory, prefix));
+  const { path } = made;
   live.add(path);
   watch();
 
   return {
     path,
     [Symbol.dispose]() {
-      rmSync(path, { recursive: true, force: true });
+      made.remove();
       live.delete(path);
       settle();
     },
