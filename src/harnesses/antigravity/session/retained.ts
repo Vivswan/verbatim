@@ -9,6 +9,7 @@ import { omit, sortBy } from "es-toolkit";
 import { markedStep } from "../../../atif/document/model.ts";
 import type { Action, Step, Trajectory } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
+import { textOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { type FieldKey, isJsonObject } from "../../../shared/json.ts";
 import { DERIVED_HEADER, OWN_HEADER } from "../../contract/walk/walk.ts";
@@ -33,8 +34,9 @@ import {
   stepNamesOf,
   stepsOfPlaced,
   trajectoryHeader,
+  type WholeOutput,
 } from "./read.ts";
-import { ran } from "./util.ts";
+import { cutOf, cutOutput, ran } from "./util.ts";
 
 /** Where the read-back comparison places the one step it compares. */
 const STEP_POSITION: readonly FieldKey[] = ["steps", 0];
@@ -115,13 +117,41 @@ export function capturedOf(
 export interface Kept {
   readonly records: readonly [StoredStep, ...StoredStep[]];
   readonly placing: Placing;
+
+  /** The whole text behind each retained preview whose action carries it (read back from the file beside the store), by record: what the writer puts beside the new store (GAPS `output-cut`). */
+  readonly whole: ReadonlyMap<StoredStep, string>;
+}
+
+// The whole text the reader gives back for a retained result holding agy's preview (GAPS `output-cut`): the action's
+// own text where the preview is agy's cut of it under the record's own file URI (the writer's cut, `cutOutput`),
+// so a step read whole from the file beside the store is unchanged, each such text kept in `whole` by its record;
+// nothing where the action carries the preview itself (read with no file beside it) or another text, which the
+// record's preview then differs from.
+function wholeOutputOf(step: RecordedStep, whole: Map<StoredStep, string>): WholeOutput {
+  return (record) => {
+    const stored = record.payload.generic?.result?.result ?? "";
+    const cut = cutOf(stored);
+    if (cut === undefined) return undefined;
+
+    const action =
+      step.record === record
+        ? step.actions[0]
+        : step.actions.find((entry) => entry.record === record);
+    const text = textOf(action?.action.output);
+    if (action === undefined || text === stored || cutOutput(text, cut.uri) !== stored) {
+      return undefined;
+    }
+
+    whole.set(record, text);
+    return text;
+  };
 }
 
 /**
  * The retained records, with the reader's placing of them, when the step is unchanged since read: the reader,
  * given them and the names the generator rows gave their rows at read (`keptHeaderOf`, whether or not the writer
- * keeps the rows), produces this very step, times by instant and extensions aside as the read-back compares; none
- * where it would refuse them.
+ * keeps the rows), produces this very step, times by instant and extensions aside as the read-back compares, a
+ * preview's whole text as the action's own where the preview is its cut; none where it would refuse them.
  */
 export function unchangedSinceRead(step: RecordedStep, names: StepNames): Kept | undefined {
   const records = retainedOf(step);
@@ -130,11 +160,12 @@ export function unchangedSinceRead(step: RecordedStep, names: StepNames): Kept |
   const placing = placingOf(records);
   if (Result.isFailure(placing)) return undefined;
 
-  const [produced, ...rest] = stepsOfPlaced(placing.success.all, names);
+  const whole = new Map<StoredStep, string>();
+  const [produced, ...rest] = stepsOfPlaced(placing.success.all, names, wholeOutputOf(step, whole));
   if (rest.length > 0) return undefined;
 
   return firstDifference(markedStep(step.step), produced, STEP_POSITION) === undefined
-    ? { records, placing: placing.success }
+    ? { records, placing: placing.success, whole }
     : undefined;
 }
 

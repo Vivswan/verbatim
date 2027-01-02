@@ -9,12 +9,14 @@ import { join, sep } from "node:path";
 import { setInManyUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { attempt, cloneDeepWith, omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import {
   markedStep,
   modelOf,
   UnwritableDocumentError,
 } from "../../../../src/atif/document/model.ts";
 import type { Action, Step } from "../../../../src/atif/document/records.ts";
+import { textOf } from "../../../../src/atif/document/util.ts";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
 import type {
   Conversation,
@@ -28,8 +30,16 @@ import {
   generationsOf,
   readTrajectory,
 } from "../../../../src/harnesses/antigravity/session/read.ts";
+import {
+  cutOutput,
+  goMarshaled,
+  OUTPUT_LIMIT,
+} from "../../../../src/harnesses/antigravity/session/util.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
-import { writeConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
+import {
+  readConversation,
+  writeConversation,
+} from "../../../../src/harnesses/antigravity/store/store.ts";
 import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/walk.ts";
 import type {
   Placement,
@@ -46,9 +56,16 @@ import {
   markLive,
   rendererOf,
 } from "../../../../src/profile/measure/slots.ts";
+import {
+  agentStep,
+  document as suiteDocument,
+  toolAction,
+  userStep,
+} from "../../../../src/profile/probe/suite/util.ts";
 import type { LiveRequest, Profile } from "../../../../src/profile/store/records.ts";
 import { openaiChat } from "../../../../src/request/openai-chat.ts";
 import type { Request } from "../../../../src/request/records.ts";
+import { toolResultText } from "../../../../src/request/util.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
 
 import { readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
@@ -2470,5 +2487,217 @@ test("a kept reply's results out of call order replay by agy's cursor, the calls
       calls: ["call_5", "call_6", "call_7"],
       results: ["call_5", "call_6", "call_7"],
     });
+  });
+});
+
+/** A document with one run_command result of `text`, under the trajectory id given. */
+function commandDocument(trajectoryId: string, text: string): SessionDocument {
+  return {
+    trajectory: suiteDocument(trajectoryId, [
+      userStep("Run it."),
+      agentStep("Running.", [
+        toolAction("call-long", "run_command", { CommandLine: "yes x | head -c 10241" }, text),
+      ]),
+      agentStep("Done."),
+    ]),
+    blobs: new Map(),
+  };
+}
+
+// agy replays a run_command result from its store, where one past 10,240 bytes is the preview naming the
+// conversation's file (GAPS `output-cut`); the derive sends what the writer stores for the document, under the
+// placement's home and the document's own id, so the two spell one text. A document whose id the writer mints
+// has no id to spell in the path before the write, so the derive refuses it by name; one within the limit derives
+// whole whatever its id.
+test("a run_command result past agy's limit derives as the preview the writer stores, naming the file under the placement's home and the document's id; a document with no id of its own refuses by name", async () => {
+  const long = "x".repeat(OUTPUT_LIMIT + 1);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const profile = profileFixture();
+    const document = commandDocument("sess-long-output", long);
+    const { values } = filledFor(profile, document, placement);
+    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+
+    const written = await writeTrajectory(document, profile, placement);
+    const stored = readConversation(written.paths[0] as string).steps[2]?.payload.generic?.result;
+    expect(stored?.full_output_uri).toBe(
+      `file://${placement.home}/.gemini/antigravity-cli/brain/sess-long-output/.system_generated/steps/2/output.txt`,
+    );
+    expect(toolResultText(request, "call-long")).toBe(
+      goMarshaled({ output: stored?.result ?? "" }),
+    );
+    expect(stored?.result).toBe(cutOutput(long, stored?.full_output_uri ?? ""));
+
+    const unnamed = commandDocument("not one path segment", long);
+    expect(() => deriveRequest(unnamed, ownProfile(profile), SAY_HELLO, placement, values)).toThrow(
+      "preview names a file under the conversation id, which the writer mints",
+    );
+    const short = commandDocument("not one path segment", "ok");
+    expect(
+      toolResultText(
+        deriveRequest(short, ownProfile(profile), SAY_HELLO, placement, values),
+        "call-long",
+      ),
+    ).toBe('{"output":"ok"}');
+  });
+});
+
+// A store agy wrote keeps the preview while the reader gives the whole text back from the file beside it (GAPS
+// `output-cut`); agy replays the store's text, so the derive sends the preview as the writer spells it under the
+// placement's home (the record's identity restamped), not the text ATIF holds.
+test("a kept preview derives as the writer spells it under the placement's home, not as the whole text the reader gave back from the file beside the store", async () => {
+  const whole = "y".repeat(12_000);
+  const fixture = readFixture(CONVERSATION);
+  const id = fixture.trajectory.cascade_id;
+  const uri = `file:///home/user/.gemini/antigravity-cli/brain/${id}/.system_generated/steps/2/output.txt`;
+  const call = {
+    id: "call_1",
+    name: "run_command",
+    arguments_json: '{"CommandLine":"seq 1 3000"}',
+  };
+  const preview = cutOutput(whole, uri) ?? "";
+  const conversation = setInManyUnsafe(
+    fixture,
+    ["steps", 1, "payload", "planner_response", "tool_calls", 0],
+    call,
+    ["steps", 2, "payload", "metadata", "tool_call"],
+    call,
+    ["steps", 2, "payload", "generic"],
+    { args: { CommandLine: "seq 1 3000" }, result: { result: preview, full_output_uri: uri } },
+  ) as Conversation;
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const store = join(dir, "store");
+    const db = join(store, `${id}.db`);
+    mkdirSync(store, { recursive: true });
+    writeConversation(db, conversation);
+    outputFileSync(
+      join(store, "brain", id, ".system_generated", "steps", "2", "output.txt"),
+      whole,
+    );
+    const document = await readTrajectory(db);
+    const { profile, values } = filledFor(profileFixture(), document, placement);
+
+    const action = document.trajectory.trajectories[0]?.steps[1]?.actions?.[0];
+    expect(action?.output).toEqual([{ type: "text", text: whole }]);
+    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+    const restamped = `file://${placement.home}/.gemini/antigravity-cli/brain/${id}/.system_generated/steps/2/output.txt`;
+    expect(toolResultText(request, "call_1")).toBe(
+      goMarshaled({ output: cutOutput(whole, restamped) ?? "" }),
+    );
+    expect(toolResultText(request, "call_1")).not.toBe(goMarshaled({ output: preview }));
+
+    // The same store under a document with no id of its own: the restamped preview would spell the id the writer
+    // mints, so the derive refuses as it does for a preview rendered anew.
+    const unnamed: SessionDocument = {
+      ...document,
+      trajectory: {
+        ...document.trajectory,
+        sessions: [],
+        trajectories: document.trajectory.trajectories.map(({ session_id: _id, ...rest }) => ({
+          ...rest,
+          trajectory_id: "not one/segment",
+        })),
+      },
+    };
+    expect(() => deriveRequest(unnamed, ownProfile(profile), SAY_HELLO, placement, values)).toThrow(
+      "preview names a file under the conversation id, which the writer mints",
+    );
+  });
+});
+
+// agy replays a kept reply's calls by a cursor (GAPS `parallel-results`): a result stored behind the cursor goes with
+// its call, so a preview on such a call never enters the request, and a document with no id of its own derives;
+// the refusal is determined from the calls the cursor replays, nothing earlier.
+test("a kept preview on a call the replay cursor drops derives under a document with no id of its own, the preview never sent", async () => {
+  const whole = "y".repeat(12_000);
+  const fixture = readFixture(CONVERSATION);
+  const id = fixture.trajectory.cascade_id;
+  const uri = `file:///home/user/.gemini/antigravity-cli/brain/${id}/.system_generated/steps/12/output.txt`;
+  const call = {
+    id: "call_5",
+    name: "run_command",
+    arguments_json: '{"CommandLine":"seq 1 3000"}',
+  };
+  // The fixture's pair: call_6's result stands first at row 11, call_5's at row 12, which the cursor drops.
+  const planner = fixture.steps[10]?.payload.planner_response?.tool_calls ?? [];
+  const at = planner.findIndex((entry) => entry.id === "call_5");
+  const conversation = setInManyUnsafe(
+    fixture,
+    ["steps", 10, "payload", "planner_response", "tool_calls", at],
+    call,
+    ["steps", 12, "payload", "metadata", "tool_call"],
+    call,
+    ["steps", 12, "payload", "generic"],
+    {
+      args: { CommandLine: "seq 1 3000" },
+      result: { result: cutOutput(whole, uri), full_output_uri: uri },
+    },
+  ) as Conversation;
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const store = join(dir, "store");
+    const db = join(store, `${id}.db`);
+    mkdirSync(store, { recursive: true });
+    writeConversation(db, conversation);
+    outputFileSync(
+      join(store, "brain", id, ".system_generated", "steps", "12", "output.txt"),
+      whole,
+    );
+    const read = await readTrajectory(db);
+    const unnamed: SessionDocument = {
+      ...read,
+      trajectory: {
+        ...read.trajectory,
+        sessions: [],
+        trajectories: read.trajectory.trajectories.map(({ session_id: _id, ...rest }) => ({
+          ...rest,
+          trajectory_id: "not one/segment",
+        })),
+      },
+    };
+    const { profile, values } = filledFor(profileFixture(), unnamed, placement);
+
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(
+      textOf(
+        read.trajectory.trajectories[0]?.steps[8]?.actions?.find(
+          (action) => action.action_id === "call_5",
+        )?.output,
+      ),
+    ).toBe(whole);
+    const request = deriveRequest(unnamed, ownProfile(profile), SAY_HELLO, placement, values);
+    const results = (request.messages ?? []).flatMap((message) =>
+      message.parts.flatMap((part) => (part.type === "tool_result" ? [part.call_id] : [])),
+    );
+    expect(results).toContain("call_6");
+    expect(results).not.toContain("call_5");
+  });
+});
+
+// A checkpoint replaces everything before it with its summary, so a preview rendered before one never enters the
+// request and a document with no id of its own derives; the id the preview would spell is never sent.
+test("a run_command result past the limit behind a compaction derives under a document with no id of its own, nothing of it sent", async () => {
+  const long = "x".repeat(OUTPUT_LIMIT + 1);
+  await withScratch(async (dir) => {
+    const placement = placementIn(dir, false);
+    const profile = profileFixture();
+    const document: SessionDocument = {
+      trajectory: suiteDocument("not one path segment", [
+        userStep("Run it."),
+        agentStep("Running.", [
+          toolAction("call-long", "run_command", { CommandLine: "yes x | head -c 10241" }, long),
+        ]),
+        agentStep("Done."),
+        { source: "system", compaction: { summary: "Ran the command." } },
+      ]),
+      blobs: new Map(),
+    };
+    const { values } = filledFor(profile, document, placement);
+
+    const request = deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+    expect(toolResultText(request, "call-long")).toBeUndefined();
+    expect(request.messages?.[0]?.parts[0]).toMatchObject({ type: "text" });
+    expect(JSON.stringify(request)).toContain("Ran the command.");
   });
 });

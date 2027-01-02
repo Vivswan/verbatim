@@ -5,6 +5,7 @@
 // to their written rows. The writer builds the conversation from these; the walk renders the same way to see what
 // the reader would give back, before anything is written.
 
+import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { markedStep } from "../../../atif/document/model.ts";
 import type { Action, Step } from "../../../atif/document/records.ts";
@@ -42,23 +43,35 @@ import {
   TRAJECTORY_METADATA,
 } from "../store/schema.ts";
 import type { AdmittedAction, AdmittedStep, RecordedStep } from "./admitted.ts";
-import { modelNameOf, stepNamesOf } from "./read.ts";
+import { outputPath } from "./locate.ts";
+import { modelNameOf, stepNamesOf, type WholeOutput } from "./read.ts";
 import { capturedOf, type Kept, unchangedSinceRead } from "./retained.ts";
-import { blobToBase64, goMarshaled, ran, reasoningOf, tokensOf } from "./util.ts";
+import { blobToBase64, cutOutput, goMarshaled, ran, reasoningOf, tokensOf } from "./util.ts";
 
-/** What a rendering read for its places alone (the walk's read-back, the derive) stamps: any identity, since the comparison sets it aside. */
-export const RENDERING_IDENTITY = {
+/** The tool whose result agy keeps as a preview past `OUTPUT_LIMIT`, the whole text in the brain's file (GAPS `output-cut`). */
+const RUN_COMMAND = "run_command";
+
+/** What a rendering read for its places alone (the walk's read-back) stamps: any identity and home, since the comparison sets the stamps aside and reads a preview's whole text back from the files the rendering names. */
+export const RENDERING_IDENTITY: Identity = {
   conversationId: "00000000-0000-4000-8000-000000000000",
   trajectoryId: "00000000-0000-4000-8000-000000000001",
-} as const;
+  home: "/",
+};
 
 /** Decoded protobuf fields under construction. */
 type Fields = Record<string, unknown>;
 
-/** The ids the writer stamps every step with: the conversation's and the trajectory's. */
+/** The ids the writer stamps every step with, the conversation's and the trajectory's, and the home a preview's file path names under. */
 export interface Identity {
   readonly conversationId: string;
   readonly trajectoryId: string;
+  readonly home: string;
+}
+
+/** A file the writer puts beside the conversation: the whole text of a `run_command` result kept as a preview at `row`, the preview spelled under the writer's identity (rendered anew, or retained and restamped). */
+interface OutputFile {
+  readonly row: number;
+  readonly text: string;
 }
 
 /** The profile's blanked exemplar of a step kind, or none, which leaves a bare record. */
@@ -71,12 +84,13 @@ export interface WrittenPlace {
   readonly retained: Kept | undefined;
 }
 
-/** The stored steps a trajectory's steps become, where each step sits among them, and the side tables beside them with the generator rows' step indices moved to the written rows, those rows decoded. */
+/** The stored steps a trajectory's steps become, where each step sits among them, the side tables beside them with the generator rows' step indices moved to the written rows, those rows decoded, and the files the previews among them name. */
 export interface StoredSteps {
   readonly steps: StoredStep[];
   readonly places: readonly WrittenPlace[];
   readonly tables: SideTables;
   readonly generations: readonly (GeneratorMetadata | undefined)[];
+  readonly files: readonly OutputFile[];
 }
 
 /** The side tables with their generator rows renumbered, those rows decoded, and the names they give the written rows. */
@@ -92,13 +106,20 @@ interface Outgoing {
   readonly name: string | undefined;
 }
 
-/** A stored step as this module renders it: the envelope, the metadata, and one body under its field name. */
+/** A stored step as this module renders it: the envelope, the metadata, one body under its field name, and the file a preview in the body names. */
 interface Built {
   readonly type: StepKind;
   readonly status: string;
   readonly metadata: Fields;
   readonly body: Fields;
   readonly error?: Fields;
+  readonly file?: OutputFile;
+}
+
+/** Where a result record is written: under the identity, at its row. */
+interface ResultSite {
+  readonly identity: Identity;
+  readonly row: number;
 }
 
 // A call without arguments stays without the JSON text; `{}` is kept as `{}`; the text is spelled as agy's own
@@ -225,11 +246,29 @@ function plannerBuilt(admitted: AdmittedStep): Built {
   };
 }
 
-function resultBuilt(admitted: AdmittedAction): Built {
+/** The file URL agy spells a result's output file under `site` with: the path as `outputPath` lays it. */
+function outputUri(site: ResultSite): string {
+  return pathToFileURL(outputPath(site.identity.home, site.identity.conversationId, site.row)).href;
+}
+
+// A `run_command` result past the limit is stored as agy's preview naming the file that holds the whole text, which
+// the writer puts there (`output-cut`); within the limit, and under every other tool, the text stands as given.
+function resultBody(action: Action, text: string, site: ResultSite): Pick<Built, "body" | "file"> {
+  const uri = action.name === RUN_COMMAND && action.errored !== true ? outputUri(site) : undefined;
+  const cut = uri === undefined ? undefined : cutOutput(text, uri);
+  if (cut === undefined) return { body: { result: { result: text } } };
+
+  return {
+    body: { result: { result: cut, full_output_uri: uri } },
+    file: { row: site.row, text },
+  };
+}
+
+function resultBuilt(admitted: AdmittedAction, site: ResultSite): Built {
   const { action, times } = admitted;
   const errored = action.errored === true;
-  const body: Fields = { args: argumentStrings(action) };
-  if (action.output !== undefined) body.result = { result: textOf(action.output) };
+  const result: Pick<Built, "body" | "file"> =
+    action.output === undefined ? { body: {} } : resultBody(action, textOf(action.output), site);
   const built: Built = {
     type: STEP_TYPE.generic,
     status: errored ? STEP_STATUS.error : STEP_STATUS.done,
@@ -238,7 +277,8 @@ function resultBuilt(admitted: AdmittedAction): Built {
       source: STEP_SOURCE.model,
       tool_call: toolCallOf(action),
     },
-    body,
+    body: { args: argumentStrings(action), ...result.body },
+    ...(result.file === undefined ? {} : { file: result.file }),
   };
   if (!errored) return built;
 
@@ -312,19 +352,67 @@ function builtOf(
   return systemBuilt(admitted);
 }
 
-// A changed step is rendered from the ATIF, whole: a model step with the results of the actions that ran, so a
-// tool step read as a step of its own and then edited becomes a model step and its result; a changed step of a
-// kind the reader never renders was refused by the walk.
+// A changed step is rendered from the ATIF, whole: a model step with the results of the actions that ran, each at
+// the row after the step's own, so a tool step read as a step of its own and then edited becomes a model step and
+// its result; a changed step of a kind the reader never renders was refused by the walk.
 function renderedBuilt(
   admitted: AdmittedStep,
   captured: readonly CapturedRequest[],
   place: CheckpointPlace,
   lastConfig: JsonObject | undefined,
+  identity: Identity,
 ): Built[] {
   return [
     builtOf(admitted, captured, place, lastConfig),
-    ...answeredActions(admitted).map(resultBuilt),
+    ...answeredActions(admitted).map((entry, offset) =>
+      resultBuilt(entry, { identity, row: place.row + 1 + offset }),
+    ),
   ];
+}
+
+// The files a kept step's records name: each retained preview whose whole text the retention matched (`Kept.whole`),
+// at the record's written row; a preview read with no file beside it names none.
+function retainedFiles(kept: Kept, row: number): OutputFile[] {
+  return kept.records.flatMap((record, offset) => {
+    const text = kept.whole.get(record);
+
+    return text === undefined ? [] : [{ row: row + offset, text }];
+  });
+}
+
+// A kept step's records as written: a retained preview whose whole text the retention matched is spelled anew under
+// the written home, id and row, as agy would spell it there, `full_output_uri` with it, the rest of the record as
+// read (the writer restamps it as it restamps the record's identity, `step-identity`); one read with no file beside
+// it stays as read.
+function restampedRecords(
+  kept: Kept,
+  row: number,
+  identity: Identity,
+): readonly [StoredStep, ...StoredStep[]] {
+  const [first, ...rest] = kept.records;
+  const restamped = (record: StoredStep, offset: number): StoredStep => {
+    const text = kept.whole.get(record);
+    if (text === undefined) return record;
+
+    const uri = outputUri({ identity, row: row + offset });
+    const preview = cutOutput(text, uri);
+    // The retention matched the text to a preview, so it runs past the limit and cuts under any URI.
+    if (preview === undefined)
+      throw new Error(`row ${row + offset}: the kept preview's whole text is within the limit`);
+    const result = { ...record.payload.generic?.result, result: preview, full_output_uri: uri };
+    const payload: Fields = { ...record.payload, generic: { ...record.payload.generic, result } };
+
+    return { ...record, payload: payload as unknown as StepPayload };
+  };
+
+  return [restamped(first, 0), ...rest.map((record, index) => restamped(record, index + 1))];
+}
+
+/** The whole text behind each preview among the stored records, by row: what the reader gives back once the files stand beside the store (the writer's read-back, the walk's). */
+export function wholeOutputsOf(stored: StoredSteps): WholeOutput {
+  const texts = new Map(stored.files.map((file) => [file.row, file.text]));
+
+  return (record) => texts.get(record.columns.idx);
 }
 
 // The actions a step rendered anew renders a result for, in their order: a model step's that ran.
@@ -525,12 +613,57 @@ function placed(
   });
 }
 
+/** What one step is rendered under: its checkpoint place, the requests a checkpoint lists, a later user step's last config, the identity, and the exemplars. */
+interface Rendering {
+  readonly place: CheckpointPlace;
+  readonly listed: readonly CapturedRequest[];
+  readonly lastConfig: JsonObject | undefined;
+  readonly identity: Identity;
+  readonly exemplarOf: ExemplarOf;
+}
+
+/** One step's records as the writer places them: retained as read, or rendered anew, with the files their previews name. */
+interface PlacedRecords {
+  readonly records: readonly StoredStep[];
+  readonly retained: Kept | undefined;
+  readonly files: readonly OutputFile[];
+}
+
+// A step unchanged since read (judged on the step as given, under `names`; its records then take the agent's name
+// by the stamp) keeps its retained records; any other is rendered from the ATIF (`own`, the agent's name on it)
+// with the exemplar of its kind.
+function placedRecords(
+  admitted: AdmittedStep,
+  own: AdmittedStep,
+  names: StepNames,
+  rendering: Rendering,
+): PlacedRecords {
+  const retained = unchangedSinceRead(admitted, names);
+  if (retained !== undefined) {
+    return {
+      records: restampedRecords(retained, rendering.place.row, rendering.identity),
+      retained,
+      files: retainedFiles(retained, rendering.place.row),
+    };
+  }
+
+  const { place, listed, lastConfig, identity, exemplarOf } = rendering;
+  const builtSteps = renderedBuilt(own, listed, place, lastConfig, identity);
+
+  return {
+    records: builtSteps.map((built) => rendered(built, exemplarOf)),
+    retained: undefined,
+    files: builtSteps.flatMap((built) => (built.file === undefined ? [] : [built.file])),
+  };
+}
+
 /**
  * The stored steps a trajectory's steps become, the one placement the writer and the derive share: a step
  * unchanged since read (under the names the generator rows gave at read, `kept.names`) as its retained records,
  * any other rendered from the ATIF with the exemplar of its kind, each stamped with its place and the identity;
- * `kept.tables` with the generator rows renumbered to the written rows; and each step's own name, or the agent's
- * (`agentModel`) on a model step naming none, stamped into its record where those rows would not give it.
+ * `kept.tables` with the generator rows renumbered to the written rows; each step's own name, or the agent's
+ * (`agentModel`) on a model step naming none, stamped into its record where those rows would not give it; and the
+ * files the previews among the records name, each with the whole text the writer puts there.
  */
 export function storedStepsOf(
   steps: readonly AdmittedStep[],
@@ -554,18 +687,23 @@ export function storedStepsOf(
   const userConfig = exemplarOf(KIND_OF_TYPE[STEP_TYPE.userInput])?.payload.user_input?.user_config;
   let checkpoints = 0;
   let lastCheckpointRow = 0;
+  const files: OutputFile[] = [];
   const named = withAgentModel(steps, agentModel, kept.names);
   for (const [index, admitted] of steps.entries()) {
     const { step } = admitted;
     const place = { row: outgoing.length, ordinal: checkpoints, previousRow: lastCheckpointRow };
     const lastConfig = step.source === "user" && seenUser ? userConfig : undefined;
     const listed = step.compaction === undefined ? [] : capturedRequests(captured, since);
-    // Unchanged since read is judged on the step as given; its records then take the agent's name by the stamp.
-    const retained = unchangedSinceRead(admitted, kept.names);
     const own = named[index] as AdmittedStep;
-    const records =
-      retained?.records ??
-      renderedBuilt(own, listed, place, lastConfig).map((built) => rendered(built, exemplarOf));
+    const held = placedRecords(admitted, own, kept.names, {
+      place,
+      listed,
+      lastConfig,
+      identity,
+      exemplarOf,
+    });
+    const { records, retained } = held;
+    files.push(...held.files);
     outgoing.push(...placed(own, records, retained?.records, place.row, rows));
     placed_.push({ first: place.row, count: records.length, retained });
     if (step.source === "user") {
@@ -590,5 +728,5 @@ export function storedStepsOf(
     retained,
   }));
 
-  return { steps: stored, places, tables: written.tables, generations: written.generations };
+  return { steps: stored, places, tables: written.tables, generations: written.generations, files };
 }

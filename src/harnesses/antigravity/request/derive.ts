@@ -51,7 +51,9 @@ import {
   PROBE_INPUT_TOKENS,
 } from "../harness/records.ts";
 import { shellRule } from "../launch/shell.ts";
+import { type Identity, RENDERING_IDENTITY } from "../session/render.ts";
 import { exemplarRecord } from "../session/retained.ts";
+import { OUTPUT_LIMIT } from "../session/util.ts";
 import { admitted, conversationIdOf } from "../session/write.ts";
 import { CONFIG_PATHS, refuseExternalRuns } from "./config.ts";
 import {
@@ -119,6 +121,14 @@ const CONTINUOUS_WAY_OUT = "under --history resumed, or run with --live";
 
 // The date slot's form; outside it the platform's string parser is the engine's own.
 const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+// A `run_command` result past the limit is sent as agy's preview naming the file under the conversation's id, which
+// the writer mints at write time for a document whose session and trajectory ids are no plain path segment; the
+// derive has no such id to spell, so it refuses where such a preview enters the request (GAPS `output-cut`).
+const UNNAMED_CUT =
+  `a run_command result runs past the ${OUTPUT_LIMIT} bytes agy keeps whole, and its preview names a file under ` +
+  "the conversation id, which the writer mints at write time for a document whose session and trajectory ids are " +
+  "no plain path segment; give the document such an id, or write it with `to` and derive from the written conversation";
 
 // The same form for date-fns's format: `uuuu` is the extended year, where `yyyy` prints the year 0000 as 0001.
 const LOCAL_DATE_FORMAT = "uuuu-MM-dd";
@@ -495,6 +505,14 @@ function pastBound(bodies: ParsedRequests, reported: Reported, model: string): b
   );
 }
 
+// The steps are placed as the writer would write them under the document's own conversation id and the placement's
+// home, where a preview's file path spells both; a document with no id of its own is placed under the rendering's,
+// and the walk says whether a preview the writer would spell (rendered anew, or retained and restamped) enters the
+// request (`previewSent`), which refuses then (`output-cut`).
+function identityUnder(home: string, id: string | undefined): Identity {
+  return { ...RENDERING_IDENTITY, home, conversationId: id ?? RENDERING_IDENTITY.conversationId };
+}
+
 // The restart notice agy injects into a resumed turn: a conversation agy starts on this turn gets none, and one
 // process fed every turn adds none to a later turn (measured on 1.6.7 through stream-json, `continuous-history`).
 function noticeFor(steps: number, asked: TurnHistory, now: Date): Message[] {
@@ -572,8 +590,9 @@ function baseOf(bodies: ParsedRequests, compacting: boolean): Request {
  *   slot is not a calendar date, a year outside 0000 to 9999 renders in local or UTC time, the profile holds no
  *   compaction request for a compaction turn, the last reply reported more input tokens than measured under a model
  *   whose context bound is unmeasured, a background task was canceled, whose queued message the store does not carry,
- *   the continuous history is asked for a compaction, which no process was driven through, or of a profile
- *   holding no process body (`requestsUnder`)
+ *   a `run_command` result past agy's limit is replayed on a document whose conversation id the writer would mint, the
+ *   continuous history is asked for a compaction, which no process was driven through, or of a profile holding no
+ *   process body (`requestsUnder`)
  */
 export function deriveRequest(
   document: SessionDocument,
@@ -586,7 +605,7 @@ export function deriveRequest(
   // The walk admits the document first, as the writer does: the history is built from the trajectory as admitted.
   const trajectory = admitted(document);
   // agy has one home, which the home slot already filled; a placement with two is for a run it cannot make.
-  homeOf(placement);
+  const home = homeOf(placement);
   refuseExternalRuns(placement);
   const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) {
@@ -601,7 +620,8 @@ export function deriveRequest(
   const filled = fillProfile(profile, slots, slotSite, RULES);
   const live = requestsUnder(filled, asked);
   const bodies = parsedRequests(live.request, filled.harness);
-  const generations = keptGenerations(trajectory, filled);
+  const id = conversationIdOf(trajectory.root);
+  const generations = keptGenerations(trajectory, filled, identityUnder(home, id));
   // agy prints a model by the name its profile measured in the first turn's block, a label where it gives the id
   // one (`model-labels`), so the blocks compare and print that name.
   const settings = settingsChangeOf(profile, filled, model);
@@ -611,6 +631,7 @@ export function deriveRequest(
     callExtras: replayedCallExtras(bodies),
     exemplar: exemplarPlaceholder(filled),
   });
+  if (id === undefined && history.previewSent) throw new Error(UNNAMED_CUT);
   const change = turnSettingsChange(history.lastUnderCurrent, settings);
   // agy compacts only a conversation it generated in: `/compact` on another goes as a plain turn (measured on a
   // written document). A plain turn past the bound is its own compaction first, the turn's text where `/compact`
@@ -637,11 +658,7 @@ export function deriveRequest(
     ...notice,
     ...(frame === undefined ? [] : [frame.instruction]),
   ];
-  const conversation = conversationNameOf(
-    live.sessions,
-    compacting,
-    conversationIdOf(trajectory.root),
-  );
+  const conversation = conversationNameOf(live.sessions, compacting, id);
   // The body's model stays the filled profile's (`base`): the asked string where the build's body carried it, else
   // the id agy sent under the string the build asked for (`model-labels`).
   const request = {

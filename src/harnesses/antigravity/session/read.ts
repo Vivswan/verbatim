@@ -4,8 +4,10 @@
 // each step's decoded payload and row columns ride under verbatim's namespace on the ATIF step or action it
 // became, the text agy injected on its own behalf is marked `injected`, and the trajectory keeps the store's own
 // identity rows and side tables. A step's model name comes from the generator rows, decoded once per read, and the
-// agent's model is the last model step's, since the store has no field for a conversation's own.
+// agent's model is the last model step's, since the store has no field for a conversation's own. A result stored as
+// agy's preview of a long output gives back the whole text from the file beside the store, where it stands.
 
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Array as Arr, Result } from "effect";
 import { base64 } from "rfc4648";
@@ -59,8 +61,8 @@ import {
 } from "../harness/records.ts";
 import { GENERATOR_METADATA } from "../store/schema.ts";
 import { readConversation } from "../store/store.ts";
-import { locate } from "./locate.ts";
-import { timestampToIso } from "./util.ts";
+import { locate, outputBeside } from "./locate.ts";
+import { cutOf, timestampToIso } from "./util.ts";
 
 const SOURCE_OF: Readonly<Record<string, StepSource>> = {
   [STEP_SOURCE.user]: "user",
@@ -146,7 +148,14 @@ function refusalOf(step: StoredStep, defect: string): Error {
   return new Error(`step ${step.columns.idx}: ${defect}`);
 }
 
-function actionOf(call: ActionCall, result: StoredStep | undefined): Action {
+/**
+ * The whole text behind a result record holding agy's preview of a long output (GAPS `output-cut`), or nothing,
+ * which leaves the preview as the output: the file beside the store for a read, the text about to be written there
+ * for a write's read-back, the action's own for a kept step judged unchanged.
+ */
+export type WholeOutput = (record: StoredStep) => string | undefined;
+
+function actionOf(call: ActionCall, result: StoredStep | undefined, whole: WholeOutput): Action {
   const action: Mutable<Action> = { action_id: call.id, name: call.name };
   // agy keeps the arguments as JSON text; `{}` stays an empty object, and a call without the text carries none.
   const parsed = call.arguments_json === undefined ? undefined : parsedObject(call.arguments_json);
@@ -156,7 +165,7 @@ function actionOf(call: ActionCall, result: StoredStep | undefined): Action {
   const answered: Mutable<Action> = { ...action, ...timesOf(result) };
   // proto3 drops an empty string, so an answered call's empty output is a result with no text.
   const outcome = result.payload.generic?.result;
-  if (outcome !== undefined) answered.output = [textPart(outcome.result ?? "")];
+  if (outcome !== undefined) answered.output = [textPart(whole(result) ?? outcome.result ?? "")];
   if (result.payload.status === STEP_STATUS.error) {
     answered.errored = true;
     const error = errorInfo(result.payload);
@@ -333,7 +342,12 @@ function agentStep(
 
 // agy 1.6.5 stores two calls the model sent under one id as given and replays the first alone; ATIF holds one
 // action per id, so the repeat is named by its ordinal, its result taken by position among the calls sharing the id.
-function plannerStep(step: StoredStep, answered: readonly AnsweredCall[], names: StepNames): Step {
+function plannerStep(
+  step: StoredStep,
+  answered: readonly AnsweredCall[],
+  names: StepNames,
+  whole: WholeOutput,
+): Step {
   const response = step.payload.planner_response ?? {};
   const content: ContentPart[] = [];
   const reasoning: Mutable<ReasoningContent> = {};
@@ -348,7 +362,7 @@ function plannerStep(step: StoredStep, answered: readonly AnsweredCall[], names:
     content.push(textPart(response.response));
   }
   const actions = answered.map(({ call, ordinal, result }) => {
-    const action = actionOf(call, result);
+    const action = actionOf(call, result, whole);
 
     return ordinal === 1 ? action : { ...action, action_id: repeatedCallId(call.id, ordinal) };
   });
@@ -358,10 +372,15 @@ function plannerStep(step: StoredStep, answered: readonly AnsweredCall[], names:
 
 // A tool step with no call before it to answer: a model step holding the one action it names, the step's own
 // record on the step, so that it writes back as the one tool step it was.
-function orphanToolStep(step: StoredStep, call: ActionCall | undefined, names: StepNames): Step {
+function orphanToolStep(
+  step: StoredStep,
+  call: ActionCall | undefined,
+  names: StepNames,
+  whole: WholeOutput,
+): Step {
   if (call === undefined) return { ...agentStep(step, [], [], names), extensions: recordOf(step) };
 
-  const { extensions: _onAction, ...action } = actionOf(call, step);
+  const { extensions: _onAction, ...action } = actionOf(call, step, whole);
 
   return { ...agentStep(step, [], [action], names), extensions: recordOf(step) };
 }
@@ -607,36 +626,57 @@ function plainStep(step: StoredStep, names: StepNames): Step {
 }
 
 // The ATIF step a placed record renders as: none for a result, which its reply renders.
-function placedStep(placed: Placement, names: StepNames): Step[] {
+function placedStep(placed: Placement, names: StepNames, whole: WholeOutput): Step[] {
   switch (placed.kind) {
     case "reply":
-      return [plannerStep(placed.step, placed.answered, names)];
+      return [plannerStep(placed.step, placed.answered, names, whole)];
     case "result":
       return [];
     case "orphan":
-      return [orphanToolStep(placed.step, placed.call, names)];
+      return [orphanToolStep(placed.step, placed.call, names, whole)];
     case "plain":
       return [plainStep(placed.step, names)];
   }
 }
 
-/** The ATIF steps a placing renders as, in order (`placementsOf`, then `stepsOf`). */
-export function stepsOfPlaced(placed: readonly Placement[], names: StepNames): Step[] {
-  return placed.flatMap((entry) => placedStep(entry, names));
+/** The ATIF steps a placing renders as, in order (`placementsOf`, then `stepsOf`), a result's whole text read through `whole`. */
+export function stepsOfPlaced(
+  placed: readonly Placement[],
+  names: StepNames,
+  whole: WholeOutput,
+): Step[] {
+  return placed.flatMap((entry) => placedStep(entry, names, whole));
 }
 
 /**
  * The ATIF steps of a stored step sequence, in order, each named by the model its row's generator row gives
- * (`stepNamesOf`); a tool step folds into the call before it that it answers (`placementsOf`).
+ * (`stepNamesOf`); a tool step folds into the call before it that it answers (`placementsOf`), its whole text read
+ * through `whole` where the record holds a preview.
  *
  * @throws {Error} a call the reader reads as an action has no id or no name, by the step's row and the call's place
  */
-export function stepsOf(steps: readonly StoredStep[], names: StepNames): Step[] {
+export function stepsOf(
+  steps: readonly StoredStep[],
+  names: StepNames,
+  whole: WholeOutput,
+): Step[] {
   const placed = Result.getOrThrowWith(placementsOf(steps), (refused) =>
     refusalOf(refused.step, refused.defect),
   );
 
-  return stepsOfPlaced(placed, names);
+  return stepsOfPlaced(placed, names, whole);
+}
+
+// The whole text a read gives back for a result stored as agy's preview: the brain's file by the record's row, where
+// the mirror stands beside the database `path`; a store without it gives the preview (GAPS `output-cut`).
+function wholeOutputsBeside(path: string, id: string): WholeOutput {
+  return (record) => {
+    if (cutOf(record.payload.generic?.result?.result ?? "") === undefined) return undefined;
+
+    const file = outputBeside(path, id, record.columns.idx);
+
+    return file !== undefined && isPresent(file) ? readFileSync(file, "utf8") : undefined;
+  };
 }
 
 function workspaceOf(uri: string, path: string): string {
@@ -688,6 +728,7 @@ function trajectoryOf(conversation: Conversation, path: string): TrajectoryWithS
   const steps = stepsOf(
     conversation.steps,
     stepNamesOf(generationsOf(conversation.tables.gen_metadata)),
+    wholeOutputsBeside(path, conversation.trajectory.cascade_id),
   );
   const model = agentModelOf(steps);
 

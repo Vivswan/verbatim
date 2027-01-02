@@ -34,7 +34,7 @@ import {
   type UserInput,
 } from "../harness/records.ts";
 import type { AdmittedStep, AdmittedTrajectory } from "../session/admitted.ts";
-import { RENDERING_IDENTITY, storedStepsOf, type WrittenPlace } from "../session/render.ts";
+import { type Identity, storedStepsOf, type WrittenPlace } from "../session/render.ts";
 import {
   capturedOf,
   exemplarRecord,
@@ -188,10 +188,16 @@ export interface Reported {
   readonly completion: number;
 }
 
-/** What the generator rows the writer keeps say, placed as the writer would write them: each model call agy made, in row order, its last row the last written position of a step it produced, and where each step sits. */
+/**
+ * What the generator rows the writer keeps say, placed as the writer would write them: each model call agy made, in
+ * row order, its last row the last written position of a step it produced, where each step sits, and the written
+ * rows holding a preview spelled under the writer's identity (rendered anew, or retained and restamped), which
+ * names the conversation's file (`output-cut`).
+ */
 export interface Generations {
   readonly calls: readonly Generation[];
   readonly places: readonly WrittenPlace[];
+  readonly previews: ReadonlySet<number>;
 }
 
 /** The task a command moved to the background became, as the result step's record keeps it. */
@@ -207,11 +213,19 @@ interface Snapshot {
   readonly last: string | undefined;
 }
 
-/** A call agy sends, with the result record the written step keeps for it on a step kept as read (a rendered step keeps none) and that record's path on the document, the action's or, for a tool step standing alone, the step's own. */
+/**
+ * A call agy sends, with the result record the written step keeps for it on a step kept as read (a rendered step
+ * keeps none), that record's path on the document, the action's or, for a tool step standing alone, the step's own,
+ * and the result text as the written record spells it (agy's preview of a long output among them, `output-cut`).
+ */
 interface SentCall {
   readonly action: Action;
   readonly record: StoredStep | undefined;
   readonly path: readonly FieldKey[];
+  readonly output: string;
+
+  /** The written row of the result record the text comes from, none where no record stands. */
+  readonly row: number | undefined;
 }
 
 /** A step as the writer writes it, from the writer's own retention decision: kept as read, or rendered anew from the ATIF. */
@@ -267,11 +281,17 @@ export interface History {
   /** Each step as the writer writes it, in written order. */
   readonly written: WrittenStep[];
 
+  /** The written rows holding a preview spelled under the identity (`output-cut`). */
+  readonly previews: ReadonlySet<number>;
+
   /** Whether the last user step was taken under the current model, once one is there; `null` before the first. */
   lastUnderCurrent: boolean | null;
 
   /** What the first message came from, once one is there. */
   opening?: "user" | "summary" | "other";
+
+  /** Whether a call sent since the last compaction answers with a preview spelled under the identity. */
+  previewSent: boolean;
 }
 
 /** The messages a history walk produced, what the first of them came from, whether the last user step was under the current model, and each step as written. */
@@ -287,6 +307,9 @@ export interface HistoryWalk {
 
   /** Each step as the writer writes it, in written order. */
   readonly written: readonly WrittenStep[];
+
+  /** Whether a call the request replays answers with a preview spelled under the identity, which names the conversation's id (`output-cut`). */
+  readonly previewSent: boolean;
 }
 
 // agy prints the local wall-clock time with the machine's offset as Go's `Z07:00` spells it (`Z` at a zero offset,
@@ -429,14 +452,19 @@ export function settingsChange(change: SettingsChange, from: string, to: string)
  *
  * The name is the configured one agy prints (`model_display_name`); `response_model`, the gateway's answer, stays in the rows and enters no derived body.
  *
- * The steps are placed as the writer places them (`storedStepsOf`). A row's indices are written rows. Each step's
- * retention is the writer's, whether or not the header changed. A conversation read back after a write derives the same.
+ * The steps are placed as the writer places them (`storedStepsOf`) under `identity`, the conversation and home a
+ * preview's file path names. A row's indices are written rows. Each step's retention is the writer's, whether or
+ * not the header changed. A conversation read back after a write derives the same.
  */
-export function keptGenerations(trajectory: AdmittedTrajectory, profile: Profile): Generations {
+export function keptGenerations(
+  trajectory: AdmittedTrajectory,
+  profile: Profile,
+  identity: Identity,
+): Generations {
   const stored = storedStepsOf(
     trajectory.steps,
     (kind) => exemplarRecord(profile, kind),
-    RENDERING_IDENTITY,
+    identity,
     trajectory.kept,
     trajectory.root.trajectory.agent.model?.name,
   );
@@ -460,7 +488,9 @@ export function keptGenerations(trajectory: AdmittedTrajectory, profile: Profile
     ];
   });
 
-  return { calls, places: stored.places };
+  // Every file names a preview the writer spelled under the identity, a retained one restamped as much as one
+  // rendered anew; whether a preview enters the request is the history walk's to say (`previewSent`).
+  return { calls, places: stored.places, previews: new Set(stored.files.map((file) => file.row)) };
 }
 
 // The gateway model each stored step ran on, by the placeholder agy keeps on the step (measured with two gateway
@@ -531,13 +561,20 @@ function cursored(
   return kept;
 }
 
+// The result text a written record spells: agy's own on a retained record, the writer's on a rendered one (a
+// preview where the text ran past the limit, `output-cut`); the action's text where no record stands.
+function resultTextOf(record: StoredStep | undefined, action: Action): string {
+  return record?.payload.generic?.result?.result ?? textOf(action.output);
+}
+
 // Each step as the writer writes it, from the writer's one placement of it (`place`: its retained records where
 // kept as read, its written records): what the derive reads of a step comes from here and never from a raw record,
 // so a record the writer discards, rewrites or renumbers is never sent. agy replays the first call stored under
 // an id and its result alone (measured on 1.6.5 with two calls under one id), so an action the reader named by its
 // ordinal is left out of an unchanged step; a changed step is written as its actions name their calls, each id its
-// own. The steps stand in written order, so which of two records the written conversation holds later is their
-// steps' order. Each sent call names its record's place on the document, the step at `index`, for a refusal to name.
+// own, its results rendered after the step's own record in that order. The steps stand in written order, so which
+// of two records the written conversation holds later is their steps' order. Each sent call names its record's
+// place on the document, the step at `index`, for a refusal to name.
 function writtenStep(
   admitted: AdmittedStep,
   place: WrittenPlace | undefined,
@@ -545,7 +582,13 @@ function writtenStep(
 ): WrittenStep {
   const { step } = admitted;
   const retained = place?.retained;
-  const results = uniqBy(writtenResultsOf(admitted, retained), (result) => result.id);
+  const written = writtenResultsOf(admitted, retained);
+  const renderedAt = new Map(
+    written
+      .filter((result) => result.kind === "rendered")
+      .map((result, offset) => [result, offset]),
+  );
+  const results = uniqBy(written, (result) => result.id);
   const own = retained?.placing.head.kind === "orphan";
   const calls = cursored(results, retained).flatMap((result): SentCall[] => {
     if (result.kind === "unanswered") return [];
@@ -562,12 +605,20 @@ function writtenStep(
     const path: FieldKey[] = own
       ? ["steps", index, ...RECORD_KEYS]
       : ["steps", index, "actions", at, ...RECORD_KEYS];
+    // The written record: a retained one as the writer restamps it (render.ts restampedRecords), by its position
+    // among the kept records; a rendered result's at its position after the step's own record.
+    const record =
+      result.kind === "retained"
+        ? place?.records[retained?.records.indexOf(result.record) ?? -1]
+        : place?.records[1 + (renderedAt.get(result) ?? Number.NaN)];
 
     return [
       {
         action: result.action,
         record: result.kind === "retained" ? result.record : undefined,
         path,
+        output: resultTextOf(record, result.action),
+        row: record?.columns.idx,
       },
     ];
   });
@@ -726,12 +777,10 @@ function mediaLine(record: StoredStep, path: readonly FieldKey[]): string | unde
 }
 
 // What a result's message says, each as agy replays it from the written step (`background-task`, `unanswered-call`,
-// `media`); a kept image result carries agy's own text before the image line, so one without refuses by its path.
-function resultBody(
-  action: Action,
-  record: StoredStep | undefined,
-  path: readonly FieldKey[],
-): JsonObject {
+// `media`, `output-cut`: the text as the written record spells it); a kept image result carries agy's own text
+// before the image line, so one without refuses by its path.
+function resultBody(sent: SentCall): JsonObject {
+  const { action, record, path, output: text } = sent;
   const task = taskOf(record);
   if (task !== undefined) return { output: taskOutput(task) };
   if (stopped(record)) return { error: CANCELED_RESULT };
@@ -739,7 +788,6 @@ function resultBody(
     return { error: `${TOOL_ERROR_PREFIX}${shortErrorOf(action, record)}` };
 
   const image = record === undefined ? undefined : mediaLine(record, path);
-  const text = textOf(action.output);
   if (image === undefined) return { output: text };
   if (text === "") {
     throw new UnwritableDocumentError(
@@ -754,7 +802,7 @@ function resultBody(
 // Each result is a user message of its own, the call's, its body spelled as agy's Go marshals it (`messages`); the
 // body's texts are well-formed as they stand, since the writer refuses one the wire's UTF-8 cannot carry.
 function toolResult(action: Action, stepId: number, sent: SentCall): Message {
-  const body = resultBody(action, sent.record, sent.path);
+  const body = resultBody(sent);
 
   return {
     role: "user",
@@ -872,11 +920,17 @@ function addStep(
   const written = writtenStep(admitted, history.places[index], index);
   history.written.push(written);
   refuseCanceled(written);
+  // A preview enters the request with the call the cursor replays; the summary stands in for everything before a
+  // checkpoint, so one behind it does not.
+  if (written.calls.some((call) => call.row !== undefined && history.previews.has(call.row))) {
+    history.previewSent = true;
+  }
   // The checkpoint's record as the writer places it carries the list: a kept one's as stored, a rendered one's by
   // the rule, so the derive lists what a live run of the written conversation would.
   if (step.compaction !== undefined) {
     const captured = capturedOf(history.places[index]?.records) ?? [];
     history.messages.length = 0;
+    history.previewSent = false;
     history.messages.push(
       text(
         contextSummary(
@@ -932,7 +986,9 @@ export function historyMessages(
     callExtras: context.callExtras,
     exemplar: context.exemplar,
     written: [],
+    previews: generations.previews,
     lastUnderCurrent: null,
+    previewSent: false,
   };
   for (const [index, admitted] of trajectory.steps.entries()) {
     addStep(history, admitted, stepIdAt(trajectory.root, index), context.now, index);
@@ -943,5 +999,6 @@ export function historyMessages(
     opening: history.opening,
     lastUnderCurrent: history.lastUnderCurrent,
     written: history.written,
+    previewSent: history.previewSent,
   };
 }

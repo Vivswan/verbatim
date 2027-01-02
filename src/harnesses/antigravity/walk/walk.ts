@@ -118,6 +118,7 @@ import {
   comparedSteps,
   RENDERING_IDENTITY,
   storedStepsOf,
+  wholeOutputsOf,
   wiredSteps,
   withAgentModel,
 } from "../session/render.ts";
@@ -1344,7 +1345,12 @@ function readBackRefusals(
   const surviving = survivingSteps(document, at, reduced);
   const steps = surviving.map((entry) => admittedStep(entry.step));
   const stored = storedStepsOf(steps, () => undefined, RENDERING_IDENTITY, kept, agentModel);
-  const produced = stepsOf(wiredSteps(stored.steps), stepNamesOf(stored.generations));
+  // A preview's whole text comes back from the file the writer puts beside the store (GAPS `output-cut`).
+  const produced = stepsOf(
+    wiredSteps(stored.steps),
+    stepNamesOf(stored.generations),
+    wholeOutputsOf(stored),
+  );
   const extra: Out = [];
   const given = comparedSteps(steps, agentModel, kept.names);
   for (const difference of differences(given, produced, ["steps"])) {

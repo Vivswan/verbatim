@@ -1,7 +1,8 @@
 // What the store's codecs and the request share: the protobuf timestamp against the RFC 3339 text ATIF carries,
 // kept to the nanosecond so a step read and written back has the same instant, the blob columns as base64, the
 // text of an ATIF step's content, which actions left a result or a trace, the counts agy stores for a step's
-// metrics, and a JSON object as agy's Go marshals it, the spelling of a stored call's arguments and of the wire.
+// metrics, a JSON object as agy's Go marshals it, the spelling of a stored call's arguments and of the wire, and
+// the preview agy keeps of a `run_command` result past the bytes its store takes whole.
 
 import { fromUnixTime } from "date-fns";
 import { Record } from "effect";
@@ -21,6 +22,23 @@ const NANOS_PER_SECOND = 1_000_000_000;
 
 // What Go's encoding/json escapes beyond JSON's own set: the HTML characters, and the two line separators.
 const GO_ESCAPED = /[<>&\u2028\u2029]/g;
+
+/** The bytes of a `run_command` result agy stores whole; one over them is kept as a preview naming the file that holds it (GAPS `output-cut`, measured on 1.6.7: 10,240 whole, 10,241 cut). */
+export const OUTPUT_LIMIT = 10_240;
+
+// The preview's fixed text around the file's URI, and the line standing for the removed middle (`run_command`'s
+// result, 1.6.7); the URI is a file URL of the brain's `steps/<row>/output.txt`.
+const CUT_NOTICE_OPEN =
+  "The tool's output was truncated due to being too long. You can find the full output in a file at ";
+const CUT_NOTICE_CLOSE = ".\n\nHere is a preview with the middle of the output truncated:\n";
+const CUT_MIDDLE =
+  /\n<truncated (?<removed>\d+) of (?<total>\d+) bytes from the middle of the output>\n/g;
+
+/** What a preview names beside its head and tail: the file's URI and the whole text's bytes. */
+export interface CutOutput {
+  readonly uri: string;
+  readonly total: number;
+}
 
 /**
  * The RFC 3339 UTC text of a protobuf timestamp, with nine fraction digits.
@@ -123,6 +141,80 @@ export function tokensOf(metrics: StepMetrics | undefined): UsageCounts<number> 
   }
 
   return counts;
+}
+
+// A UTF-8 continuation byte is no character boundary; the end of the text is one.
+function isBoundary(bytes: Buffer, index: number): boolean {
+  return index >= bytes.length || ((bytes[index] as number) & 0xc0) !== 0x80;
+}
+
+// The nearest character boundary at or below `index`, where a head ends.
+function floorBoundary(bytes: Buffer, index: number): number {
+  let at = index;
+  while (!isBoundary(bytes, at)) at -= 1;
+
+  return at;
+}
+
+// The nearest character boundary at or above `index`, where a tail starts.
+function ceilBoundary(bytes: Buffer, index: number): number {
+  let at = index;
+  while (!isBoundary(bytes, at)) at += 1;
+
+  return at;
+}
+
+function middleLine(removed: number, total: number): string {
+  return `\n<truncated ${removed} of ${total} bytes from the middle of the output>\n`;
+}
+
+/**
+ * The preview agy keeps of a `run_command` result whose text runs past `OUTPUT_LIMIT` bytes, the whole text written
+ * to the file at `uri`: the notice naming the file, the text's head, the line counting the bytes removed from the
+ * middle, and its tail; none for a text within the limit. The head and the tail are the two halves of what the limit
+ * leaves after the notice and the middle line spelled with the total in both counts, each shrunk to a character
+ * boundary (measured on 1.6.7 with 100,045 bytes under a 303-byte notice, 4,935 each; 1,000,045, 4,934; 10,241,
+ * 4,936; and three-byte characters across the cut, 4,934 and 4,935).
+ */
+export function cutOutput(text: string, uri: string): string | undefined {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= OUTPUT_LIMIT) return undefined;
+
+  const notice = `${CUT_NOTICE_OPEN}${uri}${CUT_NOTICE_CLOSE}`;
+  const estimate = middleLine(bytes.length, bytes.length);
+  const half = Math.floor(
+    (OUTPUT_LIMIT - Buffer.byteLength(notice) - Buffer.byteLength(estimate)) / 2,
+  );
+  const head = bytes.subarray(0, floorBoundary(bytes, half));
+  const tail = bytes.subarray(ceilBoundary(bytes, bytes.length - half));
+  const removed = bytes.length - head.length - tail.length;
+
+  return `${notice}${head.toString("utf8")}${middleLine(removed, bytes.length)}${tail.toString("utf8")}`;
+}
+
+/**
+ * What a stored result text names when it is agy's preview (`cutOutput`): the file's URI and the whole text's bytes;
+ * none for any other text. The head may itself carry a line spelled like the middle one (a command that printed a
+ * preview, or agy's rule-file notice), so the middle line is the one whose counts the head and the tail add up to.
+ */
+export function cutOf(text: string): CutOutput | undefined {
+  if (!text.startsWith(CUT_NOTICE_OPEN)) return undefined;
+
+  const close = text.indexOf(CUT_NOTICE_CLOSE, CUT_NOTICE_OPEN.length);
+  if (close === -1) return undefined;
+
+  const preview = text.slice(close + CUT_NOTICE_CLOSE.length);
+  for (const match of preview.matchAll(CUT_MIDDLE)) {
+    const total = Number(match.groups?.total);
+    const removed = Number(match.groups?.removed);
+    const head = Buffer.byteLength(preview.slice(0, match.index));
+    const tail = Buffer.byteLength(preview.slice(match.index + match[0].length));
+    if (head + tail + removed === total) {
+      return { uri: text.slice(CUT_NOTICE_OPEN.length, close), total };
+    }
+  }
+
+  return undefined;
 }
 
 /**

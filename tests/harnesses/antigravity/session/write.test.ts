@@ -2,11 +2,13 @@
 // record said: a writer that kept a removed action, dropped a usage, or invented a result for an unanswered call
 // would still produce a database that opens.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import { base64 } from "rfc4648";
 import { validate, version } from "uuid";
 import {
@@ -15,8 +17,15 @@ import {
   type TrajectoryWithSteps,
   VERBATIM_EXTENSION_NAMESPACE,
 } from "../../../../src/atif/document/records.ts";
+import { textOf } from "../../../../src/atif/document/util.ts";
 import type { Conversation } from "../../../../src/harnesses/antigravity/harness/records.ts";
+import { files, outputPath } from "../../../../src/harnesses/antigravity/session/locate.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import {
+  cutOf,
+  cutOutput,
+  OUTPUT_LIMIT,
+} from "../../../../src/harnesses/antigravity/session/util.ts";
 import {
   startConversation,
   writeTrajectory,
@@ -30,6 +39,12 @@ import { unsupportedFields } from "../../../../src/harnesses/antigravity/walk/wa
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../../src/harnesses/contract/walk/paths.ts";
 import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
+import {
+  agentStep,
+  document as suiteDocument,
+  toolAction,
+  userStep,
+} from "../../../../src/profile/probe/suite/util.ts";
 import { buildFixture, readFixture } from "../../../fixtures/sessions/antigravity/build.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
@@ -1910,3 +1925,272 @@ test.each([
     });
   },
 );
+
+// Measured on 1.6.7 (GAPS `output-cut`): agy keeps a run_command result past 10,240 bytes as a preview naming the
+// file under the conversation's brain folder, the whole text in the file; read_file pages itself and keeps no file.
+// The writer spells the same store: the preview under the claimed home, the written id and row; ATIF keeps the
+// whole text, so the written conversation reads back as the document given.
+test("a run_command result past agy's limit is written as the preview naming the brain's file, which holds the whole text, and reads back whole; a short one and another tool's long one stand as given", async () => {
+  const profile = profileFixture();
+  // The head carries lines spelled like agy's notices, which the read-back must see past (`cutOf`).
+  const long = `<truncated 500 bytes>\n<truncated 1 of 2 bytes from the middle of the output>\n${"x".repeat(OUTPUT_LIMIT)}`;
+  const document: SessionDocument = {
+    trajectory: suiteDocument("sess-long-output", [
+      userStep("Run it, then read it."),
+      agentStep("Running.", [
+        toolAction("call-long", "run_command", { CommandLine: "yes x | head -c 10241" }, long),
+      ]),
+      agentStep("Reading.", [
+        toolAction("call-read", "read_file", { Path: `${WORKSPACE}/big.txt` }, long),
+      ]),
+      agentStep("Checking.", [
+        toolAction("call-short", "run_command", { CommandLine: "printf ok" }, "ok"),
+      ]),
+      agentStep("Done."),
+    ]),
+    blobs: new Map(),
+  };
+  await withScratch(async (dir) => {
+    const written = await writeTrajectory(document, profile, placedAt(dir, WORKSPACE));
+    const conversation = readConversation(written.paths[0] as string);
+    const results = conversation.steps.flatMap((step) =>
+      step.payload.type === "CORTEX_STEP_TYPE_GENERIC" ? [step] : [],
+    );
+    const [cut, read, short] = results.map((step) => step.payload.generic?.result);
+    const file = outputPath(dir, "sess-long-output", 2);
+    const uri = pathToFileURL(file).href;
+
+    expect(written.sessionId).toBe("sess-long-output");
+    expect(results.map((step) => step.columns.idx)).toEqual([2, 4, 6]);
+    expect(
+      cut?.result?.startsWith(
+        `The tool's output was truncated due to being too long. You can find the full output in a file at ${uri}.\n\nHere is a preview with the middle of the output truncated:\n<truncated 500 bytes>\n`,
+      ),
+    ).toBe(true);
+    expect(cutOf(cut?.result ?? "")).toEqual({ uri, total: Buffer.byteLength(long) });
+    expect(Buffer.byteLength(cut?.result ?? "")).toBeLessThanOrEqual(OUTPUT_LIMIT);
+    expect(cut?.full_output_uri).toBe(uri);
+    expect(readFileSync(file, "utf8")).toBe(long);
+    expect(read).toEqual({ result: long });
+    expect(short).toEqual({ result: "ok" });
+    expect(existsSync(outputPath(dir, "sess-long-output", 4))).toBe(false);
+    expect(existsSync(outputPath(dir, "sess-long-output", 6))).toBe(false);
+
+    expect(written.paths.slice(1)).toEqual([file]);
+
+    const back = await readTrajectory(written.paths[0] as string);
+    const steps = back.trajectory.trajectories[0]?.steps ?? [];
+    expect(steps.map((step) => textOf(step.actions?.[0]?.output))).toEqual([
+      "",
+      long,
+      long,
+      "ok",
+      "",
+    ]);
+  });
+});
+
+/** The fixture conversation with its first tool call a run_command whose result is agy's preview of `whole` under `uri`, as agy stores one at row 2. */
+function withPreviewResult(whole: string, uri: string): Conversation {
+  const fixture = readFixture(CONVERSATION);
+  const call = {
+    id: "call_1",
+    name: "run_command",
+    arguments_json: '{"CommandLine":"seq 1 3000"}',
+  };
+
+  return setInUnsafe(
+    setInUnsafe(fixture, ["steps", 1, "payload", "planner_response", "tool_calls", 0], call),
+    ["steps", 2, "payload"],
+    {
+      ...(fixture.steps[2] as Conversation["steps"][number]).payload,
+      metadata: { ...fixture.steps[2]?.payload.metadata, tool_call: call },
+      generic: {
+        args: { CommandLine: "seq 1 3000" },
+        result: { result: cutOutput(whole, uri), full_output_uri: uri },
+      },
+    },
+  ) as Conversation;
+}
+
+// agy's own conversation keeps the whole text in the brain's file beside the store, which the reader gives back
+// (GAPS `output-cut`); the record it keeps is agy's, so a step read whole is unchanged since read and written back
+// as agy wrote it, identity aside: the preview and `full_output_uri` spelled under the new home and row as agy would
+// spell them there, the whole text in the file beside the new store, which the session's file list names. A store
+// read without its mirror gives the preview, which is then the action's own text: unchanged too, kept as read, and
+// no file to write.
+test("to(from(s)) on a conversation holding agy's preview keeps the record as read, its identity and file path restamped, and writes the whole text beside the new store; read without the file, the preview stands and none is written", async () => {
+  const profile = profileFixture();
+  const whole = "y".repeat(12_000);
+  const id = readFixture(CONVERSATION).trajectory.cascade_id;
+  const uri = `file:///home/user/.gemini/antigravity-cli/brain/${id}/.system_generated/steps/2/output.txt`;
+  const conversation = withPreviewResult(whole, uri);
+  const preview = conversation.steps[2]?.payload.generic?.result?.result ?? "";
+  const sansIdentity = (step: Conversation["steps"][number] | undefined) => ({
+    columns: step?.columns,
+    payload: {
+      ...step?.payload,
+      metadata: omit(step?.payload.metadata ?? {}, ["source_trajectory_step_info"]),
+      generic: {
+        ...step?.payload.generic,
+        result: omit(step?.payload.generic?.result ?? {}, ["result", "full_output_uri"]),
+      },
+    },
+  });
+
+  // What each read gives and each write leaves, with the file beside the store and without it.
+  const roundTrip = async (dir: string, mirrored: boolean) => {
+    const store = join(dir, "store", "conversations");
+    const db = join(store, `${id}.db`);
+    mkdirSync(store, { recursive: true });
+    writeConversation(db, conversation);
+    const file = join(dir, "store", "brain", id, ".system_generated", "steps", "2", "output.txt");
+    if (mirrored) outputFileSync(file, whole);
+    const home = join(dir, "home");
+    const beside = outputPath(home, id, 2);
+    const restamped = pathToFileURL(beside).href;
+    const expected = mirrored
+      ? { output: whole, preview: cutOutput(whole, restamped), uri: restamped, files: [beside] }
+      : { output: preview, preview, uri, files: [] };
+
+    const read = await readTrajectory(db);
+    expect(textOf(read.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output)).toBe(
+      expected.output,
+    );
+
+    const written = await writeTrajectory(read, profile, placedAt(home, WORKSPACE));
+    const back = readConversation(written.paths[0] as string);
+    expect(written.sessionId).toBe(id);
+    expect(sansIdentity(back.steps[2])).toEqual(sansIdentity(conversation.steps[2]));
+    expect(back.steps[2]?.payload.generic?.result?.result).toBe(expected.preview);
+    expect(back.steps[2]?.payload.generic?.result?.full_output_uri).toBe(expected.uri);
+    expect(written.paths.slice(1)).toEqual(expected.files);
+    expect(existsSync(beside) ? readFileSync(beside, "utf8") : undefined).toBe(
+      mirrored ? whole : undefined,
+    );
+
+    const again = await readTrajectory(written.paths[0] as string);
+    expect(textOf(again.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output)).toBe(
+      expected.output,
+    );
+  };
+
+  await withScratch((dir) => roundTrip(dir, true));
+  await withScratch((dir) => roundTrip(dir, false));
+});
+
+// The session's file list names every output file the writer left, by row in number order (the directory names
+// them in name order, where 10 sorts before 2), so a session copied through the list carries each whole text.
+test("the session's file list names the database and the output files at every row in row order, as the writer returned them", async () => {
+  const profile = profileFixture();
+  const long = "x".repeat(OUTPUT_LIMIT + 1);
+  const short = (id: string) =>
+    agentStep("Checking.", [toolAction(id, "run_command", { CommandLine: "printf ok" }, "ok")]);
+  const document: SessionDocument = {
+    trajectory: suiteDocument("sess-two-long-outputs", [
+      userStep("Run it twice."),
+      agentStep("Running.", [
+        toolAction("call-first", "run_command", { CommandLine: "yes x | head -c 10241" }, long),
+      ]),
+      short("call-a"),
+      short("call-b"),
+      short("call-c"),
+      agentStep("Running again.", [
+        toolAction("call-last", "run_command", { CommandLine: "yes x | head -c 10241" }, long),
+      ]),
+      agentStep("Done."),
+    ]),
+    blobs: new Map(),
+  };
+  await withScratch(async (dir) => {
+    const written = await writeTrajectory(document, profile, placedAt(dir, WORKSPACE));
+    const outputs = [2, 10].map((row) => outputPath(dir, "sess-two-long-outputs", row));
+
+    expect(written.paths).toEqual([written.paths[0] as string, ...outputs]);
+    expect(files(dir, "sess-two-long-outputs")).toEqual(written.paths);
+    expect(outputs.map((file) => readFileSync(file, "utf8"))).toEqual([long, long]);
+  });
+});
+
+// A kept preview moved to a later row by a step written before it is spelled under that row, as agy would spell it
+// there, and the file stands at that row.
+test("a kept preview shifted to a later row is spelled under the new row, the file beside it", async () => {
+  const profile = profileFixture();
+  const whole = "y".repeat(12_000);
+  const id = readFixture(CONVERSATION).trajectory.cascade_id;
+  const uri = `file:///home/user/.gemini/antigravity-cli/brain/${id}/.system_generated/steps/2/output.txt`;
+  await withScratch(async (dir) => {
+    const store = join(dir, "store");
+    const db = join(store, `${id}.db`);
+    mkdirSync(store, { recursive: true });
+    writeConversation(db, withPreviewResult(whole, uri));
+    outputFileSync(
+      join(store, "brain", id, ".system_generated", "steps", "2", "output.txt"),
+      whole,
+    );
+
+    const read = await readTrajectory(db);
+    const shifted = withSteps(read, (steps) => [
+      steps[0] as Step,
+      { source: "system", content: [{ type: "text", text: "Noted." }] },
+      ...steps.slice(1),
+    ]);
+    const home = join(dir, "home");
+    const written = await writeTrajectory(shifted, profile, placedAt(home, WORKSPACE));
+    const back = readConversation(written.paths[0] as string);
+    const beside = outputPath(home, written.sessionId, 3);
+    const result = back.steps[3]?.payload.generic?.result;
+
+    expect(back.steps[3]?.payload.metadata?.tool_call?.name).toBe("run_command");
+    expect(result?.result).toBe(cutOutput(whole, pathToFileURL(beside).href));
+    expect(result?.full_output_uri).toBe(pathToFileURL(beside).href);
+    expect(written.paths.slice(1)).toEqual([beside]);
+    expect(readFileSync(beside, "utf8")).toBe(whole);
+    const again = await readTrajectory(written.paths[0] as string);
+    expect(textOf(again.trajectory.trajectories[0]?.steps[2]?.actions?.[0]?.output)).toBe(whole);
+  });
+});
+
+// An edit to the whole text moves the preview where it reaches the head or the tail, so the step is changed and
+// rendered anew: the preview then names the new store's own file (the written id and row), and the file holds the
+// edited text.
+test("a kept preview whose whole text was edited is rendered anew under the new store's file, which holds the edited text", async () => {
+  const profile = profileFixture();
+  const whole = "y".repeat(12_000);
+  const id = readFixture(CONVERSATION).trajectory.cascade_id;
+  const uri = `file:///home/user/.gemini/antigravity-cli/brain/${id}/.system_generated/steps/2/output.txt`;
+  await withScratch(async (dir) => {
+    const store = join(dir, "store");
+    const db = join(store, `${id}.db`);
+    mkdirSync(store, { recursive: true });
+    writeConversation(db, withPreviewResult(whole, uri));
+    outputFileSync(
+      join(store, "brain", id, ".system_generated", "steps", "2", "output.txt"),
+      whole,
+    );
+
+    const read = await readTrajectory(db);
+    const edited = withSteps(read, (steps) => {
+      const planner = steps[1] as Step;
+      const action = planner.actions?.[0] as Action;
+      steps[1] = {
+        ...planner,
+        actions: [{ ...action, output: [{ type: "text", text: `edited ${whole}` }] }],
+      };
+
+      return steps;
+    });
+    const home = join(dir, "home");
+    const written = await writeTrajectory(edited, profile, placedAt(home, WORKSPACE));
+    const back = readConversation(written.paths[0] as string);
+    const beside = outputPath(home, written.sessionId, 2);
+    const result = back.steps[2]?.payload.generic?.result;
+
+    expect(cutOf(result?.result ?? "")).toEqual({
+      uri: pathToFileURL(beside).href,
+      total: 12_007,
+    });
+    expect(result?.full_output_uri).toBe(pathToFileURL(beside).href);
+    expect(readFileSync(beside, "utf8")).toBe(`edited ${whole}`);
+  });
+});

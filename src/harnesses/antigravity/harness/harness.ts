@@ -4,6 +4,7 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
+import { suite } from "../launch/suite.ts";
 import {
   DECLARED_SLOTS,
   deriveRequest,
@@ -39,6 +40,7 @@ export const harness: Harness = {
     exemplars,
   },
   probe: () => PROBE,
+  suite,
   repositoryMarkers: REPOSITORY_MARKERS,
   slots: DECLARED_SLOTS,
   slotRules: OWN_SLOT_RULES,

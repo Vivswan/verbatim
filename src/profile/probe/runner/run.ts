@@ -19,7 +19,8 @@ import type {
 import { sessionDocumentOf } from "../../../harnesses/contract/records/stream.ts";
 import { appendRecord } from "../../../recorder/log.ts";
 import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records.ts";
-import type { Metrics, Request } from "../../../request/records.ts";
+import type { Metrics } from "../../../request/records.ts";
+import { toolResultText } from "../../../request/util.ts";
 import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
 import { sandboxPlacement } from "../../../sandbox/process/home.ts";
 import type { LaidFile, SandboxRun, SlotReading } from "../../../sandbox/process/records.ts";
@@ -259,22 +260,6 @@ export function capturedTurn(
   };
 }
 
-// A scripted tool call's result is the tool_result under its id in the call that followed; nothing else counts.
-function resultOf(request: Request, callId: string): string | undefined {
-  for (const message of request.messages ?? []) {
-    for (const part of message.parts) {
-      if (part.type !== "tool_result" || part.call_id !== callId) continue;
-
-      return (part.parts ?? [])
-        .filter((inner) => inner.type === "text")
-        .map((inner) => inner.text)
-        .join("");
-    }
-  }
-
-  return undefined;
-}
-
 // The call after a scripted tool call carries its result under the call's id; the step says what it must contain.
 function checkReplies(
   suite: string,
@@ -293,7 +278,7 @@ function checkReplies(
     for (const [position, call] of reply.tool_calls.entries()) {
       const id = turns[at]?.tool_calls[position]?.id ?? "";
       const next = calls[at + 1];
-      const result = next === undefined ? undefined : resultOf(next.request, id);
+      const result = next === undefined ? undefined : toolResultText(next.request, id);
       if (result === undefined) {
         throw new Error(
           `${suite}: the harness returned no result for ${call.name} (${id}) at segment ${index + 1}`,

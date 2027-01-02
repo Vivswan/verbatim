@@ -17,8 +17,12 @@ import { CONVERSATION_ID_GRAMMAR, STORE_DIR } from "../harness/records.ts";
 
 const CONVERSATIONS_DIR = "conversations";
 const DB_SUFFIX = ".db";
-// The transcript mirror agy keeps beside the conversations, one folder per conversation id.
+// The transcript mirror agy keeps beside the conversations, one folder per conversation id, and under it the file
+// holding a `run_command` result's whole text by the result's row (GAPS `output-cut`).
 const BRAIN_DIR = "brain";
+const SYSTEM_DIR = ".system_generated";
+const STEPS_DIR = "steps";
+const OUTPUT_FILE = "output.txt";
 
 /** The conversation directory of a home. */
 function conversationsDir(home: string): string {
@@ -34,6 +38,23 @@ function entriesOf(dir: string): string[] {
 
     throw error;
   }
+}
+
+/** The file agy keeps a `run_command` result's whole text in under `home`: the conversation's brain folder, by the result's row. */
+export function outputPath(home: string, id: string, row: number): string {
+  return join(home, STORE_DIR, BRAIN_DIR, id, SYSTEM_DIR, STEPS_DIR, String(row), OUTPUT_FILE);
+}
+
+// The output files under the conversation's brain folder, by row: the whole texts of the results the store keeps as
+// previews (GAPS `output-cut`); none where agy or the writer kept none.
+function outputFiles(home: string, id: string): string[] {
+  const steps = join(home, STORE_DIR, BRAIN_DIR, id, SYSTEM_DIR, STEPS_DIR);
+  const rows = entriesOf(steps)
+    .filter((name) => /^(?:0|[1-9]\d*)$/.test(name))
+    .map(Number)
+    .sort((a, b) => a - b);
+
+  return rows.map((row) => outputPath(home, id, row)).filter(isPresent);
 }
 
 /**
@@ -78,7 +99,8 @@ export function locate(home: string, id?: string): string {
 /**
  * The conversation's database, when it is written, with the WAL sidecars beside it while a process holds them: one
  * process fed every turn keeps its rows in the sidecars until it exits (measured on 1.6.7 between the turns of a
- * stream-json process), so a copy taken between turns reads as the store stands. None when nothing is written.
+ * stream-json process), so a copy taken between turns reads as the store stands, and the output files the brain
+ * keeps beside it (`outputPath`), in row order. None when nothing is written.
  *
  * @throws {Error} the id is not one plain path segment
  */
@@ -86,7 +108,11 @@ export function files(home: string, id: string): readonly string[] {
   const path = locate(home, id);
   if (!isPresent(path)) return [];
 
-  return [path, ...SQLITE_SIDECARS.map((suffix) => path + suffix).filter(isPresent)];
+  return [
+    path,
+    ...SQLITE_SIDECARS.map((suffix) => path + suffix).filter(isPresent),
+    ...outputFiles(home, id),
+  ];
 }
 
 // The mirror a drop carries for `id`: `brain/<id>/` beside the database, or, for a database still in its store's
@@ -98,6 +124,15 @@ function mirrorBeside(file: string, id: string): string | undefined {
   if (basename(dir) === CONVERSATIONS_DIR) candidates.push(join(dirname(dir), BRAIN_DIR, id));
 
   return candidates.find((candidate) => isDirectorySync(candidate));
+}
+
+/** That file beside a conversation database (`mirrorBeside`), or nothing where the database stands without its mirror. */
+export function outputBeside(file: string, id: string, row: number): string | undefined {
+  const mirror = mirrorBeside(file, id);
+
+  return mirror === undefined
+    ? undefined
+    : join(mirror, SYSTEM_DIR, STEPS_DIR, String(row), OUTPUT_FILE);
 }
 
 /**

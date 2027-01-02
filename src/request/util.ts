@@ -613,3 +613,19 @@ export function stampedPart(stamped: StampedText): TextPart {
     ? { type: "text", text: stamped.text }
     : { type: "text", text: stamped.text, stamps: stamped.stamps };
 }
+
+/** The text of the tool result `callId` in `request`, its text parts joined; nothing where no message carries one. */
+export function toolResultText(request: Request, callId: string): string | undefined {
+  for (const message of request.messages ?? []) {
+    for (const part of message.parts) {
+      if (part.type !== "tool_result" || part.call_id !== callId) continue;
+
+      return (part.parts ?? [])
+        .filter((inner) => inner.type === "text")
+        .map((inner) => inner.text)
+        .join("");
+    }
+  }
+
+  return undefined;
+}

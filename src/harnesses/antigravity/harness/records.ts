@@ -201,10 +201,14 @@ interface MediaEntry {
   readonly intrinsic_metadata?: { readonly size_bytes?: string };
 }
 
-/** A tool's run: its arguments as agy stringified them, its result text, and the media the result carries. */
+/** A tool's run: its arguments as agy stringified them, its result text (a `run_command` result past `OUTPUT_LIMIT` as agy's preview), the media the result carries, and the file URI a `run_command` result's whole text stands at (GAPS `output-cut`). */
 interface GenericStep {
   readonly args?: Readonly<Record<string, string>>;
-  readonly result?: { readonly result?: string; readonly media?: readonly MediaEntry[] };
+  readonly result?: {
+    readonly result?: string;
+    readonly media?: readonly MediaEntry[];
+    readonly full_output_uri?: string;
+  };
 }
 
 /** A message agy injects on its own behalf; `message` is the text the model sees. */

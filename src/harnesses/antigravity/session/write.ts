@@ -1,7 +1,8 @@
 // ATIF v2 into the conversation store: the steps as render.ts holds them (a step unchanged since read from its
 // retained records, a changed one from the ATIF with the profile's exemplar of its kind), under the trajectory row,
 // metadata, and side tables the header retained (the generator rows' step indices moved to the written rows) or
-// the exemplar supplies. Before anything is built, every key the
+// the exemplar supplies, and the whole text of every `run_command` result the store keeps as a preview in the
+// brain's file beside it. Before anything is built, every key the
 // store has no home for, every value a field cannot hold, and every field the reader would not give back is
 // refused by path, all at once (walk.ts); the read-back of the whole conversation before the write is the
 // writer's own last assertion, which the walk's pass leaves nothing for.
@@ -11,6 +12,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Schema } from "effect";
+import { outputFileSync } from "fs-extra/esm";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { type FieldKey, fieldPath } from "../../../shared/json.ts";
@@ -38,9 +40,16 @@ import { firstDifference } from "../store/difference.ts";
 import { writeConversation } from "../store/store.ts";
 import { admission } from "../walk/walk.ts";
 import type { AdmittedTrajectory } from "./admitted.ts";
-import { locate } from "./locate.ts";
+import { locate, outputPath } from "./locate.ts";
 import { agentModelOf, generationsOf, stepNamesOf, stepsOf, trajectoryHeader } from "./read.ts";
-import { comparedSteps, type Identity, storedStepsOf, throughWire } from "./render.ts";
+import {
+  comparedSteps,
+  type Identity,
+  type StoredSteps,
+  storedStepsOf,
+  throughWire,
+  wholeOutputsOf,
+} from "./render.ts";
 import { contentOf, exemplarRecord } from "./retained.ts";
 import { isoToTimestamp } from "./util.ts";
 
@@ -62,15 +71,19 @@ function refuse(keys: readonly FieldKey[], detail: string): never {
 // What the reader makes of the whole conversation, back from the wire, is the trajectory as given: the header's
 // content, the agent's model where the document names one (the last model step's), and every step (the agent's
 // model on each model step naming none), under the names the written generator rows give the written rows,
-// extensions aside and times by instant, each under the grammar's root so a tool's JSON is known by its position.
-// The first field that is not is refused by its path, so a loss shows whichever conversion makes it and whichever
-// step boundary it crosses.
-function verified(admitted: AdmittedTrajectory, conversation: Conversation): void {
+// extensions aside and times by instant, each under the grammar's root so a tool's JSON is known by its position,
+// a preview's whole text from the file about to be written. The first field that is not is refused by its path,
+// so a loss shows whichever conversion makes it and whichever step boundary it crosses.
+function verified(
+  admitted: AdmittedTrajectory,
+  conversation: Conversation,
+  stored: StoredSteps,
+): void {
   const wired = throughWire(conversation);
   const header = contentOf(trajectoryHeader(wired, "trajectory"));
   const names = stepNamesOf(generationsOf(wired.tables.gen_metadata));
   const model = admitted.root.trajectory.agent.model;
-  const produced = stepsOf(wired.steps, names);
+  const produced = stepsOf(wired.steps, names, wholeOutputsOf(stored));
   const given = comparedSteps(admitted.steps, model?.name, admitted.kept.names);
   const difference =
     firstDifference(contentOf(admitted.root.trajectory), header, []) ??
@@ -100,11 +113,25 @@ export function conversationIdOf(trajectory: TrajectoryWithSteps): string | unde
     : undefined;
 }
 
-function identityOf(trajectory: TrajectoryWithSteps): Identity {
+// The writer mints the ids the document lacks before any record is spelled, so a preview's file path names the
+// conversation the store is written under.
+function identityOf(trajectory: TrajectoryWithSteps, home: string): Identity {
   return {
     conversationId: conversationIdOf(trajectory) ?? crypto.randomUUID(),
     trajectoryId: isUuid(trajectory.trajectory_id) ? trajectory.trajectory_id : crypto.randomUUID(),
+    home,
   };
+}
+
+// The whole text of each result the store keeps as a preview goes into the brain's file the preview names, as agy
+// writes it beside its own conversation (GAPS `output-cut`); the paths, in row order, for the session's file list.
+function writeOutputFiles(identity: Identity, stored: StoredSteps): string[] {
+  return stored.files.map((file) => {
+    const path = outputPath(identity.home, identity.conversationId, file.row);
+    outputFileSync(path, file.text);
+
+    return path;
+  });
 }
 
 // agy records its workspace as a canonical file URL, with no trailing separator however the placement spells it.
@@ -197,9 +224,10 @@ export function admit(document: SessionDocument, _profile: Profile, _target: Ses
 
 /**
  * Write one ATIF trajectory as a new conversation under the target home, named by `conversationIdOf`, keeping its
- * trajectory id where it is a UUID and its metadata and side tables where its header is unchanged since they were read.
+ * trajectory id where it is a UUID and its metadata and side tables where its header is unchanged since they were
+ * read, and the whole text of each `run_command` result past agy's limit in the brain's file its preview names.
  *
- * @returns the conversation id agy resumes by, and the database path
+ * @returns the conversation id agy resumes by, the database path, and the output files written beside it
  * @throws as `admit`, before anything is created
  * @throws {Error} the conversation read back would not be the document as given, or the conversation already exists
  */
@@ -211,7 +239,7 @@ export async function writeTrajectory(
   const walked = admitted(document);
   const { root, kept } = walked;
   const header = root.trajectory;
-  const identity = identityOf(root);
+  const identity = identityOf(root, target.home);
   const base: TrajectoryMetadata = kept.retained?.metadata ?? {
     project_id: DEFAULT_PROJECT,
     ...(profile.exemplars[EXEMPLAR.trajectoryMetadata] as TrajectoryMetadata | undefined),
@@ -229,13 +257,14 @@ export async function writeTrajectory(
     tables: stored.tables,
     steps: stored.steps,
   };
-  verified(walked, conversation);
+  verified(walked, conversation, stored);
 
   const path = locate(target.home, identity.conversationId);
   mkdirSync(dirname(path), { recursive: true });
   writeConversation(path, conversation);
+  const outputs = writeOutputFiles(identity, stored);
 
-  return { sessionId: identity.conversationId, paths: [path] };
+  return { sessionId: identity.conversationId, paths: [path, ...outputs] };
 }
 
 /** A new conversation id: a UUID, the grammar the store's cascade and trajectory ids carry. */

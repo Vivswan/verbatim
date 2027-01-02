@@ -1,13 +1,19 @@
 // The writer and the compaction are proven only by the real binary, inside the repository's own sandbox: a
 // conversation verbatim wrote must resume under `agy --conversation <id> -p`, the request agy then sends must carry
-// the written history, the `/compact` turn must send agy's summary instruction, and a fresh id must start a
-// conversation. The binary is the tier's pinned agy, installed or fetched into the tier's binary folder, and the fence
-// the tier's, settled before the binary runs at all; a binary the tier cannot have skips or fails by its rule.
+// the written history, the `/compact` turn must send agy's summary instruction, a fresh id must start a
+// conversation, and agy's own preview of a long command output must be the writer's cut of the file beside it
+// (GAPS `output-cut`). The binary is the tier's pinned agy, installed or fetched into the tier's binary folder, and
+// the fence the tier's, settled before the binary runs at all; a binary the tier cannot have skips or fails by its rule.
 import { expect, setDefaultTimeout } from "bun:test";
+import { readFileSync } from "node:fs";
 import { harness } from "../../../../src/harnesses/antigravity/harness/harness.ts";
+import { locate, outputBeside } from "../../../../src/harnesses/antigravity/session/locate.ts";
 import { readTrajectory } from "../../../../src/harnesses/antigravity/session/read.ts";
+import { cutOutput, goMarshaled } from "../../../../src/harnesses/antigravity/session/util.ts";
 import { writeTrajectory } from "../../../../src/harnesses/antigravity/session/write.ts";
+import { readConversation } from "../../../../src/harnesses/antigravity/store/store.ts";
 import type { Recorded, ScriptedTurn } from "../../../../src/recorder/records.ts";
+import { toolResultText } from "../../../../src/request/util.ts";
 import { fenceHolds } from "../../../../src/sandbox/fence/control/network.ts";
 import { sandboxPlacement } from "../../../../src/sandbox/process/home.ts";
 import { openSandbox } from "../../../../src/sandbox/process/run.ts";
@@ -42,7 +48,7 @@ function lastRequest(calls: readonly Recorded[]): string[][] {
 }
 
 const NAME =
-  "a written conversation resumes and compacts under the pinned agy inside the fence, and a fresh id starts";
+  "a written conversation resumes and compacts under the pinned agy inside the fence, a fresh id starts, and a long command output is cut as the writer cuts it";
 await tierProof(harness, NAME, scaled(300_000), async ({ fence, binary }) => {
   const profile = profileFixture();
   await using sandbox = await openSandbox({
@@ -96,5 +102,48 @@ await tierProof(harness, NAME, scaled(300_000), async ({ fence, binary }) => {
     });
     expect(started.exitCode, started.stderr).toBe(0);
     expect(lastRequest(started.calls)[0]?.[0]).toStartWith("<USER_REQUEST>\nStart here.");
+
+    // agy's own cut of a command output past its limit, against the writer's: the stored preview is `cutOutput` of
+    // the file agy names beside the store, and the next request carries the preview as stored.
+    const numbered = crypto.randomUUID();
+    const cut = await sandbox.run({
+      turn: { type: "user", text: "Print the numbers." },
+      sessionId: numbered,
+      turns: [
+        {
+          text: "Printing them.",
+          tool_calls: [
+            {
+              id: "call_numbers",
+              name: "run_command",
+              arguments: {
+                CommandLine: "seq -w 1 3000",
+                toolSummary: "print the numbers",
+                WaitMsBeforeAsync: 0,
+              },
+            },
+          ],
+          stop: "tool_use",
+          usage: USAGE,
+        },
+        reply("Printed."),
+      ],
+    });
+    expect(cut.exitCode, cut.stderr).toBe(0);
+    const database = locate(sandbox.home, numbered);
+    const stored = readConversation(database).steps.find(
+      (step) => step.payload.type === "CORTEX_STEP_TYPE_GENERIC",
+    );
+    const result = stored?.payload.generic?.result;
+    const uri = result?.full_output_uri ?? "";
+    const file = outputBeside(database, numbered, stored?.columns.idx ?? -1) ?? "";
+    expect(uri).toEndWith(
+      `/brain/${numbered}/.system_generated/steps/${stored?.columns.idx}/output.txt`,
+    );
+    expect(result?.result).toBe(cutOutput(readFileSync(file, "utf8"), uri));
+    const final = cut.calls.at(-1)?.request ?? undefined;
+    expect(final === undefined ? undefined : toolResultText(final, "call_numbers")).toBe(
+      goMarshaled({ output: result?.result ?? "" }),
+    );
   });
 });
