@@ -57,7 +57,7 @@ test("a home config.toml that is a directory or not UTF-8 refuses by name as a l
 });
 
 // The home's config.toml is the user's own TOML, not the launcher's layout; the fixture's last count is 128.
-test("config.toml is read as TOML: an indented, underscored count with an inline comment is the limit, a key under a table is not, zero compacts every turn, a value that is no integer and a file that is not TOML are refused by name", async () => {
+test("config.toml is read as TOML: an indented, underscored count with an inline comment is the limit, a key under a table is not, zero is the limit too, a value that is no integer and a file that is not TOML are refused by name", async () => {
   const document = await readFixtureDocument("text-turn.jsonl");
   const compact = (home: string) =>
     requestFor(document, PROFILE, { type: "compact" }, { ...PLACEMENT, home }, RECORDED);
@@ -75,7 +75,8 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
       async (home) => await expect(compact(home)).rejects.toThrow("Codex reads an integer there"),
     ],
     [
-      // Zero loads, and the count compares inclusively: every turn compacts.
+      // Zero is the limit, not the key absent: the fixture's 128 is past it, so the turn compacts. The comparison at
+      // the limit exactly is pinned in resumed/switch.test.ts (128 against 128).
       "model_auto_compact_token_limit = 0\n",
       async (home) => expect((await compact(home)).tools).toEqual([]),
     ],

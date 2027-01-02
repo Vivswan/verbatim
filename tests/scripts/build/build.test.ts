@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import {
   type AssignmentExpression,
   type AssignmentPattern,
@@ -37,7 +37,7 @@ import {
   type VariableDeclarator,
 } from "acorn";
 import detect, { type Reference } from "acorn-globals";
-import { parseSync } from "rolldown/utils";
+import { type ESTree, parseSync, Visitor } from "rolldown/utils";
 import manifest from "../../../package.json" with { type: "json" };
 import { declarationImports, dependencyDrift, externalImports } from "../../../scripts/build.ts";
 import { GIT_WORKER_SCRIPT } from "../../../src/git/sync.ts";
@@ -69,7 +69,7 @@ const SCRIPTS = [...Object.values(SANDBOX_SCRIPTS), GIT_WORKER_SCRIPT, EXAMPLE_S
 const PROGRAMS = ["cli.js", ...SCRIPTS.map((name) => `${name}.js`)];
 // A file under the root the programs start in, holding a JSON object that is no program's input, by its name
 // relative to that root: the old programs ran on it (the inner one to an unknown harness, the command one to a type
-// error) where the codecs refuse it by name before anything runs.
+// error) where the codecs refuse it by name and write no result file, the one `answerFiles` gives a run's outcome.
 const FOREIGN_INPUT = "foreign.json";
 const PARSE: Options = { ecmaVersion: "latest", sourceType: "module", allowHashBang: true };
 const BUN = "Bun";
@@ -262,18 +262,84 @@ function bunReads(text: string): number {
   return references.length + globals.reduce((sum, node) => sum + globalThisReads(node), 0);
 }
 
-/** What a started program's answer must be, read inside the program's own case. */
-type Answer = (answer: Collected) => void;
+/** What a started program's answer must be, read inside the program's own case, with the root it started in. */
+type Answer = (answer: Collected, root: string) => void;
 
 /** One start of a built program: the script under dist/, its arguments, and what its answer must be. */
 type Start = readonly [script: string, args: readonly string[], answer: Answer];
 
-// The exit and stdout exactly, and a text the stderr carries.
-function answers(code: number, stdout: string, stderr: string): Answer {
+// The exit and stdout exactly, and one line of the stderr, whole: the program's own (a usage line, the worker's
+// refusal) or the `Error: <message>` line node prints for the throw that ended it, above frames naming the scratch.
+function answers(code: number, stdout: string, line: string): Answer {
   return (answer) => {
     expect({ code: answer.code, stdout: answer.stdout }).toEqual({ code, stdout });
-    expect(answer.stderr).toContain(stderr);
+    expect(answer.stderr.split("\n")).toContain(line);
   };
+}
+
+// The exit, stdout and stderr exactly, the stderr empty: node's module-type warning and the program's own text alike
+// would show.
+function answersQuietly(code: number, stdout: string): Answer {
+  return (answer) => expect(answer).toEqual({ code, stdout, stderr: "" });
+}
+
+// The refusal of a file that is not `script`'s input: its `Error:` line naming the file, and no `result` under the
+// root.
+function refusesInput(script: string, result: string): Answer {
+  const refused = answers(1, "", `Error: ${FOREIGN_INPUT} is not the input ${script} takes`);
+
+  return (answer, root) => {
+    refused(answer, root);
+    expect(existsSync(join(root, result))).toBe(false);
+  };
+}
+
+// A sandbox program's start on the foreign input, its result file named after the program, so a file one program
+// left never fails the other's case.
+function refusingStart(script: string): Start {
+  const result = `${basename(script)}.result.json`;
+
+  return [`${script}.js`, [FOREIGN_INPUT, result], refusesInput(script, result)];
+}
+
+// The name an object property sits under as the parser reads it, a quoted or bare key alike; none for a computed key
+// or one that is no name.
+function propertyName(
+  property: ESTree.ObjectProperty | ESTree.ObjectMethodProperty,
+): string | undefined {
+  if (property.computed) return undefined;
+  if (property.key.type === "Identifier") return property.key.name;
+  if (property.key.type === "Literal" && typeof property.key.value === "string") {
+    return property.key.value;
+  }
+
+  return undefined;
+}
+
+// The string values of the JavaScript `text`'s object properties, by the property's name as the parser reads it: a
+// string that merely holds a property's text counts under no name. Text the parser cannot read is refused.
+function stringProperties(text: string): Map<string, string[]> {
+  const { program, errors } = parseSync("output.js", text);
+  if (errors.length > 0) {
+    throw new Error(
+      `the output does not parse:\n${errors.map((error) => error.message).join("\n")}`,
+    );
+  }
+
+  const values = new Map<string, string[]>();
+  new Visitor({
+    ObjectExpression(node) {
+      for (const property of node.properties) {
+        if (property.type !== "Property") continue;
+        const name = propertyName(property);
+        if (name === undefined || property.value.type !== "Literal") continue;
+        if (typeof property.value.value !== "string") continue;
+        values.getOrInsert(name, []).push(property.value.value);
+      }
+    },
+  }).visit(program);
+
+  return values;
 }
 
 // A network check on stdout in the shape the fence reads; what it reports is this host's and is not read.
@@ -286,30 +352,22 @@ function printsNetworkCheck(check: Collected): void {
 // nowhere reads red there. The two sandbox programs each name themselves in their usage line, so a bundle that
 // inlined the other's main would answer wrongly. The table sits below the answers it names, not in the constants block.
 const STARTS: readonly Start[] = [
-  ["cli.js", ["--version"], answers(0, `verbatim ${VERSION}\n`, "")],
-  [`${EXAMPLE_SCRIPT}.js`, ["--version"], answers(0, `${EXAMPLE_VERSION}\n`, "")],
+  ["cli.js", ["--version"], answersQuietly(0, `verbatim ${VERSION}\n`)],
+  [`${EXAMPLE_SCRIPT}.js`, ["--version"], answersQuietly(0, `${EXAMPLE_VERSION}\n`)],
   [
     `${SANDBOX_SCRIPTS.inside}.js`,
     [],
-    answers(1, "", `usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`),
+    answers(1, "", `Error: usage: ${SANDBOX_SCRIPTS.inside} <input.json> <result.json>`),
   ],
   [
     `${SANDBOX_SCRIPTS.command}.js`,
     [],
-    answers(1, "", `usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`),
+    answers(1, "", `Error: usage: ${SANDBOX_SCRIPTS.command} <input.json> <result.json>`),
   ],
   // The placement control fails with the control's own exit, which the fence pick tells from the interpreter's 1.
   [`${SANDBOX_SCRIPTS.place}.js`, [], answers(CONTROL_FAILED, "", "usage: place <marker-file>")],
-  [
-    `${SANDBOX_SCRIPTS.inside}.js`,
-    [FOREIGN_INPUT, "result.json"],
-    answers(1, "", `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.inside} takes`),
-  ],
-  [
-    `${SANDBOX_SCRIPTS.command}.js`,
-    [FOREIGN_INPUT, "result.json"],
-    answers(1, "", `${FOREIGN_INPUT} is not the input ${SANDBOX_SCRIPTS.command} takes`),
-  ],
+  refusingStart(SANDBOX_SCRIPTS.inside),
+  refusingStart(SANDBOX_SCRIPTS.command),
   [
     `${GIT_WORKER_SCRIPT}.js`,
     [],
@@ -355,20 +413,31 @@ describe("the built package", () => {
     expect(statSync(join(dist, "index.js")).mode & EXECUTABLE).toBe(0);
   });
 
-  // The bundle ships no sources, so the derive digests it reads are the build's stamp: each output's text pairs each
-  // registered plug-in's name with the digest this checkout computes, wherever in the text the pair sits.
-  test("the cli and the library carry each registered plug-in's derive digest as this checkout computes it, and read no Bun global", async () => {
+  // The bundle ships no sources, so the derive digests it reads are the build's stamp: each output holds each
+  // registered plug-in's name as an object property whose value is the digest this checkout computes, wherever in
+  // the output the object sits.
+  test("the cli and the library carry each registered plug-in's derive digest as a property under the plug-in's name, as this checkout computes it, and read no Bun global", async () => {
     const digests = await Promise.all(
       HARNESSES.map(async (plugin) => [plugin.name, await rulesDigest(plugin.name)] as const),
     );
     for (const file of ["cli.js", "index.js"]) {
       const text = readFileSync(join(dist, file), "utf8");
+      const properties = stringProperties(text);
       for (const [name, digest] of digests) {
-        expect(text).toMatch(new RegExp(`"?${RegExp.escape(name)}"?:\\s*"${digest}"`));
+        expect(properties.get(name)).toContain(digest);
       }
       // Node 24 runs both outputs with no Bun global, so neither reads it (bunReads).
       expect(bunReads(text)).toBe(0);
     }
+    // The reading's controls: a quoted key and a bare key read under the name; a key that merely ends in the name
+    // reads under its own, and a string literal holding the property's text under none, so neither contributes a
+    // value under alpha.
+    expect(stringProperties('var d = {"alpha":"abcdef"};').get("alpha")).toEqual(["abcdef"]);
+    expect(
+      stringProperties('var d = {\n  beta: "012345",\n  alpha: "abcdef",\n};').get("alpha"),
+    ).toEqual(["abcdef"]);
+    expect(stringProperties('var d = {"old-alpha":"abcdef"};').get("alpha")).toBeUndefined();
+    expect(stringProperties(`var s = '{"alpha":"abcdef"}';`).get("alpha")).toBeUndefined();
   });
 
   // The repository compiles against the esnext lib, so a declaration naming a type an older lib lacks (RawJSON,
@@ -390,10 +459,10 @@ describe("the built package", () => {
   });
 
   // An entry guard inlined into another program fires at that program's import, as the driver's once did; a program
-  // handed a file that is not its input refuses it by name, through the codec the bundle carries, before anything
-  // runs. One case per start, named by the program and its arguments.
+  // handed a file that is not its input refuses it by name, through the codec the bundle carries, and writes no
+  // result. One case per start, named by the program and its arguments.
   test.each(STARTS)("%s %j answers as the package will", (script, args, answer) => {
-    answer(start(script, args));
+    answer(start(script, args), root);
   });
 });
 

@@ -160,9 +160,9 @@ test(
 
 // The derived row's launch model is the id the asked label resolves to, settled before the id's profile is built: a
 // build that then fails (its binary could not be fetched) leaves the id standing for the result. The check row
-// receives the label as the caller gave it and resolves it again through the same table; the run's notice says the
-// resolution once. claude-code carries the case: a planted profile whose table lists the label, no profile under
-// the id, and the registry unreachable, so the id's first-use build fails on its fetch.
+// receives the label as the caller gave it and fails on the same fetch; the run's notice names the resolution once,
+// however many rows made it (saidOnce). claude-code carries the case: a planted profile whose table lists the label,
+// no profile under the id, and the registry unreachable, so the id's first-use build fails on its fetch.
 test("verify reports the id a label resolved to as the launch model even when the id's profile build fails on its fetch", async () => {
   using cache = cacheScope();
   const authored = fixtureProfile(claudeCodeHarness);
@@ -189,7 +189,7 @@ test("verify reports the id a label resolved to as the launch model even when th
   expect([result.model, result.launchModel]).toEqual(["Labeled Id (High)", "labeled-id"]);
   expect(result.steps.derived).toMatchObject(unfetched);
   expect(result.steps.check).toMatchObject(unfetched);
-  // Both rows resolve the label through the table; the run's notice says it once (saidOnce).
+  // One notice line whether one row or both resolved the label: saidOnce drops a repeat of it.
   expect(lines.filter((line) => line.includes("under the name"))).toEqual([
     `${printHarnessRef(authored.harness)} shows labeled-id under the name "Labeled Id (High)", so the model is labeled-id`,
   ]);
