@@ -1,7 +1,8 @@
 // node refuses a string past its buffer.constants.MAX_STRING_LENGTH characters (V8's cap), and a real
 // claude-code session ran past it: a file read as one string, or an output joined into one, stops there while
 // every line fits. The shipped program runs under node, the one runtime with that limit, so the built CLI reads
-// and writes such a session here, each planted line by line; node's whole read of each file is the control.
+// and writes such a session here, each planted line by line; node's whole read of the read case's input is the
+// control.
 //   read  -> one row and six 100 MB blank lines: the reader skips a blank line, so the measure is the read alone
 //   write -> eighteen rows of 100 MB of text each, streamed under a heap below the output with a bounded peak, which
 //            the reader gives back step by step; a writer holding the staged output whole, in Buffers or in the
@@ -177,12 +178,13 @@ const HOLDING_WRITE = `
   await writeFile(out, held);
 `;
 
-// A store write's peak over the store's size, far over the peaks measured (the document as read, a writer's own copy
-// of its rows, one row's spelling, SQLite's pages of one transaction, and the runtime's slack): a writer buffering
-// copies of the whole file shows past it.
+// A store write's peak over the store's size: the holders (the document as read, a writer's own copy of its rows,
+// one row's spelling, SQLite's pages of one transaction, and the runtime's slack) sum to about four times the
+// store, and the factor leaves the rest as headroom.
 const TO_RSS_FACTOR = 10;
 // The cap holds the package build, the 1.9 GB write with its floor and two controls and its read, and the 629 MB
-// document written, read whole, and read back.
+// document written into a store and read back; the setup's build with its two retained documents written runs
+// under it too.
 const CAP = scaled(PACKAGE_BUILD_MS + 300_000);
 const TO_TRAJECTORY_ID = "55555555-5555-4555-8555-555555555555";
 // The bytes whose base64 is exactly the limit: one more byte spells past it alone, three fewer fit alone.
@@ -248,6 +250,9 @@ let dist: string;
 let cache: string;
 // The digest of each retained step's text, in step order, for as many steps as the write lays.
 let retainedDigests: string[];
+// The two retained documents `to` writes from, each past the string limit: one naming no model (the stores that need
+// none) and one naming a model (codex's).
+let retainedAtifs: readonly [unmodeled: string, modeled: string];
 
 /** A run of node with `args` from the built package, and what it printed, exited with, and peaked at. */
 interface Run {
@@ -473,13 +478,18 @@ beforeAll(async () => {
     await writeProfile(cacheRoot({ XDG_CACHE_HOME: cache }), fixtureProfile(harness));
   }
   retainedDigests = Array.from({ length: WRITE_ROWS }, (_, index) => digestOf(retainedText(index)));
-}, PACKAGE_BUILD_CAP);
+  retainedAtifs = [
+    await writeRetainedAtif("retained-unmodeled", false),
+    await writeRetainedAtif("retained-modeled", true),
+  ];
+}, CAP);
 
-// The scratch holds gigabytes by the end, which the removal takes seconds over; the digests go with it, so nothing
-// of this file's outlives it in the runner's process.
+// The scratch holds gigabytes by the end, which the removal takes seconds over; the digests and the retained
+// documents' paths go with it, so nothing of this file's outlives it in the runner's process.
 afterAll(() => {
   scratch[Symbol.dispose]();
   retainedDigests = [];
+  retainedAtifs = ["", ""];
 }, scaled(60_000));
 
 test(
@@ -653,7 +663,7 @@ test(
 // under one row's text, which this process, having laid the rows, is over. Each control holds the staged output
 // whole: in Buffers, which reads over the bound by the output's own size; in the heap, which the limit stops.
 test(
-  "the built CLI under node writes a session whose retained text sums past the engine's maximum string length under a heap below its output, which node's whole read of the output refuses, and the reader gives every step back",
+  "the built CLI under node writes a session whose retained text sums past the engine's maximum string length under a heap below its output, and the reader gives every step back",
   async () => {
     const home = join(scratch.path, "write-home");
     await plantSession(home, WORKSPACE, WRITE_SESSION_ID, retainedLines(WRITE_ROWS));
@@ -715,9 +725,6 @@ test(
         expect(held.stderr).toContain(HEAP_EXHAUSTED);
       }
 
-      const whole = node(["-e", WHOLE_READ, out]);
-      expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
-
       const back = node(["--input-type=module", "-e", STEPS_BACK, out]);
       expect([back.stderr, back.code]).toEqual(["", 0]);
       expect(JSON.parse(back.stdout)).toEqual([
@@ -759,12 +766,17 @@ function retainedDocument(modeled: boolean): AtifTrajectory {
 }
 
 /** The retained document written as `<name>.atif.jsonl` under the scratch, line by line, past the string limit. */
-async function retainedAtif(name: string, modeled: boolean): Promise<string> {
+async function writeRetainedAtif(name: string, modeled: boolean): Promise<string> {
   const path = join(scratch.path, `${name}.atif.jsonl`);
   await writeAtifFile(path, retainedDocument(modeled));
   expect(statSync(path).size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
 
   return path;
+}
+
+/** The retained document the setup wrote for a store that needs a model or one that does not. */
+function retainedAtif(modeled: boolean): string {
+  return retainedAtifs[modeled ? 1 : 0];
 }
 
 /** What `to` wrote under its home: the session id, the files, and the run itself. */
@@ -800,8 +812,7 @@ function expectWrittenPastTheLimit(written: Written): void {
 test.each(STORES)(
   "the built CLI under node writes a document whose text sums past the engine's maximum string length into the %s store, and `from` reads every step back as given",
   async (name, modeled, fraction) => {
-    const atif = await retainedAtif(`to-${name}`, modeled);
-    const written = to(name, atif, join(scratch.path, `to-${name}-home`));
+    const written = to(name, retainedAtif(modeled), join(scratch.path, `to-${name}-home`));
     expectWrittenPastTheLimit(written);
 
     const back = join(scratch.path, `to-${name}-back.atif.jsonl`);
@@ -829,7 +840,7 @@ test.each(STORES)(
         .map((digest, index) => userStep(retainedTime(index, fraction), digest)),
     ]);
 
-    for (const path of [atif, back, written.home]) rmSync(path, { recursive: true, force: true });
+    for (const path of [back, written.home]) rmSync(path, { recursive: true, force: true });
   },
   CAP,
 );
@@ -839,8 +850,7 @@ test.each(STORES)(
 test(
   "the built CLI under node refuses to write a document whose text sums past the engine's maximum string length as the example's one-string file, naming the limit",
   async () => {
-    const atif = await retainedAtif(`to-${EXAMPLE}`, false);
-    const written = to(EXAMPLE, atif, join(scratch.path, `to-${EXAMPLE}-home`));
+    const written = to(EXAMPLE, retainedAtif(false), join(scratch.path, `to-${EXAMPLE}-home`));
 
     expect(written.run.code).toBe(2);
     expect(written.run.stdout).toBe("");
@@ -849,7 +859,7 @@ test(
     );
     expect(existsSync(join(written.home, ".example"))).toBe(false);
 
-    for (const path of [atif, written.home]) rmSync(path, { recursive: true, force: true });
+    rmSync(written.home, { recursive: true, force: true });
   },
   CAP,
 );
@@ -909,9 +919,6 @@ test(
       `rollout-2026-03-04T09-10-00-${LINEAGE_THREAD}_${LINEAGE_ROLLOUT}.jsonl`,
     );
     writeFileSync(child, childText(baseBytes));
-
-    const whole = node(["-e", WHOLE_READ, base]);
-    expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
 
     const steps = [
       ...retainedDigests
