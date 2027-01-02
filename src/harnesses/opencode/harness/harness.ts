@@ -3,6 +3,7 @@
 import { attempt } from "es-toolkit";
 import { rootModelProvider } from "../../../atif/document/model.ts";
 import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
+import { messageOf } from "../../../shared/error.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
@@ -23,6 +24,7 @@ import {
   OWN_PROVIDER,
   providerEntryOf,
   refuseProjectOverrides,
+  resolveSelection,
   selectionOf,
   servedUnder,
 } from "./provider.ts";
@@ -32,6 +34,7 @@ import {
   notProviderId,
   notReferenceRequested,
   refusal,
+  unservedRequested,
 } from "./records.ts";
 
 /** OpenCode: the dialect its provider entry's package speaks, one SQLite store under the home, headless through `run` and `serve`. */
@@ -90,18 +93,24 @@ export const harness: Harness = {
 
     if (model === undefined) return named.provider;
     // A settled name that is no reference tail is its own refusal, before the entry's resolution names the provider.
-    if (attempt(() => selectionOf(named.provider, model.name))[1] === null) {
-      throw notReferenceRequested(model);
+    const [, selection] = attempt(() => selectionOf(named.provider, model.name));
+    if (selection === null) throw notReferenceRequested(model);
+
+    const configuration = configurationOf(target.userHome, runEnvironmentOf(target, osTempDir()));
+    // The entry resolves the selection once: one it serves no request from is the settled model's own spelling,
+    // refused as the request settled it; no such entry, or no identity speaking for it, is the entry's, at the
+    // provider that names it.
+    const resolution = resolveSelection(named.provider, selection, configuration);
+    if (resolution.kind === "unserved") {
+      throw unservedRequested(model, named.provider, resolution.why);
     }
 
+    if (resolution.kind === "missing") throw refusal(named.path, resolution.why);
+
     try {
-      return servedUnder(
-        named.provider,
-        model.name,
-        configurationOf(target.userHome, runEnvironmentOf(target, osTempDir())),
-      );
+      return servedUnder(named.provider, model.name, resolution.selected, configuration);
     } catch (error) {
-      throw refusal(named.path, error instanceof Error ? error.message : String(error));
+      throw refusal(named.path, messageOf(error));
     }
   },
   // A project configuration the harness drops as malformed is said as the harness's warning says it, with the

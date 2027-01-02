@@ -46,6 +46,7 @@ import {
   providerEntryOf,
   providerFor,
   refuseProjectOverrides,
+  resolveSelection,
   selectionOf,
   servedUnder,
   UNFELT_KEYS,
@@ -97,6 +98,14 @@ function configured(root: string, configuration: unknown): Configuration | undef
   );
 
   return configurationOf(root, environmentUnder(root));
+}
+
+// The identity serving a selection under `provider`, the selection resolved first as the plug-in resolves it.
+function served(provider: string, model: string, configuration?: Configuration): string {
+  const resolution = resolveSelection(provider, selectionOf(provider, model), configuration);
+  if (resolution.kind !== "selected") throw new Error(resolution.why);
+
+  return servedUnder(provider, model, resolution.selected, configuration);
 }
 
 // A document of one root trajectory, and a child, each agent naming `model` as given, with the steps given.
@@ -665,8 +674,8 @@ test("builtEntry holds an entry to the catalog row serving it: its own name's, o
     model: { modelID: "claude-opus-5", headers: { "anthropic-beta": "fast-mode-2026-02-01" } },
   });
   expect(inherited.entry).not.toHaveProperty("headers");
-  expect(servedUnder("example-gateway", "example-model", configuration)).toBe(OWN_PROVIDER);
-  expect(servedUnder("openai", "example-model", configuration)).toBe("openai");
+  expect(served("example-gateway", "example-model", configuration)).toBe(OWN_PROVIDER);
+  expect(served("openai", "example-model", configuration)).toBe("openai");
   expect(() => builtEntry("openai", "gpt-6.3-astra", bodied)).toThrow(
     "overlays the request body of gpt-6.3-astra under the openai entry, while the profile was built under the catalog's body",
   );
@@ -678,7 +687,7 @@ test("builtEntry holds an entry to the catalog row serving it: its own name's, o
   expect(() => builtEntry("example-own", "example-model", configuration)).toThrow(
     unserved("example-own", PACKAGES.compatible),
   );
-  expect(() => servedUnder("example-own", "example-model", configuration)).toThrow(
+  expect(() => served("example-own", "example-model", configuration)).toThrow(
     unserved("example-own", PACKAGES.compatible),
   );
   expect(() => builtEntry("example-aliased", "example-model", configuration)).toThrow(
@@ -1172,7 +1181,7 @@ test("a variant-suffixed model resolves under the bare id's row: a disabled row 
   const aliased = configured(join(root.path, "aliased"), {
     providers: { "my-gateway": { canonical: "openai" } },
   });
-  expect(servedUnder("my-gateway", "gpt-6.3-astra#high", aliased)).toBe("openai");
+  expect(served("my-gateway", "gpt-6.3-astra#high", aliased)).toBe("openai");
   expect(builtEntry("my-gateway", "gpt-6.3-astra#high", aliased)).toMatchObject({
     under: "openai",
     entry: { canonical: "openai", model: { settings: { reasoningEffort: "high" } } },
@@ -1698,7 +1707,11 @@ test("profileProvider names the identity serving the root's entry: a catalog row
           },
         },
       },
-      "example-chat": { package: "@ai-sdk/openai-compatible" },
+      "example-chat": {
+        package: "@ai-sdk/openai-compatible",
+        models: { "gpt-image-2.5-flare": {} },
+      },
+      openai: { models: { "gpt-6.1-sol": { disabled: true } } },
     },
   });
   const under = (
@@ -1747,6 +1760,41 @@ test("profileProvider names the identity serving the root's entry: a catalog row
     under({ name: "gpt-5.6#none#extra", provider: OWN_PROVIDER }, "gpt-5.6#none#extra"),
   ).toThrow(
     'the model "gpt-5.6#none#extra" given for the request is no model reference the harness reads',
+  );
+  // A selection the entry serves no request from (a variant the row lacks, a model typed outside chat, one the
+  // configuration disables) is the settled model's own spelling, refused by the same rule: the argument as given,
+  // the document's name at its field, never the provider that names the entry; a served selection resolves.
+  expect(under({ name: "claude-opus-5", provider: OWN_PROVIDER }, "claude-opus-5#high")).toBe(
+    OWN_PROVIDER,
+  );
+  expect(() =>
+    under({ name: "mai-code-2", provider: COPILOT_PROVIDER }, "mai-code-2#bogus"),
+  ).toThrow(
+    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  );
+  expect(() => under({ name: "mai-code-2#bogus", provider: COPILOT_PROVIDER })).toThrow(
+    'agent.model.name: "mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  );
+  expect(() =>
+    under({ name: "gpt-6.3-astra", provider: "openai" }, "text-embedding-3-small"),
+  ).toThrow(
+    'the model "text-embedding-3-small" given for the request is no selection the openai entry serves: openai/text-embedding-3-small is typed embedding there, which no session\'s request takes',
+  );
+  expect(() => under({ name: "gpt-6.1-sol", provider: "openai" })).toThrow(
+    'agent.model.name: "gpt-6.1-sol" is no selection the openai entry serves: openai/gpt-6.1-sol is disabled there, which no session\'s request takes',
+  );
+  // The entry's own fault keeps the provider's path whatever the selection: an entry that accepts the selection
+  // whose profile identity's catalog row types the id outside chat (identityFor's probe) fails as the entry, for the
+  // argument (a document fault, no usage error) and the document's name alike; the entry-package refusal above is
+  // the control.
+  const accepted = () =>
+    under({ name: "example-model", provider: "example-chat" }, "text-embedding-3-small");
+  expect(accepted).toThrow(UnwritableDocumentError);
+  expect(accepted).toThrow(
+    "agent.model.provider: openai/text-embedding-3-small is typed embedding there, which no session's request takes",
+  );
+  expect(() => under({ name: "gpt-image-2.5-flare", provider: "example-chat" })).toThrow(
+    "agent.model.provider: openai/gpt-image-2.5-flare is typed image there, which no session's request takes",
   );
   // The document's name is refused at the field it came from, whichever record lent the provider: a step's name
   // under an agent naming the provider alone, the agent's name under a step lending the provider.
@@ -1802,15 +1850,20 @@ test("the provider resolution takes the request's settled model over the reduced
   });
 });
 
-// A settled model that is no reference is refused at the path the request settled it with, in the document's own
-// coordinates: the reduction that dropped its field neither turns it into the caller's argument nor moves its path,
-// while a refusal raised on the reduced document is still read back through the removals.
+// A settled model is refused at the record the request settled it with, in the document's own coordinates, whatever
+// is wrong with it (no reference, a variant the row lacks, no entry listing it): the reduction that dropped its
+// field neither turns it into the caller's argument nor moves its path, while a refusal raised on the reduced
+// document is still read back through the removals.
 test(
-  "a settled document model that is no reference is refused at its own path through the reduction: a dropped user step's model at steps[0].model.name, " +
-    "one behind a dropped system step at steps[3].model.name; a refusal raised on the reduced document is read back through the removals",
+  "a settled document model is refused at its own record through the reduction: a dropped user step's model that is no reference at steps[0].model.name, " +
+    "one behind a dropped system step at steps[3].model.name, a variant the row lacks or a model the configuration disables at steps[3].model.name, a name no entry lists at its record's provider; " +
+    "a refusal raised on the reduced document is read back through the removals",
   () => {
     using root = tempRoot("verbatim-opencode-settled-refusal-");
     const target = { home: root.path, userHome: root.path, workspace: root.path };
+    configured(root.path, {
+      providers: { [COPILOT_PROVIDER]: { models: { "gpt-6.2-astra": { disabled: true } } } },
+    });
     const said = (model?: ModelMetadata): Step => ({
       source: "user",
       ...(model === undefined ? {} : { model }),
@@ -1836,14 +1889,44 @@ test(
       'steps[0].model.name: "a#b#c" is no model reference the harness reads',
     );
 
-    const shifted = documentOf(undefined, undefined, [
+    // The same document, its last user step naming the model behind a dropped system step, refused at that step's
+    // name for whatever is wrong with the spelling (no reference, a variant the row lacks, a model the configuration
+    // disables), never at the response that lent the provider (it once was, read back as steps[2].model.provider).
+    const spelled = (name: string) =>
+      documentOf(undefined, undefined, [
+        rules,
+        said(),
+        replied({ name: "mai-code-2", provider: COPILOT_PROVIDER }),
+        said({ name }),
+      ]);
+    const spellings = [
+      ["a#b#c", '"a#b#c" is no model reference the harness reads'],
+      [
+        "mai-code-2#bogus",
+        '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+      ],
+      [
+        "gpt-6.2-astra",
+        '"gpt-6.2-astra" is no selection the github-copilot entry serves: github-copilot/gpt-6.2-astra is disabled there, which no session\'s request takes',
+      ],
+    ] as const;
+    for (const [name, why] of spellings) {
+      expect(resolution(spelled(name))).toThrow(`steps[3].model.name: ${why}`);
+    }
+
+    // A settled name no entry lists is refused at its own record's provider, in the document's own coordinates: the
+    // record the drop took the field off, not the agent the resolution puts the model on, and not moved by a
+    // dropped step before it.
+    const unserved = documentOf(undefined, undefined, [said({ name: "unknown-model-xyz" })]);
+    expect(resolution(unserved)).toThrow(
+      'steps[0].model.provider: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+    );
+    const unservedShifted = documentOf(undefined, undefined, [
       rules,
-      said(),
-      replied({ name: "mai-code-2", provider: COPILOT_PROVIDER }),
-      said({ name: "a#b#c" }),
+      said({ name: "unknown-model-xyz" }),
     ]);
-    expect(resolution(shifted)).toThrow(
-      'steps[3].model.name: "a#b#c" is no model reference the harness reads',
+    expect(resolution(unservedShifted)).toThrow(
+      'steps[1].model.provider: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
     );
 
     // Control: a provider the launcher cannot launch under is refused on the reduced document, at steps[1] there,

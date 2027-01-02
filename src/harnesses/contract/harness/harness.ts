@@ -488,9 +488,9 @@ export interface Harness {
    * The identity whose profile serves the document's root provider, as `underProviders` resolved it: the launcher's
    * own or a declared one, for a harness where a session may run under an entry the caller configured, which no
    * profile is built under but whose wire a catalog identity's profile stands for. `model` is the request's settled
-   * model (RequestModel), none where the document names none. A settled name that is no reference is refused as the
-   * caller's argument, or at the record that spelled it. Absent where every provider a session names is an identity
-   * of the plug-in's own.
+   * model (RequestModel), none where the document names none. A settled name that is no reference, or a selection
+   * its entry serves no request from, is refused as the caller's argument, or at the record that spelled it. Absent
+   * where every provider a session names is an identity of the plug-in's own.
    *
    * @throws {UnwritableDocumentError} no identity's profile serves the root's entry, by the root provider's path
    */

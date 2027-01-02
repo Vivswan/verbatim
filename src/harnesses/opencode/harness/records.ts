@@ -61,6 +61,9 @@ const MODEL_SEPARATOR = "/";
 /** The variant name the resolver reads as none (model-resolver.ts withVariant), the one the store fills on a session column naming none (session/info.ts fromRow). */
 export const DEFAULT_VARIANT = "default";
 
+// What every refusal of a model string that is no reference tail says of the spelling.
+const NO_REFERENCE = "is no model reference the harness reads: an id, then at most one #variant";
+
 /** Whether a text is a provider id the harness reads (config/model.ts ProviderID, the selection's): one without `/` or `#`, which a reference is split at, and not empty. */
 export const isProviderId: (text: string) => boolean = Schema.is(Selection.to.fields.providerID);
 
@@ -1065,36 +1068,38 @@ export function modelReference(text: string): MessageModel {
   };
 }
 
-// The detail every refusal of a model string that is no reference tail carries.
-function noReference(model: string): string {
-  return `${JSON.stringify(model)} is no model reference the harness reads: an id, then at most one #variant`;
-}
-
 /** The refusal of a model string that is no reference tail (modelReference), at the name of the record `holder` that spells it. */
 export function notReference(holder: string, model: string): UnwritableDocumentError {
-  return refusal(`${holder}.name`, noReference(model));
-}
-
-// The error for a model string given for the request (`--model`) that is no reference tail: a usage error, no document field's.
-function notReferenceGiven(model: string): Error {
-  return new Error(
-    `the model ${JSON.stringify(model)} given for the request is no model reference the harness reads: an id, then at most one #variant`,
-  );
+  return refusal(`${holder}.name`, `${JSON.stringify(model)} ${NO_REFERENCE}`);
 }
 
 /**
- * The refusal of the request's settled model that is no reference tail: a usage error where the caller gave it,
- * else the document's own at the field that spelled it, in the document's own coordinates (`original`), which a
- * reduction's remapping leaves as is.
+ * The refusal of the request's settled model, `fault` what is wrong with its spelling: a usage error naming the
+ * argument where the caller gave it, else the document's own at the field that spelled it, in the document's own
+ * coordinates (`original`), which a reduction's remapping leaves as is.
  */
-export function notReferenceRequested(model: RequestModel): Error {
-  if (model.source === "given") return notReferenceGiven(model.name);
+function refusedRequested(model: RequestModel, fault: string): Error {
+  const spelled = JSON.stringify(model.name);
 
-  return new UnwritableDocumentError(noReference(model.name), {
+  if (model.source === "given") {
+    return new Error(`the model ${spelled} given for the request ${fault}`);
+  }
+
+  return new UnwritableDocumentError(`${spelled} ${fault}`, {
     harness: HARNESS_NAME,
     path: model.path,
     original: true,
   });
+}
+
+/** The refusal of the request's settled model that is no reference tail (refusedRequested). */
+export function notReferenceRequested(model: RequestModel): Error {
+  return refusedRequested(model, NO_REFERENCE);
+}
+
+/** The refusal of the request's settled model as a selection the `provider` entry serves no request from (a variant the row lacks, a model typed outside chat or disabled), `why` the resolution's own words (refusedRequested). */
+export function unservedRequested(model: RequestModel, provider: string, why: string): Error {
+  return refusedRequested(model, `is no selection the ${provider} entry serves: ${why}`);
 }
 
 /** The refusal of a provider that is no provider id (isProviderId), at `path`. */

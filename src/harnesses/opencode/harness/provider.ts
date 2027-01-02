@@ -31,6 +31,7 @@ import { type ParseError, parse as parseJsonc, printParseErrorCode } from "jsonc
 import type { ModelMetadata } from "../../../atif/document/records.ts";
 import { CONNECTION_HEADERS } from "../../../recorder/records.ts";
 import { KEY_HEADERS } from "../../../request/records.ts";
+import { messageOf } from "../../../shared/error.ts";
 import { isFileSync, isPresent } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";
@@ -318,6 +319,28 @@ export interface Row {
   provider: DeepMutable<Snapshot["info"]>;
   models: Map<string, Listing>;
 }
+
+/**
+ * A selection resolved on its entry's row (resolveSelection): the selection's id, the configuration with the row
+ * laid (withRow), the row, and the id's listing with the variant applied (model-resolver.ts withVariant), the one
+ * resolution the entry and identity steps read.
+ */
+export interface SelectedListing {
+  readonly id: string;
+  readonly laid: Configuration;
+  readonly row: Row;
+  readonly found: ModelInfo;
+}
+
+/**
+ * What an entry makes of a selection (resolveSelection): the resolved listing, or why the selection runs under no
+ * request, in the resolution's own words: no such entry (`missing`), or one the entry serves no request from
+ * (`unserved`: typed outside chat, disabled, a variant the row lacks).
+ */
+export type Resolution =
+  | { readonly kind: "selected"; readonly selected: SelectedListing }
+  | { readonly kind: "missing"; readonly why: string }
+  | { readonly kind: "unserved"; readonly why: string };
 
 /** The endpoint a copilot listing's own package advertises to the plug-in's hook, handed to the vendor's route; none leaves the name to decide. */
 type Advertised = Parameters<typeof routeFor>[1];
@@ -974,18 +997,6 @@ export function refuseProjectOverrides(
   return dropped;
 }
 
-// A model no session's request takes: typed outside chat by the configuration or its listing (an embedding, an
-// image model), or disabled by the configuration (model.ts, runner/model.ts leave it out).
-function refuseUnserved(provider: string, id: string, found: Listing): void {
-  const type = found.type ?? CHAT;
-  if (type !== CHAT) {
-    throw new Error(`${provider}/${id} is typed ${type} there, which no session's request takes`);
-  }
-  if (!found.enabled) {
-    throw new Error(`${provider}/${id} is disabled there, which no session's request takes`);
-  }
-}
-
 // Whether a listing is one the harness's model list offers a session: an enabled chat model (model.ts).
 function servesChat(found: Listing | undefined): boolean {
   return found?.enabled === true && (found.type ?? CHAT) === CHAT;
@@ -1016,8 +1027,91 @@ export function unlistedVariant(listing: Listing, variant: string): string | und
 
     return undefined;
   } catch (error) {
-    return error instanceof Error ? error.message : String(error);
+    return messageOf(error);
   }
+}
+
+/**
+ * What `provider`'s entry makes of `selection` (selectionOf), resolved once: the row's listing with the variant
+ * applied, which the entry and identity steps read, or why the selection runs under no request, in the resolution's
+ * own words: no such entry in the configuration or the catalog; a model typed outside chat by the configuration or
+ * its listing (an embedding, an image model) or one the configuration disables (model.ts, runner/model.ts leave it
+ * out); a variant the row lacks (model-resolver.ts withVariant merges its settings, headers and body over the
+ * listing's, `default` naming none, and fails the harness before any request).
+ */
+export function resolveSelection(
+  provider: string,
+  selection: MessageModel,
+  configuration?: Configuration,
+): Resolution {
+  const { id, variant } = selection;
+  const laid = withRow(configuration ?? NO_CONFIGURATION, provider, id);
+  const row = overlaidRows(laid).get(provider);
+  if (row === undefined) {
+    const where = configuration === undefined ? "no configuration" : configuration.path;
+
+    return {
+      kind: "missing",
+      why: `no provider entry ${JSON.stringify(provider)}: ${where} names none and the catalog OpenCode ${OPENCODE_VERSION} carries has no such row`,
+    };
+  }
+
+  const listed = row.models.get(id) ?? defaultListing(provider, id);
+  const type = listed.type ?? CHAT;
+  if (type !== CHAT) {
+    return {
+      kind: "unserved",
+      why: `${provider}/${id} is typed ${type} there, which no session's request takes`,
+    };
+  }
+
+  if (!listed.enabled) {
+    return {
+      kind: "unserved",
+      why: `${provider}/${id} is disabled there, which no session's request takes`,
+    };
+  }
+
+  try {
+    const found = Effect.runSync(
+      withVariant(listed, variant === undefined ? undefined : VariantID.make(variant)),
+    );
+
+    return { kind: "selected", selected: { id, laid, row, found } };
+  } catch (error) {
+    return { kind: "unserved", why: messageOf(error) };
+  }
+}
+
+// The entry a resolved selection runs under. A listing with no package of its own takes the row's default for its
+// type, as the model service reads it (model.ts resolveTypeDefault: for a chat model the row's package, else the
+// openai-compatible entrypoint); the row the requests speak as is the provider's `canonical` over the model's own,
+// as the model service hands a model to the resolver (model.ts).
+function entryOf(provider: string, selected: SelectedListing): ProviderEntry {
+  const { id, laid, row, found } = selected;
+  const named =
+    found.package ??
+    resolveTypeDefault(
+      ProviderID.make(provider),
+      row.provider,
+      row.models.values(),
+      found.type ?? CHAT,
+    ).package;
+  const body = mergeOverlay(row.provider.body, found.body);
+  const canonical = row.provider.canonical ?? found.canonical;
+  const headers = configuredHeaders(laid, provider, id);
+
+  return {
+    id: provider,
+    package: nativePackage(named, provider),
+    modelID: found.modelID,
+    input: found.capabilities.input,
+    name: found.name,
+    ...(body === undefined ? {} : { body }),
+    ...(canonical === undefined ? {} : { canonical }),
+    ...(headers === undefined ? {} : { headers }),
+    model: found,
+  };
 }
 
 /**
@@ -1047,51 +1141,10 @@ export function providerEntryOf(
   model: string,
   configuration?: Configuration,
 ): ProviderEntry {
-  const { id, variant } = selectionOf(provider, model);
-  const laid = withRow(configuration ?? NO_CONFIGURATION, provider, id);
-  const row = overlaidRows(laid).get(provider);
-  if (row === undefined) {
-    const where = configuration === undefined ? "no configuration" : configuration.path;
-    throw new Error(
-      `no provider entry ${JSON.stringify(provider)}: ${where} names none and the catalog OpenCode ${OPENCODE_VERSION} carries has no such row`,
-    );
-  }
+  const resolution = resolveSelection(provider, selectionOf(provider, model), configuration);
+  if (resolution.kind !== "selected") throw new Error(resolution.why);
 
-  const listed = row.models.get(id) ?? defaultListing(provider, id);
-  refuseUnserved(provider, id, listed);
-  // The variant as the resolver applies one before any package loads (model-resolver.ts resolveModel: withVariant
-  // merges its settings, headers and body over the listing's, `default` naming none); a variant the listing lacks
-  // fails the harness before any request, so the resolver's own refusal stands here.
-  const found = Effect.runSync(
-    withVariant(listed, variant === undefined ? undefined : VariantID.make(variant)),
-  );
-  // A model with no package of its own takes the row's default for its type, as the model service reads it
-  // (model.ts resolveTypeDefault: for a chat model the row's package, else the openai-compatible entrypoint).
-  const named =
-    found.package ??
-    resolveTypeDefault(
-      ProviderID.make(provider),
-      row.provider,
-      row.models.values(),
-      found.type ?? CHAT,
-    ).package;
-  const body = mergeOverlay(row.provider.body, found.body);
-  // The row the requests speak as, read as the model service hands a model to the resolver (model.ts): the
-  // provider's `canonical` over the model's own.
-  const canonical = row.provider.canonical ?? found.canonical;
-  const headers = configuredHeaders(laid, provider, id);
-
-  return {
-    id: provider,
-    package: nativePackage(named, provider),
-    modelID: found.modelID,
-    input: found.capabilities.input,
-    name: found.name,
-    ...(body === undefined ? {} : { body }),
-    ...(canonical === undefined ? {} : { canonical }),
-    ...(headers === undefined ? {} : { headers }),
-    model: found,
-  };
+  return entryOf(provider, resolution.selected);
 }
 
 /**
@@ -1253,17 +1306,21 @@ function identityFor(provider: string, model: string, entry: ProviderEntry, wher
 }
 
 /**
- * The identity whose profile serves `model` under `provider`: a catalog row itself; a configured entry the profile
- * identity (PROFILE_IDENTITIES) whose catalog route for the model is the entry's package.
+ * The identity whose profile serves the selection `model` spells under `provider`, resolved as `selected`
+ * (resolveSelection): a catalog row itself; a configured entry the profile identity (PROFILE_IDENTITIES) whose
+ * catalog route for the model is the entry's package.
  *
- * @throws {Error} as `providerEntryOf`, or the entry speaks a package no profile identity speaks
+ * @throws {Error} the entry's package is no @opencode/ai entrypoint; it speaks a package no profile identity speaks;
+ *   an identity's own resolution of the model fails as identityFor probes it through providerEntryOf (its catalog
+ *   row types the id outside chat)
  */
 export function servedUnder(
   provider: string,
   model: string,
+  selected: SelectedListing,
   configuration: Configuration | undefined,
 ): string {
-  const entry = providerEntryOf(provider, model, configuration);
+  const entry = entryOf(provider, selected);
 
   return identityFor(provider, model, entry, configuration?.path ?? "the configuration");
 }
@@ -1275,8 +1332,9 @@ export function servedUnder(
  * the row's own resolution is the pinned one (withRow), a model a plug-in disables on the row enabled there as the
  * build's pin enables it. The package and the wire id are held under the bare id, the body under the selection.
  *
- * @throws {Error} as `servedUnder`, or the configuration gives the entry another package, another wire id or
- *   another body than the serving row does
+ * @throws {Error} as `providerEntryOf` (a malformed reference, no such entry, a model the entry serves no request
+ *   from, a variant the row lacks) and as `servedUnder`, or the configuration gives the entry another package,
+ *   another wire id or another body than the serving row does
  */
 export function builtEntry(
   provider: string,

@@ -29,7 +29,11 @@ import { Slug } from "@opencode/core/util/slug";
 import { Identifier } from "@opencode/schema/identifier";
 import { Session } from "@opencode/schema/session";
 import { attempt, omit } from "es-toolkit";
-import { modelOf, rootModelProvider } from "../../../atif/document/model.ts";
+import {
+  modelOf,
+  rootModelProvider,
+  UnwritableDocumentError,
+} from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -1372,12 +1376,37 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 }
 
 /**
+ * The provider the request's settled model runs under where the document names none (providerFor), refused where
+ * the request settled the model: the caller's argument at the agent's record it goes on, the document's own at the
+ * record that spelled it, in the document's own coordinates (`original`), which a reduction's remapping leaves as is.
+ *
+ * @throws {UnwritableDocumentError} as `providerFor`
+ */
+function settledProvider(model: RequestModel, configuration: Configuration | undefined): string {
+  if (model.source === "given") {
+    return providerFor(model.name, fieldPath("agent", "model"), configuration);
+  }
+
+  try {
+    return providerFor(model.name, model.holder, configuration);
+  } catch (error) {
+    if (!(error instanceof UnwritableDocumentError)) throw error;
+
+    throw new UnwritableDocumentError(error.why, {
+      harness: error.harness,
+      path: error.path,
+      original: true,
+    });
+  }
+}
+
+/**
  * The document with its trajectories under the providers the store writes them under, read as the launcher would
  * launch it: each walked trajectory's agent model, else each of its agent steps' models, resolved where one names no
  * provider as the writer resolves them (withProvider), and a root with no agent model and no step naming one given
  * the request's `model` under the provider it resolves to. A model naming no provider that no entry lists is refused by its own path, as
- * the walk refuses it; the request's model resolving to none is refused the same, the one source of a provider the
- * document has. A workspace whose project file sets any key but `$schema` is refused before any of it.
+ * the walk refuses it; the request's model resolving to none is refused where the request settled it, the one
+ * source of a provider the document has. A workspace whose project file sets any key but `$schema` is refused before any of it.
  *
  * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, or the root's provider is one
  *   the launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no package
@@ -1419,10 +1448,7 @@ export function underProviders(
 
     const agent = {
       ...entry.trajectory.agent,
-      model: {
-        name: model.name,
-        provider: providerFor(model.name, fieldPath("agent", "model"), configuration),
-      },
+      model: { name: model.name, provider: settledProvider(model, configuration) },
     };
     resolved = {
       ...resolved,

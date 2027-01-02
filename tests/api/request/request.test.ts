@@ -1405,6 +1405,49 @@ test("a root model no entry lists is refused by its own path, not by a later res
   expect(await refusal(true)).toEqual(expected);
 });
 
+// A variant the row lacks is refused at the field that spelled it, with the drop and without: a document with no
+// agent model, the provider lent by a response, and a later user step naming the variant is refused at that step's
+// name, never at the response's provider (which the refusal once named, moved by the drop); a variant given for
+// the request is refused as the argument.
+test("a variant the row lacks is refused at the field that spelled it, with the drop and without, and one given for the request as the argument", async () => {
+  using cache = cacheScope();
+  await writeProfile(cache.root, OPENCODE_PROFILE);
+  const spelled = setInUnsafe(
+    document("probe-variant", [
+      { source: "system", content: [{ type: "text", text: "Rules." }] },
+      userStep("One."),
+      { ...agentStep("Two."), model: { name: "mai-code-2", provider: "github-copilot" } },
+      { ...userStep("Three."), model: { name: "mai-code-2#bogus" } },
+    ]),
+    ["trajectories", 0, "trajectory", "agent"],
+    { name: "verbatim-probe", version: "0" },
+  );
+  const atif = join(fx.work, "unlisted-variant.atif.jsonl");
+  await writeFile(atif, atifText(spelled));
+
+  const unlisted = {
+    path: "steps[3].model.name",
+    why: '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  };
+  for (const dropUnsupported of [false, true]) {
+    const refused = request({ harness: OPENCODE, atif, turn: TURN, dropUnsupported });
+    await expect(refused).rejects.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refused).rejects.toMatchObject(unlisted);
+  }
+  // The argument's refusal is a usage error, never the document's fault: the CLI exits differently by the class.
+  const argued = request({
+    harness: OPENCODE,
+    atif,
+    turn: TURN,
+    dropUnsupported: true,
+    model: "mai-code-2#bogus",
+  });
+  await expect(argued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+  await expect(argued).rejects.toThrow(
+    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  );
+});
+
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
 // drop the failure carries the dropped fields, as the write's own failure would, its type kept; with nothing dropped
 // (fresh, the control) it carries none.
