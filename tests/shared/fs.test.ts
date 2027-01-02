@@ -106,8 +106,9 @@ test.each([
   expect(beside(document, "blobs/x")).toBe(sibling);
 });
 
-// The spellings the writer's own tests never reach: nothing, the root, and a dot segment name no entry, and a name
-// that begins with dots is a name, not a dot segment.
+// The writer's own tests refuse `out/.` and `out/..` under a matcher that takes the missing-name refusal and the
+// directory refusal alike, so the spellings are told apart here: nothing, the root, and a dot segment name no entry,
+// and a name that begins with dots is a name, not a dot segment.
 test("hasLastComponent reads an empty path, the root, and a dot segment as no name, and a name of leading dots as a name", () => {
   const spellings = {
     "": false,
