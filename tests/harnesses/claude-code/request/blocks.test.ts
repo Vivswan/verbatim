@@ -241,6 +241,9 @@ function withSnapshot(fields: JsonObject): RowEdit {
       : attachment;
 }
 
+/** The fixture's instructions attachment row, the row a refusal of its stored files names. */
+const INSTRUCTIONS_ROW = "00000000-0000-4000-8000-000000000004";
+
 const STORED_PROJECT = {
   path: `${WORKSPACE}/CLAUDE.md`,
   type: "Project",
@@ -1134,12 +1137,16 @@ test("a stored instructions entry without its content, or a files field that is 
       withFiles([STORED_PROJECT, { path: "/home/example/x.md", type: "User" }]),
     );
     expect(() => derivedAt(short, placement)).toThrow(
-      /instructions row [0-9a-f-]+: files\[1\]\.content: a required property/,
+      new Error(
+        `the session's instructions row ${INSTRUCTIONS_ROW}: files[1].content: a required property, outside the store's row shape`,
+      ),
     );
 
     const bad = await written(home, withFiles("bad"));
     expect(() => derivedAt(bad, placement)).toThrow(
-      /instructions row [0-9a-f-]+: files: must be array/,
+      new Error(
+        `the session's instructions row ${INSTRUCTIONS_ROW}: files: must be array, outside the store's row shape`,
+      ),
     );
   });
 });
