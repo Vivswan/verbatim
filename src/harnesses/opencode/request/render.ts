@@ -12,16 +12,15 @@ import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message";
 import { type Capabilities, Ref } from "@opencode/schema/model";
 import type { Info as SessionRow } from "@opencode/schema/session-message";
 import { Schema } from "effect";
-import type { Profile } from "../../../profile/store/records.ts";
 import type { Origin } from "../../../request/records.ts";
-import type { JsonObject } from "../../../shared/json.ts";
-import type { AdmittedAgentStep, AdmittedUserStep } from "../session/admitted.ts";
-import { assistantRow, idleRow, settledRow, userRow } from "../session/write.ts";
 
 const decodeRef = Schema.decodeUnknownSync(Ref);
 
 /** A canonical message, as `Message.make` builds one. */
 type Canonical = ReturnType<typeof Message.make>;
+
+/** A session row as the writer builds it for a step (write.ts userRow, assistantRow, idleRow), what the package's builders and its prompt estimate read. */
+export type Row = Record<string, unknown>;
 
 /** How a built message's rendered messages are named: by one fixed origin, or by the step's calls rule (callsOrigin) over the calls and texts each rendered message holds. */
 export type Naming = { readonly fixed: Origin } | { readonly calls: number };
@@ -39,12 +38,11 @@ export interface RowDefaults {
   readonly pinned: string;
 }
 
-/** What a row replays under (to-llm-message.ts toLLMMessages): the request's model under the provider entry `pinned`, the key its protocol reads native data by, and the profile whose exemplars the rows take. */
+/** What a row replays under (to-llm-message.ts toLLMMessages): the request's model under the provider entry `pinned` and the key its protocol reads native data by. */
 export interface Replay {
   readonly model: string;
   readonly pinned: string;
   readonly key: string;
-  readonly profile: Profile;
 }
 
 /** What a request's media are judged by (session/model-request.ts unsupportedParts): the input modalities the model's entry takes, the provider its entrypoint is served by, and the language API it speaks (`model.api.name`). */
@@ -62,8 +60,13 @@ export interface AgentBuilt {
 
 // The builders read a row's stored fields alone (its text and files, its parts, model, error and finish), so the
 // writer's row data goes in as the store's decoded row.
-function sessionRow(data: Record<string, unknown>): SessionRow {
+function sessionRow(data: Row): SessionRow {
   return data as unknown as SessionRow;
+}
+
+/** The capabilities a request's media are judged by (session/model-request.ts unsupportedParts): tools, the input modalities the entry takes, text out. */
+export function capabilitiesOf(takes: Takes): Capabilities {
+  return { tools: true, input: takes.input, output: ["text"] };
 }
 
 function estimateContent(parts: Canonical["content"]): number {
@@ -80,7 +83,7 @@ function built(message: Canonical, naming: Naming): Built {
  * protocol's native key, under which a response's own data replays, the entry's name where a row carries none.
  */
 export function rowsBuilt(
-  rows: readonly Record<string, unknown>[],
+  rows: readonly Row[],
   model: string,
   pinned: string,
   naming: Naming,
@@ -92,42 +95,20 @@ export function rowsBuilt(
 }
 
 /** A person's turn as the harness builds it over the step's row (to-llm-message.ts userContent): nothing where the row has no content, as the harness sends no message for it. */
-export function userBuilt(
-  step: AdmittedUserStep,
-  stepId: number,
-  replay: Replay,
-): Built | undefined {
+export function userBuilt(row: Row, stepId: number, replay: Replay): Built | undefined {
   const { model, pinned, key } = replay;
 
-  return rowsBuilt(
-    [userRow(step)],
-    model,
-    pinned,
-    { fixed: { from: "step", step: stepId } },
-    key,
-  )[0];
+  return rowsBuilt([row], model, pinned, { fixed: { from: "step", step: stepId } }, key)[0];
 }
 
 /**
  * A response as the harness builds it over the step's row and its parts (to-llm-message.ts assistant): its own
- * message where it keeps a meaningful part, then the tool messages of the calls it ran locally; `settled` says the
- * resume settles the row first (derive.ts settledAt), its unfinished calls answering as the harness's abort.
+ * message where it keeps a meaningful part, then the tool messages of the calls it ran locally. The row is the one
+ * the harness reads, settled on resume where the settlement reaches it (derive.ts readRow).
  */
-export function agentBuilt(
-  step: AdmittedAgentStep,
-  stepId: number,
-  replay: Replay,
-  settled: boolean,
-): AgentBuilt {
-  const { model, pinned, key, profile } = replay;
-  const row = assistantRow(step, profile);
-  const messages = rowsBuilt(
-    [settled ? settledRow(row) : row],
-    model,
-    pinned,
-    { calls: stepId },
-    key,
-  );
+export function agentBuilt(row: Row, stepId: number, replay: Replay): AgentBuilt {
+  const { model, pinned, key } = replay;
+  const messages = rowsBuilt([row], model, pinned, { calls: stepId }, key);
 
   return {
     assistant: messages.find((made) => made.message.role === "assistant"),
@@ -136,17 +117,17 @@ export function agentBuilt(
 }
 
 /**
- * An entry of a holder's idle list as the harness replays it (to-llm-message.ts modelSwitched): one effort note for
- * a model-switched row whose model and previous both name the request's model (`model` under the entry `pinned`)
- * with variants that ask an effort; nothing for any other entry.
+ * A switch row of a holder's idle list as the harness replays it (to-llm-message.ts modelSwitched): one effort note
+ * for a model-switched row whose model and previous both name the request's model (`model` under the entry
+ * `pinned`) with variants that ask an effort; nothing for any other row.
  */
 export function switchedBuilt(
-  entry: JsonObject,
+  row: Row,
   model: string,
   pinned: string,
   origin: Origin,
 ): Built | undefined {
-  return rowsBuilt([idleRow(entry)], model, pinned, { fixed: origin })[0];
+  return rowsBuilt([row], model, pinned, { fixed: origin })[0];
 }
 
 /** A message of one text under a fixed origin: the turn, a compaction prompt, a checkpoint. */
@@ -162,11 +143,10 @@ export function textBuilt(value: string, origin: Origin): Built {
  * step's message and a replayed window's message alike, a changed one counted again under its own naming.
  */
 export function prepared(history: readonly Built[], takes: Takes): Built[] {
-  const capabilities: Capabilities = { tools: true, input: takes.input, output: ["text"] };
   const messages = boundMedia(
     unsupportedParts(
       history.map((made) => made.message),
-      capabilities,
+      capabilitiesOf(takes),
       takes.provider,
       takes.api,
     ),

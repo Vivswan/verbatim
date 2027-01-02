@@ -448,7 +448,7 @@ function freeformFieldOf(name: string, history: readonly Built[]): string {
   return "input";
 }
 
-/** The schema the compiler declares a custom tool over: its one free-form string field, required (openai-freeform.ts resolve reads the field off it); the estimate counts the same schema (derive.ts toolText). */
+/** The schema the compiler declares a custom tool over: its one free-form string field, required (openai-freeform.ts resolve reads the field off it); the estimate counts the same schema (derive.ts definitionOf). */
 export function freeformSchema(field: string): JsonObject {
   return { type: "object", properties: { [field]: { type: "string" } }, required: [field] };
 }

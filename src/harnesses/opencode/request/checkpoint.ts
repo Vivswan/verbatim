@@ -7,15 +7,20 @@
 import { NativeWindow } from "@opencode/core/session/history";
 import { Option, Schema } from "effect";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
-import { type Built, rowsBuilt } from "./render.ts";
+import { type Built, type Row, rowsBuilt } from "./render.ts";
 
 // A provider compaction's window decodes as the harness reads it (history.ts NativeWindow): canonical messages
 // stored as JSON, a legacy metadata key renamed.
 const decodeWindow = Schema.decodeUnknownOption(NativeWindow);
 
-/** What a completed compaction renders: its messages, a replayed window marked `native`, or nothing where the harness passes it over. */
+/** What a completed compaction renders: the row the harness reads and its messages, a replayed window marked `native`, or nothing where the harness passes it over. */
 export type Checkpoint =
-  | { readonly kind: "messages"; readonly built: readonly Built[]; readonly native: boolean }
+  | {
+      readonly kind: "messages";
+      readonly row: Row;
+      readonly built: readonly Built[];
+      readonly native: boolean;
+    }
   | { readonly kind: "skipped" };
 
 /** A completed compaction as the derive reads it: the step's summary, the text it kept, the record's fields that stay with that summary (write.ts compactionRetained), and the request's model under its provider entry. */
@@ -64,5 +69,5 @@ export function checkpointOf(input: CheckpointInput): Checkpoint {
   };
   const built = rowsBuilt([row], model, pinned, { fixed: { from: "step", step: stepId } });
 
-  return { kind: "messages", built, native: window !== undefined };
+  return { kind: "messages", row, built, native: window !== undefined };
 }

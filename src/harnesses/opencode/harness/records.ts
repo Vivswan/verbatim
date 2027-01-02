@@ -8,6 +8,8 @@ import { modelTools } from "@opencode/core/tool/model-policy";
 import { Selection } from "@opencode/schema/config/model";
 import { FinishReason } from "@opencode/schema/llm";
 import { type Model, Ref } from "@opencode/schema/model";
+import { ToolStateRunning, ToolStateStreaming } from "@opencode/schema/session-message";
+import { TokenUsage } from "@opencode/schema/token-usage";
 import { Schema } from "effect";
 import { markedContent, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import {
@@ -75,6 +77,13 @@ export const MESSAGE_FINISHES = FinishReason.literals;
 
 /** The tool states a call sits in before it ran to an end (2.7.0); a call read in one is written back in it. */
 export const UNFINISHED_STATES = ["streaming", "running"] as const;
+
+// The two unfinished states by the schema's own shapes (session-message.ts ToolStateStreaming, ToolStateRunning).
+const isStreaming = Schema.is(ToolStateStreaming);
+const isRunning = Schema.is(ToolStateRunning);
+
+// A message's usage by the schema's own shape (token-usage.ts Info): the five counts, each finite.
+const isTokens = Schema.is(TokenUsage.Info);
 
 // What the harness settles an unfinished call to on resume (runner/llm.ts settleStaleToolCalls).
 
@@ -750,19 +759,16 @@ export function storedToolState(action: Action): JsonObject {
  * requires (2.7.0 ToolStateRunning).
  */
 export function unfinishedAs(state: JsonObject): (typeof UNFINISHED_STATES)[number] | undefined {
-  if (state.status === "streaming")
-    return typeof state.input === "string" ? "streaming" : undefined;
-  if (state.status === "running") {
-    return isJsonObject(state.input) && isJsonObject(state.metadata) ? "running" : undefined;
-  }
+  if (isStreaming(state)) return "streaming";
+  if (isRunning(state)) return "running";
 
   return undefined;
 }
 
 /**
  * Whether the store holds a response with no completion time, which the harness settles on resume before it replays
- * anything (runner/llm.ts drain). Each unfinished call becomes the abort naming the tool (`settledToolState`), and
- * the row's finish and error the abort `Step interrupted`, whatever it held (message-updater.ts step.failed).
+ * anything (runner/llm.ts drain): each unfinished call fails with the abort naming the tool, then the row with the
+ * abort `Step interrupted`, whatever it held (write.ts settledRow).
  *
  * The writer takes the completion time from the step's end time. The settlement reaches the rows at or after the
  * latest completed compaction, which the caller judges.
@@ -772,7 +778,7 @@ export function incompleteResponse(step: Step): boolean {
 }
 
 /** The error the harness settles an unfinished call to on resume (runner/llm.ts settleStaleToolCalls): the abort naming the tool, a subagent's naming the child session its running metadata holds, where it names one. */
-function interruptedError(
+export function interruptedError(
   name: string,
   metadata: unknown,
 ): { readonly type: string; readonly message: string } {
@@ -783,34 +789,6 @@ function interruptedError(
       : "";
 
   return { type: ABORTED_TYPE, message: `${INTERRUPTED}: ${name}${child}` };
-}
-
-/**
- * A stored tool state as the settlement on resume leaves an unfinished one (message-updater.ts tool.failed): an
- * error state over the input, a streaming text as an empty object, a running state's metadata read and kept where
- * it holds any (settleStaleToolCalls reads a running state's alone); nothing for a state that is not unfinished.
- */
-export function settledToolState(name: string, state: JsonObject): JsonObject | undefined {
-  const unfinished = unfinishedAs(state);
-  if (unfinished === undefined) return undefined;
-
-  const metadata = unfinished === "running" ? state.metadata : undefined;
-  const kept = isJsonObject(metadata) && Object.keys(metadata).length > 0;
-
-  return {
-    status: "error",
-    input: unfinished === "streaming" ? {} : (state.input ?? {}),
-    error: interruptedError(name, metadata),
-    ...(kept ? { metadata } : {}),
-  };
-}
-
-function isTokens(value: unknown): value is MessageTokens {
-  if (!isJsonObject(value) || !isJsonObject(value.cache)) return false;
-
-  return [value.input, value.output, value.reasoning, value.cache.read, value.cache.write].every(
-    (count) => typeof count === "number",
-  );
 }
 
 /** The usage a message's record kept as read: its tokens and its cost, each only where the row carried one. */

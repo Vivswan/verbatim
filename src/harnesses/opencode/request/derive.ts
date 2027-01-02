@@ -15,6 +15,7 @@ import {
   buildPrompt,
   calculateCeiling,
   type Estimate,
+  estimatePrompt,
   promptTokens,
 } from "@opencode/core/session/compaction";
 import { outputLimit, WINDOW_HEADROOM } from "@opencode/core/session/model-request";
@@ -22,7 +23,6 @@ import { kept as keptStored, messageToText } from "@opencode/core/session/recent
 import { render as renderGuidance } from "@opencode/core/session/system-prompt";
 import { estimate as estimateTokens } from "@opencode/core/util/token";
 import { Permission } from "@opencode/schema/permission";
-import { total } from "@opencode/schema/token-usage";
 import { Option, Schema } from "effect";
 import { modelOf, rootModelProvider, stepIdAt } from "../../../atif/document/model.ts";
 import type { Trajectory } from "../../../atif/document/records.ts";
@@ -57,7 +57,13 @@ import type { RequestProfiles } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
 import { rootIndex } from "../../contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
-import { type Discovered, discoveryOf, HOME_PATHS, type Skill } from "../discovery/discovery.ts";
+import {
+  type Discovered,
+  discoveryOf,
+  HOME_PATHS,
+  type ProjectRoot,
+  type Skill,
+} from "../discovery/discovery.ts";
 import {
   builtEntry,
   CONFIG_PATH,
@@ -97,11 +103,14 @@ import type {
 import { GIT_CONFIGURATION_PATHS } from "../session/project.ts";
 import {
   admitted,
+  assistantRow,
   compactionRetained,
+  idleRow,
   recentRow,
   sessionModelColumn,
   sessionModelSpelling,
   settledRow,
+  userRow,
   writtenProjectId,
 } from "../session/write.ts";
 import { checkpointOf } from "./checkpoint.ts";
@@ -109,8 +118,10 @@ import { layoutOrigins } from "./layout.ts";
 import {
   agentBuilt,
   type Built,
+  capabilitiesOf,
   prepared,
   type Replay,
+  type Row,
   type RowDefaults,
   switchedBuilt,
   type Takes,
@@ -320,6 +331,18 @@ interface Frame {
   readonly tools: readonly Tool[];
 }
 
+/** What a prompt is sized under beside its rows and frame (compaction.ts estimatePrompt): the request's model under its entry with its protocol's key, and the media it takes. */
+interface Sizing {
+  readonly replay: Replay;
+  readonly takes: Takes;
+}
+
+/** The context the package sizes a prompt from (session/context.ts Loaded). */
+type Loaded = Parameters<typeof estimatePrompt>[0];
+
+/** A tool as the package's estimate counts it (compaction.ts estimateTool): a definition's name, description and schema. */
+type Definition = Loaded["tools"]["definitions"][number];
+
 /**
  * What a rendered message is to its step: a response's `reply`, the one its usage counted; the step's `own` message
  * otherwise (a person's, a checkpoint, the turn's); a tool `result`; or a switch row's `note`, no message of the
@@ -332,13 +355,6 @@ interface Rendered {
   readonly step: number;
   readonly built: Built;
   readonly kind: RenderedKind;
-}
-
-/** The response the harness measures the prompt by: its usage, and whether it ran as this request would. */
-interface Anchor {
-  readonly index: number;
-  readonly measured: number;
-  readonly matching: boolean;
 }
 
 /** The prompt's size as the harness takes it; `matching` says the usage stands for this request's own size. */
@@ -838,14 +854,54 @@ function preparedEntries(entries: readonly Rendered[], takes: Takes): Rendered[]
   return entries.map((entry, index) => ({ ...entry, built: made[index] ?? entry.built }));
 }
 
-// The system blocks and the tools as the harness counts them (compaction.ts estimateRequest). The schema counted is
-// the one the live body carries for a function tool, and the one-field schema the compiler declares a custom tool
-// over (wire.ts freeformSchema); either may differ from the harness's own by a few characters.
-function estimateFrame(frame: Frame): number {
-  const system = frame.system.reduce((sum, text) => sum + estimateTokens(text), 0);
-  const tools = frame.tools.reduce((sum, tool) => sum + estimateTokens(toolText(tool)), 0);
+// A live body's tool as the package's estimate takes it: a function's own schema; for a custom tool the one-field
+// schema the compiler declares it over (wire.ts freeformSchema), under the field's fallback name, the session's own
+// counting for little and being unknown here. Either may differ from the harness's own by a few characters.
+function definitionOf(tool: Tool): Definition {
+  if (tool.type === "function") {
+    return {
+      type: "tool",
+      name: tool.name,
+      description: tool.description ?? "",
+      inputSchema: tool.parameters,
+    } as Definition;
+  }
 
-  return system + tools;
+  return {
+    type: "tool",
+    name: String(tool.body.name ?? ""),
+    description: String(tool.body.description ?? ""),
+    inputSchema: freeformSchema("input"),
+  } as Definition;
+}
+
+// The context the package sizes a prompt from, as far as the estimate reads it. Each row gets an id: the estimate
+// tells the measured response's own message from the rest by it. The first block goes in as the agent's prompt, the
+// rest as the sources the package joins; with no first block the package would count its own default prompt
+// (model-request.ts baseTranscript), so that body is refused.
+function loadedOf(sizing: Sizing, rows: readonly Row[], frame: Frame): Loaded {
+  const { replay, takes } = sizing;
+  const [prompt, ...sources] = frame.system;
+  if (prompt === undefined || prompt === "") {
+    throw new Error("the live body carries no system block to size the prompt by");
+  }
+
+  return {
+    messages: rows.map((row, index) => ({ ...row, id: String(index) })),
+    model: {
+      ref: { providerID: replay.pinned, id: replay.model },
+      capabilities: capabilitiesOf(takes),
+      model: { provider: takes.provider, api: { name: takes.api, metadataKey: replay.key } },
+    },
+    tools: { definitions: frame.tools.map(definitionOf) },
+    agent: { info: { system: prompt } },
+    initial: sources.map((text, index) => ({ key: String(index), text })),
+  } as unknown as Loaded;
+}
+
+// The system blocks and the tools as the harness counts them: the package's own estimate over the frame alone.
+function estimateFrame(sizing: Sizing, frame: Frame): number {
+  return estimatePrompt(loadedOf(sizing, [], frame)).estimated;
 }
 
 // The ceiling the harness compacts at, the package's own over the pinned limits under no configured buffer, which
@@ -882,7 +938,8 @@ interface StepRows {
 
 /**
  * The index the harness settles incomplete responses from on resume (history.ts incompleteAssistants: the rows at
- * or after the latest completed compaction, rendered or not), -1 with no completed compaction.
+ * or after the latest completed compaction, rendered or not), -1 with no completed compaction. The package exports
+ * that read over its database and a session id, which the derive has not, so the rule is spelled here.
  */
 function settledFromOf(steps: readonly AdmittedStep[]): number {
   return steps.findLastIndex((step) => step.kind === "compaction" && step.outcome === "completed");
@@ -904,6 +961,13 @@ interface Boundary {
 type RecentMessage = Parameters<typeof messageToText>[0];
 type StoredCompaction = Parameters<typeof keptStored>[0];
 
+// A step's row as the harness reads it: a response's settled on resume where the settlement reaches it, any other
+// as the writer builds it. A stored compaction's kept steps precede the settlement's reach; a new compaction's tail
+// does not.
+function readRow(rows: StepRows, index: number, row: Row): Row {
+  return settledAt(rows, index) ? settledRow(row) : row;
+}
+
 // One step as the recent part of a checkpoint shows it: the package's own rendering (recent-text.ts messageToText)
 // over the row the writer builds for the step. The row's identity columns are not among what the recent part
 // reads, so the writer's row stands for the message.
@@ -911,12 +975,9 @@ function recentText(rows: StepRows, index: number): string {
   const step = rows.steps[index];
   if (step === undefined) return "";
 
-  const row = recentRow(step, rows.profile);
-  // A stored compaction's kept steps precede the settlement's reach; a new compaction's tail, sized by this text,
-  // does not.
-  const settled = settledAt(rows, index) ? settledRow(row) : row;
+  const row = readRow(rows, index, recentRow(step, rows.profile));
 
-  return messageToText(settled as RecentMessage);
+  return messageToText(row as RecentMessage);
 }
 
 /**
@@ -942,8 +1003,9 @@ function keptText(rows: StepRows, index: number): string {
     .join(CHECKPOINT_ENTRY_SEPARATOR);
 }
 
-/** What a compaction step leaves of the history: its entries, and whether they are a replayed window. */
+/** What a compaction step leaves of the history: the checkpoint's row, its entries, and whether they are a replayed window. */
 interface CompactionEntries {
+  readonly row: Row;
   readonly entries: Rendered[];
   readonly native: boolean;
 }
@@ -971,6 +1033,7 @@ function compactionEntries(
   if (checkpoint.kind === "skipped") return undefined;
 
   return {
+    row: checkpoint.row,
     entries: checkpoint.built.map((built) => ({ step: index, built, kind: "own" })),
     native: checkpoint.native,
   };
@@ -996,66 +1059,75 @@ interface HistoryInput {
 
 /** The history as the harness builds it: the messages, each with its step, and the boundary they start from. */
 interface History {
+  /** The rows the harness reads from the boundary (history.ts), the checkpoint's first, whether or not each renders. */
+  readonly loaded: Row[];
   readonly rendered: Rendered[];
   readonly boundary: Boundary | undefined;
 }
 
+// A holder's switch list as the rows the harness stores for it (idleRow), in the list's order.
+function idleRowsOf(entries: unknown): Row[] {
+  return Array.isArray(entries) ? entries.filter(isJsonObject).map(idleRow) : [];
+}
+
 // The effort notes of a holder's switch rows (switchedBuilt), in the rows' order, each on `step` under `origin`.
 function switchedNotes(
-  rows: unknown,
+  rows: readonly Row[],
   input: HistoryInput,
   step: number,
   origin: Origin,
 ): Rendered[] {
-  if (!Array.isArray(rows)) return [];
-
   return rows.flatMap((row): Rendered[] => {
-    const built = isJsonObject(row)
-      ? switchedBuilt(row, input.model, input.defaults.pinned, origin)
-      : undefined;
+    const built = switchedBuilt(row, input.model, input.defaults.pinned, origin);
 
     return built === undefined ? [] : [{ step, built, kind: "note" }];
   });
 }
 
-/** The messages as the harness builds them: a completed compaction that renders folds everything before it into its checkpoint and is the boundary; one that is skipped is no boundary and leaves the earlier messages. */
+/** The messages as the harness builds them, with the rows they are built over: a completed compaction that renders folds everything before it into its checkpoint and is the boundary; one that is skipped is no boundary and leaves the earlier messages. */
 export function renderHistory(input: HistoryInput): History {
   const { root, model, key, defaults, profile } = input;
   const rows = rowsOf(input);
-  const replay: Replay = { model, pinned: defaults.pinned, key, profile };
+  const replay: Replay = { model, pinned: defaults.pinned, key };
   const header = verbatimExtension("trajectory", root.entry.trajectory)?.record;
   // The rows replay in the store's order (history.ts): the header's leading switch rows before every step, a
   // step's after its own messages.
-  let rendered: Rendered[] = switchedNotes(
-    isJsonObject(header) ? header.leading_idle : undefined,
-    input,
-    -1,
-    { from: "injected", kind: "model-switched" },
-  );
+  let loaded: Row[] = idleRowsOf(isJsonObject(header) ? header.leading_idle : undefined);
+  let rendered: Rendered[] = switchedNotes(loaded, input, -1, {
+    from: "injected",
+    kind: "model-switched",
+  });
   let boundary: Boundary | undefined;
   root.steps.forEach((step, index) => {
     const stepId = stepIdAt(root.entry, index);
-    const notes = switchedNotes(step.record.idle, input, index, { from: "step", step: stepId });
+    const idle = idleRowsOf(step.record.idle);
+    const notes = switchedNotes(idle, input, index, { from: "step", step: stepId });
     switch (step.kind) {
       case "compaction": {
         const checkpoint = compactionEntries(input, rows, step, index, stepId);
         if (checkpoint !== undefined) {
+          loaded = [checkpoint.row];
           rendered = checkpoint.entries;
           boundary = { index, native: checkpoint.native };
         }
+        loaded.push(...idle);
         rendered.push(...notes);
 
         return;
       }
       case "user": {
-        const built = userBuilt(step, stepId, replay);
+        const row = userRow(step);
+        const built = userBuilt(row, stepId, replay);
+        loaded.push(row, ...idle);
         if (built !== undefined) rendered.push({ step: index, built, kind: "own" });
         rendered.push(...notes);
 
         return;
       }
       case "agent": {
-        const { assistant, results } = agentBuilt(step, stepId, replay, settledAt(rows, index));
+        const row = readRow(rows, index, assistantRow(step, profile));
+        const { assistant, results } = agentBuilt(row, stepId, replay);
+        loaded.push(row, ...idle);
         if (assistant !== undefined) {
           rendered.push({ step: index, built: assistant, kind: "reply" });
         }
@@ -1070,34 +1142,27 @@ export function renderHistory(input: HistoryInput): History {
   });
   // The move's switch is stored after every row, so its note ends the history at the turn's own index.
   if (input.moved !== undefined) {
+    const moved = idleRowsOf([input.moved]);
+    loaded.push(...moved);
     rendered.push(
-      ...switchedNotes([input.moved], input, root.steps.length, {
+      ...switchedNotes(moved, input, root.steps.length, {
         from: "injected",
         kind: "model-switched",
       }),
     );
   }
 
-  return { rendered, boundary };
+  return { loaded, rendered, boundary };
 }
 
-// The prompt's size by a response the provider counted (compaction.ts hasMeasuredPrompt, estimatePrompt): one the
-// writer files under the pinned entry (the row's model, as the walk admitted it), without an error, the abort a
-// settled response gets on resume included (settledAt; measured: such a response at the ceiling drew a plain
-// turn), with prompt tokens (the package's own promptTokens), measured as the row's five counts added (the
-// schema's own total); nothing for any other response.
-function measuredOf(
-  step: AdmittedAgentStep,
-  defaults: RowDefaults,
-  settled: boolean,
-): number | undefined {
-  if (settled || step.error !== undefined || step.step.metrics === undefined) return undefined;
+// Whether a response is one the provider counted the prompt by (compaction.ts hasMeasuredPrompt, which the package
+// keeps to itself): one the writer files under the pinned entry (the row's model, as the walk admitted it), without
+// an error, the abort a settled response gets on resume included (settledAt; measured: such a response at the
+// ceiling drew a plain turn), with prompt tokens (the package's own promptTokens).
+function measuresPrompt(step: AdmittedAgentStep, defaults: RowDefaults, settled: boolean): boolean {
+  if (settled || step.error !== undefined || step.step.metrics === undefined) return false;
 
-  const tokens = tokensOf(step.step);
-  const prompt = promptTokens(tokens);
-  if (prompt <= 0 || step.model.providerID !== defaults.pinned) return undefined;
-
-  return total(tokens);
+  return promptTokens(tokensOf(step.step)) > 0 && step.model.providerID === defaults.pinned;
 }
 
 // A counted response stands for the compaction request's own size only while its model, variant, and agent are
@@ -1118,61 +1183,44 @@ function isMatching(
   );
 }
 
-/** The last counted response after `from`, its usage, and whether it ran as this request would. */
-function anchorOf(
+/** Whether the last counted response after `from` ran as this request would (compaction.ts measuredPrompt, which the package keeps to itself); false where none counted. */
+function anchorMatches(
   steps: readonly AdmittedStep[],
   from: number,
   selection: MessageModel,
   defaults: RowDefaults,
-): Anchor | undefined {
+): boolean {
   const rows = { steps, settledFrom: settledFromOf(steps) };
   for (let index = steps.length - 1; index > from; index -= 1) {
     const step = steps[index];
     if (step === undefined || step.kind !== "agent") continue;
-
-    const measured = measuredOf(step, defaults, settledAt(rows, index));
-    if (measured === undefined) continue;
-
-    return { index, measured, matching: isMatching(step, selection, defaults) };
+    if (measuresPrompt(step, defaults, settledAt(rows, index))) {
+      return isMatching(step, selection, defaults);
+    }
   }
 
-  return undefined;
+  return false;
 }
 
-// The prompt's size as the harness takes it (compaction.ts estimatePrompt): the anchor's usage, plus an estimate
-// of what the provider has not counted since, its own results included; with no anchor, the whole request estimated.
+// The prompt's size as the harness takes it, the package's own estimate over the rows it reads: the last counted
+// response's usage plus an estimate of what the provider has not counted since, its own results included, or the
+// whole request estimated where none counted; `matching` is this derive's reading of that response.
 function promptSize(
-  rendered: readonly Rendered[],
-  anchor: Anchor | undefined,
+  sizing: Sizing,
+  loaded: readonly Row[],
   frame: Frame,
-  takes: Takes,
+  matching: boolean,
 ): PromptSize {
-  if (anchor === undefined) {
-    return {
-      measured: 0,
-      estimated: estimateFrame(frame) + estimateEntries(preparedEntries(rendered, takes)),
-      matching: false,
-    };
-  }
-
-  // The bound runs over the messages from the anchor on, as the harness estimates them (compaction.ts
-  // estimatePrompt), before the anchor's own reply is left out of the count.
-  const since = preparedEntries(
-    rendered.filter((entry) => entry.step >= anchor.index),
-    takes,
-  );
-  const after = since.filter(
-    (entry) => entry.step > anchor.index || (entry.step === anchor.index && entry.kind !== "reply"),
-  );
-
-  return {
-    measured: anchor.measured,
-    estimated: estimateEntries(after),
-    matching: anchor.matching,
-  };
+  return { ...estimatePrompt(loadedOf(sizing, loaded, frame)), matching };
 }
 
-// The steps since the boundary with a recent text, and the new turn after them.
+// The new turn as the row the harness stores for it, what its recent text and its size are read from.
+function turnRow(text: string): Row {
+  return { type: "user", text };
+}
+
+// The steps since the boundary with a recent text, and the new turn after them, each as the recent part of a
+// checkpoint shows it (recent-text.ts messageToText).
 function entriesSince(rows: StepRows, from: number, turnText: string | undefined): Entry[] {
   const { steps } = rows;
   const entries: Entry[] = [];
@@ -1183,7 +1231,8 @@ function entriesSince(rows: StepRows, from: number, turnText: string | undefined
     if (text !== "") entries.push({ step: index, text, input: step.kind === "user" });
   });
   if (turnText !== undefined) {
-    entries.push({ step: steps.length, text: `[User]: ${turnText}`, input: true });
+    const text = messageToText(turnRow(turnText) as RecentMessage);
+    entries.push({ step: steps.length, text, input: true });
   }
 
   return entries;
@@ -1226,7 +1275,7 @@ interface CompactionInput {
   readonly rows: StepRows;
   readonly from: number;
   readonly entries: readonly Entry[];
-  readonly takes: Takes;
+  readonly sizing: Sizing;
   readonly size: PromptSize;
   readonly frame: Frame;
   readonly limited: boolean;
@@ -1249,12 +1298,12 @@ interface CompactionPlan {
  * @throws {Error} the history before the tail estimates past the ceiling
  */
 function compactionHistory(input: CompactionInput, prompt: string): CompactionPlan {
-  const { rendered, rows, from, entries, size, frame, takes, limited } = input;
+  const { rendered, rows, from, entries, size, frame, sizing, limited } = input;
   const window = CONTEXT_LIMIT;
   const cap = ceilingOf();
   const overhead = estimateTokens(prompt) + estimateTokens(NUDGE);
-  const bounded = preparedEntries(rendered, takes);
-  const estimated = estimateFrame(frame) + estimateEntries(bounded);
+  const bounded = preparedEntries(rendered, sizing.takes);
+  const estimated = estimateFrame(sizing, frame) + estimateEntries(bounded);
   const whole = size.matching ? size.measured + size.estimated : estimated;
   if (whole <= Math.max(cap, summaryRoomOf(window, cap, limited)) - overhead) {
     return {
@@ -1274,7 +1323,7 @@ function compactionHistory(input: CompactionInput, prompt: string): CompactionPl
           (entry) => entry.step === keep.step && (entry.kind === "own" || entry.kind === "reply"),
         );
   const history = cut < 0 ? bounded : bounded.slice(0, cut);
-  const shorter = estimateFrame(frame) + estimateEntries(history);
+  const shorter = estimateFrame(sizing, frame) + estimateEntries(history);
   if (shorter <= cap - overhead) {
     return {
       messages: history.map((entry) => entry.built),
@@ -1428,15 +1477,30 @@ function frameOf(live: Cloned): Frame {
   return { system: systemOf(live), tools: live.request.tools ?? [] };
 }
 
-// The text a tool's definition is estimated by: a function's name, description and schema; a custom tool's name,
-// description and the one-field schema the compiler declares it over (wire.ts freeformSchema), under the field's
-// fallback name, the session's own counting for little and being unknown here.
-function toolText(tool: Tool): string {
-  if (tool.type === "function") {
-    return `${tool.name}${String(tool.description ?? "")}${JSON.stringify(tool.parameters)}`;
-  }
+// Every slot value for the request: the caller's, the trajectory's model, and the git line where the caller gave one.
+// The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
+// a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
+// the fill refuses rather than the project decision guessing.
+function valuesOf(slots: SlotValues, model: string, project: ProjectRoot): SlotValues {
+  return {
+    ...slots,
+    model,
+    ...(slots.git === undefined ? {} : { git: String(project.vcs === "git") }),
+  };
+}
 
-  return `${String(tool.body.name ?? "")}${String(tool.body.description ?? "")}${JSON.stringify(freeformSchema("input"))}`;
+// What the request's prompt is sized under: the entry's input modalities with the language API the model speaks
+// (the media pass's reading), and the model under its entry with the key its protocol reads native data by.
+function sizingOf(
+  entry: ProviderEntry,
+  languageModel: LanguageModel,
+  model: string,
+  pinned: string,
+): Sizing {
+  return {
+    takes: { input: entry.input, provider: languageModel.provider, api: languageModel.api.name },
+    replay: { model, pinned, key: metadataKeyOf(languageModel) },
+  };
 }
 
 // The newest response's model as the walk admitted it, with the field its spelling came from.
@@ -1701,18 +1765,10 @@ export function deriveRequest(
   const { root } = admitted(document, configuration);
   const rules = sessionRules(root.entry.trajectory);
   const policy = policyOf(rules);
-  // The git line follows the project the harness resolves (builtins.ts, location.vcs), not the slot's own git call:
-  // a workspace under an `.hg` inside a git work tree reads `no`. A host without git keeps the slot's absence, so
-  // the fill refuses rather than the project decision guessing.
   // The project is the discovery's (builtins.ts, location.project.directory): its root over the view names the
   // workspace root line, the claim itself where nothing is found above it.
   const project = discovered.project;
-
-  const values: SlotValues = {
-    ...slots,
-    model,
-    ...(slots.git === undefined ? {} : { git: String(project.vcs === "git") }),
-  };
+  const values = valuesOf(slots, model, project);
   const filled = fillProfile(profile, values, slotSite);
   const profiles: FilledProfile = { marked: profile, filled };
   const harness = { name: HARNESS_NAME, version: filled.harness.version };
@@ -1728,32 +1784,26 @@ export function deriveRequest(
   const running: Identity = { name: entry.name, provider };
   const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
   refuseOtherAgent(root.entry.trajectory, defaults.agent);
-  const key = metadataKeyOf(languageModel);
-  const { rendered, boundary } = renderHistory({
+  const sizing = sizingOf(entry, languageModel, selection.id, provider);
+  const rendered = renderHistory({
     root,
     model: selection.id,
-    key,
+    key: sizing.replay.key,
     defaults,
     profile: filled,
     moved: movedFor(root, turn, selection, configuration),
   });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values };
-  const takes: Takes = {
-    input: entry.input,
-    provider: languageModel.provider,
-    api: languageModel.api.name,
-  };
   const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
   refuseUnbuiltDenies(policy, rules, live.marked.join("\n"));
   const { chosen, history, maxTokens } = turnHistory({
-    rendered,
+    history: rendered,
     rows: { steps, profile: filled, settledFrom: settledFromOf(steps) },
-    boundary,
-    takes,
+    sizing,
     turn,
     live,
     compact: () => namedForEntry(cloneLive(profiles, "compact", site, harness), printed, running),
-    anchor: (from) => anchorOf(steps, from, selection, defaults),
+    matching: (from) => anchorMatches(steps, from, selection, defaults),
     profiles,
     slots: values,
   });
@@ -1779,7 +1829,7 @@ export function deriveRequest(
     {
       system: (parsed.system ?? []).map(() => ({ from: "prompt" }) as const),
       messages: layoutOrigins(
-        routeOf(dialect, languageModel, entry, key, chosen),
+        routeOf(dialect, languageModel, entry, sizing.replay.key, chosen),
         history,
         parsed.messages ?? [],
       ),
@@ -1788,16 +1838,15 @@ export function deriveRequest(
   );
 }
 
-/** What a turn's history is decided from: the rendered steps, the turn, the live body of its kind and the compaction body's maker, the anchor finder, and the profile as built beside its fill, with the slot values. */
+/** What a turn's history is decided from: the rendered steps and the rows behind them, the turn, the live body of its kind and the compaction body's maker, the counted response's reading, and the profile as built beside its fill, with the slot values. */
 interface TurnInput {
-  readonly rendered: readonly Rendered[];
+  readonly history: History;
   readonly rows: StepRows;
-  readonly boundary: Boundary | undefined;
-  readonly takes: Takes;
+  readonly sizing: Sizing;
   readonly turn: Turn;
   readonly live: Cloned;
   readonly compact: () => Cloned;
-  readonly anchor: (from: number) => Anchor | undefined;
+  readonly matching: (from: number) => boolean;
   readonly profiles: FilledProfile;
   readonly slots: SlotValues;
 }
@@ -1815,27 +1864,29 @@ interface TurnPlan {
 // harness's own compaction (runner/llm.ts runStep), as a compaction turn does, the limit fitted to the request it
 // sends with the summary's floor (compaction.ts fitOutput).
 function turnHistory(input: TurnInput): TurnPlan {
-  const { rendered, rows, boundary, takes, turn, live, profiles, slots } = input;
+  const { history, rows, sizing, turn, live, profiles, slots } = input;
+  const { loaded, rendered, boundary } = history;
   const from = boundary?.index ?? -1;
+  const turnText = turn.type === "user" ? turn.text : undefined;
   // An empty turn text makes no canonical message, as an empty user row makes none (to-llm-message.ts userContent).
   const turnBuilt =
-    turn.type === "user" && turn.text !== "" ? textBuilt(turn.text, { from: "turn" }) : undefined;
+    turnText === undefined || turnText === "" ? undefined : textBuilt(turnText, { from: "turn" });
   const context: readonly Rendered[] =
     turnBuilt === undefined
       ? rendered
       : [...rendered, { step: rows.steps.length, built: turnBuilt, kind: "own" }];
-  const anchor = input.anchor(from);
-  const size = promptSize(context, anchor, frameOf(live), takes);
+  const stored = turnText === undefined ? loaded : [...loaded, turnRow(turnText)];
+  const size = promptSize(sizing, stored, frameOf(live), input.matching(from));
   // A replayed window counts as nothing the provider measured, so a compaction waits for a response counted after
   // it (compaction.ts due).
-  const countable = boundary?.native !== true || anchor !== undefined;
+  const countable = boundary?.native !== true || size.measured > 0;
   const due = countable && size.measured + size.estimated >= ceilingOf();
   if (turn.type === "user" && !due) {
     return {
       chosen: live,
       history: prepared(
         context.map((entry) => entry.built),
-        takes,
+        sizing.takes,
       ),
       maxTokens:
         live.request.params.max_tokens === undefined
@@ -1846,7 +1897,6 @@ function turnHistory(input: TurnInput): TurnPlan {
 
   // The compaction request is sized by the compaction body's own prompt and tools (compaction.ts prepare), its
   // fit by whether that body carries an output limit (summaryRoomOf).
-  const turnText = turn.type === "user" ? turn.text : undefined;
   const chosen = turn.type === "user" ? input.compact() : live;
   const entries = entriesSince(rows, from, turnText);
   const plan = compactionMessages(
@@ -1855,7 +1905,7 @@ function turnHistory(input: TurnInput): TurnPlan {
       rows,
       from,
       entries,
-      takes,
+      sizing,
       size,
       frame: frameOf(chosen),
       limited: chosen.request.params.max_tokens !== undefined,

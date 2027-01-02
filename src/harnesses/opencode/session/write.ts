@@ -25,9 +25,11 @@ import { existsSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { update } from "@opencode/core/session/message-updater";
 import { Slug } from "@opencode/core/util/slug";
 import { Identifier } from "@opencode/schema/identifier";
 import { Session } from "@opencode/schema/session";
+import { Effect } from "effect";
 import { attempt, omit } from "es-toolkit";
 import {
   modelOf,
@@ -80,6 +82,7 @@ import {
   ABORTED_TYPE,
   HARNESS_NAME,
   INLINE_PART,
+  interruptedError,
   isSwitchRowType,
   MESSAGE_ID_PREFIX,
   MESSAGES_USAGE,
@@ -98,11 +101,11 @@ import {
   SESSION_USAGE_COLUMNS,
   type SessionRow,
   type SpelledModel,
-  settledToolState,
   TABLE_COLUMNS,
   type Table,
   type ToolError,
   tokensOf,
+  unfinishedAs,
   usageAsRead,
 } from "../harness/records.ts";
 import { runEnvironmentOf } from "../launch/launch.ts";
@@ -172,6 +175,8 @@ const ASSISTANT_BOUND = ["credentialID", "native", "snapshot", "retry"] as const
 const COMPACTION_BOUND = ["credentialID", "native"] as const;
 // The abort the settlement gives an incomplete response on resume (runner/llm.ts settleAssistant).
 const STEP_INTERRUPTED = "Step interrupted";
+// The message id the settlement's events name, the one row its adapter holds.
+const SETTLED_ROW = "settled";
 // The session columns the store binds to nothing, which ride on any edit as the record read them
 // (recordedColumn); the exemplar's values fill a document from elsewhere.
 const SESSION_PASSTHROUGH = [
@@ -860,31 +865,80 @@ export function assistantRow(step: AdmittedAgentStep, profile: Profile): Record<
   };
 }
 
+// The runner's failure of an unfinished call on resume (runner/llm.ts settleStaleToolCalls): the abort naming the
+// tool, a running state's metadata read and kept where it holds any; nothing for a call that finished. The updater
+// reads the row by the message id, which names the one row the adapter holds.
+function toolFailure(part: JsonObject): JsonObject | undefined {
+  const state = isJsonObject(part.state) ? part.state : {};
+  const unfinished = part.type === "tool" ? unfinishedAs(state) : undefined;
+  if (unfinished === undefined) return undefined;
+
+  const metadata = unfinished === "running" ? state.metadata : undefined;
+  const kept = isJsonObject(metadata) && Object.keys(metadata).length > 0;
+
+  return {
+    type: "session.tool.failed",
+    data: {
+      assistantMessageID: SETTLED_ROW,
+      id: String(part.id),
+      error: interruptedError(String(part.name), metadata),
+      ...(kept ? { metadata } : {}),
+      executed: part.executed === true,
+    },
+  };
+}
+
+// The runner's failure of the step on resume (runner/llm.ts settleAssistant): the abort in place of whatever the
+// row held.
+function stepFailure(): JsonObject {
+  return {
+    type: "session.step.failed",
+    data: {
+      assistantMessageID: SETTLED_ROW,
+      error: { type: ABORTED_TYPE, message: STEP_INTERRUPTED },
+    },
+  };
+}
+
 /**
- * A response's row as the resume settlement leaves it before anything reads it (runner/llm.ts drain: settleStaleToolCalls,
- * then settleAssistant through message-updater.ts step.failed): each unfinished call in its settled state
- * (settledToolState) with its flag false where it had none, and the row finished by the harness's abort in place of
- * whatever finish, error, raw finish and native data it held; a row already completed stays as it is.
+ * A response's row as the resume settlement leaves it (runner/llm.ts drain): a tool failure per unfinished call, then
+ * the step's failure, reduced by the package's updater (message-updater.ts update) over an adapter holding the row
+ * alone; a completed row stays as it is. The updater stamps completion times with the resume's time, which no record
+ * holds; the builders read a call's `time.ran` alone (to-llm-message.ts ranTool), as written, so the epoch stands.
  */
 export function settledRow(row: Record<string, unknown>): Record<string, unknown> {
   const time = isJsonObject(row.time) ? row.time : {};
-  if (time.completed !== undefined || !Array.isArray(row.content)) return row;
+  if (time.completed !== undefined) return row;
 
-  const content = row.content.map((part: unknown) => {
-    if (!isJsonObject(part) || part.type !== "tool" || !isJsonObject(part.state)) return part;
-    const settled = settledToolState(String(part.name), part.state);
-
-    return settled === undefined
-      ? part
-      : { ...part, executed: part.executed === true, state: settled };
-  });
-
-  return {
-    ...omit(row, ["rawFinish", "native"]),
-    content,
-    finish: "error",
-    error: { type: ABORTED_TYPE, message: STEP_INTERRUPTED },
+  let assistant = structuredClone(row);
+  const parts = Array.isArray(assistant.content) ? assistant.content.filter(isJsonObject) : [];
+  const adapter = {
+    getAssistant: () => Effect.succeed(assistant),
+    updateAssistant: (next: Record<string, unknown>) =>
+      Effect.sync(() => {
+        assistant = next;
+      }),
+    updateAssistantPart: (
+      _message: string,
+      match: { readonly type: string; readonly callID?: string },
+      recipe: (part: JsonObject) => void,
+    ) =>
+      Effect.sync(() => {
+        const part = parts.find(
+          (candidate) => candidate.type === match.type && candidate.id === match.callID,
+        );
+        if (part !== undefined) recipe(part);
+      }),
   };
+  const apply = (event: JsonObject) =>
+    Effect.runSync(update(adapter as never, { created: 0, ...event } as never));
+  for (const part of parts) {
+    const failure = toolFailure(part);
+    if (failure !== undefined) apply(failure);
+  }
+  apply(stepFailure());
+
+  return assistant;
 }
 
 /** A step as the row the recent part of a checkpoint reads (recent-text.ts messageToText): a person's and a response's row as the builders read them, a compaction its kind alone. */

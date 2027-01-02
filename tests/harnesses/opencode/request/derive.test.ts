@@ -1163,6 +1163,22 @@ test("the checkpoint's recent context shows each kept step as the harness serial
   );
 });
 
+// The package sizes a prompt under the agent's prompt, and with none given counts its own default prompt in its
+// place (model-request.ts baseTranscript), a size no request of this derive carries.
+test("a live turn body with no system block is refused by name, where the package would size its own default prompt in the prompt's place", async () => {
+  using place = await scratch();
+  const turn = PROFILE.request.turn;
+  if (turn === null) throw new Error("the fixture measured no turn");
+  const unprompted: Profile = {
+    ...PROFILE,
+    request: { ...PROFILE.request, turn: { ...turn, body: omit(turn.body, ["system"]) } },
+  };
+
+  expect(() =>
+    derive(place.document, { type: "user", text: "More." }, place, {}, unprompted),
+  ).toThrow("the live body carries no system block to size the prompt by");
+});
+
 test("a user turn whose prompt reached the ceiling opens with the harness's own compaction: the compaction body, the history with the new turn, then the prompt; one token under the ceiling is the plain turn", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
