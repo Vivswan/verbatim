@@ -76,6 +76,8 @@ import {
   type Inventory,
   inventory,
   type LauncherLeaf,
+  type LiftedMessage,
+  type LiftedPlace,
   type MissingModelError,
   type MemberName,
   type OpenGap,
@@ -222,6 +224,13 @@ export const records = {
 
     return check.outcome === "skipped" ? [] : check.launcherOwned;
   },
+  lifted: async (options: VerifyOptions): Promise<readonly LiftedPlace[]> => {
+    const check = (await verify(options)).steps.check;
+
+    return check.outcome === "skipped" ? [] : check.lifted;
+  },
+  liftedMessages: async (options: RequestCheckOptions): Promise<readonly LiftedMessage[]> =>
+    (await requestCheck(options)).lifted,
   layout: async (options: VerifyOptions): Promise<VerifyLayout> => (await verify(options)).layout,
 };
 

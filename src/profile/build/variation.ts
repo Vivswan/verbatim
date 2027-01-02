@@ -9,6 +9,7 @@ import { withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
 import { rendererOf, type SlotRenderer, slotMatches } from "../measure/slots.ts";
 import {
+  type LiftedMessage,
   leafPattern,
   leafText,
   type PlacementPiece,
@@ -263,6 +264,13 @@ export function spanRows(text: string, named: readonly NamedSpan[], where: strin
     span: { start: span.start, end: span.end },
     excerpt: excerpt(text.slice(span.start, span.end)),
   }));
+}
+
+/** One row per declared message a turn's comparison lifted off its live request (compare.ts), placed by the turn's label and the message's or the text's path, the piece the row's span. */
+export function liftedRows(lifted: readonly LiftedMessage[], label: string): UnstableRow[] {
+  return lifted.flatMap((piece) =>
+    spanRows(piece.text, [{ ...piece.span, kind: piece.kind }], `${label}: ${piece.path}`),
+  );
 }
 
 // The placement values a live text spells, in text order and disjoint: the slot values where the harness prints

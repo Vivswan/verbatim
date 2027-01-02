@@ -19,6 +19,7 @@ import {
 import type { FilledPrompt } from "../../../src/profile/measure/slots.ts";
 import { spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { agentStep, toolAction, userStep } from "../../../src/profile/probe/suite/util.ts";
+import type { UnstableMessage } from "../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../src/request/dialects.ts";
 import type {
   Dialect,
@@ -31,7 +32,7 @@ import type {
   SystemBlock,
   ToolResultPart,
 } from "../../../src/request/records.ts";
-import type { JsonObject } from "../../../src/shared/json.ts";
+import type { JsonObject, JsonValue } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -69,7 +70,7 @@ const LIST_TOOL = {
 const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 const clockNaming = { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }]) };
 const NONE = { unstableSpan: spanNamer([]) };
-const NOTHING: SetAside = { unstable: { paths: [], namer: NONE }, owned: [] };
+const NOTHING: SetAside = { unstable: { paths: [], namer: NONE }, owned: [], history: "resumed" };
 const RUN_ONE = stamped("The current local time is 10:00:07. Say hello.");
 // The leaf the build keeps once two runs stamped different seconds there: the user text, which the dialect renders
 // as the message's content.
@@ -171,6 +172,7 @@ test("equal requests leave nothing, and so does a live prompt that differs only 
     entries: [],
     gaps: [],
     launcherOwned: [],
+    lifted: [],
     report: "",
   });
   expect(compareRequests(DERIVED, body(varied), PROMPT, ANTHROPIC, NOTHING, UNPLACED).gaps).toEqual(
@@ -234,12 +236,14 @@ test("a leaf the launcher owns, differing inside its token alone, is set aside b
     entries: [],
     gaps: [],
     launcherOwned: [{ kind: "entrypoint", path: "body.metadata.user_id" }],
+    lifted: [],
     report: "launcher-owned: entrypoint at body.metadata.user_id\n",
   });
   expect(compareRequests(stored, body(stored), PROMPT, ANTHROPIC, LAUNCHER, UNPLACED)).toEqual({
     entries: [],
     gaps: [],
     launcherOwned: [],
+    lifted: [],
     report: "",
   });
 
@@ -860,7 +864,7 @@ test.each([
       body(RUN_ONE),
       PROMPT,
       ANTHROPIC,
-      { unstable: { paths: leaves, namer: clockNaming }, owned: [] },
+      { unstable: { paths: leaves, namer: clockNaming }, owned: [], history: "resumed" },
       UNPLACED,
     ).gaps,
   ).toEqual(gaps);
@@ -875,7 +879,7 @@ test("a grammar that owns nothing sets nothing aside, the leaf known: the contro
       body(RUN_ONE),
       PROMPT,
       ANTHROPIC,
-      { unstable: { paths: STAMP, namer: NONE }, owned: [] },
+      { unstable: { paths: STAMP, namer: NONE }, owned: [], history: "resumed" },
       UNPLACED,
     ).gaps,
   ).toEqual([{ kind: "messages", note: "derived differs from live at body.messages[0].content" }]);
@@ -908,7 +912,7 @@ test("a leaf aligns at its own path alone: a pattern on the result's text leaves
       body(live),
       PROMPT,
       ANTHROPIC,
-      { unstable: { paths: onText, namer: clockNaming }, owned: [] },
+      { unstable: { paths: onText, namer: clockNaming }, owned: [], history: "resumed" },
       UNPLACED,
     ).gaps,
   ).toEqual([]);
@@ -918,7 +922,7 @@ test("a leaf aligns at its own path alone: a pattern on the result's text leaves
       body(live),
       PROMPT,
       ANTHROPIC,
-      { unstable: { paths: onResult, namer: clockNaming }, owned: [] },
+      { unstable: { paths: onResult, namer: clockNaming }, owned: [], history: "resumed" },
       UNPLACED,
     ).gaps,
   ).toEqual([
@@ -2142,7 +2146,11 @@ test("at a leaf a stamped rule declares, the derived part's stamps settle the di
       { pattern: CLOCK, kind: "stamp", leaves: STAMP, token: /\d{2}:\d{2}:\d{2}/ },
     ]),
   };
-  const byStamps: SetAside = { unstable: { paths: STAMP, namer: stampedRule }, owned: [] };
+  const byStamps: SetAside = {
+    unstable: { paths: STAMP, namer: stampedRule },
+    owned: [],
+    history: "resumed",
+  };
   const part = (text: string, stamps?: readonly NamedSpan[]): Request => ({
     ...DERIVED,
     messages: [
@@ -2185,7 +2193,7 @@ test("at a leaf a stamped rule declares, the derived part's stamps settle the di
         later,
         PROMPT,
         ANTHROPIC,
-        { unstable: { paths: STAMP, namer: clockNaming }, owned: [] },
+        { unstable: { paths: STAMP, namer: clockNaming }, owned: [], history: "resumed" },
         UNPLACED,
       ),
     ),
@@ -2289,6 +2297,7 @@ test("a live batch of tool results in another order is derived again in it: equa
     entries: [],
     gaps: [],
     launcherOwned: [],
+    lifted: [],
     reordered: ["body.messages[2].content"],
     report: "reordered within one batch, the result-order reorder: body.messages[2].content\n",
   };
@@ -2300,6 +2309,7 @@ test("a live batch of tool results in another order is derived again in it: equa
     entries: [],
     gaps: [],
     launcherOwned: [],
+    lifted: [],
     report: "",
     reordered: [],
   });
@@ -2469,4 +2479,375 @@ test("a live batch of tool results in another order is derived again in it: equa
   const swappedInside = await check(toolMessage("Milk", "Eggs"), toolMessage("Eggs", "Milk"), chat);
   expect(swappedInside.reordered).toEqual([]);
   expect(swappedInside.entries.length).toBeGreaterThan(0);
+});
+
+// A message the harness adds on its own timing (a skills listing announced again once a rescan lands before the
+// request goes out) is the harness's variation, never the derive's drift: the plug-in declares it by kind, role,
+// text and history, and a comparison under that history lifts it off the live side where the live body holds it
+// beyond the derived one's own (the opening's listing, which the derive renders), in the two shapes a harness
+// sends it, its own message after the turn with the turn's cache mark moved onto it, or joined to the text of the
+// system message after the turn at a blank-line seam.
+test("a live-only declared message lifts with its mark given back, a declared piece at a seam is cut out, each named under unstable; another role or text, a derived-only one, a bad cut, no seam, no rule, a resume, or a dropped opening is drift", () => {
+  const listing =
+    "The following skills are available for use with the Skill tool:\n\n- greet: Say hello in style";
+  const another =
+    "The following skills are available for use with the Skill tool:\n\n- other: Another skill";
+  const budget = "<total_tokens>15000000 tokens left</total_tokens>";
+  const mark = { cache_control: { type: "ephemeral" } };
+  const rule: UnstableMessage = {
+    kind: "skill-listing",
+    role: "system",
+    pattern:
+      /The following skills are available for use with the Skill tool:\n\n- [^\n]*(?:\n- [^\n]*)*/g,
+    history: "continuous",
+  };
+  const announced: SetAside = {
+    unstable: { paths: [], namer: { unstableSpan: spanNamer([], [rule]) } },
+    owned: [],
+    history: "continuous",
+  };
+  // The opening's listing as the derive renders it and as the harness sends it.
+  const opening: Message = {
+    role: "user",
+    parts: [{ type: "text", text: listing }],
+    extras: { role: "system" },
+  };
+  const openingWire: JsonObject = { role: "system", content: listing };
+  const asSystem = (text: string, extras: JsonObject = mark): Message => ({
+    role: "user",
+    parts: [{ type: "text", text, extras }],
+    extras: { role: "system" },
+  });
+  const liveOf = (wire: JsonObject): { request: Request; body: string } => ({
+    request: ANTHROPIC.parse(wire, DERIVED.harness, DERIVED),
+    body: JSON.stringify(wire),
+  });
+  const kinds = (derived: Request, live: JsonObject, setAside: SetAside = announced): string[] =>
+    compareRequests(derived, liveOf(live), PROMPT, ANTHROPIC, setAside, UNPLACED).gaps.map(
+      (gap) => gap.kind,
+    );
+
+  // The derived turn ends on the user's text, its one block carrying the turn's mark; the harness sent that text
+  // bare, the listing as its own system message after it, the mark on the listing's block.
+  const marked: Request = {
+    ...DERIVED,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "Say hello.", extras: mark }] },
+    ],
+  };
+  const wire = ANTHROPIC.render(marked) as JsonObject;
+  const own = (
+    text: string,
+    role = "system",
+    content: JsonObject = { type: "text", text, ...mark },
+  ) => ({
+    ...wire,
+    messages: [openingWire, { role: "user", content: "Say hello." }, { role, content: [content] }],
+  });
+  expect(
+    compareRequests(marked, liveOf(own(listing)), PROMPT, ANTHROPIC, announced, UNPLACED),
+  ).toEqual({
+    entries: [],
+    gaps: [],
+    launcherOwned: [],
+    lifted: [
+      {
+        kind: "skill-listing",
+        path: "body.messages[2]",
+        text: listing,
+        span: { start: 0, end: listing.length },
+      },
+    ],
+    report: "unstable: skill-listing at body.messages[2]\n",
+  });
+  // A listing sent without the mark moving: the user's block list stands, nothing to give back.
+  const unmoved = {
+    ...wire,
+    messages: [
+      ...(wire.messages as JsonObject[]),
+      { role: "system", content: [{ type: "text", text: listing }] },
+    ],
+  };
+  expect(kinds(marked, unmoved)).toEqual([]);
+  // The user's text drifted beside the lifted listing: the drift stands at its own leaf, the listing lifted still,
+  // each header naming its own side's leaf (the derived block's text, the live string content the mark opened).
+  const drifted = compareRequests(
+    marked,
+    liveOf({
+      ...wire,
+      messages: [
+        openingWire,
+        { role: "user", content: "Say hi." },
+        { role: "system", content: [{ type: "text", text: listing, ...mark }] },
+      ],
+    }),
+    PROMPT,
+    ANTHROPIC,
+    announced,
+    UNPLACED,
+  );
+  expect(drifted.entries.map((entry) => entry.path)).toEqual(["body.messages[1].content[0].text"]);
+  expect(drifted.lifted.map((piece) => piece.path)).toEqual(["body.messages[2]"]);
+  expect(drifted.report).toContain(
+    "--- body.messages[1].content[0].text\tderived\n+++ body.messages[1].content\tlive\n",
+  );
+  expect(drifted.gaps).toEqual([
+    {
+      kind: "messages",
+      note: "derived differs from live at body.messages[1].content[0].text (live body.messages[1].content)",
+    },
+  ]);
+  // A key the derive alone put on the user's block: both headers name the derived path, the lifted listing beside.
+  const keyed: Request = {
+    ...DERIVED,
+    messages: [
+      opening,
+      {
+        role: "user",
+        parts: [{ type: "text", text: "Say hello.", extras: { ...mark, extra: 1 } }],
+      },
+    ],
+  };
+  const derivedOnly = compareRequests(
+    keyed,
+    liveOf(own(listing)),
+    PROMPT,
+    ANTHROPIC,
+    announced,
+    UNPLACED,
+  );
+  expect(derivedOnly.lifted.map((piece) => piece.path)).toEqual(["body.messages[2]"]);
+  expect(derivedOnly.gaps).toEqual([
+    { kind: "messages", note: "derived differs from live at body.messages[1].content[0].extra" },
+  ]);
+  expect(derivedOnly.report).toContain(
+    "--- body.messages[1].content[0].extra\tderived\n+++ body.messages[1].content[0].extra\tlive\n",
+  );
+  // The controls: no declaration, another role, another text, the listing the derive alone sent, and the resumed
+  // history, under which a resume reads the harness's rows.
+  expect(kinds(marked, own(listing), NOTHING)).toEqual(["messages"]);
+  expect(kinds(marked, own(listing, "user"))).toEqual(["messages"]);
+  expect(kinds(marked, own("Today's date is 2026-01-02."))).toEqual(["messages"]);
+  const announcing: Request = {
+    ...DERIVED,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "Say hello." }] },
+      asSystem(listing),
+    ],
+  };
+  expect(
+    kinds(announcing, {
+      ...wire,
+      messages: [openingWire, { role: "user", content: "Say hello." }],
+    }),
+  ).toEqual(["messages"]);
+  expect(kinds(marked, own(listing), { ...announced, history: "resumed" })).toEqual(["messages"]);
+  // The derive answered where the harness announced: the listing lifts whatever the lists' lengths, its mark going
+  // back to the user's text where the derive marked its assistant, and both the mark and the assistant show.
+  const answered: Request = {
+    ...DERIVED,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "Say hello." }] },
+      { role: "assistant", parts: [{ type: "text", text: "Hello.", extras: mark }] },
+    ],
+  };
+  const unanswered = compareRequests(
+    answered,
+    liveOf(own(listing)),
+    PROMPT,
+    ANTHROPIC,
+    announced,
+    UNPLACED,
+  );
+  expect(unanswered.lifted.map((piece) => piece.path)).toEqual(["body.messages[2]"]);
+  expect(unanswered.entries.map((entry) => entry.path)).toEqual([
+    "body.messages[1].content",
+    "body.messages[2]",
+  ]);
+  // A listing first in the list, before the opening's: carrying marks no message before it can take, it stays a
+  // difference; bare, it lifts.
+  const heard: Request = {
+    ...DERIVED,
+    messages: [opening, { role: "user", parts: [{ type: "text", text: "Say hello." }] }],
+  };
+  const first = (content: JsonValue): JsonObject => ({
+    ...wire,
+    messages: [{ role: "system", content }, openingWire, { role: "user", content: "Say hello." }],
+  });
+  expect(kinds(heard, first([{ type: "text", text: another, ...mark }]))).toEqual(["messages"]);
+  const lifted = compareRequests(
+    heard,
+    liveOf(first(another)),
+    PROMPT,
+    ANTHROPIC,
+    announced,
+    UNPLACED,
+  );
+  expect(lifted.gaps).toEqual([]);
+  expect(lifted.lifted.map((piece) => piece.path)).toEqual(["body.messages[0]"]);
+  // The opening's own listing is the derive's to render: a derive that dropped it from the opening's pieces carries
+  // none, so the live one is the gap it is, never lifted.
+  const pieces = `While bypass permissions mode is active: act.\n\n${budget}\n\nToday's date is 2026-01-02.`;
+  const unheard: Request = {
+    ...DERIVED,
+    messages: [{ role: "user", parts: [{ type: "text", text: "Say hello." }] }, asSystem(pieces)],
+  };
+  const dropped = compareRequests(
+    unheard,
+    liveOf({
+      ...(ANTHROPIC.render(unheard) as JsonObject),
+      messages: [
+        { role: "user", content: "Say hello." },
+        { role: "system", content: [{ type: "text", text: `${listing}\n\n${pieces}`, ...mark }] },
+      ],
+    }),
+    PROMPT,
+    ANTHROPIC,
+    announced,
+    UNPLACED,
+  );
+  expect(dropped.lifted).toEqual([]);
+  expect(dropped.gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+  // A user's text quoting the listing is no opening listing the derive carries: the derived count reads the rule's
+  // role alone, so the dropped opening still shows.
+  const quoting: Request = {
+    ...unheard,
+    messages: [
+      { role: "user", parts: [{ type: "text", text: `Here is the list:\n\n${listing}` }] },
+      asSystem(pieces),
+    ],
+  };
+  const quoted = compareRequests(
+    quoting,
+    liveOf({
+      ...(ANTHROPIC.render(quoting) as JsonObject),
+      messages: [
+        { role: "user", content: `Here is the list:\n\n${listing}` },
+        { role: "system", content: [{ type: "text", text: `${listing}\n\n${pieces}`, ...mark }] },
+      ],
+    }),
+    PROMPT,
+    ANTHROPIC,
+    announced,
+    UNPLACED,
+  );
+  expect(quoted.lifted).toEqual([]);
+  expect(quoted.gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+  // Two rules of one kind share the kind's budget: the opening's listing under the first rule lets a message the
+  // second rule matches lift.
+  const changed = "Skills changed:\n- other: Another skill";
+  const twoRules: SetAside = {
+    ...announced,
+    unstable: {
+      paths: [],
+      namer: {
+        unstableSpan: spanNamer([], [rule, { ...rule, pattern: /Skills changed:\n- [^\n]*/g }]),
+      },
+    },
+  };
+  const shared = compareRequests(
+    marked,
+    liveOf(own(changed)),
+    PROMPT,
+    ANTHROPIC,
+    twoRules,
+    UNPLACED,
+  );
+  expect(shared.gaps).toEqual([]);
+  expect(shared.lifted.map((piece) => piece.path)).toEqual(["body.messages[2]"]);
+
+  // The system message after the turn carries the budget; the listing joins its one text at the seam, after or
+  // before, the mark staying on that block.
+  const budgeted: Request = {
+    ...DERIVED,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "Say hello." }] },
+      asSystem(budget),
+    ],
+  };
+  const joined = (text: string, role = "system"): JsonObject => ({
+    ...(ANTHROPIC.render(budgeted) as JsonObject),
+    messages: [
+      openingWire,
+      { role: "user", content: "Say hello." },
+      { role, content: [{ type: "text", text, ...mark }] },
+    ],
+  });
+  const after = `${budget}\n\n${listing}`;
+  expect(
+    compareRequests(budgeted, liveOf(joined(after)), PROMPT, ANTHROPIC, announced, UNPLACED),
+  ).toEqual({
+    entries: [],
+    gaps: [],
+    launcherOwned: [],
+    lifted: [
+      {
+        kind: "skill-listing",
+        path: "body.messages[2].content[0].text",
+        text: after,
+        span: { start: budget.length + 2, end: after.length },
+      },
+    ],
+    report: "unstable: skill-listing at body.messages[2].content[0].text\n",
+  });
+  const before = `${listing}\n\n${budget}`;
+  expect(
+    compareRequests(budgeted, liveOf(joined(before)), PROMPT, ANTHROPIC, announced, UNPLACED)
+      .lifted,
+  ).toEqual([
+    {
+      kind: "skill-listing",
+      path: "body.messages[2].content[0].text",
+      text: before,
+      span: { start: 0, end: listing.length },
+    },
+  ]);
+  // The controls: a cut that leaves another text, no seam, another role, and no declaration.
+  expect(kinds(budgeted, joined(`${budget}x\n\n${listing}`))).toEqual(["messages"]);
+  expect(kinds(budgeted, joined(`${budget}${listing}`))).toEqual(["messages"]);
+  expect(kinds(budgeted, joined(after, "user"))).toEqual(["messages"]);
+  expect(kinds(budgeted, joined(after), NOTHING)).toEqual(["messages"]);
+  // A piece joined beside a clock the grammar owns at a measured leaf lifts, the clock set aside as any; at a leaf no
+  // build measured the clock is drift and the piece rides with it.
+  const clocked = (paths: string[]): SetAside => ({
+    unstable: {
+      paths,
+      namer: { unstableSpan: spanNamer([{ pattern: CLOCK, kind: "stamp" }], [rule]) },
+    },
+    owned: [],
+    history: "continuous",
+  });
+  const timed: Request = {
+    ...DERIVED,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "Say hello." }] },
+      asSystem("At 10:00:07."),
+    ],
+  };
+  const timedLive = (text: string): JsonObject => ({
+    ...(ANTHROPIC.render(timed) as JsonObject),
+    messages: [
+      openingWire,
+      { role: "user", content: "Say hello." },
+      { role: "system", content: [{ type: "text", text, ...mark }] },
+    ],
+  });
+  const beside = compareRequests(
+    timed,
+    liveOf(timedLive(`At 10:00:12.\n\n${listing}`)),
+    PROMPT,
+    ANTHROPIC,
+    clocked(["body.messages[*].content[*].text"]),
+    UNPLACED,
+  );
+  expect(beside.gaps).toEqual([]);
+  expect(beside.lifted.map((piece) => piece.span)).toEqual([
+    { start: "At 10:00:12.".length + 2, end: "At 10:00:12.".length + 2 + listing.length },
+  ]);
+  expect(kinds(timed, timedLive(`At 10:00:12.\n\n${listing}`), clocked([]))).toEqual(["messages"]);
 });

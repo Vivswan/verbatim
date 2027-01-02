@@ -1,20 +1,21 @@
 // `profile check`: the stored profile against one rebuilt, diffed through the set-aside the build uses, so a leaf
 // of a live request (its head's or its body's) either build measured as varying past its grammar is not drift, one
 // the grammar owned throughout is held to the grammar, a message's blocks in another order are the harness's own
-// (a piece folded after the last of them riding with them), each request's own session is a placement, a body that
-// carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, the first turn's framing is
-// held to the grammar, and an undeclared-site row one build alone lists at a leaf either measured as varying is
-// that build's own reading of it. The build time, the binary path, the kernel the build ran under, and the sessions
-// are each build's own and expected; every other difference is drift.
+// (a piece folded after the last of them riding with them), a message the harness added on its own timing in one
+// build's body is lifted off it as the build's comparison lifts it, each request's own session is a placement, a
+// body that carries the prompt is judged by the prompt's spans, an exemplar is held to its shape, the first turn's
+// framing is held to the grammar, and an undeclared-site row one build alone lists at a leaf either measured as
+// varying is that build's own reading of it. The build time, the binary path, the kernel the build ran under, and
+// the sessions are each build's own and expected; every other difference is drift.
 
 import { difference, differenceBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import { atOrUnder } from "../../harnesses/contract/walk/paths.ts";
-import { BLOCK_SEPARATOR } from "../../request/records.ts";
+import { BLOCK_SEPARATOR, type History } from "../../request/records.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { ownValue } from "../../shared/json.ts";
-import { withinReordered } from "../measure/compare.ts";
+import { type JsonObject, ownValue } from "../../shared/json.ts";
+import { liftDeclared, withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "../measure/diff.ts";
 import { sessionAt } from "../measure/slots.ts";
 import {
@@ -30,6 +31,7 @@ import {
   type SpanNamer,
   sessionPlacements,
   stableShape,
+  type UnstableLeaves,
 } from "../measure/unstable.ts";
 import {
   FIRST_TURN_KEYS,
@@ -261,6 +263,81 @@ function measuredBy(sides: Sides): (entry: DiffEntry) => boolean {
   };
 }
 
+/** A path's keys under a request, as the diff spells them. */
+type Keys = readonly (string | number)[];
+
+/** A live request with the declared messages the other build's lacks lifted off its body, and the keys of a leaf of the diff over it read back at the request as the build stored it. */
+interface LiftedLive {
+  readonly live: LiveRequest | null;
+  readonly keysOf: (keys: Keys) => Keys;
+}
+
+/** A profile with its live requests lifted, and the reading of a leaf's keys under one request back at the request as stored. */
+interface LiftedProfile {
+  readonly profile: Profile;
+  readonly keysOf: (request: RequestKeys, keys: Keys) => Keys;
+}
+
+// A live request with the declared messages of `history` that `other`'s lacks lifted off its body, which stays
+// the object it was.
+function liftedRequest(
+  unstable: UnstableLeaves,
+  history: History,
+  mine: LiveRequest | null,
+  other: LiveRequest | null | undefined,
+): LiftedLive {
+  if (mine === null || other === null || other === undefined) {
+    return { live: mine, keysOf: (keys) => keys };
+  }
+
+  const lift = liftDeclared(unstable, history, other.body, mine.body);
+
+  return { live: { ...mine, body: lift.body as JsonObject }, keysOf: lift.keysOf };
+}
+
+// The profile with each live request read less the declared messages the other build's lacks (compare.ts's lift,
+// here in both directions), each request under the history it ran: the process body the continuous one, the rest
+// resumed. A message the harness added on its own timing in one build's body alone is no drift.
+function liftedProfile(profile: Profile, other: Profile, unstable: UnstableLeaves): LiftedProfile {
+  if (unstable.namer.unstableSpan.messages.length === 0) {
+    return { profile, keysOf: (_request, keys) => keys };
+  }
+
+  const { request } = profile;
+  const resumed = (mine: LiveRequest | null, theirs: LiveRequest | null | undefined) =>
+    liftedRequest(unstable, "resumed", mine, theirs);
+  const fixed = {
+    turn: resumed(request.turn, other.request.turn),
+    compact: resumed(request.compact, other.request.compact),
+    process: liftedRequest(unstable, "continuous", request.process, other.request.process),
+  };
+  const members = new Map(
+    Object.entries(request.members).map(([name, live]) => [
+      name,
+      resumed(live, ownValue(other.request.members, name)),
+    ]),
+  );
+
+  return {
+    profile: {
+      ...profile,
+      request: {
+        turn: fixed.turn.live as LiveRequest,
+        compact: fixed.compact.live,
+        process: fixed.process.live,
+        members: Object.fromEntries(
+          [...members].map(([name, lifted]) => [name, lifted.live as LiveRequest]),
+        ),
+      },
+    },
+    keysOf: (keys, under) => {
+      const lifted = keys[0] === MEMBERS ? members.get(keys[1]) : fixed[keys[0]];
+
+      return lifted === undefined ? under : lifted.keysOf(under);
+    },
+  };
+}
+
 function rowKey(row: UnstableRow): string {
   return `${row.kind}\n${row.where}`;
 }
@@ -342,15 +419,53 @@ export function profileDrift(
   namer: SpanNamer,
   varied: readonly string[] = [],
 ): Drift {
-  const sides: Sides = { stored, rebuilt, namer, varied };
+  // The leaves either build measured as varying, which a piece joined beside a varying token is read under.
+  const unstable: UnstableLeaves = {
+    paths: [...stored.unstable_leaves, ...rebuilt.unstable_leaves, ...varied],
+    namer,
+  };
+  const lifted = {
+    stored: liftedProfile(stored, rebuilt, unstable),
+    rebuilt: liftedProfile(rebuilt, stored, unstable),
+  };
+  const sides: Sides = {
+    stored: lifted.stored.profile,
+    rebuilt: lifted.rebuilt.profile,
+    namer,
+    varied,
+  };
   const measured = measuredBy(sides);
+  // A leaf under a lifted body at each build's own coordinates: the entry's keys the stored request's and the
+  // rebuilt request's path beside them in the report, a leaf one build alone holds at that build's on both.
+  const rebuiltPaths = new Map<DiffEntry, string>();
+  const original = (entry: DiffEntry): DiffEntry => {
+    const keys = requestOf(entry.keys);
+    if (keys === undefined) return entry;
+
+    const prefix = entry.keys.slice(0, 1 + keys.length);
+    const under = entry.keys.slice(prefix.length);
+    const at = (side: LiftedProfile): Keys => [...prefix, ...side.keysOf(keys, under)];
+    const storedKeys = at(entry.before === undefined ? lifted.rebuilt : lifted.stored);
+    const placed = { ...entry, keys: storedKeys, path: pathOf(storedKeys) };
+    rebuiltPaths.set(
+      placed,
+      pathOf(at(entry.after === undefined ? lifted.stored : lifted.rebuilt)),
+    );
+
+    return placed;
+  };
   const entries = [
-    ...structuralDiff(stored, rebuilt, SET_ASIDE).filter((entry) => !measured(entry)),
+    ...structuralDiff(sides.stored, sides.rebuilt, SET_ASIDE)
+      .filter((entry) => !measured(entry))
+      .map(original),
     ...rowDrift(stored.gaps.unstable, rebuilt.gaps.unstable, new Set(namer.unstableSpan.kinds)),
     ...unverifiedDrift(sides),
   ];
 
-  return { entries, report: renderDiff(entries, OPTIONS) };
+  return {
+    entries,
+    report: renderDiff(entries, { ...OPTIONS, afterPathOf: (entry) => rebuiltPaths.get(entry) }),
+  };
 }
 
 /**

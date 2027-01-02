@@ -39,11 +39,11 @@ import type { Harness } from "../../../../src/harnesses/contract/harness/harness
 import { HARNESSES, harnessNamed } from "../../../../src/harnesses/contract/harness/registry.ts";
 import type { Owned } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
-import { leafCoverage } from "../../../../src/profile/measure/unstable.ts";
-import type { LiveRequest } from "../../../../src/profile/store/records.ts";
-import { memberNameOf } from "../../../../src/profile/store/records.ts";
+import { leafCoverage, spanNamer } from "../../../../src/profile/measure/unstable.ts";
+import type { LiveRequest, UnstableMessage } from "../../../../src/profile/store/records.ts";
+import { memberNameOf, PROBE_MODEL } from "../../../../src/profile/store/records.ts";
 import { profileMalformation } from "../../../../src/profile/store/store.ts";
-import { KEY_HEADERS, type KeyHeader } from "../../../../src/request/records.ts";
+import { type DialectName, KEY_HEADERS, type KeyHeader } from "../../../../src/request/records.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
@@ -1017,6 +1017,104 @@ function continuousHistoryCounts(markdown: string, harness: string): string {
 
   return counts.length === 0 ? "none" : counts.join(", ");
 }
+
+// The wires whose body holds a `messages` list of `role` and `content` items, which the declared-message lift
+// (compare.ts) walks; a message declared under another wire would be one no comparison reads.
+const MESSAGE_WIRES: ReadonlySet<DialectName> = new Set(["anthropic", "openai-chat"]);
+
+/**
+ * Where a plug-in's declared messages (`unstableSpan.messages`) disagree with the comparison's reading or with its
+ * page: a pattern without the global flag, which matchAll needs, a probe-model dialect whose body holds no messages
+ * list, a missing page, and a kind with no row under the page's unstable list.
+ */
+function messageDisagreements(
+  plugins: readonly Harness[],
+  gaps: ReadonlyMap<string, string>,
+): string[] {
+  return plugins.flatMap((plugin) => {
+    const { name } = plugin;
+    const { messages } = plugin.unstableSpan;
+    if (messages.length === 0) return [];
+
+    const own = messages.flatMap((message) =>
+      message.pattern.global
+        ? []
+        : [`${name}: the ${message.kind} message pattern lacks the global flag`],
+    );
+    const dialect = plugin.dialect(PROBE_MODEL);
+    if (!MESSAGE_WIRES.has(dialect)) {
+      own.push(
+        `${name}: declares a message under the ${dialect} wire, whose body the lift does not read`,
+      );
+    }
+
+    const page = gaps.get(name);
+    if (page === undefined) return [...own, `${name}: no ${gapsPagePath(name)}`];
+
+    const kinds = rowKindsUnder(page, name)?.get("unstable") ?? new Set<string>();
+
+    return [
+      ...own,
+      ...messages.flatMap((message) =>
+        kinds.has(message.kind)
+          ? []
+          : [
+              `${name}: the ${message.kind} message has no row under ### unstable in ${gapsPagePath(name)}`,
+            ],
+      ),
+    ];
+  });
+}
+
+// A declared message is read with matchAll, under a body with a messages list, and named by its kind on the page:
+// a pattern without the global flag would throw inside the comparison, a declaration under the responses wire
+// would lift nothing, and a kind without its row would fail the release tier's page check, each first here.
+test("every plug-in's declared messages are global patterns under a messages wire, each kind a row under its page's unstable list", () => {
+  expect(messageDisagreements(HARNESSES, documentsUnder(REPO_ROOT).gaps)).toEqual([]);
+});
+
+test("the declared-message controls: a non-global pattern, a responses wire, a kind with no unstable row, and a missing page are each named; an agreeing declaration under either messages wire names nothing", () => {
+  const listing: UnstableMessage = {
+    kind: "listing",
+    role: "system",
+    pattern: /Listing/g,
+    history: "continuous",
+  };
+  const declaring = (
+    name: string,
+    message: UnstableMessage,
+    dialect: DialectName = "anthropic",
+  ): Harness => ({
+    ...example,
+    name,
+    dialect: () => dialect,
+    unstableSpan: spanNamer([], [message]),
+  });
+  const page = (name: string, rows: string): string =>
+    [`## ${name}`, "", "### unstable", "", rows, ""].join("\n");
+  const plugins = [
+    declaring("global", { ...listing, pattern: /Listing/ }),
+    declaring("wired", listing, "openai-responses"),
+    declaring("rowless", listing),
+    declaring("pageless", listing),
+    declaring("agreeing", listing),
+    declaring("chat", listing, "openai-chat"),
+  ];
+  const gaps = new Map([
+    ["global", page("global", "- `listing` the listing")],
+    ["wired", page("wired", "- `listing` the listing")],
+    ["rowless", page("rowless", "- `other` another row")],
+    ["agreeing", page("agreeing", "- `listing` the listing")],
+    ["chat", page("chat", "- `listing` the listing")],
+  ]);
+
+  expect(messageDisagreements(plugins, gaps)).toEqual([
+    "global: the listing message pattern lacks the global flag",
+    "wired: declares a message under the openai-responses wire, whose body the lift does not read",
+    "rowless: the listing message has no row under ### unstable in gaps/rowless.md",
+    "pageless: no gaps/pageless.md",
+  ]);
+});
 
 // Every plug-in says how it meets the continuous history (the derived request's two histories): its page
 // (gaps/<name>.md) carries one `continuous-history` row, under settled where its derive composes that history and under

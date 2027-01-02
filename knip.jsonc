@@ -11,6 +11,7 @@
     "src/executable/main.ts",
     "src/harnesses/example/launch/script.ts",
     "tests/harnesses/example/launch/minting_example.ts",
+    "tests/harnesses/example/launch/announcing_example.ts",
     "tests/harnesses/example/launch/day_example.ts",
     "tests/harnesses/example/launch/asking_example.ts",
     "tests/shared/temp_child.ts",

@@ -1117,7 +1117,11 @@ export async function requestCheck(options: RequestCheckOptions): Promise<Reques
       live,
       fillPrompt(run.profile.prompt, values, rendererOf(plugin), rulesOf(plugin)),
       DIALECTS[plugin.dialect(run.profile.model, run.provider)],
-      { unstable: { paths: run.profile.unstable_leaves, namer: plugin }, owned: plugin.owned },
+      {
+        unstable: { paths: run.profile.unstable_leaves, namer: plugin },
+        owned: plugin.owned,
+        history: "resumed",
+      },
       (derived) =>
         callerAlignmentOf(run.settings.session.trajectory, { request: derived, reduced }),
     );

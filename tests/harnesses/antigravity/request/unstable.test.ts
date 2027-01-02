@@ -158,7 +158,7 @@ async function withDerivation(run: (derivation: Derivation) => void): Promise<vo
           { request: live, body: JSON.stringify(openaiChat.render(live)) },
           profile.prompt,
           openaiChat,
-          { unstable: { paths: [], namer: harness }, owned: harness.owned },
+          { unstable: { paths: [], namer: harness }, owned: harness.owned, history: "resumed" },
           alignRequest(derived, rootTrajectory(document.trajectory)),
         ).entries.map((entry) => entry.path),
       differing: (derived, live) =>

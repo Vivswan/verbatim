@@ -176,11 +176,30 @@ interface DeclaredLeaf {
 }
 
 /**
+ * A message a harness adds to a request on its own timing, beside what the session's rows would have it send (a
+ * listing announced again where a rescan lands before the request is assembled): the kind its GAPS.md unstable row
+ * carries, the wire role it goes out under, the global pattern its whole text matches, or that the piece matches
+ * where the harness joined it to the text of a message of that role, and the history it is added under, which a
+ * comparison under the other history reads as the derive's difference (a resume reads the harness's rows). A
+ * comparison lifts a live occurrence beyond the ones the derived request carries, the derive rendering the first
+ * (an opening's listing); a kind it carries nowhere lifts nothing. The reading walks a body's `messages` list,
+ * each item with `role` and `content`: the Messages and Chat wires.
+ */
+export interface UnstableMessage {
+  readonly kind: string;
+  readonly role: string;
+  readonly pattern: RegExp;
+  readonly history: History;
+}
+
+/**
  * A plug-in's grammar of what varies run to run: the token around a variation by its kind, nothing where no rule
  * holds, among the rules declaring the leaf at the wire path `at` where one is given and any does; `kinds` are
- * every kind its rules name, `leaves` the leaves its rules declare, `tokenOf` the token a stamped rule's spans hold
- * by the rule's kind (nothing for a kind no stamped rule names), and `stampedLeaves` the leaves the stamped rules
- * declare, each once, where a comparison against a live request reads the derive's stamps and never the grammar.
+ * every kind its rules and its messages name, `leaves` the leaves its rules declare, `tokenOf` the token a stamped
+ * rule's spans hold by the rule's kind (nothing for a kind no stamped rule names), `stampedLeaves` the leaves the
+ * stamped rules declare, each once, where a comparison against a live request reads the derive's stamps and never
+ * the grammar, and `messages` the messages the harness adds on its own timing, which a comparison lifts off the
+ * live side where the other side lacks them.
  */
 export interface UnstableNamer {
   (variation: Variation, at?: string): NamedSpan | undefined;
@@ -188,6 +207,7 @@ export interface UnstableNamer {
   readonly leaves: readonly DeclaredLeaf[];
   readonly tokenOf: (kind: string) => RegExp | undefined;
   readonly stampedLeaves: readonly string[];
+  readonly messages: readonly UnstableMessage[];
 }
 
 /** The system prompt as the probe saw it, each slot value replaced by its `{name}` marker. */

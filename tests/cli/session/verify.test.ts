@@ -158,6 +158,7 @@ test(
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     });
   },
   BUILD_CAP,
@@ -182,15 +183,37 @@ test("a failed check row carries the classes the check set aside after its class
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     }),
   ).toEqual({ step: "check", outcome: "failed", cell: "remainder; home-owned: tools 1" });
-  expect(rowOf({ ...failed, homeOwned: [], launcherOwned: [entrypoint], reordered: [] })).toEqual({
+  expect(
+    rowOf({ ...failed, homeOwned: [], launcherOwned: [entrypoint], reordered: [], lifted: [] }),
+  ).toEqual({
     step: "check",
     outcome: "failed",
     cell: "remainder; launcher-owned: entrypoint at body.metadata.user_id",
   });
   expect(
-    rowOf({ ...failed, homeOwned: [], launcherOwned: [], reordered: ["body.messages[2].content"] }),
+    rowOf({
+      ...failed,
+      homeOwned: [],
+      launcherOwned: [],
+      reordered: [],
+      lifted: [{ kind: "skill-listing", path: "body.messages[24]" }],
+    }),
+  ).toEqual({
+    step: "check",
+    outcome: "failed",
+    cell: "remainder; unstable: skill-listing at body.messages[24]",
+  });
+  expect(
+    rowOf({
+      ...failed,
+      homeOwned: [],
+      launcherOwned: [],
+      reordered: ["body.messages[2].content"],
+      lifted: [],
+    }),
   ).toEqual({
     step: "check",
     outcome: "failed",
@@ -202,6 +225,7 @@ test("a failed check row carries the classes the check set aside after its class
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [entrypoint],
       reordered: [],
+      lifted: [],
     }),
   ).toEqual({
     step: "check",
@@ -218,6 +242,7 @@ test("a failed check row carries the classes the check set aside after its class
       homeOwned: [],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     }),
   ).toEqual({ step: "check", outcome: "failed", cell: "Error" });
 });

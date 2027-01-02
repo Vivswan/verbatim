@@ -216,10 +216,11 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     const silent = {
       unstable: { paths: [], namer: { unstableSpan: spanNamer([]) } },
       owned: harness.owned,
+      history: "resumed" as const,
     };
     const standing = compareRequests(derived, captured, profile.prompt, dialect, silent, alignment);
     expect(standing.entries.length).toBeGreaterThan(0);
-    const none = { unstable: { paths: [], namer: harness }, owned: harness.owned };
+    const none = { ...silent, unstable: { paths: [], namer: harness } };
     const declared = compareRequests(derived, captured, profile.prompt, dialect, none, alignment);
     expect(declared.entries).toEqual([]);
 
@@ -235,8 +236,8 @@ test("a live turn that differs from the derived one inside its clock stamp alone
     );
     expect(leaves.map((leaf) => leaf.named.map((span) => span.kind))).toEqual([["timestamp"]]);
     const known = {
+      ...silent,
       unstable: { paths: leaves.map((leaf) => leaf.path), namer: harness },
-      owned: harness.owned,
     };
     const named = compareRequests(derived, captured, profile.prompt, dialect, known, alignment);
     expect(named.entries).toEqual([]);

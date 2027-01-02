@@ -1,8 +1,7 @@
-// The gap rows a build opens and settles: each captured turn derived against its live request under its history,
-// the suite members written through the plug-in and resumed live, a suite whose compaction went unmeasured, and a
-// name slot's value spelled outside the declared sites.
+// The gap rows a build opens and settles, and the unstable rows its comparisons lift: each captured turn derived
+// against its live request under its history, the suite members written through the plug-in and resumed live, a
+// suite whose compaction went unmeasured, and a name slot's value spelled outside the declared sites.
 
-import { mapcat } from "@thi.ng/transducers-async";
 import { Order } from "effect";
 import { authored, rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
@@ -57,6 +56,7 @@ import {
   type ProfileFields,
   type TurnValues,
   type UndeclaredSiteGap,
+  type UnstableRow,
 } from "../store/records.ts";
 import {
   answered,
@@ -68,7 +68,7 @@ import {
   valuesOf,
 } from "./capture.ts";
 import { type BuildFence, settledInOrder, underPermit } from "./pool.ts";
-import type { LabelledTurn, LeafLists, PairedTurn } from "./variation.ts";
+import { type LabelledTurn, type LeafLists, liftedRows, type PairedTurn } from "./variation.ts";
 
 // The gap kinds the build names itself, beside the wire keys the comparison names.
 export const COMPACTION_KIND = "compaction";
@@ -97,6 +97,9 @@ const TRAJECTORIES_KEY = "trajectories";
 // Where a walk of the document meets a field, the earlier first, a prefix before what extends it.
 const BY_POSITION = Order.Array(Order.Number);
 
+// What a turn that drew no call leaves.
+const NO_TURN_GAPS: TurnGaps = { open: [], unstable: [] };
+
 /** A plug-in member's live request, marked under its own call's values, and the session it continued: an entry of the profile's `members` maps. */
 interface MemberRequest {
   readonly name: MemberName;
@@ -106,9 +109,14 @@ interface MemberRequest {
   readonly values: TurnValues;
 }
 
-/** What one suite member leaves in the profile: its open gaps, the paths dropped from it, settled, and a plug-in's own member's live request. */
-interface MemberGaps {
+/** What one turn's comparison leaves: its open gaps, and one unstable row per declared message lifted off its live request. */
+export interface TurnGaps {
   readonly open: readonly OpenGap[];
+  readonly unstable: readonly UnstableRow[];
+}
+
+/** What one suite member leaves in the profile: its turns' open gaps and unstable rows, the paths dropped from it, settled, and a plug-in's own member's live request. */
+interface MemberGaps extends TurnGaps {
   readonly settled: readonly Gap[];
   readonly requests: readonly MemberRequest[];
 }
@@ -201,8 +209,8 @@ async function turnGaps(
   turn: CapturedTurn,
   label: string,
   history: History,
-): Promise<OpenGap[]> {
-  if (!answered(turn)) return [];
+): Promise<TurnGaps> {
+  if (!answered(turn)) return NO_TURN_GAPS;
   // The requested string, as `request` fills: the wire's model may be the harness's rewriting of it.
   const values = valuesOf(turn, label);
   const render = rendererOf(input.plugin);
@@ -231,37 +239,47 @@ async function turnGaps(
       {
         unstable: { paths: draft.unstable_leaves, namer: input.plugin },
         owned: input.plugin.owned,
+        history,
       },
       (derived) => alignRequest(derived, rootTrajectory(document.trajectory)),
     );
   } catch (error) {
-    return [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}`, history }];
+    return {
+      open: [{ kind: DERIVE_KIND, note: `${label}: ${messageOf(error)}`, history }],
+      unstable: [],
+    };
   }
 
-  return remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}`, history }));
+  return {
+    open: remainder.gaps.map((gap) => ({ ...gap, note: `${label}: ${gap.note}`, history })),
+    unstable: liftedRows(remainder.lifted, label),
+  };
 }
 
-// The gaps of each labelled turn under `history`, in the turns' order (one derive at a time).
-function gapsOver(
+// The gaps and rows of each labelled turn under `history`, in the turns' order (one derive at a time).
+async function gapsOver(
   input: BuildInput,
   draft: Profile,
   turns: readonly LabelledTurn[],
   history: History,
-): Promise<OpenGap[]> {
-  return Array.fromAsync(
-    mapcat(
-      ({ capture, turn, label }) => turnGaps(input, draft, capture, turn, label, history),
-      turns,
-    ),
-  );
+): Promise<TurnGaps> {
+  const open: OpenGap[] = [];
+  const unstable: UnstableRow[] = [];
+  for (const { capture, turn, label } of turns) {
+    const gaps = await turnGaps(input, draft, capture, turn, label, history);
+    open.push(...gaps.open);
+    unstable.push(...gaps.unstable);
+  }
+
+  return { open, unstable };
 }
 
-/** Every paired turn's gaps under the resumed history. */
+/** Every paired turn's gaps and rows under the resumed history. */
 export function probeGaps(
   input: BuildInput,
   draft: Profile,
   paired: readonly PairedTurn[],
-): Promise<OpenGap[]> {
+): Promise<TurnGaps> {
   return gapsOver(input, draft, paired, "resumed");
 }
 
@@ -270,7 +288,7 @@ export function continuousGaps(
   input: BuildInput,
   draft: Profile,
   captures: readonly ProbeCapture[],
-): Promise<OpenGap[]> {
+): Promise<TurnGaps> {
   const turns = captures.flatMap((capture) =>
     capture.turns.map((turn, index) => ({
       capture,
@@ -397,6 +415,18 @@ export function withMembers<T extends ProfileFields>(
   };
 }
 
+// The paths the writer refused of a member, settled once as one row naming them in document order; none where it
+// refused none.
+function settledDropped(trajectory: AtifTrajectory, member: DroppedWrite, label: string): Gap[] {
+  const dropped = inDocumentOrder(
+    trajectory,
+    member.dropped.map((field) => field.path),
+  );
+  if (dropped.length === 0) return [];
+
+  return [{ kind: ATIF_FIELDS_KIND, note: `${label}: ${dropped.join(", ")}` }];
+}
+
 // One suite member: its trajectory, naming the build's model, written through the plug-in, continued live by its
 // turn (and, for the writer's suite under a route that compacts locally, a compaction), the recorder answering each
 // as it answers a live request's (`liveTurns`), and derived from the trajectory as written for the turn and as the
@@ -428,25 +458,19 @@ async function memberGaps(
   } catch (error) {
     const note = `${MEMBER_LABELS[kind]} ${entry.name}: ${messageOf(error)}`;
 
-    return { open: [{ kind: WRITER_KIND, note, history: "both" }], settled: [], requests: [] };
+    return {
+      open: [{ kind: WRITER_KIND, note, history: "both" }],
+      unstable: [],
+      settled: [],
+      requests: [],
+    };
   }
 
   const { written, document: given } = member;
-  const dropped = inDocumentOrder(
-    whole.trajectory,
-    member.dropped.map((field) => field.path),
-  );
-  const settled: Gap[] =
-    dropped.length === 0
-      ? []
-      : [
-          {
-            kind: ATIF_FIELDS_KIND,
-            note: `${MEMBER_LABELS[kind]} ${entry.name}: ${dropped.join(", ")}`,
-          },
-        ];
+  const settled = settledDropped(whole.trajectory, member, `${MEMBER_LABELS[kind]} ${entry.name}`);
   const turns = memberTurns(kind, entry, remote);
   const open: OpenGap[] = [];
+  const unstable: UnstableRow[] = [];
   const requests: MemberRequest[] = [];
 
   for (const [index, turn] of turns.entries()) {
@@ -488,19 +512,19 @@ async function memberGaps(
           )
         : undefined;
     if (request !== undefined) requests.push(request);
-    open.push(
-      ...(await turnGaps(
-        input,
-        withMembers(draft, requests),
-        placement,
-        captured,
-        label,
-        "resumed",
-      )),
+    const gaps = await turnGaps(
+      input,
+      withMembers(draft, requests),
+      placement,
+      captured,
+      label,
+      "resumed",
     );
+    open.push(...gaps.open);
+    unstable.push(...gaps.unstable);
   }
 
-  return { open, settled, requests };
+  return { open, unstable, settled, requests };
 }
 
 /**
@@ -529,6 +553,7 @@ export async function suiteGaps(
 
   return {
     open: members.flatMap((member) => member.open),
+    unstable: members.flatMap((member) => member.unstable),
     settled: members.flatMap((member) => member.settled),
     requests: members.flatMap((member) => member.requests),
   };

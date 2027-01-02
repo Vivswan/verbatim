@@ -18,7 +18,7 @@ import type { SessionDocument } from "../../../../src/harnesses/contract/records
 import { compareRequests } from "../../../../src/profile/measure/compare.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
 import { DIALECTS } from "../../../../src/request/dialects.ts";
-import type { Request } from "../../../../src/request/records.ts";
+import type { Message, Request } from "../../../../src/request/records.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { fenceStart, placedAt } from "../../../helpers/contract/placement.ts";
 import { ownProfile, underProfile } from "../../../helpers/contract/profile-reads.ts";
@@ -133,7 +133,11 @@ test("cli prints at all three sites with the user-agent's tail kept; a headless 
       own,
       fixtureValues(own),
     );
-    const setAside = { unstable: { paths: [], namer: harness }, owned: harness.owned };
+    const setAside = {
+      unstable: { paths: [], namer: harness },
+      owned: harness.owned,
+      history: "resumed" as const,
+    };
     expect(sites(derived)).toEqual(["cli", "cli", "cli"]);
     expect(suffixed.headers["user-agent"]).toBe(
       "example-cli/2.1.353 (external, cli) example-sdk/1.0.0",
@@ -361,3 +365,123 @@ test.each([
     });
   },
 );
+
+// The skills listing announced again on a later turn of one process, where a rescan lands before the request goes
+// out, is the one message the plug-in declares the harness adds on its own timing: the comparison lifts it off a
+// live request in both shapes the harness sends it, its own system message after the user's text with the turn's
+// cache mark moved onto it, or its text joined to the budget turn's, bare or inside a system-reminder, beyond the
+// opening's listing the derive renders, and its kind has its row; the same text under the user's role, sent by the
+// derive alone, half-wrapped, or under the resumed history is drift.
+test("the re-announced skills listing is lifted off the live request as its own system message or joined to the budget turn, wrapped or bare, under its GAPS kind; under the user's role, from the derive alone, half-wrapped, or resumed it is drift", () => {
+  const listing =
+    "The following skills are available for use with the Skill tool:\n\n- greet: Say hello in style\n- notes: Keep the notes";
+  const wrapped = `<system-reminder>\n${listing}\n</system-reminder>`;
+  const budget = "<total_tokens>15000000 tokens left</total_tokens>";
+  const mark = { cache_control: { type: "ephemeral" } };
+  const setAside = {
+    unstable: { paths: [], namer: harness },
+    owned: harness.owned,
+    history: "continuous" as const,
+  };
+  // The opening's listing as the derive renders it and as the harness sends it, bare.
+  const opening: Message = {
+    role: "user",
+    parts: [{ type: "text", text: listing }],
+    extras: { role: "system" },
+  };
+  const openingWire: JsonObject = { role: "system", content: listing };
+  const asSystem = (text: string): Message => ({
+    role: "user",
+    parts: [{ type: "text", text, extras: mark }],
+    extras: { role: "system" },
+  });
+  const base: Request = {
+    harness: { name: "claude-code", version: "2.1.358" },
+    dialect: "anthropic",
+    query: "",
+    headers: {},
+    model: "claude-sonnet-5-6",
+    system: [{ text: "You are a coding agent." }],
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "greet me", extras: mark }] },
+    ],
+    params: { max_tokens: 1024 },
+  };
+  const budgeted: Request = {
+    ...base,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "greet me" }] },
+      asSystem(budget),
+    ],
+  };
+  const liveOf = (derived: Request, messages: JsonObject[]): { request: Request; body: string } => {
+    const wire = { ...(ANTHROPIC.render(derived) as JsonObject), messages };
+    return { request: ANTHROPIC.parse(wire, derived.harness, derived), body: JSON.stringify(wire) };
+  };
+  const remainder = (derived: Request, messages: JsonObject[]) =>
+    compareRequests(derived, liveOf(derived, messages), NO_PROMPT, ANTHROPIC, setAside, UNPLACED);
+  const own = (text: string, role = "system"): JsonObject[] => [
+    openingWire,
+    { role: "user", content: "greet me" },
+    { role, content: [{ type: "text", text, ...mark }] },
+  ];
+
+  expect(harness.unstableSpan.kinds).toContain("skill-listing");
+  expect(gapRows("claude-code", "unstable").has("skill-listing")).toBe(true);
+  for (const text of [listing, wrapped]) {
+    const lifted = remainder(base, own(text));
+    expect(lifted.gaps).toEqual([]);
+    expect(lifted.lifted).toEqual([
+      {
+        kind: "skill-listing",
+        path: "body.messages[2]",
+        text,
+        span: { start: 0, end: text.length },
+      },
+    ]);
+    expect(lifted.report).toBe("unstable: skill-listing at body.messages[2]\n");
+    const after = `${budget}\n\n${text}`;
+    const cut = remainder(budgeted, own(after));
+    expect(cut.gaps).toEqual([]);
+    expect(cut.lifted).toEqual([
+      {
+        kind: "skill-listing",
+        path: "body.messages[2].content[0].text",
+        text: after,
+        span: { start: budget.length + 2, end: after.length },
+      },
+    ]);
+  }
+  expect(remainder(base, own(listing, "user")).gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+  const announcing: Request = {
+    ...base,
+    messages: [
+      opening,
+      { role: "user", parts: [{ type: "text", text: "greet me" }] },
+      asSystem(listing),
+    ],
+  };
+  expect(
+    remainder(announcing, [
+      openingWire,
+      { role: "user", content: [{ type: "text", text: "greet me", ...mark }] },
+    ]).gaps.map((gap) => gap.kind),
+  ).toEqual(["messages"]);
+  // One tag without the other is no listing the harness sends; a resume reads the harness's row, so under the
+  // resumed history the same live is the derive's difference.
+  for (const half of [`<system-reminder>\n${listing}`, `${listing}\n</system-reminder>`]) {
+    expect(remainder(base, own(half)).gaps.map((gap) => gap.kind)).toEqual(["messages"]);
+  }
+  expect(
+    compareRequests(
+      base,
+      liveOf(base, own(listing)),
+      NO_PROMPT,
+      ANTHROPIC,
+      { ...setAside, history: "resumed" },
+      UNPLACED,
+    ).gaps.map((gap) => gap.kind),
+  ).toEqual(["messages"]);
+});

@@ -27,11 +27,12 @@ import {
   type Checked,
   type LauncherLeaf,
   launcherOwnedLines,
+  liftedLines,
   reorderedLines,
   wireKind,
 } from "../../profile/measure/compare.ts";
 import type { DiffEntry } from "../../profile/measure/diff.ts";
-import { leafCoverage } from "../../profile/measure/unstable.ts";
+import { type LiftedPlace, leafCoverage } from "../../profile/measure/unstable.ts";
 import {
   AmbiguousLabelError,
   cacheRoot,
@@ -125,11 +126,16 @@ export interface HomeOwnedCount {
   readonly entries: number;
 }
 
-/** What a check that ran set aside: the home's own differences counted by class, the leaves the launcher owns, each with its class and path, and the batches the live side holds in another order, by path; none fails the row. */
+/**
+ * What a check that ran set aside, none of which fails the row: the home's own differences counted by class, the
+ * leaves the launcher owns, each with its class and path, the batches the live side holds in another order, by
+ * path, and the messages the harness added on its own timing, each by its kind and path.
+ */
 export interface SetAsideClasses {
   readonly homeOwned: readonly HomeOwnedCount[];
   readonly launcherOwned: readonly LauncherLeaf[];
   readonly reordered: readonly string[];
+  readonly lifted: readonly LiftedPlace[];
 }
 
 /** The `check` step's verdict; one that ran carries what it set aside, which fails nothing. */
@@ -577,13 +583,14 @@ function printHomeOwned(counts: readonly HomeOwnedCount[]): string {
 /**
  * The classes a check set aside as its row lists them after the verdict, `home-owned: tools 1; launcher-owned:
  * entrypoint at body.metadata.user_id`: the home's counted, then the launcher's leaves as the check named them,
- * then the reordered batches; empty for none.
+ * then the reordered batches, then the lifted messages; empty for none.
  */
 export function printSetAside(classes: SetAsideClasses): string {
   return [
     ...(classes.homeOwned.length === 0 ? [] : [printHomeOwned(classes.homeOwned)]),
     ...launcherOwnedLines(classes.launcherOwned),
     ...reorderedLines(classes.reordered),
+    ...liftedLines(classes.lifted),
   ].join("; ");
 }
 
@@ -599,6 +606,7 @@ function checkVerdict(
     homeOwned,
     launcherOwned: remainder.launcherOwned,
     reordered: remainder.reordered,
+    lifted: remainder.lifted.map(({ kind, path }) => ({ kind, path })),
   };
   const listed = printSetAside(setAside);
   if (drift.length === 0)
@@ -762,7 +770,13 @@ export async function verify(given: VerifyOptions): Promise<VerifyResult> {
     const remainder = await requestCheck(inputs);
     check = checkVerdict(remainder, classes, options.home);
   } catch (error) {
-    check = { ...failedVerdict("check", error), homeOwned: [], launcherOwned: [], reordered: [] };
+    check = {
+      ...failedVerdict("check", error),
+      homeOwned: [],
+      launcherOwned: [],
+      reordered: [],
+      lifted: [],
+    };
   }
 
   return result({ lay, from: fromStep.from, to: wrote, derived, check });

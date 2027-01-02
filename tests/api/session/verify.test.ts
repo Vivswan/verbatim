@@ -116,6 +116,7 @@ test(
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     });
     expect(Object.values(owned.steps).map((verdict) => verdict.outcome)).toEqual([
       "ok",
@@ -131,6 +132,7 @@ test(
       homeOwned: [],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     });
     expect(drifted.steps.check).toEqual({
       step: "check",
@@ -141,6 +143,7 @@ test(
       homeOwned: [],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     });
     expect(both.steps.check).toEqual({
       step: "check",
@@ -151,6 +154,7 @@ test(
       homeOwned: [{ kind: "tools", entries: 1 }],
       launcherOwned: [],
       reordered: [],
+      lifted: [],
     });
     expect(probes).not.toHaveBeenCalled();
   },
@@ -196,6 +200,7 @@ test("verify reports the id a label resolved to as the launch model even when th
     homeOwned: [],
     launcherOwned: [],
     reordered: [],
+    lifted: [],
   });
   // One notice line whether one row or both resolved the label: saidOnce drops a repeat of it.
   expect(lines.filter((line) => line.includes("under the name"))).toEqual([

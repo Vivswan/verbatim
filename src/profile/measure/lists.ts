@@ -8,9 +8,9 @@
 // coordinates that place a leaf in the derived request ride beside them for the site lookup.
 
 import { isDeepStrictEqual } from "node:util";
-import { union, zip } from "es-toolkit";
+import { zip } from "es-toolkit";
 import { type DiffEntry, pathOf, structuralDiff } from "./diff.ts";
-import { type Spare, subsequence } from "./pair.ts";
+import { type Spare, spareGaps, subsequence } from "./pair.ts";
 
 type Keys = readonly (string | number)[];
 
@@ -62,13 +62,8 @@ function pairedByPosition(
 
 // Every gap's spares paired by position, gap after gap; the subsequence's own pairs are equal and have no leaf.
 function pairItems(before: readonly unknown[], after: readonly unknown[]): Pairing[] {
-  const { spareReference, spareLive } = subsequence(before, after, isDeepStrictEqual);
-  const derivedByGap = Map.groupBy(spareReference, (spare) => spare.gap);
-  const liveByGap = Map.groupBy(spareLive, (spare) => spare.gap);
-  const gaps = union([...derivedByGap.keys()], [...liveByGap.keys()]).sort((a, b) => a - b);
-
-  return gaps.flatMap((gap) =>
-    pairedByPosition(derivedByGap.get(gap) ?? [], liveByGap.get(gap) ?? []),
+  return spareGaps(subsequence(before, after, isDeepStrictEqual)).flatMap((gap) =>
+    pairedByPosition(gap.reference, gap.live),
   );
 }
 

@@ -23,7 +23,8 @@ export const CONFIG_SKILLS_DIR = "skills";
 
 const WORKSPACE_SKILLS_DIR = join(".claude", "skills");
 const SKILL_FILE = "SKILL.md";
-const HEADER = "The following skills are available for use with the Skill tool:";
+/** The heading the listing opens with, the line a skills piece is known by wherever the harness sends one. */
+export const SKILLS_HEADER = "The following skills are available for use with the Skill tool:";
 const ENTRY_PREFIX = "- ";
 const ENTRY_SEPARATOR = ": ";
 const SECTION_GAP = "\n\n";
@@ -261,10 +262,10 @@ interface ListingSection {
 }
 
 function listingSectionOf(text: string): ListingSection | undefined {
-  const start = text.indexOf(HEADER);
+  const start = text.indexOf(SKILLS_HEADER);
   if (start === -1) return undefined;
 
-  const body = start + HEADER.length + SECTION_GAP.length;
+  const body = start + SKILLS_HEADER.length + SECTION_GAP.length;
   const lines = text.slice(body).split("\n");
   const count = lines.indexOf("");
 
@@ -332,7 +333,7 @@ export function withSkillListing(
 
   const listed = entries ?? listingEntries(text, placement, hidden);
   const before = text.slice(0, section.start).replace(/\n\n$/, "");
-  const listing = listed.length === 0 ? "" : `${HEADER}${SECTION_GAP}${listed.join("\n")}`;
+  const listing = listed.length === 0 ? "" : `${SKILLS_HEADER}${SECTION_GAP}${listed.join("\n")}`;
 
   return [before, listing, section.after].filter((part) => part !== "").join(SECTION_GAP);
 }

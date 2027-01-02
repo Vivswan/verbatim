@@ -14,7 +14,7 @@ import {
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { ISO_TIMESTAMP, spanNamer } from "../../../src/profile/measure/unstable.ts";
 import { probeDigest } from "../../../src/profile/store/digest.ts";
-import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
+import { PROBE_MODEL, type UnstableMessage } from "../../../src/profile/store/records.ts";
 import {
   MINTED_LEAF,
   MINTING_NAMER,
@@ -122,6 +122,20 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
   expect(probeDigest({ ...example, unstableSpan: stamped(/\d+/) }, PROBE_MODEL)).not.toBe(
     probeDigest({ ...example, unstableSpan: stamped(/\d{2}/) }, PROBE_MODEL),
   );
+  // A message the grammar declares the harness adds on its own timing moves the verdict too: declared, and the
+  // same message under another pattern or another role.
+  const listing: UnstableMessage = {
+    kind: "skill-listing",
+    role: "system",
+    pattern: /The following skills/g,
+    history: "continuous",
+  };
+  const announcing = (message: UnstableMessage) =>
+    probeDigest({ ...example, unstableSpan: spanNamer([], [message]) }, PROBE_MODEL);
+  expect(announcing(listing)).not.toBe(digest);
+  expect(announcing({ ...listing, pattern: /The following tools/g })).not.toBe(announcing(listing));
+  expect(announcing({ ...listing, role: "user" })).not.toBe(announcing(listing));
+  expect(announcing({ ...listing, history: "resumed" })).not.toBe(announcing(listing));
 });
 
 // The derive digest covers what a derive imports, read from the plug-in's harness.ts and the build, measure and

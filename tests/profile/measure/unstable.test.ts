@@ -6,6 +6,7 @@ import { type DiffEntry, structuralDiff } from "../../../src/profile/measure/dif
 import {
   heldByStamps,
   ISO_TIMESTAMP,
+  joinedPiece,
   leafCoverage,
   matchesShape,
   ownedThroughout,
@@ -15,7 +16,9 @@ import {
   stableShape,
   UUID_PATTERN,
   variations,
+  wholeMessage,
 } from "../../../src/profile/measure/unstable.ts";
+import type { UnstableMessage } from "../../../src/profile/store/records.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { vary } from "../../helpers/profile/variation.ts";
 
@@ -364,4 +367,37 @@ test("a live text is held by the derived text's stamps when it differs inside th
       stampTokens,
     ),
   ).toBe(false);
+});
+
+// A declared message (`UnstableMessage`) is read by its whole text under its role, and a piece of it joined to a
+// text by the one blank-line seam beside it: the seam before the piece goes with it, else the one after, never
+// both, so a base with blank lines of its own is left as it was; a cut that reads as the base under the caller's
+// `same` alone counts, which is how a piece beside a token the grammar owns still lifts.
+test("a declared message matches whole under its role alone; a joined piece is cut with the seam before it, else after it, the base's own blank lines kept, no seam no piece, and the cut reads as the base under same", () => {
+  const rules: UnstableMessage[] = [
+    { kind: "listing", role: "system", pattern: /Listing:\n- [^\n]*/g, history: "continuous" },
+  ];
+  const piece = "Listing:\n- greet";
+  const base = "Budget.\n\nDate.";
+  const at = (start: number) => ({ start, end: start + piece.length, kind: "listing", cut: base });
+
+  expect(wholeMessage(rules, "system", piece)?.kind).toBe("listing");
+  expect(wholeMessage(rules, "user", piece)).toBeUndefined();
+  expect(wholeMessage(rules, "system", `${piece}\nand more`)).toBeUndefined();
+  expect(joinedPiece(rules, "system", base, `${base}\n\n${piece}`)).toEqual(at(base.length + 2));
+  expect(joinedPiece(rules, "system", base, `${piece}\n\n${base}`)).toEqual(at(0));
+  expect(joinedPiece(rules, "system", base, `Budget.\n\n${piece}\n\nDate.`)).toEqual(at(9));
+  expect(joinedPiece(rules, "system", base, `${base}${piece}`)).toBeUndefined();
+  expect(joinedPiece(rules, "system", base, `${base}\n${piece}`)).toBeUndefined();
+  expect(joinedPiece(rules, "user", base, `${base}\n\n${piece}`)).toBeUndefined();
+  expect(joinedPiece(rules, "system", "Budget.\n\nTime.", `${base}\n\n${piece}`)).toBeUndefined();
+  expect(
+    joinedPiece(
+      rules,
+      "system",
+      "Budget.\n\nTime.",
+      `${base}\n\n${piece}`,
+      (mine, theirs) => mine.length === theirs.length,
+    ),
+  ).toEqual(at(base.length + 2));
 });

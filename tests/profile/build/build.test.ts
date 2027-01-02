@@ -64,6 +64,12 @@ import {
 import type { History } from "../../../src/request/records.ts";
 import { EXECUTABLE_MODE } from "../../../src/shared/fs.ts";
 import {
+  ANNOUNCED_KIND,
+  ANNOUNCED_TEXT,
+  ANNOUNCING_SCRIPT,
+  announcingExample,
+} from "../../harnesses/example/launch/announcing.ts";
+import {
   MINTED_KIND,
   MINTED_LEAF,
   MINTING_SCRIPT,
@@ -657,6 +663,48 @@ test.concurrent(
     expect(
       profile.gaps.unstable.every((row) => validate(row.excerpt) && version(row.excerpt) === 4),
     ).toBe(true);
+  },
+  BUILD_CAP,
+);
+
+// A message the harness adds on its own timing (a listing announced again once a rescan lands before the request
+// goes out) is its variation, never the derive's drift: the announcing example's script appends one to every later
+// turn of one process, its plug-in declares it, and the build lists it under unstable at the message's path and
+// opens nothing; the probe suites' and the writer's turns, each a resume, draw none.
+test.concurrent(
+  "a declared message the harness adds on a later turn of one process is an unstable row of its kind at that message's path and never an open gap",
+  async () => {
+    const profile = await buildProfile(
+      buildInput(announcingExample(), { path: ANNOUNCING_SCRIPT, version: binary.version }),
+    );
+    // Every process turn after a suite's first, labelled as the build labels it.
+    const later = example.probe(PROBE_MODEL).flatMap((suite) => {
+      const turns = suite.steps.filter((step) => step.type !== "model");
+      const typed = takeWhile(turns, (turn) => turn.type === "user");
+
+      return typed
+        .slice(1)
+        .map((_turn, index) => `${suite.name} user turn ${index + 2} as one process`);
+    });
+
+    expect(later.length).toBeGreaterThan(0);
+    expect(profile.derived_exact).toBe(true);
+    expect(profile.gaps.open).toEqual([]);
+    expect(
+      profile.gaps.unstable.map((row) => row.where.replace(/: body\.messages\[\d+\]$/, "")),
+    ).toEqual(later);
+    expect(
+      profile.gaps.unstable.map(({ kind, span, excerpt }) => ({ kind, span, excerpt })),
+    ).toEqual(
+      later.map(() => ({
+        kind: ANNOUNCED_KIND,
+        span: { start: 0, end: ANNOUNCED_TEXT.length },
+        excerpt: `${ANNOUNCED_TEXT.slice(0, 40)}...`,
+      })),
+    );
+    expect(profile.gaps.unstable.every((row) => /: body\.messages\[\d+\]$/.test(row.where))).toBe(
+      true,
+    );
   },
   BUILD_CAP,
 );

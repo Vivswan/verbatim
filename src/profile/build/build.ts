@@ -419,17 +419,17 @@ export async function measureProfile(asked: BuildInput): Promise<Measured> {
 
   // The probe turns are derived against the profile as stored, the members' requests in it.
   const complete = profileOf(whole, known);
+  const probe = await probeGaps(input, complete, paired);
+  const process = await continuousGaps(input, complete, continuous);
 
   return {
     profile: profileOf(whole, {
       ...known,
       // The slot rows cover the members' requests too, so a slot marked in one alone is reported and required alike.
       slots: slotRows(whole),
-      open: unique([
-        ...(await probeGaps(input, complete, paired)),
-        ...(await continuousGaps(input, complete, continuous)),
-        ...members.open,
-      ]),
+      // The messages the harness added on its own timing, lifted off the live requests the turns were judged against.
+      unstable: [...known.unstable, ...probe.unstable, ...process.unstable, ...members.unstable],
+      open: unique([...probe.open, ...process.open, ...members.open]),
       unverified: unique([...known.unverified, ...undeclared]),
       settled: unique(members.settled),
     }),

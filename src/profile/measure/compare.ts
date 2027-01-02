@@ -14,6 +14,14 @@
 // entrypoint a headless run rewrites) is set aside by class and named in the report when the two differ inside
 // that token alone.
 //
+// A message the plug-in declares the harness adds on its own timing under the request's history (UnstableMessage)
+// is lifted off the live side before the diff where the live body holds it beyond the derived one's own, the
+// derive rendering the first (the opening's listing): a live message the derived list has no item for whose whole
+// text a rule matches goes, the mark on its block given back to the message before it; a piece of a text such a
+// rule matches, joined at a blank-line seam to a derived text, is cut out. Each is named in the report and never
+// counted, its leaves read at the live body's own coordinates; a message the derive alone sent, or one of a kind
+// the derive carries nowhere, stays a difference.
+//
 // What remains is the open gaps that turn derived off, and the diff a check prints, each leaf headed by the step it
 // came from.
 //
@@ -28,6 +36,7 @@
 // names, else all before it); the one function the check and `--map` both read.
 
 import { isDeepStrictEqual } from "node:util";
+import { setInUnsafe } from "@thi.ng/paths";
 import { isSubset, partition, takeWhile, zip } from "es-toolkit";
 import { createMatrix, munkres } from "munkres";
 import { stepIdAt } from "../../atif/document/model.ts";
@@ -43,6 +52,7 @@ import {
   callsOrigin,
   type Dialect,
   type Head,
+  type History,
   type Message,
   type Origin,
   type Request,
@@ -55,10 +65,18 @@ import {
 import { atFoldSeam } from "../../request/util.ts";
 import { messageOf } from "../../shared/error.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../shared/json.ts";
-import type { Gap, LiveRequest } from "../store/records.ts";
+import type { Gap, LiveRequest, UnstableMessage } from "../store/records.ts";
 import { type DiffEntry, pathOf, renderDiff, structuralDiff } from "./diff.ts";
 import { type Leaf, listLeaves } from "./lists.ts";
-import { type Pair, pairBySequence, type Score } from "./pair.ts";
+import {
+  type Pair,
+  pairBySequence,
+  type Score,
+  type Spare,
+  type SpareGap,
+  spareGaps,
+  subsequence,
+} from "./pair.ts";
 import {
   agrees,
   callIds,
@@ -73,7 +91,11 @@ import {
 } from "./signature.ts";
 import type { FilledPrompt } from "./slots.ts";
 import {
+  freshMatches,
   heldByStamps,
+  joinedPiece,
+  type LiftedMessage,
+  type LiftedPlace,
   leafMatcher,
   leafText,
   matchesShape,
@@ -85,6 +107,7 @@ import {
   spanNamer,
   type UnstableLeaves,
   variations,
+  wholeMessage,
 } from "./unstable.ts";
 
 // What the two sides of the report are called.
@@ -110,11 +133,20 @@ const CONTENT_KEY = "content";
 // key; a leaf beside it (the query, a header) is the head's, and its kind is that key.
 const BODY = "body" satisfies keyof LiveRequest;
 
+// The key a body keeps its messages under, whose items the reorder reading and the declared-message lift walk.
+const MESSAGES = "messages";
+
 // The key a message keeps its blocks under, which a reorder reading walks.
 const BLOCKS = "content";
 
+// The type of a block carrying a text, the one block a declared message is read from.
+const TEXT_BLOCK = "text";
+
 // The report's line for a batch the live side holds in another order (GAPS `result-order`).
 const REORDERED_LABEL = "reordered within one batch, the result-order reorder";
+
+// What heads the declared messages lifted off the live side in a report, the GAPS list their kinds sit in.
+const UNSTABLE_LABEL = "unstable";
 
 // The blank line a fold puts between a result's text and the piece it folds after it.
 const SEAM = "\n\n";
@@ -129,12 +161,14 @@ const CONTENT_SEPARATOR = "\n\n";
 const LAUNCHER_OWNED_LABEL = "launcher-owned";
 
 /**
- * What a live comparison sets aside as not drift: the profile's unstable leaves with the plug-in's grammar, and the
- * plug-in's owned declaration, whose launcher entries the comparison reads.
+ * What a live comparison sets aside as not drift: the profile's unstable leaves with the plug-in's grammar, the
+ * plug-in's owned declaration, whose launcher entries the comparison reads, and the history the live request ran
+ * under, which picks the declared messages the grammar lifts.
  */
 export interface SetAside {
   readonly unstable: UnstableLeaves;
   readonly owned: readonly Owned[];
+  readonly history: History;
 }
 
 /** One differing wire leaf the launcher's own run decided: its class, in the words of the `launcher-owned` row, and its path. */
@@ -157,7 +191,10 @@ export interface Remainder {
   /** The leaves the launcher's own run decided, by class. */
   readonly launcherOwned: readonly LauncherLeaf[];
 
-  /** The rendered diff, the launcher-owned lines after it. */
+  /** The declared messages lifted off the live side, each by its kind and path. */
+  readonly lifted: readonly LiftedMessage[];
+
+  /** The rendered diff, the launcher-owned lines and the lifted messages' after it. */
   readonly report: string;
 }
 
@@ -170,6 +207,42 @@ export interface Checked extends Remainder {
 interface Compared {
   readonly remainder: Remainder;
   readonly kept: readonly Leaf[];
+}
+
+/** A path's keys, as a wire leaf's are printed. */
+type Keys = readonly (string | number)[];
+
+/** A live body with the declared messages the derived body lacks lifted off: the body, what was lifted in message order, and the keys of a leaf of the diff over it read back at the live body's own coordinates. */
+interface Lifting {
+  readonly body: JsonValue;
+  readonly lifted: readonly LiftedMessage[];
+  readonly keysOf: (keys: Keys) => Keys;
+}
+
+/** How many pieces of each kind a comparison may lift: the live occurrences beyond the derived request's own, none for a kind the derive carries nowhere (the opening's listing is required, a re-announcement lifts). */
+interface Budget {
+  has(kind: string): boolean;
+  take(kind: string): void;
+}
+
+/** The marks a lifted message gave the message before it: the index the lifted message had, the block that took them, whether that block was opened from a string content, and the keys given. */
+interface GivenMarks {
+  readonly from: number;
+  readonly block: number;
+  readonly opened: boolean;
+  readonly keys: ReadonlySet<string>;
+}
+
+/** The one text a message of a declared kind carries, with what its block carries beyond its type and text: the mark the harness moved onto it. */
+interface SoleText {
+  readonly text: string;
+  readonly marks: JsonObject;
+}
+
+/** A text a message carries, at its keys under the message: a string content at `content`, a text block's at `content[j].text`. */
+interface TextSite {
+  readonly keys: readonly (string | number)[];
+  readonly text: string;
 }
 
 /**
@@ -332,6 +405,7 @@ function refused(
     entries: [entry],
     gaps: [{ kind: wireKind(keys), note: `the dialect refused the derived request: ${message}` }],
     launcherOwned: [],
+    lifted: [],
     report: `${message}\n${renderDiff([entry], { labels: LABELS })}`,
   };
 }
@@ -436,17 +510,26 @@ function launcherJudge(
   };
 }
 
+// One line per kind under `label` with the kind's paths, as a report and a verify row list a set-aside class.
+function classLines(label: string, places: readonly LiftedPlace[]): string[] {
+  return [...Map.groupBy(places, (place) => place.kind)].map(
+    ([kind, own]) => `${label}: ${kind} at ${own.map((place) => place.path).join(", ")}`,
+  );
+}
+
 /** The launcher's own leaves as a report and a verify row list them, one line per class with its paths, `launcher-owned: entrypoint at body.metadata.user_id`; none for none. */
 export function launcherOwnedLines(leaves: readonly LauncherLeaf[]): string[] {
-  return [...Map.groupBy(leaves, (leaf) => leaf.kind)].map(
-    ([kind, own]) =>
-      `${LAUNCHER_OWNED_LABEL}: ${kind} at ${own.map((leaf) => leaf.path).join(", ")}`,
-  );
+  return classLines(LAUNCHER_OWNED_LABEL, leaves);
 }
 
 /** The batches the live side holds in another order as a report and a verify row list them, one line per batch, `reordered within one batch, the result-order reorder: body.messages[2].content`; none for none. */
 export function reorderedLines(batches: readonly string[]): string[] {
   return batches.map((path) => `${REORDERED_LABEL}: ${path}`);
+}
+
+/** The declared messages lifted off the live side as a report and a verify row list them, one line per kind with its paths, `unstable: skill-listing at body.messages[24]`; none for none. */
+export function liftedLines(lifted: readonly LiftedPlace[]): string[] {
+  return classLines(UNSTABLE_LABEL, lifted);
 }
 
 // Lines as the report ends with them, each on its own: the launcher's, then the reordered batches'.
@@ -1012,6 +1095,372 @@ export function withinReordered(
   );
 }
 
+// The role a wire message goes out under; nothing for a value that is no message.
+function roleOf(message: unknown): string | undefined {
+  return isJsonObject(message) && typeof message.role === "string" ? message.role : undefined;
+}
+
+// The one text a message carries, a string content or its one text block's, with the block's keys beyond its type
+// and text; nothing for a message of any other shape, which no declared message is.
+function soleText(message: JsonObject): SoleText | undefined {
+  const content = message[BLOCKS];
+  if (typeof content === "string") return { text: content, marks: {} };
+  if (!Array.isArray(content) || content.length !== 1) return undefined;
+
+  const [block] = content;
+  if (!isJsonObject(block) || block.type !== TEXT_BLOCK || typeof block.text !== "string") {
+    return undefined;
+  }
+
+  const { type: _type, text, ...marks } = block;
+
+  return { text, marks };
+}
+
+// The rule among `rules` a message matches whole: its role's rule whose pattern matches its one text, with that
+// text; nothing for any other message.
+function declaredMessage(
+  rules: readonly UnstableMessage[],
+  message: JsonValue,
+): { readonly rule: UnstableMessage; readonly sole: SoleText } | undefined {
+  const role = roleOf(message);
+  const sole = isJsonObject(message) ? soleText(message) : undefined;
+  if (role === undefined || sole === undefined) return undefined;
+
+  const rule = wholeMessage(rules, role, sole.text);
+
+  return rule === undefined ? undefined : { rule, sole };
+}
+
+// The harness marks the last block of the last message, so the message it appended took the mark with it and the
+// message before it went out bare, a one-block content as a string (the other side's rendering of that message):
+// the marks go back onto the last block of the message before, a string content opened into its one text block.
+// The message given to, with where the marks landed; the message as it is where no block of its can take them.
+function withMarks(
+  message: JsonValue,
+  marks: JsonObject,
+  from: number,
+): { readonly message: JsonValue; readonly given?: GivenMarks } {
+  const keys = new Set(Object.keys(marks));
+  if (keys.size === 0 || !isJsonObject(message)) return { message };
+
+  const content = message[BLOCKS];
+  if (typeof content === "string") {
+    return {
+      message: { ...message, [BLOCKS]: [{ type: TEXT_BLOCK, text: content, ...marks }] },
+      given: { from, block: 0, opened: true, keys },
+    };
+  }
+
+  const last = Array.isArray(content) ? content.at(-1) : undefined;
+  if (!Array.isArray(content) || !isJsonObject(last)) return { message };
+
+  return {
+    message: { ...message, [BLOCKS]: [...content.slice(0, -1), { ...last, ...marks }] },
+    given: { from, block: content.length - 1, opened: false, keys },
+  };
+}
+
+function textSites(message: JsonObject): TextSite[] {
+  const content = message[BLOCKS];
+  if (typeof content === "string") return [{ keys: [BLOCKS], text: content }];
+  if (!Array.isArray(content)) return [];
+
+  return content.flatMap((block, index) =>
+    isJsonObject(block) && typeof block.text === "string"
+      ? [{ keys: [BLOCKS, index, TEXT_BLOCK], text: block.text }]
+      : [],
+  );
+}
+
+/** Whether two texts at a live leaf read the same: equal, or apart inside tokens the grammar owns there. */
+type SameText = (keys: Keys, base: string, cut: string) => boolean;
+
+// How often a rule's pattern matches across the texts of a body's messages of the rule's role: a text of another
+// role quoting the piece (a prompt pasting the listing) is no occurrence of it.
+function matchesOf(rule: UnstableMessage, messages: readonly JsonValue[]): number {
+  return messages.reduce<number>(
+    (count, message) =>
+      isJsonObject(message) && roleOf(message) === rule.role
+        ? textSites(message).reduce(
+            (inner, site) => inner + [...freshMatches(site.text, rule.pattern)].length,
+            count,
+          )
+        : count,
+    0,
+  );
+}
+
+// The pieces of each kind this comparison may lift, the kind's rules counted together: the live occurrences
+// beyond the derived request's own, since a rule names a re-announcement and the derive renders the first (the
+// opening's listing); a kind the derive carries nowhere lifts nothing, so a derive that dropped the opening's
+// piece shows it as the gap it is.
+function budgetOf(
+  rules: readonly UnstableMessage[],
+  mine: readonly JsonValue[],
+  theirs: readonly JsonValue[],
+): Budget {
+  const total = (own: readonly UnstableMessage[], messages: readonly JsonValue[]): number =>
+    own.reduce((count, rule) => count + matchesOf(rule, messages), 0);
+  const left = new Map(
+    [...Map.groupBy(rules, (rule) => rule.kind)].map(([kind, own]) => {
+      const carried = total(own, mine);
+
+      return [kind, carried === 0 ? 0 : Math.max(0, total(own, theirs) - carried)];
+    }),
+  );
+
+  return {
+    has: (kind) => (left.get(kind) ?? 0) > 0,
+    take: (kind) => left.set(kind, (left.get(kind) ?? 1) - 1),
+  };
+}
+
+// A live message paired with a derived one, read for a declared piece joined to one of its texts: the message with
+// the piece and its seam cut out, and the piece, at the first text whose cut reads as the derived text at the same
+// site; nothing where no text holds one.
+function cutJoined(
+  rules: readonly UnstableMessage[],
+  derived: JsonValue,
+  live: JsonValue,
+  index: number,
+  same: SameText,
+  budget: Budget,
+): { readonly message: JsonObject; readonly piece: LiftedMessage } | undefined {
+  const role = roleOf(live);
+  if (role === undefined || !isJsonObject(live) || !isJsonObject(derived)) return undefined;
+
+  const allowed = rules.filter((rule) => budget.has(rule.kind));
+  for (const site of textSites(live)) {
+    const keys = [BODY, MESSAGES, index, ...site.keys];
+    const base = valueAt(derived, site.keys);
+    const piece =
+      typeof base === "string"
+        ? joinedPiece(allowed, role, base, site.text, (mine, theirs) => same(keys, mine, theirs))
+        : undefined;
+    if (piece === undefined) continue;
+
+    budget.take(piece.kind);
+
+    return {
+      message: setInUnsafe(live, site.keys, piece.cut) as JsonObject,
+      piece: {
+        kind: piece.kind,
+        path: pathOf(keys),
+        text: site.text,
+        span: { start: piece.start, end: piece.end },
+      },
+    };
+  }
+
+  return undefined;
+}
+
+/** A message that went whole: its marks, and its piece. */
+interface Removed {
+  readonly marks: JsonObject;
+  readonly piece: LiftedMessage;
+}
+
+/** A message with a piece cut: the message as cut, and its piece. */
+interface Replaced {
+  readonly message: JsonObject;
+  readonly piece: LiftedMessage;
+}
+
+/** What one gap's reading lifts off the live side, each by its live index. */
+interface GapLift {
+  readonly removed: ReadonlyMap<number, Removed>;
+  readonly replaced: ReadonlyMap<number, Replaced>;
+}
+
+// Whether a live spare stays where it is: no declared message, one of a kind a derived spare of the gap is too
+// (the derive sent it as well, so the pair compares as any), or the list's first message carrying marks, which
+// no message before it can take, so it stays a difference the report shows.
+function stays(
+  declared: ReturnType<typeof declaredMessage>,
+  derivedKinds: ReadonlySet<string>,
+  at: number,
+): boolean {
+  if (declared === undefined || derivedKinds.has(declared.rule.kind)) return true;
+
+  return at === 0 && Object.keys(declared.sole.marks).length > 0;
+}
+
+// One gap's reading: every live spare that is a declared message goes whole (`stays` names the exceptions), and
+// the spares left pair with the derived's by position, each read for a declared piece joined to one of its texts.
+function liftGap(
+  rules: readonly UnstableMessage[],
+  gap: SpareGap<JsonValue>,
+  same: SameText,
+  budget: Budget,
+): GapLift {
+  const derivedKinds = new Set(
+    gap.reference.flatMap((spare) => declaredMessage(rules, spare.item)?.rule.kind ?? []),
+  );
+  const removed = new Map<number, Removed>();
+  const kept: Spare<JsonValue>[] = [];
+  for (const spare of gap.live) {
+    const declared = declaredMessage(rules, spare.item);
+    if (
+      declared === undefined ||
+      stays(declared, derivedKinds, spare.at) ||
+      !budget.has(declared.rule.kind)
+    ) {
+      kept.push(spare);
+      continue;
+    }
+
+    budget.take(declared.rule.kind);
+    removed.set(spare.at, {
+      marks: declared.sole.marks,
+      piece: {
+        kind: declared.rule.kind,
+        path: pathOf([BODY, MESSAGES, spare.at]),
+        text: declared.sole.text,
+        span: { start: 0, end: declared.sole.text.length },
+      },
+    });
+  }
+
+  const replaced = new Map<number, Replaced>();
+  for (const [derivedSpare, liveSpare] of zip(gap.reference, kept)) {
+    if (derivedSpare === undefined || liveSpare === undefined) continue;
+
+    const cut = cutJoined(rules, derivedSpare.item, liveSpare.item, liveSpare.at, same, budget);
+    if (cut !== undefined) replaced.set(liveSpare.at, cut);
+  }
+
+  return { removed, replaced };
+}
+
+/** The lifted live list with what reads its leaves back on the live body: the live index of each message kept, the marks each was given, and the pieces lifted in message order. */
+interface Assembled {
+  readonly list: JsonValue[];
+  readonly kept: readonly number[];
+  readonly given: ReadonlyMap<number, GivenMarks>;
+  readonly lifted: readonly LiftedMessage[];
+}
+
+// The live messages less the ones that went whole, each of those giving its marks to the message before it, each
+// cut message in its place, and the pieces as the list meets them.
+function assembled(theirs: readonly JsonValue[], lifts: readonly GapLift[]): Assembled {
+  const removed = new Map(lifts.flatMap((lift) => [...lift.removed]));
+  const replaced = new Map(lifts.flatMap((lift) => [...lift.replaced]));
+  const list: JsonValue[] = [];
+  const kept: number[] = [];
+  const given = new Map<number, GivenMarks>();
+  const lifted: LiftedMessage[] = [];
+  for (const [index, message] of theirs.entries()) {
+    const whole = removed.get(index);
+    if (whole === undefined) {
+      const cut = replaced.get(index);
+      list.push(cut?.message ?? message);
+      kept.push(index);
+      if (cut !== undefined) lifted.push(cut.piece);
+      continue;
+    }
+
+    lifted.push(whole.piece);
+    const before = kept.at(-1);
+    const last = list.at(-1);
+    if (before === undefined || last === undefined) continue;
+
+    const marked = withMarks(last, whole.marks, index);
+    list[list.length - 1] = marked.message;
+    if (marked.given !== undefined) given.set(before, marked.given);
+  }
+
+  return { list, kept, given, lifted };
+}
+
+// A leaf's keys on the lifted body read back on the live body as the harness sent it: the message at its own
+// index, a mark given back as the lifted message's own, and anything else under a block opened from a string
+// content as that content, the one leaf the live wire holds there.
+function originalKeys(assembly: Assembled, keys: Keys): Keys {
+  const [root, list, index, blocks, block, key, ...rest] = keys;
+  if (root !== BODY || list !== MESSAGES || typeof index !== "number") return keys;
+
+  const original = assembly.kept[index];
+  if (original === undefined) return keys;
+
+  const under = [root, list, original];
+  const given = assembly.given.get(original);
+  if (given === undefined || blocks !== BLOCKS || block !== given.block) {
+    return [...under, ...keys.slice(3)];
+  }
+
+  if (typeof key === "string" && given.keys.has(key)) {
+    return [root, list, given.from, BLOCKS, 0, key, ...rest];
+  }
+
+  return given.opened ? [...under, BLOCKS] : [...under, ...keys.slice(3)];
+}
+
+// A leaf of the diff over the lifted body at the live body's own coordinates: its live keys, and its own keys too
+// where those are the live side's (an item or a key only the live side holds); a leaf the derived side alone
+// holds names its derived path on both sides (lists.ts) and is left as it is.
+function atOriginal(keysOf: Lifting["keysOf"], leaf: Leaf): Leaf {
+  if (leaf.after === undefined) return leaf;
+
+  const liveKeys = keysOf(leaf.liveKeys);
+  if (leaf.before !== undefined) return { ...leaf, liveKeys };
+
+  const keys = keysOf(leaf.keys);
+
+  return { ...leaf, keys, path: pathOf(keys), liveKeys };
+}
+
+// Whether two texts at a live leaf read the same under the unstable leaves: equal, or a difference the grammar
+// owns there (ownedVariation, its matchers compiled once for the comparison), so a piece joined beside a varying
+// token lifts all the same.
+function sameUnder(unstable: UnstableLeaves): SameText {
+  const owned = ownedVariation(unstable, []);
+
+  return (keys, base, cut) =>
+    base === cut || owned({ keys, path: pathOf(keys), before: base, after: cut });
+}
+
+/**
+ * The live body with the declared messages of `history` the derived body lacks lifted off (the header's reading),
+ * as many of each kind as the live body holds beyond the derived one's own and none of a kind the derive carries
+ * nowhere: in each gap the two message lists' common subsequence leaves, every live spare whose whole text a rule
+ * of its role matches goes, its mark given back to the message before it, unless a derived spare of the gap is
+ * one of the same kind or it is the first message carrying marks; the live spares left pair with the derived's by
+ * position, and a paired message's text that is the derived text with a rule's piece joined at a seam, equal past
+ * the piece or apart inside tokens the grammar owns at that leaf, loses the piece. Nothing moves for a body
+ * without a message list, or under no declaration of `history`. `profile check` reads two builds' bodies through
+ * it, each less the other's lack.
+ */
+export function liftDeclared(
+  unstable: UnstableLeaves,
+  history: History,
+  derived: JsonValue,
+  live: JsonValue,
+): Lifting {
+  const untouched: Lifting = { body: live, lifted: [], keysOf: (keys) => keys };
+  const rules = unstable.namer.unstableSpan.messages.filter((rule) => rule.history === history);
+  if (rules.length === 0 || !isJsonObject(derived) || !isJsonObject(live)) return untouched;
+
+  const mine = derived[MESSAGES];
+  const theirs = live[MESSAGES];
+  if (!Array.isArray(mine) || !Array.isArray(theirs)) return untouched;
+
+  const same = sameUnder(unstable);
+  const budget = budgetOf(rules, mine, theirs);
+  const lifts = spareGaps(subsequence<JsonValue>(mine, theirs, isDeepStrictEqual)).map((gap) =>
+    liftGap(rules, gap, same, budget),
+  );
+  const assembly = assembled(theirs, lifts);
+  if (assembly.lifted.length === 0) return untouched;
+
+  return {
+    body: { ...live, [MESSAGES]: assembly.list },
+    lifted: assembly.lifted,
+    keysOf: (keys) => originalKeys(assembly, keys),
+  };
+}
+
 // The comparison with the leaves it kept after the set-asides, each at both sides' coordinates, which a check's
 // reorder reading decides by (`checkedRequest`); `compareRequests` is its remainder alone.
 function compared(
@@ -1032,8 +1481,11 @@ function compared(
   const system = rendered(alignedSystem(seen, live.request, prompt), dialect);
   if (typeof system === "string") return { remainder: refused(system, wire, liveWire), kept: [] };
 
-  const [derivedSide, liveSide] = [wireOf(derived, system), wireOf(live.request, liveWire)];
-  const leaves = listLeaves(structuralDiff(derivedSide, liveSide));
+  const lifting = liftDeclared(setAside.unstable, setAside.history, system, liveWire);
+  const [derivedSide, liveSide] = [wireOf(derived, system), wireOf(live.request, lifting.body)];
+  const leaves = listLeaves(structuralDiff(derivedSide, liveSide)).map((leaf) =>
+    atOriginal(lifting.keysOf, leaf),
+  );
   const siteOf = dialect.sites(derived);
   const stamped = stampedOwnership(derived, siteOf, setAside.unstable.namer);
   const owned = ownedVariation(setAside.unstable, leaves);
@@ -1076,7 +1528,8 @@ function compared(
       entries,
       gaps: gapsOf(kept),
       launcherOwned,
-      report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLines(launcherOwnedLines(launcherOwned))}`,
+      lifted: lifting.lifted,
+      report: `${renderDiff(entries, { labels: LABELS, placeOf, afterPathOf })}${printLines([...launcherOwnedLines(launcherOwned), ...liftedLines(lifting.lifted)])}`,
     },
     kept,
   };
@@ -1126,7 +1579,7 @@ function batchOfSite(
 ): (string | number)[] | undefined {
   const [root, list, element, blocks] = site ?? [];
 
-  return root === BODY && list === "messages" && typeof element === "number" && blocks === BLOCKS
+  return root === BODY && list === MESSAGES && typeof element === "number" && blocks === BLOCKS
     ? [root, list, element, blocks]
     : undefined;
 }
@@ -1143,7 +1596,7 @@ function reorderCandidates(
   const liveBatches = (live.messages ?? []).flatMap((message, index) => {
     const ids = resultIdsOf(message);
 
-    return ids === undefined ? [] : [{ ids, liveBatch: [BODY, "messages", index, BLOCKS] }];
+    return ids === undefined ? [] : [{ ids, liveBatch: [BODY, MESSAGES, index, BLOCKS] }];
   });
   const differing = new Map<number, (string | number)[]>();
   for (const leaf of kept) {

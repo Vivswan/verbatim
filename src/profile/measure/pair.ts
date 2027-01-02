@@ -4,6 +4,7 @@
 // standing against each other within their gap, the strongest claim first.
 
 import { diffArrays } from "diff";
+import { union } from "es-toolkit";
 
 /**
  * A live item in the live order: paired with the reference item it is the same as, shares an identity with, or has
@@ -50,6 +51,21 @@ export interface Subsequence<T> {
   readonly pairs: Pair<T>[];
   readonly spareReference: readonly Spare<T>[];
   readonly spareLive: readonly Spare<T>[];
+}
+
+/** The spares of one gap the subsequence leaves, both sides in list order; a side with none there is empty. */
+export interface SpareGap<T> {
+  readonly reference: readonly Spare<T>[];
+  readonly live: readonly Spare<T>[];
+}
+
+/** The gaps with a spare on either side, in gap order, each with both sides' spares. */
+export function spareGaps<T>(found: Subsequence<T>): SpareGap<T>[] {
+  const reference = Map.groupBy(found.spareReference, (spare) => spare.gap);
+  const live = Map.groupBy(found.spareLive, (spare) => spare.gap);
+  const gaps = union([...reference.keys()], [...live.keys()]).sort((a, b) => a - b);
+
+  return gaps.map((gap) => ({ reference: reference.get(gap) ?? [], live: live.get(gap) ?? [] }));
 }
 
 /** The spare items already in a pair, by their indices in the spare lists. */

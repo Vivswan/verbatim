@@ -114,6 +114,7 @@ export type {
 } from "../../profile/build/profiles.ts";
 export type { Alignment, LauncherLeaf, Remainder } from "../../profile/measure/compare.ts";
 export type { DiffEntry } from "../../profile/measure/diff.ts";
+export type { LiftedMessage, LiftedPlace } from "../../profile/measure/unstable.ts";
 export { TurnExitError } from "../../profile/probe/runner/run.ts";
 export type {
   ChangedDigests,

@@ -12,7 +12,7 @@ import { takeWhile, uniq, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import type { NamedSpan, Span } from "../../request/records.ts";
 import { pathReader } from "../../shared/json.ts";
-import type { Prompt, UnstableNamer, Variation } from "../store/records.ts";
+import type { Prompt, UnstableMessage, UnstableNamer, Variation } from "../store/records.ts";
 import { type DiffEntry, pathOf } from "./diff.ts";
 
 /** A lowercase UUID whole, no hex digit running into it or out of it; a harness names its kind by what it ids. */
@@ -45,6 +45,9 @@ const LEAF_PATTERN = pathReader<typeof ANY>({
 // The delimiter around a placement's label where a text's placements are masked; no text spells it.
 const MASK = "\u0000";
 
+// The blank line a harness joins two pieces of one text with, which a piece of a declared message sits beside.
+const PIECE_SEAM = "\n\n";
+
 /** The label of a session id among a text's placements, beside the slot names. */
 const SESSION_LABEL = "session";
 
@@ -55,6 +58,23 @@ type Component = string | number | typeof ANY;
 export interface SpanPair {
   readonly first: Span;
   readonly second: Span;
+}
+
+/** Where a comparison lifted a piece off one side as the harness's own (`UnstableMessage`): the rule's kind, and the wire path of the message, or of the text the piece was joined to. */
+export interface LiftedPlace {
+  readonly kind: string;
+  readonly path: string;
+}
+
+/** A piece a comparison lifted, with the text it stood in and its span there. */
+export interface LiftedMessage extends LiftedPlace {
+  readonly text: string;
+  readonly span: Span;
+}
+
+/** A declared piece joined to a text: its span there with the rule's kind, and the text with the piece and its seam cut out. */
+export interface JoinedPiece extends NamedSpan {
+  readonly cut: string;
 }
 
 /**
@@ -386,10 +406,13 @@ export function leafCoverage(
 /**
  * A plug-in's `unstableSpan` from its rule list: the span and kind `spanAround` finds among the rules, or, given
  * the wire path `at` of the leaf the variation sits in, among the rules declaring that leaf where any does; nothing
- * for a variation no rule holds. The rules' kinds beside it, the leaves each declares under its kind and its
- * grammar, in rule order, and the stamped rules' tokens by kind and leaves.
+ * for a variation no rule holds. The rules' and the messages' kinds beside it, the leaves each rule declares under
+ * its kind and its grammar, in rule order, the stamped rules' tokens by kind and leaves, and the messages as given.
  */
-export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
+export function spanNamer(
+  rules: readonly UnstableRule[],
+  messages: readonly UnstableMessage[] = [],
+): UnstableNamer {
   const declaring = rules.map((rule) => ({ rule, matches: leafMatcher(rule.leaves ?? []) }));
   const name = (variation: Variation, at?: string): NamedSpan | undefined => {
     const owners = at === undefined ? [] : declaring.filter((entry) => entry.matches(at));
@@ -407,11 +430,71 @@ export function spanNamer(rules: readonly UnstableRule[]): UnstableNamer {
   const stamped = rules.filter((rule): rule is StampedRule => "token" in rule);
 
   return Object.assign(name, {
-    kinds: rules.map((rule) => rule.kind),
+    kinds: [...rules.map((rule) => rule.kind), ...messages.map((message) => message.kind)],
     leaves: uniqBy(leaves, (leaf) => `${leaf.grammar}\n${leaf.token ?? ""}\n${leaf.path}`),
     tokenOf: (kind: string) => stamped.find((rule) => rule.kind === kind)?.token,
     stampedLeaves: uniq(stamped.flatMap((rule) => rule.leaves)),
+    messages,
   });
+}
+
+// A pattern's flags less the global and sticky ones, which a single anchored or sticky test sets itself.
+function plainFlags(pattern: RegExp): string {
+  return pattern.flags.replaceAll("g", "").replaceAll("y", "");
+}
+
+// `pattern` held to a whole text.
+function anchored(pattern: RegExp): RegExp {
+  return new RegExp(`^(?:${pattern.source})$`, plainFlags(pattern));
+}
+
+/** The first of `messages` under `role` whose pattern matches `text` whole: what a message of that role carrying that text alone is; nothing where none does. */
+export function wholeMessage(
+  messages: readonly UnstableMessage[],
+  role: string,
+  text: string,
+): UnstableMessage | undefined {
+  return messages.find((rule) => rule.role === role && anchored(rule.pattern).test(text));
+}
+
+// `text` with `span` cut out along with the seam before it, else the seam after it; nothing where no seam touches it.
+function cutAtSeam(text: string, span: Span): string | undefined {
+  const before = span.start - PIECE_SEAM.length;
+  if (before >= 0 && text.startsWith(PIECE_SEAM, before)) {
+    return text.slice(0, before) + text.slice(span.end);
+  }
+
+  if (text.startsWith(PIECE_SEAM, span.end)) {
+    return text.slice(0, span.start) + text.slice(span.end + PIECE_SEAM.length);
+  }
+
+  return undefined;
+}
+
+/**
+ * Where `text`, of a message under `role`, is `base` with a piece of one of `messages` joined at a blank-line seam,
+ * before or after it: that piece's span in `text` with the rule's kind and the text less the piece and its seam,
+ * the first match in rule and text order whose cut reads as `base` under `same` (equal, or apart inside tokens the
+ * grammar owns); nothing where none does.
+ */
+export function joinedPiece(
+  messages: readonly UnstableMessage[],
+  role: string,
+  base: string,
+  text: string,
+  same: (base: string, cut: string) => boolean = (mine, theirs) => mine === theirs,
+): JoinedPiece | undefined {
+  for (const rule of messages) {
+    if (rule.role !== role) continue;
+
+    for (const match of freshMatches(text, rule.pattern)) {
+      const span = { start: match.index, end: match.index + match[0].length };
+      const cut = cutAtSeam(text, span);
+      if (cut !== undefined && same(base, cut)) return { ...span, kind: rule.kind, cut };
+    }
+  }
+
+  return undefined;
 }
 
 /**
@@ -436,11 +519,8 @@ export function heldByStamps(
     const between = derived.slice(from, stamp.start);
     if (!live.startsWith(between, at)) return false;
     at += between.length;
-    const flags = token.flags.replaceAll("g", "").replaceAll("y", "");
-    if (!new RegExp(`^(?:${token.source})$`, flags).test(derived.slice(stamp.start, stamp.end))) {
-      return false;
-    }
-    const ahead = new RegExp(token.source, `${flags}y`);
+    if (!anchored(token).test(derived.slice(stamp.start, stamp.end))) return false;
+    const ahead = new RegExp(token.source, `${plainFlags(token)}y`);
     ahead.lastIndex = at;
     const held = ahead.exec(live);
     if (held === null) return false;

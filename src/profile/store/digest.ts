@@ -51,10 +51,11 @@ type Digested = Pick<
  * The digest a profile is built under: the plug-in's probe suites and dialect under the model, the suites' files laid at a fixed placement and the
  * repository each makes of its workspace, the suite trajectories, the plug-in's own members, the slot rules' identity, the leaves the grammar's rules declare,
  * each under its rule's grammar (a declaration, or the rule it sits on, moves what every comparison of the profile
- * reads), the leaves the launcher owns under their token's grammar (the same reason: a declaration removed or narrowed
- * moves the verdict), the declared providers (a provider whose compaction policy moved has its profile rebuilt), and
- * the histories the build measures (the continuous one where the plug-in derives it). A stored profile under another
- * digest is unproven and is rebuilt on first use.
+ * reads), the messages the grammar declares the harness adds on its own timing, each under its role and grammar
+ * (the same reason: a declaration moves what every comparison lifts), the leaves the launcher owns under their
+ * token's grammar (a declaration removed or narrowed moves the verdict), the declared providers (a provider whose
+ * compaction policy moved has its profile rebuilt), and the histories the build measures (the continuous one where
+ * the plug-in derives it). A stored profile under another digest is unproven and is rebuilt on first use.
  */
 export function probeDigest(plugin: Digested, model: string, provider?: string): string {
   const hash = createHash("sha256");
@@ -76,6 +77,12 @@ export function probeDigest(plugin: Digested, model: string, provider?: string):
       members: plugin.suite ?? {},
       slots: slotIdentity(plugin),
       leaves: plugin.unstableSpan.leaves,
+      messages: plugin.unstableSpan.messages.map((message) => ({
+        kind: message.kind,
+        role: message.role,
+        grammar: String(message.pattern),
+        history: message.history,
+      })),
       launcher: plugin.owned.flatMap((entry) =>
         entry.owner === "launcher"
           ? [{ kind: entry.kind, paths: entry.paths, grammar: String(entry.pattern) }]

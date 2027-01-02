@@ -521,6 +521,140 @@ test("a first-turn framing is held to the grammar: another clock inside its text
   ]);
 });
 
+// A message the harness added on its own timing (a listing announced again on a later turn of one process) stands
+// in one build's process body and not the other's, the turn's cache mark moved onto it, and leaves that build an
+// unstable row of its kind: the check lifts the message off as the build's comparison does and reads the row as a
+// named kind, so neither is drift either way; under a grammar declaring no such message both are drift.
+test("a declared message in one build's process body alone, the mark moved onto it, and the row it left are no drift either way; undeclared, the body's messages and the row drift", () => {
+  const listing =
+    "The following skills are available for use with the Skill tool:\n\n- greet: Say hello in style";
+  const announcing = {
+    unstableSpan: spanNamer(
+      [],
+      [
+        {
+          kind: "skill-listing",
+          role: "system",
+          pattern: /The following skills are available for use with the Skill tool:\n\n- [^\n]*/g,
+          history: "continuous",
+        },
+      ],
+    ),
+  };
+  const mark = { cache_control: { type: "ephemeral" } };
+  const row: UnstableRow = {
+    kind: "skill-listing",
+    where: "placed user turn 2 as one process: body.messages[2]",
+    span: { start: 0, end: listing.length },
+    excerpt: `${listing.slice(0, 40)}...`,
+  };
+  const withProcess = (messages: JsonObject[], rows: UnstableRow[] = []): Profile =>
+    exampleProfile(
+      {
+        request: {
+          turn: live({ model: "{model}" }),
+          compact: null,
+          members: {},
+          process: live({ model: "{model}", messages }),
+        },
+        sessions: { ...EXAMPLE_FIELDS.sessions, process: "session-process" },
+      },
+      [],
+      [],
+      rows,
+    );
+  // The opening's listing, which both builds' bodies carry, then the user's text; one build's harness announced
+  // the listing again after it.
+  const opening = { role: "system", content: listing };
+  const plain = withProcess([
+    opening,
+    { role: "user", content: [{ type: "text", text: "Say hello.", ...mark }] },
+  ]);
+  const announced = withProcess(
+    [
+      opening,
+      { role: "user", content: "Say hello." },
+      { role: "system", content: [{ type: "text", text: listing, ...mark }] },
+    ],
+    [row],
+  );
+  const paths = (stored: Profile, rebuilt: Profile, namer = announcing): string[] =>
+    profileDrift(stored, rebuilt, namer).entries.map((entry) => entry.path);
+  // The same message in the resumed turn's body: a resume reads the harness's rows, so the lift reads nothing there.
+  const withTurn = (messages: JsonObject[]): Profile =>
+    exampleProfile({
+      request: {
+        turn: live({ model: "{model}", messages }),
+        compact: null,
+        members: {},
+        process: null,
+      },
+    });
+
+  expect(paths(announced, plain)).toEqual([]);
+  expect(paths(plain, announced)).toEqual([]);
+  expect(paths(announced, plain, example)).toEqual([
+    "request.process.body.messages",
+    "gaps.unstable[0]",
+  ]);
+  // The user's text drifted beside the lifted listing: each side's path is its own body's, the string content the
+  // mark opened on the announcing build's side, the block's text on the other, whichever build is which.
+  const announcedHi = withProcess(
+    [
+      opening,
+      { role: "user", content: "Say hi." },
+      { role: "system", content: [{ type: "text", text: listing, ...mark }] },
+    ],
+    [row],
+  );
+  const storedHi = profileDrift(announcedHi, plain, announcing);
+  expect(storedHi.entries.map((entry) => entry.path)).toEqual([
+    "request.process.body.messages[1].content",
+  ]);
+  expect(storedHi.report).toContain(
+    "--- request.process.body.messages[1].content\tstored\n+++ request.process.body.messages[1].content[0].text\trebuilt\n",
+  );
+  const rebuiltHi = profileDrift(plain, announcedHi, announcing);
+  expect(rebuiltHi.entries.map((entry) => entry.path)).toEqual([
+    "request.process.body.messages[1].content[0].text",
+  ]);
+  expect(rebuiltHi.report).toContain(
+    "--- request.process.body.messages[1].content[0].text\tstored\n+++ request.process.body.messages[1].content\trebuilt\n",
+  );
+  // A key one build alone holds under the block the other's mark opened is at that build's own path on both sides.
+  const extra = withProcess([
+    opening,
+    { role: "user", content: [{ type: "text", text: "Say hello.", ...mark, extra: 1 }] },
+  ]);
+  const onlyRebuilt = profileDrift(announced, extra, announcing);
+  expect(onlyRebuilt.entries.map((entry) => entry.path)).toEqual([
+    "request.process.body.messages[1].content[0].extra",
+  ]);
+  expect(onlyRebuilt.report).toContain(
+    "--- request.process.body.messages[1].content[0].extra\tstored\n+++ request.process.body.messages[1].content[0].extra\trebuilt\n",
+  );
+  const onlyStored = profileDrift(extra, announced, announcing);
+  expect(onlyStored.entries.map((entry) => entry.path)).toEqual([
+    "request.process.body.messages[1].content[0].extra",
+  ]);
+  expect(onlyStored.report).toContain(
+    "--- request.process.body.messages[1].content[0].extra\tstored\n+++ request.process.body.messages[1].content[0].extra\trebuilt\n",
+  );
+  expect(
+    paths(
+      withTurn([
+        opening,
+        { role: "user", content: "Say hello." },
+        { role: "system", content: [{ type: "text", text: listing, ...mark }] },
+      ]),
+      withTurn([
+        opening,
+        { role: "user", content: [{ type: "text", text: "Say hello.", ...mark }] },
+      ]),
+    ),
+  ).toEqual(["request.turn.body.messages"]);
+});
+
 // An unstable row is identified by its kind and its place; its span and excerpt are what one build measured
 // there. A row one side alone holds is the harness's own where the grammar names its kind (one build's two runs
 // agreed where the other's did not), and drift where no rule names it. The body's leaf, measured, is set aside.

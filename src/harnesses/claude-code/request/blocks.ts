@@ -39,8 +39,11 @@ import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
 import { faultText, reportedFault } from "../store/schema.ts";
 import { type AttributionStrings, type RequestSettings, refusedBy } from "./settings.ts";
 
-const REMINDER_OPEN = "<system-reminder>\n";
-const REMINDER_CLOSE = "\n</system-reminder>";
+/** The line a system-reminder opens with. */
+export const REMINDER_OPEN = "<system-reminder>\n";
+
+/** The line a system-reminder closes with. */
+export const REMINDER_CLOSE = "\n</system-reminder>";
 
 // The blank line between two wrapped pieces of one system turn, the joiner the turn puts between its pieces.
 const RUN_SEAM = `${REMINDER_CLOSE}\n\n${REMINDER_OPEN}`;

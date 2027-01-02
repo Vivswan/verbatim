@@ -309,7 +309,7 @@ test("two runs' wire leaves name the owned token around what varied, in the firs
         ...first.span,
         kind: `second at ${second.span.start}-${second.span.end}`,
       }),
-      { kinds: [], leaves: [], tokenOf: () => undefined, stampedLeaves: [] },
+      { kinds: [], leaves: [], tokenOf: () => undefined, stampedLeaves: [], messages: [] },
     ),
   };
 
