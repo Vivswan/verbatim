@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { visit } from "neotraverse/safe";
 import { exemplars } from "../../../../src/harnesses/codex/session/exemplars.ts";
 import { readRollout } from "../../../../src/harnesses/codex/store/rollout.ts";
+import { isJsonObject } from "../../../../src/shared/json.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { linesOf, PROFILE, writeRollout } from "../harness/fixtures.ts";
 import { fresh, inputOf, requestFor, texts, withPlacement } from "../request/helpers.ts";
@@ -44,7 +45,20 @@ function identityValues(value: unknown): string[] {
 test("one line of each kind the writer clones, keyed by type, item type, and role", async () => {
   const found = await exemplars(FILES, FIXTURES);
 
-  expect(Object.keys(found).sort()).toEqual([
+  // Each key is spelled from the line under it: the line's type, then the item type and the role where its
+  // payload names them.
+  for (const [key, line] of Object.entries(found)) {
+    const [type, item, role] = key.split(".");
+    const payload = isJsonObject(line.payload) ? line.payload : {};
+
+    expect({ key, type: line.type, item: payload.type, role: payload.role }).toEqual({
+      key,
+      type,
+      item,
+      role,
+    });
+  }
+  expect(Object.keys(found).toSorted()).toEqual([
     "compacted",
     "event_msg.item_completed",
     "event_msg.task_complete",
