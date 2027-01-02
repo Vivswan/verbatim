@@ -4,7 +4,7 @@
 // providers use for an inline image.
 
 import { isDeepStrictEqual } from "node:util";
-import { isUndefined, omitBy } from "es-toolkit";
+import { isUndefined, omit, omitBy } from "es-toolkit";
 import { find } from "tree-visit";
 import { dataUrlOf } from "../shared/data-url.ts";
 import {
@@ -74,6 +74,8 @@ export function isInstructionRole(value: unknown): value is InstructionRole {
   return INSTRUCTION_ROLES.some((role) => role === value);
 }
 
+// No effect Schema.Struct over the wire object: its ParseOptions.onExcessProperty is ignore or error, never a keep,
+// and decoding keeps no key order, so `rest()`, the unconsumed keys in wire order, has no home there.
 /**
  * Typed reads off one wire object. A read consumes its key; `rest()` is every key no read consumed. A null under an
  * optional key reads as absent and is not consumed, so it stays in the extras and render reproduces it.
@@ -208,11 +210,9 @@ export class WireReader {
     return value;
   }
 
-  /** Every key no read consumed, in wire order; built from entries so an own "__proto__" key survives. */
+  /** Every key no read consumed, in wire order. omit spreads the object, so an own "__proto__" key survives. */
   rest(): Extras {
-    return Object.fromEntries(
-      Object.entries(this.#object).filter(([key]) => !this.#consumed.has(key)),
-    );
+    return omit(this.#object, [...this.#consumed]);
   }
 }
 
