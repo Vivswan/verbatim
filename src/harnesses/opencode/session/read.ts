@@ -565,7 +565,7 @@ function documentOf(
 }
 
 /** A session's instruction epoch as the store holds it: the sequence it started at, each source's value by blob hash at the start and now, and the blobs those hashes name, parsed. */
-export interface StoredInstructionEpoch {
+interface StoredInstructionEpoch {
   readonly start: number;
   readonly initial: Readonly<Record<string, string>>;
   readonly current: Readonly<Record<string, string>>;

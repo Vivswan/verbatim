@@ -221,7 +221,7 @@ function isScripted(record: Recorded): record is ScriptedCall {
 }
 
 /** Where a turn is derived: the tree and the harness home as the turn began, and the slot values the home's store fixed for it (the plug-in's `pinned`). */
-export interface TurnPaths {
+interface TurnPaths {
   readonly tree: string;
   readonly home: string;
   readonly pinned: SlotValues;

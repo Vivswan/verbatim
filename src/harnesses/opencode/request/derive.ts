@@ -1842,7 +1842,7 @@ export function deriveRequest(
   const head = headOf(
     chosen.head,
     ids,
-    writtenProjectId(root.entry, discovered.project, placement.workspace),
+    writtenProjectId(root.entry, project, placement.workspace),
     compiledUnder(entry, languageModel, compiled, chosen.kind),
   );
   const { body } = compiled;
