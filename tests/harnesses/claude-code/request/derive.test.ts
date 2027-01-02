@@ -1064,12 +1064,16 @@ test("a read session edited before its last request is derived from the edit, no
     const placement = placementsUnder(home).fixturePlacement;
     const whole = derive(read, turn, placement).messages ?? [];
     const grown = derive(inserted, turn, placement).messages ?? [];
-    // The inserted prompt and the user step after it go as one message, as the harness merges adjacent user rows.
+    // The inserted prompt and the user step after it go as one message, as the harness merges adjacent user rows,
+    // the seam newline on the inserted text.
     expect(grown.length).toBe(whole.length);
-    expect(grown.some((message) => texts(message).includes("Inserted.\n"))).toBe(true);
+    expect(grown.map(texts)).toContainEqual(["Inserted.\n", "Show me chart.png, then run ls."]);
     const last = main.steps.length - 1;
     const retitled = derive(edit(last, "An edited last reply."), turn, placement).messages ?? [];
+    // The edited last reply stands where the read one stood: the last response message.
+    const final = whole.findLastIndex((message) => message.role === "assistant");
     expect(retitled.length).toBe(whole.length);
+    expect(texts(retitled[final])).toEqual(["An edited last reply."]);
   });
 });
 
