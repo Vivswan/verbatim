@@ -5,7 +5,7 @@
 // license file, a NOTICE, a directory named LICENSE, a `SEE LICENSE IN` file, a text holding a fence and opening on a
 // blank line of spaces, and a package with no license file each come out in the shape the file carries, and a
 // manifest naming its license in any form but a string is refused by path.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -130,6 +130,10 @@ Terms of use
 
 ${END}`;
 
+// The packages the shipped bundles inline, read once for the two tests that read them: an in-memory build of every
+// program and the library, which neither test changes.
+let packages: Awaited<ReturnType<typeof bundledPackages>>;
+
 // The tree under a directory whose name ends in node_modules, so an input path's own segments cannot pass for one.
 function planted(
   scratch: string,
@@ -144,8 +148,17 @@ function planted(
   ];
 }
 
-test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed packages", async () => {
-  const packages = await bundledPackages(await bundles());
+beforeAll(async () => {
+  packages = await bundledPackages(await bundles());
+});
+
+// The list holds every inlined package's license text; it goes with the file's last test, so nothing of this file's
+// outlives it in the runner's process.
+afterAll(() => {
+  packages = [];
+});
+
+test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed packages", () => {
   const document = readFileSync(NOTICES, "utf8");
 
   expect(withNotices(document, packages)).toBe(document);
@@ -154,8 +167,7 @@ test("THIRD_PARTY_NOTICES.md is what `bun run notices` writes from the installed
 // The OpenCode packages publish no license file, so the generated region can only point at the registry; the
 // hand-written section outside the markers carries their MIT text, and this holds the two together: every inlined
 // `@opencode/` package is still license-file-less, and the section carries the repository's license whole.
-test("the inlined OpenCode packages, which ship no license file, have their MIT text in the hand-written section outside the generated region", async () => {
-  const packages = await bundledPackages(await bundles());
+test("the inlined OpenCode packages, which ship no license file, have their MIT text in the hand-written section outside the generated region", () => {
   const document = readFileSync(NOTICES, "utf8");
   const begin = document.indexOf(BEGIN);
   const end = document.indexOf(END, begin + BEGIN.length);
