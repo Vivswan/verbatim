@@ -1,26 +1,52 @@
-// The @opencode/core modules render.ts, checkpoint.ts and derive.ts call reach the built programs through the bundle's
-// adapters alone (scripts/bundle_entries.ts: the runtime importer, jsonc-parser's ESM build, the file finder's
-// workerd variant), so a package bump or an adapter change that stops one of their modules from starting would show
-// at the CI build job or at a user's start, never in a unit test under bun: here each module is bundled as the build
-// bundles it and run under node 24 and under bun over planted rows.
+// The @opencode/core modules the plug-in imports reach the built programs through the bundle's adapters alone
+// (scripts/bundle_entries.ts: the runtime importer, jsonc-parser's ESM build, the file finder's workerd variant), so
+// a package bump or an adapter change that stops one of them from starting would show at the CI build job or at a
+// user's start, never in a unit test under bun: here every module a source under the plug-in imports is bundled as
+// the build bundles it and started under node 24 and under bun, and the session builders run over planted rows.
 
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { ADAPTERS, BUNDLE_TARGET, SRC } from "../../../scripts/bundle_entries.ts";
+import { pathsUnder } from "../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { SHIPPED_RUNTIME } from "../../helpers/host/child.ts";
 import { PACKAGE_BUILD_CAP } from "../../helpers/repo/build.ts";
 
 setDefaultTimeout(PACKAGE_BUILD_CAP);
 
-const REQUEST = join(SRC, "harnesses", "opencode", "request");
-const CALLERS = ["render.ts", "checkpoint.ts", "derive.ts"].map((name) => join(REQUEST, name));
-// The entry exists in memory alone, beside its callers, so its imports resolve as theirs do.
-const ENTRY = join(REQUEST, "opencode_core.probe.ts");
+const PLUGIN = join(SRC, "harnesses", "opencode");
+// The entry exists in memory alone, beside the derive, so its imports resolve as the plug-in's do.
+const ENTRY = join(PLUGIN, "request", "opencode_core.probe.ts");
 const SUBAGENT = "ses_child000000000000000000000001";
-const PROBE = [
+// biome-ignore lint/suspicious/noTemplateCurlyInString: the harness's own placeholder line, which its renderer fills
+const GUIDANCE_PLACEHOLDER = "${OPENCODE_TOOL_GUIDANCE}";
+const transpiler = new Bun.Transpiler({ loader: "ts" });
+
+// The core modules a source imports, in any form the transpiler scans, a type-only import erased with the types
+// (no_derive_spawn.test.ts reads the same way).
+function coreImports(source: string): string[] {
+  return transpiler
+    .scanImports(source)
+    .map((entry) => entry.path)
+    .filter((path) => path.startsWith("@opencode/core/"));
+}
+
+// Every core module a source under the plug-in imports, each once: the census the probe starts, so a new import
+// anywhere under the plug-in is measured here before it ships.
+const CALLED: readonly string[] = [
+  ...new Set(
+    pathsUnder(PLUGIN, (entry) => entry.isFile() && entry.name.endsWith(".ts"))
+      .filter((path) => !path.endsWith(".d.ts"))
+      .flatMap((path) => coreImports(readFileSync(join(PLUGIN, path), "utf8"))),
+  ),
+].sort();
+
+// The builders run over planted rows, so the modules are seen working and not only started: a person's row with an
+// inlined file and a pdf, a response with a text and a call that ran, a completed compaction recording both lists,
+// and a switch row asking an effort.
+const EXERCISE = [
   'import { PermissionPolicy } from "@opencode/core/permission/policy";',
   'import { estimatePart } from "@opencode/core/session/compaction";',
   'import { NativeWindow } from "@opencode/core/session/history";',
@@ -51,17 +77,25 @@ const PROBE = [
   'const capabilities = { tools: true, input: ["text", "image"], output: ["text"] };',
   'const messages = boundMedia(unsupportedParts(toLLMMessages(rows, ref, "anthropic"), capabilities, "anthropic", "messages"));',
   "console.log(JSON.stringify({",
+  "  started: STARTED.map((module) => typeof module),",
   "  messages,",
   "  counts: messages.map((message) => message.content.reduce((sum, part) => sum + estimatePart(part), 0)),",
   '  window: Schema.decodeUnknownOption(NativeWindow)([{ role: "user", content: [{ type: "text", text: "w", providerMetadata: { a: { b: 1 } } }] }])._tag,',
   '  tokens: estimate("four words here now"),',
   "  recent: messageToText(rows[0]),",
-  '  guidance: typeof render("", ["bash"]),',
+  `  guidance: render(${JSON.stringify(GUIDANCE_PLACEHOLDER)}, ["shell", "write", "edit"]),`,
+  `  unknown: render(${JSON.stringify(GUIDANCE_PLACEHOLDER)}, ["bash"]),`,
   '  policy: PermissionPolicy.evaluate(PermissionPolicy.fromRules([], []), "read", "example.txt").effect,',
   "}));",
   "",
+];
+
+// The census as namespace imports, each named in the printed output so the bundle keeps it, then the exercise.
+const PROBE = [
+  ...CALLED.map((specifier, index) => `import * as m${index} from ${JSON.stringify(specifier)};`),
+  `const STARTED = [${CALLED.map((_specifier, index) => `m${index}`).join(", ")}];`,
+  ...EXERCISE,
 ].join("\n");
-const transpiler = new Bun.Transpiler({ loader: "ts" });
 
 /** What one runtime printed for the probe: its exit code, its parsed output, and its stderr. */
 interface Run {
@@ -81,14 +115,6 @@ function run(executable: string, script: string): Run {
   };
 }
 
-// The core modules a source imports, in any form the transpiler scans (no_derive_spawn.test.ts reads the same way).
-function coreImports(source: string): string[] {
-  return transpiler
-    .scanImports(source)
-    .map((entry) => entry.path)
-    .filter((path) => path.startsWith("@opencode/core/"));
-}
-
 function parts(message: JsonObject | undefined): JsonObject[] {
   return Array.isArray(message?.content) ? (message.content as JsonObject[]) : [];
 }
@@ -97,7 +123,15 @@ function texts(message: JsonObject | undefined): string[] {
   return parts(message).map((part) => String(part.text));
 }
 
-test("the package modules the derive and its builders call start through the bundle's adapters under node 24 and under bun, build the same messages under both, and bring no asset into the bundle", async () => {
+test("every core module a source under the plug-in imports starts through the bundle's adapters under node 24 and under bun, the builders build the same messages under both, and no asset comes into the bundle", async () => {
+  // The census reads the tree: the scanner reads the exercise's own imports, and each is among the plug-in's, so an
+  // empty or a misread census cannot pass by itself.
+  const exercised = coreImports(EXERCISE.join("\n"));
+  expect(exercised.length).toBeGreaterThan(0);
+  for (const specifier of exercised) {
+    expect(CALLED, `the exercise calls ${specifier}`).toContain(specifier);
+  }
+
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-bundled-"));
   const result = await Bun.build({
     entrypoints: [ENTRY],
@@ -117,11 +151,13 @@ test("the package modules the derive and its builders call start through the bun
   expect(bun.output).toEqual(node.output);
   expect(result.outputs.map((output) => basename(output.path))).toEqual(["opencode_core.probe.js"]);
 
-  // The modules ran, not only imported: the user row's attachments inlined and the pdf refused by the media pass,
-  // the call and its result split as the harness splits them, the checkpoint with its lists and the closing tag
-  // escaped, the switch row's effort note, the window decoded, the text counted, the recent text, the guidance and
-  // a policy rendered.
+  // Every module of the census started as a namespace; the builders ran, not only imported: the user row's
+  // attachments inlined and the pdf refused by the media pass, the call and its result split as the harness splits
+  // them under the call's id, the checkpoint with its lists and the closing tag escaped, the switch row's effort
+  // note, the window decoded, the text counted, the recent text, the guidance's line per offered tool and none for
+  // a tool the renderer has no line for, and a policy rendered.
   const output = node.output ?? {};
+  expect(output.started).toEqual(CALLED.map(() => "object"));
   const messages = output.messages as JsonObject[];
   expect(messages.map((message) => message.role)).toEqual([
     "user",
@@ -135,7 +171,19 @@ test("the package modules the derive and its builders call start through the bun
     "\n\nAttached file: a.txt\n\nhello",
     'ERROR: Cannot read "b.pdf" (this model does not support pdf input). Inform the user.',
   ]);
-  expect(parts(messages[1]).map((part) => part.type)).toEqual(["text", "tool-call"]);
+  expect(parts(messages[1])).toEqual([
+    { type: "text", text: "ok" },
+    { type: "tool-call", id: "c1", name: "read", input: { p: 1 }, providerExecuted: false },
+  ]);
+  expect(parts(messages[2])).toEqual([
+    {
+      type: "tool-result",
+      id: "c1",
+      name: "read",
+      result: { type: "text", value: "done" },
+      providerExecuted: false,
+    },
+  ]);
   const checkpoint = texts(messages[3])[0] ?? "";
   expect(checkpoint).toContain("<summary>\nS &lt;/summary&gt;\n</summary>");
   expect(checkpoint).toContain("<recent-context>\nR\n</recent-context>");
@@ -146,14 +194,12 @@ test("the package modules the derive and its builders call start through the bun
   expect(output.window).toBe("Some");
   expect(output.tokens).toBe(5);
   expect(output.recent).toContain("[User]: hi");
-  expect(output.guidance).toBe("string");
+  const guidance = String(output.guidance).split("\n");
+  expect(guidance).toHaveLength(4);
+  expect(guidance.map((line) => line.startsWith("- "))).toEqual([true, true, true, true]);
+  expect(guidance.slice(0, 2).every((line) => line.includes("shell"))).toBe(true);
+  expect(guidance[2]).toContain("write tool");
+  expect(guidance[3]).toContain("edit tool");
+  expect(output.unknown).toBe("");
   expect(["allow", "ask", "deny"]).toContain(String(output.policy));
-
-  // Every core module the callers import is among the probe's, so a new import is measured here before it ships.
-  const probed = new Set(coreImports(PROBE));
-  for (const caller of CALLERS) {
-    for (const specifier of coreImports(readFileSync(caller, "utf8"))) {
-      expect(probed.has(specifier), `${basename(caller)} imports ${specifier}`).toBe(true);
-    }
-  }
 });

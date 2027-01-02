@@ -36,7 +36,8 @@ const NODE_MODULES = join(REPO_ROOT, "node_modules");
  * The installed modules the bundles stand in for, the adapters: each a file the opencode package modules reach whose
  * build for node one of the two runtimes cannot load or that would ship a native addon, each entry's reason above it.
  * The programs' and the library's `files` carry them, so the build, the notices' inventory and
- * tests/scripts/build/opencode_core.test.ts read one list, and tests/scripts/build/build.test.ts runs both outputs.
+ * tests/scripts/build/opencode_core.test.ts read one list; tests/scripts/build/build.test.ts starts every program
+ * under node and reads the library's output for its digests and its Bun reads.
  */
 export const ADAPTERS: Readonly<Record<string, string>> = {
   // @opencode/util's runtime importer, whose node variant imports node:module's registerHooks, which Bun lacks: one

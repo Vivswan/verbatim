@@ -426,7 +426,8 @@ describe("the built package", () => {
       for (const [name, digest] of digests) {
         expect(properties.get(name)).toContain(digest);
       }
-      // Node 24 runs both outputs with no Bun global, so neither reads it (bunReads).
+      // Both outputs ship for node 24, which has no Bun global, so neither may read it (bunReads); the programs
+      // start under node below, the library is read here alone.
       expect(bunReads(text)).toBe(0);
     }
     // The reading's controls: a quoted key and a bare key read under the name; a key that merely ends in the name
