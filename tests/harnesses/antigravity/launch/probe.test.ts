@@ -16,7 +16,7 @@ import { makeHome, sandboxPlacement } from "../../../../src/sandbox/process/home
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { profileFixture } from "../harness/shared.ts";
+import { profileFixture, RULES_PREAMBLE, ruleBlock } from "../harness/shared.ts";
 
 setDefaultTimeout(STORE_CAP);
 
@@ -68,8 +68,8 @@ test("every path argument is absolute through the workspace slot, as agy's tools
 
 // The suites' rule texts differ, so a derived request that cloned one suite's block for the other would differ
 // from the live one there (probe.ts); each suite's files, laid as the runner lays them, give the derive a block
-// framing that suite's own text.
-test("each suite lays a rule file the derive reads: its rule text stands framed in the user_rules block, distinct from the other suite's", async () => {
+// holding that suite's own text framed and nothing else.
+test("each suite lays a rule file the derive reads: its framed rule text is the whole user_rules block, distinct from the other suite's", async () => {
   const texts: string[] = [];
   for (const suite of PROBE) {
     await using home = await makeHome("default", launch.homeUnder, {
@@ -77,15 +77,16 @@ test("each suite lays a rule file the derive reads: its rule text stands framed 
       files: (placement) => suite.files(placement).map(laidText),
     });
     const placement = sandboxPlacement(home.paths);
-    const rules = suite
-      .files(placement)
-      .filter((file) => file.root === "workspace" && RULE_FILES.includes(file.path));
+    // The suite's top-level rule files in the order the block lays them, RULE_FILES's, not the suite's own.
+    const laid = suite.files(placement);
+    const rules = RULE_FILES.flatMap((name) =>
+      laid.filter((file) => file.root === "workspace" && file.path === name),
+    );
     expect(rules.length, suite.name).toBeGreaterThan(0);
-    const block = rulesBlock(placement) ?? "";
-    for (const rule of rules) {
-      const path = join(placement.workspace, rule.path);
-      expect(block, suite.name).toContain(`<RULE[${path}]>\n${rule.text}\n</RULE[${path}]>\n`);
-    }
+    const framed = rules.map((rule) => ruleBlock(join(placement.workspace, rule.path), rule.text));
+    expect(rulesBlock(placement), suite.name).toBe(
+      `<user_rules>\n${RULES_PREAMBLE}${framed.join("")}</user_rules>\n`,
+    );
     texts.push(JSON.stringify(rules.map((rule) => rule.text)));
   }
   expect(new Set(texts).size).toBe(PROBE.length);
