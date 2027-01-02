@@ -768,7 +768,7 @@ test("request on a bare name derives from the verified version's stored profile 
       [
         `^verbatim: building the profile of ${named} under the model example-model on first use`,
         `verbatim: fetching ${named} into ${escapeRegExp(folder)}`,
-        `verbatim request: the ${named} binary could not be fetched: .*ECONNREFUSED.*; \`verbatim profile build ${plugin.name} --rebuild\` fetches it ahead of the next run\n$`,
+        `verbatim request: the ${named} binary could not be fetched: .*ECONNREFUSED.*\n$`,
       ].join("\n"),
     ),
   );

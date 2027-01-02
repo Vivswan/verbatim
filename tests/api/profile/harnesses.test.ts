@@ -10,7 +10,8 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, readdirSync, writeFileSyn
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { escapeRegExp } from "es-toolkit";
+import { attemptAsync, escapeRegExp } from "es-toolkit";
+import { split } from "shlex";
 import {
   harnesses,
   inventory,
@@ -20,6 +21,7 @@ import {
   resolveHarness,
 } from "../../../src/api/entry/index.ts";
 import { binaryFor, bindHarness, profileFor } from "../../../src/api/profile/harnesses.ts";
+import { program } from "../../../src/cli/app/program.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
@@ -45,7 +47,7 @@ import {
 } from "../../harnesses/claude-code/launch/fixtures.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { type FolderScope, folderScope, onPath, withVariable } from "../../helpers/host/env.ts";
-import { unfetchedBinary, unreachableRegistry, withRegistry } from "../../helpers/host/npm.ts";
+import { expectUnfetched, unreachableRegistry, withRegistry } from "../../helpers/host/npm.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
 
@@ -120,11 +122,48 @@ test("resolveHarness settles a bare name to the verified version without reading
   expect(existsSync(broken.marker)).toBe(true);
 });
 
+/** What the CLI's own tree makes of a hinted command: the leaf its words reach, that leaf's branch, arguments and options. */
+interface HintedParse {
+  readonly command: string;
+  readonly branch: string | undefined;
+  readonly args: readonly unknown[];
+  readonly options: Readonly<Record<string, unknown>>;
+}
+
+// The parse reached an action, which the hook ends it ahead of.
+class ParsedHint extends Error {}
+
+// The command a refusal hints between backticks, its words split as a shell splits them, as the CLI's own tree
+// parses it: the leaf the words reach, read in the action hook, which ends the parse ahead of the action. Words
+// the tree refuses (a flag no command has) reject as commander refuses them.
+async function hintedParse(message: string): Promise<HintedParse> {
+  const words = split(/`verbatim ([^`]+)`/.exec(message)?.[1] ?? "");
+  const root = program();
+  let parsed: HintedParse | undefined;
+  root.hook("preAction", (_root, leaf) => {
+    parsed = {
+      command: leaf.name(),
+      branch: leaf.parent?.name(),
+      args: leaf.processedArgs,
+      options: leaf.opts(),
+    };
+    throw new ParsedHint();
+  });
+  await root.parseAsync(words, { from: "user" }).catch((error: unknown) => {
+    if (!(error instanceof ParsedHint)) throw error;
+  });
+  if (parsed === undefined)
+    throw new Error(`the CLI reached no action for ${JSON.stringify(words)}`);
+
+  return parsed;
+}
+
 // A version the settle took from no binary on PATH is fetched as `profile build` fetches one: into the cache's
 // binaries folder on the first need, the tarball route alone asked since the version is known, and handed back
-// from there after without a fetch. A fetch the registry refuses is a refusal naming the version and the command
-// that fetches it ahead, with nothing left under the binaries folder; a version the registry does not serve (404)
-// is refused without the retry, since the command would meet the same answer; a binary the settle took from PATH is
+// from there after without a fetch. A fetch the registry refuses is a refusal naming the version and, between
+// backticks, the command that fetches it ahead, one the CLI's own tree parses as `profile build` of the bare name
+// under --rebuild, with nothing left under the binaries folder; a version the registry does not serve (404) is
+// refused without the retry, since the command would meet the same answer; a binary the settle took from PATH is
 // handed back as it is.
 test("binaryFor fetches the settled version once and hands it back after; a refused fetch names the version and profile build and leaves nothing, an unserved version the failure alone; a binary taken from PATH fetches nothing", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-fetch-"));
@@ -138,9 +177,17 @@ test("binaryFor fetches the settled version once and hands it back after; a refu
     lines.push(line);
   };
 
-  await expect(
-    withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () => binaryFor(bound, hear)),
-  ).rejects.toThrow(unfetchedBinary(verified));
+  const [refused] = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
+    attemptAsync(() => binaryFor(bound, hear)),
+  );
+  expectUnfetched(refused, verified);
+  // The parse whole: the leaf, its one argument, and its options with nothing past the defaults and --rebuild.
+  expect(await hintedParse((refused as Error).message)).toEqual({
+    command: "build",
+    branch: "profile",
+    args: [[plugin.name]],
+    options: { model: [], fence: "auto", rebuild: true },
+  });
   expect(lines).toEqual([`fetching ${ref} into ${folder}`]);
   expect(readdirSync(dirname(folder))).toEqual([]);
 

@@ -23,7 +23,6 @@ import { printHarnessRef } from "../../../src/harnesses/contract/records/records
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import { binaryDir, type CacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import { NONE_NOTICE } from "../../../src/sandbox/fence/backends/none.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
 import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
@@ -172,7 +171,7 @@ test("verify reports the id a label resolved to as the launch model even when th
   });
   const settled = { ...authored.harness, binary: undefined };
   const lines: string[] = [];
-  // The fetch's refusal whole, the connection error's own words aside; nothing dropped before it.
+  // The fetch's refusal by its ref, the connection error's own words after it; nothing dropped before it.
   const unfetched = {
     outcome: "failed",
     class: "Error",
@@ -266,7 +265,7 @@ test("verify says a project configuration the harness drops as malformed once pe
   expect(hookless.lines).toEqual([
     `example session written by 1.1.0; this plug-in is verified at ${example.version}`,
     fetching(example),
-    NONE_NOTICE,
+    expect.stringContaining("fence: none"),
   ]);
 });
 

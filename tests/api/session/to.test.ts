@@ -53,7 +53,7 @@ import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { listed, lockedDirectory } from "../../helpers/host/fs.ts";
-import { unfetchedBinary, unreachableRegistry } from "../../helpers/host/npm.ts";
+import { expectUnfetched, unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
@@ -535,15 +535,11 @@ test("to builds a recorded model string's missing profile before writing, a refu
   });
   const lines: string[] = [];
 
-  const refusal = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
-    to({ harness: settled, atif, home, notice: (line) => lines.push(line) }).then(
-      () => undefined,
-      (error: unknown) => error,
-    ),
+  const [refusal] = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
+    attemptAsync(() => to({ harness: settled, atif, home, notice: (line) => lines.push(line) })),
   );
 
-  expect(refusal).toBeInstanceOf(Error);
-  expect((refusal as Error).message).toMatch(unfetchedBinary(authored.harness));
+  expectUnfetched(refusal, authored.harness);
   expect(lines[0]).toBe(
     `building the profile of ${printHarnessRef(authored.harness)} under the model example-model on first use`,
   );
@@ -700,14 +696,13 @@ test("to keys the profile by the entry the plug-in resolves the root under, the 
         to({ harness: settled, atif, home, notice: (line) => lines.push(line) }),
       )
     )[0];
-  const unfetched = unfetchedBinary(id);
   const unreachable = await unreachableRegistry();
 
   const resolvedHome = join(fx.work, "home-opencode-resolved");
   const resolved = await withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
     refusal(rooted(), resolvedHome),
   );
-  expect((resolved as Error).message).toMatch(unfetched);
+  expectUnfetched(resolved, id);
   expect(lines[0]).toBe(
     `building the profile of ${describeKey({ harness: id, model: "mai-code-2", provider: "github-copilot" })} on first use`,
   );
@@ -717,7 +712,7 @@ test("to keys the profile by the entry the plug-in resolves the root under, the 
   const own = await withVariable(NPM_REGISTRY_VARIABLE, unreachable, () =>
     refusal(rooted(OWN_PROVIDER), ownHome),
   );
-  expect((own as Error).message).toMatch(unfetched);
+  expectUnfetched(own, id);
   expect(lines[0]).toBe(
     `building the profile of ${describeKey({ harness: id, model: "mai-code-2" })} on first use`,
   );

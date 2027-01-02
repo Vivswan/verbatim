@@ -11,6 +11,7 @@ import {
   type HarnessRef,
   printHarnessRef,
 } from "../../../src/harnesses/contract/records/records.ts";
+import { UnservedVersionError } from "../../../src/shared/error.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { withVariable } from "./env.ts";
 
@@ -113,12 +114,21 @@ export async function unreachableRegistry(): Promise<string> {
   return `http://127.0.0.1:${port}`;
 }
 
-/**
- * The refusal `binaryFor` throws when the registry refuses the fetch of `ref`, whole: the connection error's own
- * words stand in, and the hint spells the bare name, as it does for a reference at the plug-in's current line.
- */
+/** How the refusal `binaryFor` throws when the registry refuses the fetch of `ref` opens: the ref, then the connection error's own words. */
 export function unfetchedBinary(ref: HarnessRef): RegExp {
   return new RegExp(
-    `^the ${RegExp.escape(printHarnessRef(ref))} binary could not be fetched: .*ECONNREFUSED.*; \`verbatim profile build ${RegExp.escape(ref.name)} --rebuild\` fetches it ahead of the next run$`,
+    `^the ${RegExp.escape(printHarnessRef(ref))} binary could not be fetched: .*ECONNREFUSED`,
+  );
+}
+
+/** Asserts `error` is the refusal `binaryFor` throws when the registry refuses the fetch of `ref`: its cause the connection error (ECONNREFUSED), never an unserved version's, and its message opening with the ref and that cause's own words. */
+export function expectUnfetched(error: unknown, ref: HarnessRef): void {
+  expect(error).toBeInstanceOf(Error);
+  const { message, cause } = error as Error;
+  expect(cause).toBeInstanceOf(Error);
+  expect(cause).not.toBeInstanceOf(UnservedVersionError);
+  expect((cause as Error).message).toContain("ECONNREFUSED");
+  expect(message).toStartWith(
+    `the ${printHarnessRef(ref)} binary could not be fetched: ${(cause as Error).message}`,
   );
 }
