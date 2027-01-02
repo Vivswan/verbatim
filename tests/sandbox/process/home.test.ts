@@ -1,7 +1,9 @@
-// The temp tree is what keeps a probe off the developer's own home. A placement file landing under the wrong root,
-// a harness home the plug-in puts outside the user home, a path that climbs out of its root being written, a root
-// or the runtime directory left behind after a failure or a dispose, or anything made or written in a caller's
-// directory a run binds would each pass unnoticed by a probe that still ran.
+// The temp tree is what keeps a probe off the developer's own home. Each would pass unnoticed by a probe that still
+// ran: a placement file under the wrong root, a harness home outside the user home, a written path that climbs out
+// of its root, a root or runtime directory left after a failure or a dispose, anything made or written in a caller's
+// directory a run binds.
+//
+// Each home is scoped to a block that ends before the leftovers are read, so a failed read disposes it too.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import {
   chmodSync,
@@ -37,18 +39,17 @@ setDefaultTimeout(CHILD_CAP);
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
 const HOME_MODULE = pathToFileURL(join(REPO_ROOT, "src", "sandbox", "process", "home.ts")).href;
 // Run under node: the module at argv[1] lays one copy of the file at argv[2] into a scratch tree under TMPDIR and
-// writes the laid bytes to stdout, then removes the tree.
+// writes the laid bytes to stdout; the tree goes as the script ends.
 const COPY_UNDER_NODE = `
   import { readFileSync } from "node:fs";
   import { join } from "node:path";
   const { makeHome } = await import(process.argv[1]);
   const from = process.argv[2];
-  const home = await makeHome("default", (userHome) => join(userHome, ".harness"), {
+  await using home = await makeHome("default", (userHome) => join(userHome, ".harness"), {
     kind: "laid",
     files: () => [{ kind: "copy", root: "workspace", path: "platform.txt", from, mode: 0o644 }],
   });
   process.stdout.write(readFileSync(join(home.paths.workspace, "platform.txt")));
-  await home[Symbol.asyncDispose]();
 `;
 
 const TEXTS: readonly ProbeFile[] = [
@@ -67,34 +68,34 @@ function configDirUnder(userHome: string): string {
 // The runtime directory is pointed into the scope through XDG_RUNTIME_DIR, so the scope's leftovers cover it too.
 test("placement files land under the root each names, the harness home under the user home, the temp directory empty beside them, the runtime directory under the user's holding its marker alone, inside trees that dispose removes whole", async () => {
   using tmp = tmpdirScope("verbatim-home-test-");
-  const home = await withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
-    makeHome("default", configDirUnder, { kind: "laid", files: () => FILES }),
-  );
+  {
+    await using home = await withVariable("XDG_RUNTIME_DIR", tmp.path, () =>
+      makeHome("default", configDirUnder, { kind: "laid", files: () => FILES }),
+    );
 
-  expect(home.paths.root.startsWith(realpathSync(tmp.path) + sep)).toBe(true);
-  expect(home.paths.home).toBe(join(home.paths.userHome, ".harness"));
-  expect(home.paths.configDir).toBe(join(home.paths.userHome, ".config"));
-  expect(home.paths.tempDir.startsWith(home.paths.root + sep)).toBe(true);
-  expect(readdirSync(home.paths.tempDir)).toEqual([]);
-  expect(dirname(home.paths.runtimeDir)).toBe(realpathSync(tmp.path));
-  expect(basename(home.paths.runtimeDir).startsWith(RUNTIME_PREFIX)).toBe(true);
-  expect(readdirSync(home.paths.runtimeDir)).toEqual([OWNER_FILE]);
-  expect(existsSync(home.paths.workspace)).toBe(true);
-  expect(readFileSync(join(home.paths.workspace, "AGENTS.md"), "utf8")).toBe(
-    "Keep answers short.\n",
-  );
-  expect(readFileSync(join(home.paths.home, "config.toml"), "utf8")).toBe('model = "probe"\n');
-  expect(readFileSync(join(home.paths.userHome, ".config/example/memory.md"), "utf8")).toBe(
-    "The user prefers tea.\n",
-  );
-  expect(readFileSync(join(home.paths.userHome, ".example/skills/greet/SKILL.md"), "utf8")).toBe(
-    "Say hello warmly.\n",
-  );
-  expect(existsSync(join(home.paths.home, ".example"))).toBe(false);
+    expect(home.paths.root.startsWith(realpathSync(tmp.path) + sep)).toBe(true);
+    expect(home.paths.home).toBe(join(home.paths.userHome, ".harness"));
+    expect(home.paths.configDir).toBe(join(home.paths.userHome, ".config"));
+    expect(home.paths.tempDir.startsWith(home.paths.root + sep)).toBe(true);
+    expect(readdirSync(home.paths.tempDir)).toEqual([]);
+    expect(dirname(home.paths.runtimeDir)).toBe(realpathSync(tmp.path));
+    expect(basename(home.paths.runtimeDir).startsWith(RUNTIME_PREFIX)).toBe(true);
+    expect(readdirSync(home.paths.runtimeDir)).toEqual([OWNER_FILE]);
+    expect(existsSync(home.paths.workspace)).toBe(true);
+    expect(readFileSync(join(home.paths.workspace, "AGENTS.md"), "utf8")).toBe(
+      "Keep answers short.\n",
+    );
+    expect(readFileSync(join(home.paths.home, "config.toml"), "utf8")).toBe('model = "probe"\n');
+    expect(readFileSync(join(home.paths.userHome, ".config/example/memory.md"), "utf8")).toBe(
+      "The user prefers tea.\n",
+    );
+    expect(readFileSync(join(home.paths.userHome, ".example/skills/greet/SKILL.md"), "utf8")).toBe(
+      "Say hello warmly.\n",
+    );
+    expect(existsSync(join(home.paths.home, ".example"))).toBe(false);
 
-  writeFileSync(join(home.paths.workspace, "written-by-the-run.txt"), "x");
-  await home[Symbol.asyncDispose]();
-
+    writeFileSync(join(home.paths.workspace, "written-by-the-run.txt"), "x");
+  }
   expect(tmp.leftovers()).toEqual([]);
 });
 
@@ -111,12 +112,13 @@ test("the homes' entries are read once the workspace stands, so a home path that
       text: "memo\n",
     }),
   ];
-  const home = await makeHome("default", configDirUnder, { kind: "laid", files: files });
 
-  expect(existsSync(join(home.paths.home, "after-the-tree"))).toBe(true);
-  expect(existsSync(join(home.paths.home, "before-the-tree"))).toBe(false);
-  await home[Symbol.asyncDispose]();
+  {
+    await using home = await makeHome("default", configDirUnder, { kind: "laid", files: files });
 
+    expect(existsSync(join(home.paths.home, "after-the-tree"))).toBe(true);
+    expect(existsSync(join(home.paths.home, "before-the-tree"))).toBe(false);
+  }
   expect(tmp.leftovers()).toEqual([]);
 });
 
@@ -159,7 +161,6 @@ test("a laid file is written as its bytes with its mode, a laid copy as its sour
     laidText({ root: "workspace", path: "AGENTS.md", text: "rules\n" }),
   ];
 
-  // The home goes when the block ends, a failed read included, so the leftovers are read after it.
   {
     await using home = await makeHome("default", configDirUnder, {
       kind: "laid",
@@ -176,7 +177,8 @@ test("a laid file is written as its bytes with its mode, a laid copy as its sour
     expect(readlinkSync(join(home.paths.workspace, "CLAUDE.md"))).toBe("AGENTS.md");
     expect(readFileSync(join(home.paths.workspace, "CLAUDE.md"), "utf8")).toBe("rules\n");
     expect(readdirSync(join(home.paths.workspace, "empty"))).toEqual([]);
-    expect(statSync(join(home.paths.workspace, "alias")).isDirectory()).toBe(true);
+    expect(readlinkSync(join(home.paths.workspace, "alias"))).toBe("empty");
+    expect(readdirSync(join(home.paths.workspace, "alias"))).toEqual([]);
     expect(readdirSync(join(home.paths.userHome, ".agents", "skills"))).toEqual([]);
   }
   expect(tmp.leftovers()).toEqual(["sources"]);
@@ -271,13 +273,17 @@ test("a harness home the plug-in puts outside the user home is refused and nothi
   ).rejects.toThrow("is not under the sandbox's user home");
   expect(tmp.leftovers()).toEqual([]);
 
-  const same = await withVariable("XDG_RUNTIME_DIR", undefined, () =>
-    makeHome("default", (userHome) => userHome, { kind: "laid", files: () => [] }),
-  );
-  expect(same.paths.home).toBe(same.paths.userHome);
-  expect(dirname(same.paths.runtimeDir)).toBe(realpathSync("/tmp"));
-  await same[Symbol.asyncDispose]();
-  expect(existsSync(same.paths.runtimeDir)).toBe(false);
+  let runtimeDir = "";
+  {
+    await using same = await withVariable("XDG_RUNTIME_DIR", undefined, () =>
+      makeHome("default", (userHome) => userHome, { kind: "laid", files: () => [] }),
+    );
+
+    expect(same.paths.home).toBe(same.paths.userHome);
+    expect(dirname(same.paths.runtimeDir)).toBe(realpathSync("/tmp"));
+    runtimeDir = same.paths.runtimeDir;
+  }
+  expect(existsSync(runtimeDir)).toBe(false);
   expect(tmp.leftovers()).toEqual([]);
 });
 
@@ -297,25 +303,34 @@ test("a harness home laid apart keeps its own files when the user home's default
     { kind: "link", root: "userHome", path: ".harness/NOTES.md", link: "AGENTS.md" },
   ];
 
-  const apart = await makeHome("apart", configDirUnder, { kind: "laid", files: () => files });
-  expect(apart.paths.home).not.toBe(configDirUnder(apart.paths.userHome));
-  expect(apart.paths.home.startsWith(apart.paths.root + sep)).toBe(true);
-  expect(readFileSync(join(apart.paths.home, "AGENTS.md"), "utf8")).toBe("custom\n");
-  expect(readFileSync(join(apart.paths.home, "NOTES.md"), "utf8")).toBe("custom notes\n");
-  expect(readlinkSync(join(apart.paths.home, "CLAUDE.md"))).toBe("AGENTS.md");
-  expect(existsSync(join(apart.paths.home, "skills"))).toBe(false);
-  expect(readFileSync(join(apart.paths.userHome, ".harness", "AGENTS.md"), "utf8")).toBe(
-    "default\n",
-  );
-  await apart[Symbol.asyncDispose]();
+  {
+    await using apart = await makeHome("apart", configDirUnder, {
+      kind: "laid",
+      files: () => files,
+    });
 
-  const shared = await makeHome("default", configDirUnder, { kind: "laid", files: () => files });
-  expect(readFileSync(join(shared.paths.home, "AGENTS.md"), "utf8")).toBe("default\n");
-  expect(existsSync(join(shared.paths.home, "skills", "extra", "SKILL.md"))).toBe(true);
-  expect(lstatSync(join(shared.paths.home, "CLAUDE.md")).isSymbolicLink()).toBe(false);
-  expect(readFileSync(join(shared.paths.home, "CLAUDE.md"), "utf8")).toBe("default claude\n");
-  expect(readlinkSync(join(shared.paths.home, "NOTES.md"))).toBe("AGENTS.md");
-  await shared[Symbol.asyncDispose]();
+    expect(apart.paths.home).not.toBe(configDirUnder(apart.paths.userHome));
+    expect(apart.paths.home.startsWith(apart.paths.root + sep)).toBe(true);
+    expect(readFileSync(join(apart.paths.home, "AGENTS.md"), "utf8")).toBe("custom\n");
+    expect(readFileSync(join(apart.paths.home, "NOTES.md"), "utf8")).toBe("custom notes\n");
+    expect(readlinkSync(join(apart.paths.home, "CLAUDE.md"))).toBe("AGENTS.md");
+    expect(existsSync(join(apart.paths.home, "skills"))).toBe(false);
+    expect(readFileSync(join(apart.paths.userHome, ".harness", "AGENTS.md"), "utf8")).toBe(
+      "default\n",
+    );
+  }
+  {
+    await using shared = await makeHome("default", configDirUnder, {
+      kind: "laid",
+      files: () => files,
+    });
+
+    expect(readFileSync(join(shared.paths.home, "AGENTS.md"), "utf8")).toBe("default\n");
+    expect(existsSync(join(shared.paths.home, "skills", "extra", "SKILL.md"))).toBe(true);
+    expect(lstatSync(join(shared.paths.home, "CLAUDE.md")).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(shared.paths.home, "CLAUDE.md"), "utf8")).toBe("default claude\n");
+    expect(readlinkSync(join(shared.paths.home, "NOTES.md"))).toBe("AGENTS.md");
+  }
   expect(tmp.leftovers()).toEqual([]);
 });
 
