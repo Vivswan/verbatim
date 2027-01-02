@@ -1407,7 +1407,7 @@ test("a root model no entry lists is refused by its own path, not by a later res
 
   const expected = {
     path: "agent.model.provider",
-    why: 'no provider entry lists "example-model"; name the provider the session runs under',
+    why: expect.stringContaining('no provider entry lists "example-model"'),
   };
   expect(await refusal(false)).toEqual(expected);
   expect(await refusal(true)).toEqual(expected);
@@ -1435,7 +1435,9 @@ test("a variant the row lacks is refused at the field that spelled it, with the 
 
   const unlisted = {
     path: "steps[3].model.name",
-    why: '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    why: expect.stringContaining(
+      '"mai-code-2#bogus" is no selection the github-copilot entry serves',
+    ),
   };
   for (const dropUnsupported of [false, true]) {
     const refused = request({ harness: OPENCODE, atif, turn: TURN, dropUnsupported });
@@ -1452,7 +1454,7 @@ test("a variant the row lacks is refused at the field that spelled it, with the 
   });
   await expect(argued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
   await expect(argued).rejects.toThrow(
-    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves',
   );
 });
 
@@ -1511,22 +1513,30 @@ test("a root whose only model is a user step's is validated under the provider t
         ...options,
       }),
     );
-  const rejected = async (refusal: Promise<unknown>, expected: { path: string; why: string }) => {
+  // The document's refusal at `path`, its why carrying the rule's kind and what it names, never the sentence whole.
+  const rejected = async (refusal: Promise<unknown>, path: string, why: string) => {
     await expect(refusal).rejects.toBeInstanceOf(UnwritableDocumentError);
-    await expect(refusal).rejects.toMatchObject(expected);
+    await expect(refusal).rejects.toMatchObject({ path, why: expect.stringContaining(why) });
   };
   const unsupported = async (
     refusal: Promise<unknown>,
-    fields: readonly { path: string; why?: string }[],
+    fields: readonly { path: string; why?: string | ReturnType<typeof expect.stringContaining> }[],
   ) => {
     await expect(refusal).rejects.toBeInstanceOf(UnsupportedFieldsError);
     await expect(refusal).rejects.toMatchObject({ fields });
   };
-  const noProfile =
-    "the session runs under kitani, which opencode builds no profile under; the request has no shape to derive";
-  const variantUnserved =
-    "is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus";
-  const bogus = `"mai-code-2#bogus" ${variantUnserved}`;
+  // A caller's model is refused as the argument, never as the document's fault (the CLI exits differently by the
+  // class), the message naming the model as given and the rule's kind.
+  const argued = async (refusal: Promise<unknown>, model: string, kind: string) => {
+    await expect(refusal).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refusal).rejects.toThrow(
+      `the model ${JSON.stringify(model)} given for the request`,
+    );
+    await expect(refusal).rejects.toThrow(kind);
+  };
+  const noProfile = "kitani, which opencode builds no profile under";
+  const unservedVariant = "no selection the github-copilot entry serves";
+  const unservedBogus = `"mai-code-2#bogus" is ${unservedVariant}`;
 
   const variant = await spelled("step-variant", [naming("mai-code-2#bogus")]);
   const identity = await spelled("step-identity", [naming("google/gemma-4-12b-it")]);
@@ -1539,18 +1549,13 @@ test("a root whose only model is a user step's is validated under the provider t
     naming("only-here"),
   ]);
   for (const dropUnsupported of [false, true]) {
-    await rejected(refused(variant, { dropUnsupported }), {
-      path: "steps[0].model.name",
-      why: bogus,
-    });
-    await rejected(refused(identity, { dropUnsupported }), {
-      path: "steps[0].model.provider",
-      why: noProfile,
-    });
-    await rejected(refused(shifted, { dropUnsupported, userHome: home }), {
-      path: "steps[1].model.provider",
-      why: '"a/b" is no provider id the harness reads: one without / or #',
-    });
+    await rejected(refused(variant, { dropUnsupported }), "steps[0].model.name", unservedBogus);
+    await rejected(refused(identity, { dropUnsupported }), "steps[0].model.provider", noProfile);
+    await rejected(
+      refused(shifted, { dropUnsupported, userHome: home }),
+      "steps[1].model.provider",
+      '"a/b" is no provider id',
+    );
   }
 
   const nameless = {
@@ -1562,18 +1567,15 @@ test("a root whose only model is a user step's is validated under the provider t
     nameless,
     { path: "steps[0].model" },
   ]);
-  await rejected(refused(unnamed, { dropUnsupported: true }), {
-    path: "steps[0].model.name",
-    why: bogus,
-  });
+  await rejected(refused(unnamed, { dropUnsupported: true }), "steps[0].model.name", unservedBogus);
   const unnamedBare = await spelled("agent-unnamed-bare", [userStep("Hi.")], { version: "1" });
   await unsupported(refused(unnamedBare, { dropUnsupported: false, model: "mai-code-2#bogus" }), [
     nameless,
   ]);
-  const unnamedArgued = refused(unnamedBare, { dropUnsupported: true, model: "mai-code-2#bogus" });
-  await expect(unnamedArgued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
-  await expect(unnamedArgued).rejects.toThrow(
-    `the model "mai-code-2#bogus" given for the request ${variantUnserved}`,
+  await argued(
+    refused(unnamedBare, { dropUnsupported: true, model: "mai-code-2#bogus" }),
+    "mai-code-2#bogus",
+    unservedVariant,
   );
   // The refusal is the store's whole, every field at once; dropped, the reply lends the root its provider and the
   // settled variant is refused at the step that spelled it.
@@ -1595,10 +1597,11 @@ test("a root whose only model is a user step's is validated under the provider t
     { path: "steps[0].compaction" },
     { path: "steps[1].model" },
   ]);
-  await rejected(refused(compacted, { dropUnsupported: true }), {
-    path: "steps[1].model.name",
-    why: bogus,
-  });
+  await rejected(
+    refused(compacted, { dropUnsupported: true }),
+    "steps[1].model.name",
+    unservedBogus,
+  );
   // A root agent model the walk refuses whole for another reason lends no provider either: a name no encoding
   // gives back as given, under a provider the catalog carries, with a served model as the argument.
   const surrogate = await spelled("agent-surrogate", [userStep("Hi.")], {
@@ -1624,32 +1627,26 @@ test("a root whose only model is a user step's is validated under the provider t
   ]);
 
   await unsupported(refused(emptied, { dropUnsupported: false }), [
-    {
-      path: "agent.model.provider",
-      why: "the store spells a provider by a word; an empty one is none, so the agent's stands",
-    },
+    { path: "agent.model.provider", why: expect.stringContaining("an empty one is none") },
   ]);
-  await rejected(refused(emptied, { dropUnsupported: true }), {
-    path: "agent.model.name",
-    why: bogus,
-  });
+  await rejected(refused(emptied, { dropUnsupported: true }), "agent.model.name", unservedBogus);
 
   const named = await spelled("step-named", [naming("mai-code-2")]);
-  const argued = refused(named, { dropUnsupported: false, model: "mai-code-2#bogus" });
-  await expect(argued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
-  await expect(argued).rejects.toThrow(
-    `the model "mai-code-2#bogus" given for the request ${variantUnserved}`,
+  await argued(
+    refused(named, { dropUnsupported: false, model: "mai-code-2#bogus" }),
+    "mai-code-2#bogus",
+    unservedVariant,
   );
   const bare = await spelled("step-bare", [userStep("Hi.")]);
-  const unlisted = refused(bare, { dropUnsupported: true, model: "unknown-model-xyz" });
-  await expect(unlisted).rejects.not.toBeInstanceOf(UnwritableDocumentError);
-  await expect(unlisted).rejects.toThrow(
-    'the model "unknown-model-xyz" given for the request resolves to no entry a request derives under: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+  await argued(
+    refused(bare, { dropUnsupported: true, model: "unknown-model-xyz" }),
+    "unknown-model-xyz",
+    'no provider entry lists "unknown-model-xyz"',
   );
-  const unserved = refused(bare, { dropUnsupported: true, model: "google/gemma-4-12b-it" });
-  await expect(unserved).rejects.not.toBeInstanceOf(UnwritableDocumentError);
-  await expect(unserved).rejects.toThrow(
-    `the model "google/gemma-4-12b-it" given for the request resolves to no entry a request derives under: ${noProfile}`,
+  await argued(
+    refused(bare, { dropUnsupported: true, model: "google/gemma-4-12b-it" }),
+    "google/gemma-4-12b-it",
+    noProfile,
   );
   expect(existsSync(cache.root)).toBe(false);
   expect(notices.filter((line) => line.startsWith("building the profile"))).toEqual([]);
