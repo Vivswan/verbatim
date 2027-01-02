@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCollectedSync } from "../../../src/sandbox/process/util.ts";
 import { isRunning } from "../../../src/shared/temp.ts";
-import { CHILD_LINE, PROCFS, procState, SHIPPED_RUNTIME } from "./child.ts";
+import { CHILD_LINE, PROC_CHILDREN, PROCFS, procState, SHIPPED_RUNTIME } from "./child.ts";
 import { CAP_SCALE, CLI_CAP, SCALE_VARIABLE, scaled } from "./constants.ts";
 import { pathWith } from "./env.ts";
 
@@ -69,9 +69,6 @@ const FIFO_SCRIPT = 'exec 3<>"$1"; exec "$2" -e "$3" "$4"';
 // The parent holder's shell: the runtime as its child, TERM forwarded so the child ends with the shell, and a wait,
 // so no shell runs the child in its own place.
 const PARENT_SCRIPT = 'trap \'kill $!\' TERM; "$1" -e "$2" "$3" & wait';
-
-// Whether this kernel lists a thread's children under /proc (CONFIG_PROC_CHILDREN); without it the line reads unread.
-const PROC_CHILDREN = existsSync(`/proc/self/task/${process.pid}/children`);
 
 // The holding script as the line shows it, its timer's length the held run's own.
 const HOLDING_PATTERN = "setTimeout\\(\\(\\) => \\{\\}, \\d+\\)";

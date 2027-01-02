@@ -6,15 +6,15 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Node, SourceFile } from "typescript/ast";
-import { isIdentifier } from "typescript/ast/is";
-import { API } from "typescript/async";
+import { getLineInfo } from "acorn";
+import { Visitor } from "rolldown/utils";
 import { pathsUnder } from "../../../src/shared/fs.ts";
-import { CHILD_CAP } from "../../helpers/host/constants.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { layUnder } from "../../helpers/host/fs.ts";
+import { syntaxOf } from "../../helpers/lint/syntax.ts";
 
-// The parser is the installed typescript's own process; the control lays a tree.
-setDefaultTimeout(CHILD_CAP);
+// The parser runs in this process over the tree; the control lays a tree.
+setDefaultTimeout(STORE_CAP);
 
 // Three levels up: this file sits in tests/lint/calls/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
@@ -25,40 +25,34 @@ const SRC = join(REPO_ROOT, "src");
 // The identifier refused wherever it sits: an expression, a member name, a type member.
 const GLOBAL = "Bun";
 
-/** The lines of `sourceFile` holding an identifier named Bun, each once, in source order. */
-function bunLines(sourceFile: SourceFile): number[] {
+/** The lines of the module at `path` holding an identifier named Bun, each once, in source order. */
+function bunLines(path: string): number[] {
+  const { program, source } = syntaxOf(path);
   const lines = new Set<number>();
-  function visit(node: Node): void {
-    if (isIdentifier(node) && node.text === GLOBAL) {
-      lines.add(sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1);
-    }
-    node.forEachChild(visit);
-  }
-  visit(sourceFile);
+  new Visitor({
+    Identifier(node) {
+      if (node.name === GLOBAL) lines.add(getLineInfo(source, node.start).line);
+    },
+  }).visit(program);
 
   return [...lines];
 }
 
 /** Every identifier named Bun in the .ts files under `root`, as `file:line` by path under `root`, in path order. */
-async function bunIdentifiersUnder(root: string): Promise<string[]> {
-  await using api = new API({ cwd: root });
-  const found: string[] = [];
-  for (const file of pathsUnder(root, (entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
-    await using retained = await api.createSourceFileFromFile(join(root, file));
-    found.push(...bunLines(retained.sourceFile).map((line) => `${file}:${line}`));
-  }
-
-  return found;
+function bunIdentifiersUnder(root: string): string[] {
+  return pathsUnder(root, (entry) => entry.isFile() && entry.name.endsWith(".ts")).flatMap((file) =>
+    bunLines(join(root, file)).map((line) => `${file}:${line}`),
+  );
 }
 
-test("no file under src/ holds an identifier named Bun", async () => {
-  expect(await bunIdentifiersUnder(SRC)).toEqual([]);
+test("no file under src/ holds an identifier named Bun", () => {
+  expect(bunIdentifiersUnder(SRC)).toEqual([]);
 });
 
 // The identifiers: the member read, the read through globalThis, the cast the rules module once held (a type member
 // and a member name on one line, named once), and the typeof guard. Beside them what passes: the name in a line
 // comment, a block comment, a JSDoc link, a string, a template, and the names it prefixes.
-test("the control: each planted Bun identifier is named by file and line, and no comment, string, or other name is", async () => {
+test("the control: each planted Bun identifier is named by file and line, and no comment, string, or other name is", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-bun-global-"));
   layUnder(scratch.path, {
     "shared/reads.ts": [
@@ -79,7 +73,7 @@ test("the control: each planted Bun identifier is named by file and line, and no
     ].join("\n"),
   });
 
-  expect(await bunIdentifiersUnder(scratch.path)).toEqual([
+  expect(bunIdentifiersUnder(scratch.path)).toEqual([
     "shared/reads.ts:1",
     "shared/reads.ts:2",
     "shared/reads.ts:3",

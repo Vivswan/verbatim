@@ -12,22 +12,14 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Node, SourceFile, Statement } from "typescript/ast";
-import {
-  isCallExpression,
-  isExpressionStatement,
-  isIdentifier,
-  isPropertyAccessExpression,
-  isTaggedTemplateExpression,
-  isVariableStatement,
-} from "typescript/ast/is";
-import { API } from "typescript/async";
+import type { ESTree } from "rolldown/utils";
 import { TEST_FILES } from "../../../scripts/run_tests.ts";
-import { CHILD_CAP } from "../../helpers/host/constants.ts";
+import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { layUnder } from "../../helpers/host/fs.ts";
+import { syntaxOf } from "../../helpers/lint/syntax.ts";
 
-// The parser is the installed typescript's own process, which reads every test file; the control lays a tree.
-setDefaultTimeout(CHILD_CAP);
+// The parser runs in this process over every test file; the control lays a tree.
+setDefaultTimeout(STORE_CAP);
 
 // Three levels up: this file sits in tests/lint/repository/.
 const REPO_ROOT = resolve(import.meta.dir, "..", "..", "..");
@@ -70,48 +62,54 @@ function testFiles(root: string): string[] {
 }
 
 /** The known name a call's callee spells: bare, a name of `bound`, as a member (`bt.test`), or behind a modifier's call or a template tag (`test.each(rows)(...)`, `test.each\`...\`(...)`, `test.extend({})(...)`); nothing for a fixture call itself. */
-function knownName(callee: Node, atCall: boolean, bound: Bound): string | undefined {
-  if (isIdentifier(callee)) {
-    return bound.get(callee.text) ?? (KNOWN.has(callee.text) ? callee.text : undefined);
+function knownName(callee: ESTree.Expression, atCall: boolean, bound: Bound): string | undefined {
+  if (callee.type === "Identifier") {
+    return bound.get(callee.name) ?? (KNOWN.has(callee.name) ? callee.name : undefined);
   }
-  if (isCallExpression(callee)) return knownName(callee.expression, false, bound);
-  if (isTaggedTemplateExpression(callee)) return knownName(callee.tag, false, bound);
-  if (!isPropertyAccessExpression(callee) || !isIdentifier(callee.name)) return undefined;
+  if (callee.type === "CallExpression") return knownName(callee.callee, false, bound);
+  if (callee.type === "TaggedTemplateExpression") return knownName(callee.tag, false, bound);
+  if (callee.type !== "MemberExpression" || callee.computed) return undefined;
+  if (callee.property.type !== "Identifier") return undefined;
 
-  const member = callee.name.text;
+  const member = callee.property.name;
   if (KNOWN.has(member)) return member;
   if (atCall && FIXTURES.has(member)) return undefined;
 
-  return knownName(callee.expression, false, bound);
+  return knownName(callee.object, false, bound);
 }
 
-/** Binds into `bound` each name `statement` declares to a fixture member's returned test (`test.extend(...)`, a bound name's `.override(...)`), with the registration it extends; a later declarator of the statement reads an earlier one. */
-function bindFixtures(statement: Statement, bound: Map<string, string>): void {
-  if (!isVariableStatement(statement)) return;
+/** Binds into `bound` each name `statement` declares, exported or not, to a fixture member's returned test (`test.extend(...)`, a bound name's `.override(...)`), with the registration it extends; a later declarator reads an earlier one. */
+function bindFixtures(
+  statement: ESTree.Statement | ESTree.Directive,
+  bound: Map<string, string>,
+): void {
+  const declaration =
+    statement.type === "ExportNamedDeclaration" ? statement.declaration : statement;
+  if (declaration?.type !== "VariableDeclaration") return;
 
-  for (const { name, initializer } of statement.declarationList.declarations) {
-    if (!isIdentifier(name) || initializer === undefined) continue;
-    if (!isCallExpression(initializer)) continue;
+  for (const { id, init } of declaration.declarations) {
+    if (id.type !== "Identifier" || init?.type !== "CallExpression") continue;
 
-    const callee = initializer.expression;
-    if (!isPropertyAccessExpression(callee) || !isIdentifier(callee.name)) continue;
-    if (!FIXTURES.has(callee.name.text)) continue;
+    const callee = init.callee;
+    if (callee.type !== "MemberExpression" || callee.computed) continue;
+    if (callee.property.type !== "Identifier" || !FIXTURES.has(callee.property.name)) continue;
 
-    const registration = knownName(callee.expression, false, bound);
+    const registration = knownName(callee.object, false, bound);
     if (registration !== undefined && REGISTRATIONS.has(registration)) {
-      bound.set(name.text, registration);
+      bound.set(id.name, registration);
     }
   }
 }
 
-/** Whether the top level of `sourceFile` calls setDefaultTimeout before it registers a test, a describe block, or a hook, through a name bound to a fixture's returned test too. */
-function declaresDefault(sourceFile: SourceFile): boolean {
+/** Whether the top level of `program` calls setDefaultTimeout before it registers a test, a describe block, or a hook, through a name bound to a fixture's returned test too. */
+function declaresDefault(program: ESTree.Program): boolean {
   const bound = new Map<string, string>();
-  for (const statement of sourceFile.statements) {
+  for (const statement of program.body) {
     bindFixtures(statement, bound);
-    if (!isExpressionStatement(statement) || !isCallExpression(statement.expression)) continue;
+    if (statement.type !== "ExpressionStatement") continue;
+    if (statement.expression.type !== "CallExpression") continue;
 
-    const name = knownName(statement.expression.expression, true, bound);
+    const name = knownName(statement.expression.callee, true, bound);
     if (name === DECLARATION) return true;
     if (name !== undefined) return false;
   }
@@ -120,24 +118,18 @@ function declaresDefault(sourceFile: SourceFile): boolean {
 }
 
 /** The files of `files` under `root` whose top level sets no default cap before its first registration. */
-async function undeclared(root: string, files: readonly string[]): Promise<string[]> {
-  await using api = new API({ cwd: root });
-  const found: string[] = [];
-  for (const file of files) {
-    await using retained = await api.createSourceFileFromFile(join(root, file));
-    if (!declaresDefault(retained.sourceFile)) found.push(file);
-  }
-
-  return found;
+function undeclared(root: string, files: readonly string[]): string[] {
+  return files.filter((file) => !declaresDefault(syntaxOf(join(root, file)).program));
 }
 
-test("every test file under tests/ sets its default cap at its top level, before its first registration", async () => {
-  expect(await undeclared(REPO_ROOT, testFiles(REPO_ROOT))).toEqual([]);
+test("every test file under tests/ sets its default cap at its top level, before its first registration", () => {
+  expect(undeclared(REPO_ROOT, testFiles(REPO_ROOT))).toEqual([]);
 });
 
 // Each passing and each named form under a scratch root, the release tier among the named, and a fixture's
-// returned test under a name of its own on both sides, a chained second declarator among the named.
-test("the control: a planted file is named when its top level sets no default before its first registration, in either tier", async () => {
+// returned test under a name of its own on both sides, a chained second declarator and an exported binding among
+// the named.
+test("the control: a planted file is named when its top level sets no default before its first registration, in either tier", () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-test-caps-"));
   const here = "tests/lint/repository";
   layUnder(scratch.path, {
@@ -207,6 +199,13 @@ test("the control: a planted file is named when its top level sets no default be
       'withOther("registered under the default", ({ user }) => console.log(user));',
       "setDefaultTimeout(STORE_CAP);",
     ].join("\n"),
+    [`${here}/after-exported.test.ts`]: [
+      'import { setDefaultTimeout, test } from "bun:test";',
+      'import { STORE_CAP } from "../../helpers/host/constants.ts";',
+      'export const withUser = test.extend({ user: "sample" });',
+      'withUser("registered under the default", ({ user }) => console.log(user));',
+      "setDefaultTimeout(STORE_CAP);",
+    ].join("\n"),
     [`${here}/after-table.test.ts`]: [
       'import { setDefaultTimeout, test } from "bun:test";',
       'import { STORE_CAP } from "../../helpers/host/constants.ts";',
@@ -219,11 +218,12 @@ test("the control: a planted file is named when its top level sets no default be
     ].join("\n"),
   });
 
-  expect(await undeclared(scratch.path, testFiles(scratch.path))).toEqual([
+  expect(undeclared(scratch.path, testFiles(scratch.path))).toEqual([
     "tests/e2e/helpers/release.test.ts",
     `${here}/after-bound.test.ts`,
     `${here}/after-chained.test.ts`,
     `${here}/after-each.test.ts`,
+    `${here}/after-exported.test.ts`,
     `${here}/after-table.test.ts`,
     `${here}/after.test.ts`,
     `${here}/late.test.ts`,

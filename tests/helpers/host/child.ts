@@ -13,11 +13,17 @@
 // state.
 //
 // A synchronous spawn's child gets no line: the thread is blocked until it ends, so no timer runs.
+//
+// The case also keeps the children it spawned until they exit, so a test waiting on a reply one of them lost can end
+// that child's tree by the handle it holds, never by a name.
 import type { TestTask } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readdirSync, readFileSync, readlinkSync, statSync, writeSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, statSync, writeSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Subprocess } from "bun";
+import { TimeoutError, withTimeout } from "es-toolkit";
+import { errorCode } from "../../../src/shared/fs.ts";
 import { CHILD_CAP } from "./constants.ts";
 
 /** The runtime the package ships for, package.json's one engine: the `node` on PATH, which CI pins to the engines floor. */
@@ -40,6 +46,9 @@ export const CHILD_LINE = "child near its cap:";
 
 /** Whether /proc is there to read a process's state from: Linux. */
 export const PROCFS = process.platform === "linux";
+
+/** Whether this kernel lists a thread's children under /proc (CONFIG_PROC_CHILDREN); without it a tree reads as its root alone. */
+export const PROC_CHILDREN = existsSync(`/proc/self/task/${process.pid}/children`);
 
 // The file descriptor the line lands on, written synchronously so it stands before bun's report of the timeout.
 const STDERR = 2;
@@ -65,6 +74,12 @@ const DESCRIPTOR_KINDS: readonly DescriptorKind[] = ["socket", "pipe", "file", "
 // How /proc links an anonymous inode, which stats with no type bit.
 const ANON_LINK = "anon_inode:";
 
+// A state procState reads for a process still there: running, sleeping, or in an uninterruptible wait.
+const LIVE = /^[RSD]\b/;
+
+// How often a process ended by endTree is read until it has left the live states.
+const END_POLL_MS = 10;
+
 // The case under way in the current async context, so a spawn under a concurrent case reads its own case's cap.
 const CASE = new AsyncLocalStorage<RunningCase>();
 
@@ -86,11 +101,12 @@ export interface InterruptedWrite {
   readonly content: string;
 }
 
-// A case under way: its name as bun spells it (file, blocks, name) and when a line for its children is due, never
-// for a case with no cap.
+// A case under way: its name as bun spells it (file, blocks, name), when a line for its children is due, never
+// for a case with no cap, and the children it spawned that have not exited.
 interface RunningCase {
   readonly name: string;
   readonly lineAt: number;
+  readonly children: Set<Subprocess>;
 }
 
 // Bun.spawn's two call shapes, read for the command alone: the array first, or inside the options object.
@@ -291,7 +307,7 @@ function childrenListing(pid: number, threads: readonly string[]): string {
 // kind and its children; a process exited or reaped, or a platform without /proc, gives the state alone.
 function procReading(pid: number): string {
   const state = procState(pid);
-  if (!/^[RSD]\b/.test(state)) return state;
+  if (!LIVE.test(state)) return state;
 
   const threads = threadIds(pid);
 
@@ -341,6 +357,80 @@ function hold(child: Subprocess, command: readonly string[]): void {
   child.exited.then(disarm, disarm);
 }
 
+// Keeps `child` among the running case's children until it exits; a spawn outside any case is kept nowhere.
+function remember(child: Subprocess): void {
+  const running = CASE.getStore();
+  if (running === undefined) return;
+
+  running.children.add(child);
+  const forget = (): void => {
+    running.children.delete(child);
+  };
+  child.exited.then(forget, forget);
+}
+
+/** The children spawned under the case under way that have not exited, in spawn order; none outside a case. */
+export function liveChildren(): Subprocess[] {
+  return [...(CASE.getStore()?.children ?? [])];
+}
+
+// The pids /proc lists under `pid` at any depth, each parent before its children; none where /proc lists none.
+function descendants(pid: number): number[] {
+  const found: number[] = [];
+  // A queue walked as it grows: the iterator reads the length at each step.
+  const pending = [pid];
+  for (const parent of pending) {
+    const children = childPids(parent, threadIds(parent)) ?? [];
+    found.push(...children);
+    pending.push(...children);
+  }
+
+  return found;
+}
+
+// Ends `pid` by SIGKILL; one gone since it was listed is ended all the same.
+function endPid(pid: number): void {
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if (errorCode(error) !== "ESRCH") throw error;
+  }
+}
+
+// Resolves once `pid` has left the live states, exited and reaped or not yet; refuses one still live at `deadline`.
+async function untilEnded(pid: number, deadline: number): Promise<void> {
+  for (let state = procState(pid); LIVE.test(state); state = procState(pid)) {
+    if (Date.now() >= deadline)
+      throw new Error(`pid ${pid} is still ${state} at the deadline after SIGKILL`);
+    await sleep(END_POLL_MS);
+  }
+}
+
+/**
+ * Ends `child` and every process /proc lists under it by SIGKILL, all listed before any is ended so none is orphaned
+ * alive, and resolves once the child has exited and each descendant has left the live states, by `deadline` (a time
+ * in ms since the epoch, one across every child a case ends). Returns the pids ended, the child's first; off Linux,
+ * where /proc lists no descendants, the child's alone.
+ *
+ * @throws {Error} the child or a descendant still there at the deadline, by its pid: an uninterruptible wait outlasts SIGKILL
+ */
+export async function endTree(child: Subprocess, deadline: number): Promise<number[]> {
+  const below = descendants(child.pid);
+  child.kill("SIGKILL");
+  for (const pid of below) endPid(pid);
+  try {
+    await withTimeout(() => child.exited, Math.max(0, deadline - Date.now()));
+  } catch (error) {
+    if (!(error instanceof TimeoutError)) throw error;
+    throw new Error(`pid ${child.pid} has not exited at the deadline after SIGKILL`, {
+      cause: error,
+    });
+  }
+  for (const pid of below) await untilEnded(pid, deadline);
+
+  return [child.pid, ...below];
+}
+
 // The command as Bun.spawn was given it, under either call shape.
 function commandOf(call: SpawnCall): readonly string[] {
   const [first] = call;
@@ -350,13 +440,14 @@ function commandOf(call: SpawnCall): readonly string[] {
 
 /**
  * From here on, every child this process spawns, through Bun.spawn or through node's child_process and execa over
- * it, is named on stderr when it is still there as its case's cap nears.
+ * it, is kept by the case under way until it exits and named on stderr when it is still there as the case's cap nears.
  */
 export function nameChildrenAtCap(): void {
   const spawn = Bun.spawn;
   const host: { spawn: typeof Bun.spawn } = Bun;
   host.spawn = ((...call: SpawnCall): Subprocess => {
     const child: Subprocess = Reflect.apply(spawn, Bun, call);
+    remember(child);
     hold(child, commandOf(call));
 
     return child;
@@ -371,5 +462,5 @@ export function underCase<T>(
   const lineAt =
     task.timeout > 0 ? Date.now() + task.timeout * (1 - MARGIN_OF_CAP) : Number.POSITIVE_INFINITY;
 
-  return CASE.run({ name: task.fullName, lineAt }, run);
+  return CASE.run({ name: task.fullName, lineAt, children: new Set() }, run);
 }

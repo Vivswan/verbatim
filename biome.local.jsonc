@@ -265,7 +265,9 @@
     // the rule as under src/, since the installed biome reads a require() for the rule's paths option and not for its
     // patterns. tests/lint/imports/e2e_imports.test.ts plants each form. A temp directory under tests/ comes from node's
     // disposable makers: the string makers' import is refused here and under tests/e2e/ below, their member call by
-    // biome/no_mkdtemp.grit; tests/lint/calls/no_mkdtemp.test.ts plants each form.
+    // biome/no_mkdtemp.grit; tests/lint/calls/no_mkdtemp.test.ts plants each form. The installed typescript's API
+    // server, a child over stdio pipes, is refused the same way in both tiers, one test excepted by the last override;
+    // tests/lint/imports/typescript_imports.test.ts plants each form.
     {
       "includes": ["tests/**", "!tests/e2e/**"],
       "linter": {
@@ -282,6 +284,12 @@
                   }
                 ],
                 "paths": {
+                  "typescript/async": {
+                    "message": "The installed typescript's API server is a child over stdio pipes, and a reply it loses leaves the test waiting with the server alive past it: read a module's syntax in this process through tests/helpers/lint/syntax.ts. The unawaited-return reading alone asks the checker, under a bound, by its own override."
+                  },
+                  "typescript/sync": {
+                    "message": "The synchronous API starts the same server over the same pipes: read a module's syntax in this process through tests/helpers/lint/syntax.ts."
+                  },
                   "node:fs": {
                     "importNames": ["mkdtemp", "mkdtempSync"],
                     "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
@@ -297,8 +305,8 @@
         }
       }
     },
-    // The tests-and-scripts override above switches the rule off for tests/e2e/, so the makers' ban is repeated
-    // for the tier's own files alone.
+    // The tests-and-scripts override above switches the rule off for tests/e2e/, so the makers' and the server's bans
+    // are repeated for the tier's own files alone.
     {
       "includes": ["tests/e2e/**"],
       "linter": {
@@ -308,6 +316,49 @@
               "level": "error",
               "options": {
                 "paths": {
+                  "typescript/async": {
+                    "message": "The installed typescript's API server is a child over stdio pipes, and a reply it loses leaves the test waiting with the server alive past it: read a module's syntax in this process through tests/helpers/lint/syntax.ts. The unawaited-return reading alone asks the checker, under a bound, by its own override."
+                  },
+                  "typescript/sync": {
+                    "message": "The synchronous API starts the same server over the same pipes: read a module's syntax in this process through tests/helpers/lint/syntax.ts."
+                  },
+                  "node:fs": {
+                    "importNames": ["mkdtemp", "mkdtempSync"],
+                    "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
+                  },
+                  "node:fs/promises": {
+                    "importNames": ["mkdtemp"],
+                    "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    // The unawaited-return reading asks the installed typescript's checker for the type a return hands back, which
+    // no parser answers, so it alone imports the asynchronous entry; it holds the server to a bound and ends the
+    // server's tree when the bound expires. The unit tier's rule is repeated here without that one entry, since an
+    // override's options replace the outer ones; tests/lint/imports/typescript_imports.test.ts plants the repeats.
+    {
+      "includes": ["tests/lint/repository/using_returns.test.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["**/e2e/**"],
+                    "message": "The unit tier never runs tests/e2e/: a helper both tiers read lives under tests/helpers/, and only the tier's own files import from tests/e2e/."
+                  }
+                ],
+                "paths": {
+                  "typescript/sync": {
+                    "message": "The synchronous API starts the same server over the same pipes: read a module's syntax in this process through tests/helpers/lint/syntax.ts."
+                  },
                   "node:fs": {
                     "importNames": ["mkdtemp", "mkdtempSync"],
                     "message": "A test's temp directory comes from mkdtempDisposableSync or mkdtempDisposable, whose scope removes it; biome/no_mkdtemp.grit refuses the member call beside this rule."

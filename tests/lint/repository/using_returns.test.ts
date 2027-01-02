@@ -5,10 +5,15 @@
 //
 // The reading covers the forms the census found: a bare expression, an await, a cast, a short-circuit, a conditional
 // expression, and a type parameter by its constraint; other type forms are not read.
+//
+// The checker is the installed typescript's server, a child over stdio pipes, and a reply it loses would hold the
+// test open past its case with the server alive: so the reading runs under a bound, and on expiry the children this
+// case spawned are ended before the refusal names the root.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtempDisposableSync } from "node:fs";
+import { chmodSync, mkdtempDisposableSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
+import { TimeoutError, withTimeout } from "es-toolkit";
 import { type Node, NodeFlags, SyntaxKind } from "typescript/ast";
 import {
   isAwaitExpression,
@@ -26,10 +31,20 @@ import {
   isVariableStatement,
 } from "typescript/ast/is";
 import { API, type Checker, type Type } from "typescript/async";
-import { CHILD_CAP } from "../../helpers/host/constants.ts";
+import { messageOf } from "../../../src/shared/error.ts";
+import { isRunning } from "../../../src/shared/temp.ts";
+import {
+  endTree,
+  liveChildren,
+  PROC_CHILDREN,
+  PROCFS,
+  procState,
+  SHIPPED_RUNTIME,
+} from "../../helpers/host/child.ts";
+import { CHILD_CAP, scaled } from "../../helpers/host/constants.ts";
 import { layUnder } from "../../helpers/host/fs.ts";
 
-// The checker is the installed typescript's own process over the whole project; the control lays a tree of its own.
+// The checker is a child of this process, under the case's cap; the controls lay trees of their own.
 setDefaultTimeout(CHILD_CAP);
 
 // Three levels up: this file sits in tests/lint/repository/.
@@ -40,6 +55,35 @@ const CONFIG = "tsconfig.json";
 
 // The member every thenable has; its presence on a returned type is what the checker is asked.
 const THEN = "then";
+
+// The share of the case's cap the checker has to answer in.
+const ANSWER_SHARE = 0.75;
+
+// What the checker has to answer in, in ms.
+const ANSWER_BOUND = Math.round(CHILD_CAP * ANSWER_SHARE);
+
+// What the rest of the cap leaves to end the server's tree and refuse, in ms.
+const END_BOUND = CHILD_CAP - ANSWER_BOUND;
+
+// The control's bound over a server that never answers: room for the stand-in's shell to start its child.
+const STALL_BOUND = scaled(2_000);
+
+// The control's server: a shell that reads no request and answers none.
+const STAND_IN = "server.sh";
+
+// The runtime held on a timer, ten minutes should no end reach it; the unit tier's PATH carries it and the shell.
+const HELD = `${SHIPPED_RUNTIME} -e 'setTimeout(() => {}, 600000)'`;
+
+// Without a /proc child listing, the stand-in must be one process.
+const STAND_IN_SCRIPT = PROC_CHILDREN
+  ? `#!/bin/sh\n${HELD} &\nwait\n`
+  : `#!/bin/sh\nexec ${HELD}\n`;
+
+// How the refusal names what the end reached: the shell and its child, or the one process.
+const ENDED_PIDS = PROC_CHILDREN ? /\(pids (\d+), (\d+)\)$/ : /\(pids (\d+)\)$/;
+
+// How procState reads a process ended by SIGKILL: reaped and gone, or not yet reaped.
+const KILLED = /^(gone from \/proc|Z \(signal 9\))/;
 
 // `??` and `||` hand back either operand; `&&` hands back a thenable only on the right, a thenable being truthy.
 const EITHER_OPERAND: ReadonlySet<SyntaxKind> = new Set([
@@ -294,9 +338,9 @@ interface UnawaitedReturn {
   readonly type: string;
 }
 
-/** The returns of the project at `root` that hand a thenable out of a `using` scope unawaited, as `<file>:<line> <type>`, in file order. */
-async function unawaitedReturns(root: string): Promise<string[]> {
-  await using api = new API({ cwd: root });
+/** The returns of the project at `root` that hand a thenable out of a `using` scope unawaited, as `<file>:<line> <type>`, in file order, through the server at `server` (the installed one when none). */
+async function returnsOf(root: string, server: string | undefined): Promise<string[]> {
+  await using api = new API({ cwd: root, tsserverPath: server });
   const config = join(root, CONFIG);
   await using snapshot = await api.createSnapshot({ openProjects: [config] });
   const project = snapshot.getConfiguredProject(config);
@@ -326,8 +370,32 @@ async function unawaitedReturns(root: string): Promise<string[]> {
     .map(({ file, line, type }) => `${file}:${line} ${type}`);
 }
 
+/**
+ * `returnsOf` within `bound` ms. On expiry the children this case spawned, the server and what it holds, are ended
+ * and the refusal names the root, the bound and the pids ended; the reading's own promise stays with the race that
+ * holds it, since a lost reply never settles it.
+ */
+async function unawaitedReturns(root: string, bound: number, server?: string): Promise<string[]> {
+  try {
+    return await withTimeout(() => returnsOf(root, server), bound);
+  } catch (error) {
+    if (!(error instanceof TimeoutError)) throw error;
+
+    const deadline = Date.now() + END_BOUND;
+    const ended: number[] = [];
+    for (const child of liveChildren()) ended.push(...(await endTree(child, deadline)));
+    const server =
+      ended.length === 0
+        ? "no server of this case was alive"
+        : `its server was ended (pids ${ended.join(", ")})`;
+    throw new Error(`${root}: the checker gave no answer within ${bound} ms; ${server}`, {
+      cause: error,
+    });
+  }
+}
+
 test("a thenable returned from inside a using scope is awaited", async () => {
-  expect(await unawaitedReturns(REPO_ROOT)).toEqual([]);
+  expect(await unawaitedReturns(REPO_ROOT, ANSWER_BOUND)).toEqual([]);
 });
 
 test("the control: a planted project names each unawaited form with its type and nothing else", async () => {
@@ -338,9 +406,37 @@ test("the control: a planted project names each unawaited form with its type and
     [module]: `${FORMS.map(([text]) => text).join("\n")}\n`,
   });
 
-  expect(await unawaitedReturns(scratch.path)).toEqual(
+  expect(await unawaitedReturns(scratch.path, ANSWER_BOUND)).toEqual(
     FORMS.flatMap(([, unawaited], index) =>
       unawaited === undefined ? [] : [`${module}:${index + 1} ${unawaited}`],
     ),
   );
+});
+
+// The stand-in answers nothing, so the bound expires with it alive: the refusal names the root and the bound, then
+// the pids the end reached as /proc listed them, the shell's and its child's or the one process's; the shell, the
+// direct child whose exit the end awaited, is gone, and /proc reads each as killed where it is there to read.
+test("the control: a server that never answers is ended with its tree when the bound expires, and the refusal names it", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-using-returns-"));
+  const server = join(scratch.path, STAND_IN);
+  layUnder(scratch.path, { [STAND_IN]: STAND_IN_SCRIPT });
+  chmodSync(server, 0o755);
+
+  const refusal: unknown = await unawaitedReturns(scratch.path, STALL_BOUND, server).then(
+    () => undefined,
+    (thrown: unknown) => thrown,
+  );
+
+  expect(refusal).toBeInstanceOf(Error);
+  expect((refusal as Error).cause).toBeInstanceOf(TimeoutError);
+  const message = messageOf(refusal);
+  expect(message).toStartWith(
+    `${scratch.path}: the checker gave no answer within ${STALL_BOUND} ms; its server was ended (pids `,
+  );
+  const ended = (ENDED_PIDS.exec(message)?.slice(1) ?? []).map(Number);
+  expect(ended).toHaveLength(PROC_CHILDREN ? 2 : 1);
+  const [shell] = ended;
+  expect(shell).toBeDefined();
+  expect(isRunning(shell)).toBe(false);
+  if (PROCFS) for (const pid of ended) expect(procState(pid)).toMatch(KILLED);
 });

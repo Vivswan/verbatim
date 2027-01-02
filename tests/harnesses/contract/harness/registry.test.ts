@@ -22,13 +22,8 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { sortBy, unionBy, uniq, uniqBy } from "es-toolkit";
+import { unionBy, uniq } from "es-toolkit";
 import { compare, gt, inc, lt, Range, SemVer, satisfies, truncate } from "semver";
-import { SKIP, visit } from "tree-visit";
-import type { Node } from "typescript/ast";
-import { isJSDocNodeKind } from "typescript/ast/is";
-import { getLeadingCommentRanges, getTrailingCommentRanges } from "typescript/ast/scanner";
-import { API } from "typescript/async";
 import {
   type Behavior,
   behavior,
@@ -48,8 +43,9 @@ import { messageOf } from "../../../../src/shared/error.ts";
 import { pathsUnder } from "../../../../src/shared/fs.ts";
 import { documentRead } from "../../../helpers/atif/stream.ts";
 import { fenceStart, placedAt } from "../../../helpers/contract/placement.ts";
-import { CHILD_CAP } from "../../../helpers/host/constants.ts";
+import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { REAL_ENDPOINT } from "../../../helpers/launch/endpoints.ts";
+import { syntaxOf } from "../../../helpers/lint/syntax.ts";
 import { authoredProfilePaths, FIXTURES_PATH } from "../../../helpers/repo/authored.ts";
 import {
   gapsPage,
@@ -68,7 +64,7 @@ import { type ModelsReading, type Pin, pinnedModels, pinsOf } from "../../../hel
 import { harnessTable, listedModels, listedVersion } from "../../../helpers/repo/readme.ts";
 import { exampleProfile, sessionWith } from "../../example/harness/fixtures.ts";
 
-setDefaultTimeout(CHILD_CAP);
+setDefaultTimeout(STORE_CAP);
 
 const REPO_ROOT = resolve(import.meta.dir, "../../../..");
 const SRC = join(REPO_ROOT, "src");
@@ -130,39 +126,14 @@ function patternFor(words: readonly string[]): RegExp {
   return new RegExp(`(?<![a-z])${words.join("[^a-z0-9]?")}(?![a-z])`);
 }
 
-// `source` with every URL and every page citation inside a comment blanked and every other byte kept. TypeScript's parser reads
-// the file, so a string, template or regular expression holding the same characters is never a comment. The parser
-// is the installed typescript's own process, held by `api` for the whole scan.
-//
-// A comment is the trivia before a node's start or after its end, over every node and token of the tree:
-// getChildren lists the braces and keywords forEachChild skips, where a comment beside one would otherwise sit at
-// no visited boundary.
-async function withoutCitations(api: API, path: string, source: string): Promise<string> {
-  await using retained = await api.createSourceFile(path, source);
-  const found: [start: number, end: number][] = [];
-  visit<Node>(retained.sourceFile, {
-    // tree-visit types a node's children mutable, and the parser hands them read-only; the walk writes none.
-    getChildren: (node) => [...node.getChildren()],
-    onEnter: (node) => {
-      // A JSDoc block is one comment; its inner tags are nodes whose boundaries sit inside it, where a `//` in the
-      // text would read as a comment of its own.
-      if (isJSDocNodeKind(node.kind)) return SKIP;
-      for (const range of getLeadingCommentRanges(source, node.pos) ?? [])
-        found.push([range.pos, range.end]);
-      for (const range of getTrailingCommentRanges(source, node.end) ?? [])
-        found.push([range.pos, range.end]);
-    },
-  });
-
-  // Two found ranges may overlap (one comment reached from two boundaries, or a range running into the next); a
-  // range starting behind the cursor is dropped, so every byte is kept once.
+// The module at `path` with every URL and every page citation inside a comment blanked and every other byte kept:
+// the parser lists the comments, so a string, template or regular expression holding the same characters is never
+// one, and a JSDoc block is one comment whatever a `//` in its text looks like.
+function withoutCitations(path: string): string {
+  const { source, comments } = syntaxOf(path);
   let kept = "";
   let cursor = 0;
-  for (const [start, end] of sortBy(
-    uniqBy(found, ([start]) => start),
-    [([start]) => start],
-  )) {
-    if (start < cursor) continue;
+  for (const { start, end } of comments) {
     kept +=
       source.slice(cursor, start) +
       source.slice(start, end).replaceAll(URL_CITATION, " ").replaceAll(PAGE_CITATION, " ");
@@ -172,14 +143,14 @@ async function withoutCitations(api: API, path: string, source: string): Promise
   return kept + source.slice(cursor);
 }
 
-async function mentionsOutsideOwnFolder(root: string): Promise<string[]> {
-  await using api = new API({ cwd: root });
+function mentionsOutsideOwnFolder(root: string): string[] {
   const findings: string[] = [];
   for (const path of pathsUnder(root, (entry) => entry.isFile() && entry.name.endsWith(".ts"))) {
     if (path === REGISTRY) continue;
 
-    const source = await withoutCitations(api, path, readFileSync(join(root, path), "utf8"));
-    const text = wordsOf(source.replaceAll(RESERVED_EXAMPLE_DOMAIN, " "));
+    const text = wordsOf(
+      withoutCitations(join(root, path)).replaceAll(RESERVED_EXAMPLE_DOMAIN, " "),
+    );
     for (const { name, words, folder } of NAMES) {
       if (path.startsWith(`harnesses/${folder}/`)) continue;
       if (patternFor(words).test(text)) findings.push(`${path} names ${name}`);
@@ -420,11 +391,11 @@ function documentsUnder(root: string): Documents {
   };
 }
 
-test("no harness name appears under src/ outside its own folder and the registry", async () => {
-  expect(await mentionsOutsideOwnFolder(SRC)).toEqual([]);
+test("no harness name appears under src/ outside its own folder and the registry", () => {
+  expect(mentionsOutsideOwnFolder(SRC)).toEqual([]);
 });
 
-test("every spelling is seen, a page path in code, a file name, a member access and a longer name around a reserved domain too; unrelated names, a cited URL, a whole reserved domain, data files, allowed places and a cited page pass", async () => {
+test("every spelling is seen, a page path in code, a file name, a member access and a longer name around a reserved domain too; unrelated names, a cited URL, a whole reserved domain, data files, allowed places and a cited page pass", () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-registry-guard-"));
   // Each planted file says in its own text what it pins. The expectation lists the counted ones; the rest pass: a
   // spelling that is no name, a page cited in a comment, a data file, and the planted registry, which the scan
@@ -583,7 +554,7 @@ test("every spelling is seen, a page path in code, a file name, a member access 
     '{"enum": "MODEL_CODEX_LEGACY", "note": "opencode and antigravity"}\n',
   );
 
-  expect(await mentionsOutsideOwnFolder(root.path)).toEqual([
+  expect(mentionsOutsideOwnFolder(root.path)).toEqual([
     "harnesses/codex/launch.ts names claude-code",
     "sandbox/alias.ts names agy",
     "sandbox/backup.ts names codex",
