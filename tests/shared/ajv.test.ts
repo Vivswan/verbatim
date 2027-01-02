@@ -2,6 +2,7 @@
 // value against a union, the pick what a refusal then names, under allErrors false as every store validates; the
 // first case is the input src/shared/ajv.ts refuses better-ajv-errors on.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import type { ErrorObject } from "ajv";
 import Ajv2020 from "ajv/dist/2020.js";
 import { deepestError } from "../../src/shared/ajv.ts";
 import type { JsonObject } from "../../src/shared/json.ts";
@@ -40,8 +41,16 @@ const TWO_DOWN: JsonObject = {
   properties: { a: { type: "object", properties: { b: { type: "string" } } } },
 };
 
-// Each case: the schema a value fails, the value, and the pick as `keyword@instancePath params`.
-const CASES: readonly [name: string, schema: JsonObject, value: unknown, pick: string][] = [
+// Each case: the schema a value fails, the value, the pick as `keyword@instancePath params`, and the pick over the
+// same errors in the reverse order, which the picker's own rule (depth, then tier) holds equal; where the order alone
+// decides, the case says so and names the other first-given error.
+const CASES: readonly [
+  name: string,
+  schema: JsonObject,
+  value: unknown,
+  pick: string,
+  reversedPick?: string,
+][] = [
   [
     "a leaf of the wrong type inside the branch the value meant, over the other branch's missing key",
     RECORDS,
@@ -65,12 +74,14 @@ const CASES: readonly [name: string, schema: JsonObject, value: unknown, pick: s
     RECORDS,
     { item: { type: "a", left: "x", extra: 1 } },
     'additionalProperties@/item {"additionalProperty":"extra"}',
+    'required@/item {"missingProperty":"right"}',
   ],
   [
     "a key missing in each branch, at one depth: the first reported stands",
     RECORDS,
     { item: { type: "a" } },
     'required@/item {"missingProperty":"left"}',
+    'required@/item {"missingProperty":"right"}',
   ],
   [
     "a key missing, reported after a scalar branch's type at the same depth",
@@ -102,19 +113,64 @@ const CASES: readonly [name: string, schema: JsonObject, value: unknown, pick: s
     {},
     'required@ {"missingProperty":"type"}',
   ],
+  [
+    "a scalar branch's type, reported after a not branch at the same depth",
+    { anyOf: [{ not: { type: "object" } }, { type: "string" }] },
+    {},
+    'type@ {"type":"string"}',
+  ],
+  [
+    "a const branch, reported after a not branch at the same depth",
+    { anyOf: [{ not: { type: "object" } }, { const: "none" }] },
+    {},
+    'const@ {"allowedValue":"none"}',
+  ],
+  [
+    "an enum branch, reported after a not branch at the same depth",
+    { anyOf: [{ not: { type: "object" } }, { enum: ["none", "all"] }] },
+    {},
+    'enum@ {"allowedValues":["none","all"]}',
+  ],
+  [
+    "a scalar branch's type, reported after a nested union two of whose branches match",
+    { anyOf: [{ oneOf: [{ type: "object" }, { type: ["object", "null"] }] }, { type: "string" }] },
+    {},
+    'type@ {"type":"string"}',
+  ],
+  [
+    "two scalar branches' types, reported before the union's own keyword: the first reported stands",
+    { anyOf: [{ type: "string" }, { type: "number" }] },
+    {},
+    'type@ {"type":"string"}',
+    'type@ {"type":"number"}',
+  ],
+  [
+    "a scalar branch's type, reported after a nested union's not branch and that union's own keyword",
+    { anyOf: [{ anyOf: [{ not: { type: "object" } }] }, { type: "string" }] },
+    {},
+    'type@ {"type":"string"}',
+  ],
 ];
 
-function pickOf(schema: JsonObject, value: unknown): string {
-  const validate = new Ajv2020({ allErrors: false, strict: true }).compile(schema);
-  expect(validate(value)).toBe(false);
-  const error = deepestError(validate.errors);
+// The pick over `errors` as `keyword@instancePath params`.
+function spelled(errors: readonly ErrorObject[]): string {
+  const error = deepestError(errors);
   if (error === undefined) throw new Error("the validator refused and named no error");
 
   return `${error.keyword}@${error.instancePath} ${JSON.stringify(error.params)}`;
 }
 
-for (const [name, schema, value, pick] of CASES) {
+// The picks over Ajv's errors for `value` against `schema`: in the order reported, and in the reverse order.
+function picksOf(schema: JsonObject, value: unknown): [string, string] {
+  const validate = new Ajv2020({ allErrors: false, strict: true }).compile(schema);
+  expect(validate(value)).toBe(false);
+  const errors = validate.errors ?? [];
+
+  return [spelled(errors), spelled([...errors].reverse())];
+}
+
+for (const [name, schema, value, pick, reversedPick = pick] of CASES) {
   test(name, () => {
-    expect(pickOf(schema, value)).toBe(pick);
+    expect(picksOf(schema, value)).toEqual([pick, reversedPick]);
   });
 }
