@@ -1517,12 +1517,19 @@ test("a workspace skills link to its own ancestor and one to the workspace root 
 });
 
 // An empty scalar is refused by its place, whatever Codex makes of it: Codex keeps the hiding policy beside an empty
-// tools entry and rejects a file naming the callback port twice, and both refuse here alike.
+// tools entry and rejects a file naming the callback port twice, and both refuse here alike. The place is spelled
+// in the field grammar, a key that is no identifier quoted, as every other refusal of this plug-in spells a path.
+
 const EMPTY_INTERFACE_VALUES = [
   {
     empty: "a mapping value",
     text: `${HIDING}  products:\n`,
     place: "policy.products",
+  },
+  {
+    empty: "a mapping value under a dotted key",
+    text: `${HIDING}  api.products:\n`,
+    place: 'policy["api.products"]',
   },
   {
     empty: "a sequence entry",

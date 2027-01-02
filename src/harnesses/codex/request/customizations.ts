@@ -51,6 +51,8 @@ import {
 import { asciiFolded, within } from "../../../shared/fs.ts";
 import {
   byUtf8Bytes,
+  type FieldKey,
+  fieldPath,
   isJsonObject,
   type JsonObject,
   type JsonValue,
@@ -581,20 +583,20 @@ function scalarOutside(scalar: Scalar): string | undefined {
 // The secondary tag handle every document carries (YAML 1.2, 6.8.2.2); a `%TAG` line declares another.
 const DEFAULT_TAG_HANDLE = "!!";
 
-// Where a node sits, by the keys and entry numbers above it (`dependencies.tools[0].oauth.callbackPort`); the
-// document itself where nothing stands above it.
+// Where a node sits, by the keys and entry numbers above it, in the field grammar the plug-in's refusals share
+// (`dependencies.tools[0].oauth.callbackPort`). A node with nothing above it is the document.
 function placeOf(path: readonly (Document | Node | Pair)[], node: Node): string {
   const chain = [...path, node];
-  const place = chain.reduce<string>((above, child, index) => {
+  const keys = chain.flatMap((child, index): FieldKey[] => {
     const parent = chain[index - 1];
     if (isPair(parent) && child === parent.value && isScalar(parent.key)) {
-      return above === "" ? String(parent.key.value) : `${above}.${String(parent.key.value)}`;
+      return [String(parent.key.value)];
     }
 
-    return isSeq(parent) ? `${above}[${parent.items.indexOf(child)}]` : above;
-  }, "");
+    return isSeq(parent) ? [parent.items.indexOf(child)] : [];
+  });
 
-  return place === "" ? "the document" : place;
+  return keys.length === 0 ? "the document" : fieldPath(...keys);
 }
 
 // What lies outside the grammar, as the refusal says it.
