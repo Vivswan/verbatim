@@ -2,6 +2,7 @@
 // in the fence; the guard holds every path-valued argument to the workspace placeholder.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { PROBE } from "../../../../src/harnesses/codex/launch/probe.ts";
+import type { ProbeFile } from "../../../../src/profile/probe/runner/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
 setDefaultTimeout(STORE_CAP);
@@ -38,10 +39,26 @@ test("the two suite members place different files, so the blocks built from them
     workspace: "/home/example/project",
     tree: "/home/example/project",
   };
-  const firstFiles = first.files(placement);
-  const secondFiles = second.files(placement);
+  // The inputs of the blocks the harness builds from a placement, by what names each in its block: AGENTS.md by
+  // its root, a skill by its path.
+  const inputs = (files: readonly ProbeFile[]) => ({
+    instructions: Object.fromEntries(
+      files.filter((file) => file.path === "AGENTS.md").map((file) => [file.root, file.text]),
+    ),
+    skills: files
+      .filter((file) => file.path.endsWith("/SKILL.md"))
+      .map(({ path, text }) => ({ path, text })),
+  });
+  const one = inputs(first.files(placement));
+  const two = inputs(second.files(placement));
 
-  expect(firstFiles.length).toBeGreaterThan(0);
-  expect(secondFiles.length).toBeGreaterThan(0);
-  expect(JSON.stringify(secondFiles)).not.toBe(JSON.stringify(firstFiles));
+  expect(Object.keys(one.instructions).toSorted()).toEqual(["home", "workspace"]);
+  expect(Object.keys(two.instructions).toSorted()).toEqual(["home", "workspace"]);
+  expect(one.skills).toHaveLength(1);
+  expect(two.skills).toHaveLength(1);
+  for (const root of Object.keys(one.instructions)) {
+    expect(two.instructions[root]).not.toBe(one.instructions[root]);
+  }
+  expect(two.skills[0]?.path).not.toBe(one.skills[0]?.path);
+  expect(two.skills[0]?.text).not.toBe(one.skills[0]?.text);
 });
