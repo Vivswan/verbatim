@@ -3,14 +3,14 @@
 // assets, which the executable lays out under the cache on first run, src/executable/layout.ts); the main is
 // src/executable/main.ts in CommonJS with the assets' digest stamped in; node writes the blob from both, and
 // postject injects it into a copy of the node on PATH under the fuse node looks for. That node is the runtime inside
-// the executable, so it must be the engines floor's major. A macOS binary loses its signature before the injection
-// and gets an ad hoc one after; a Windows one keeps none.
+// the executable, so it must be the engines floor's major and no earlier than the floor (package.json's engines.node).
+// A macOS binary loses its signature before the injection and gets an ad hoc one after; a Windows one keeps none.
 // Usage: bun scripts/build_executable.ts <outdir>, absent or empty; the executable's path is printed on stdout.
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { inject } from "postject";
-import { coerce } from "semver";
+import { coerce, satisfies } from "semver";
 import manifest from "../package.json" with { type: "json" };
 import {
   type Assets,
@@ -27,7 +27,8 @@ import { bundles, executableBundle, PROGRAMS, REPO_ROOT } from "./bundle_entries
 const FUSE = "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2";
 const RESOURCE = "NODE_SEA_BLOB";
 const MACHO_SEGMENT = "NODE_SEA";
-const FLOOR = coerce(manifest.engines.node)?.major;
+const ENGINES_NODE = manifest.engines.node;
+const FLOOR_MAJOR = coerce(ENGINES_NODE)?.major;
 const PACKAGE_DIR = "package";
 const MAIN_DIR = "main";
 const BLOB = "verbatim.blob";
@@ -55,6 +56,17 @@ interface HostNode {
 function fail(line: string): never {
   process.stderr.write(`build_executable: ${line}\n`);
   process.exit(1);
+}
+
+/**
+ * Why the node on PATH, at `version`, cannot be the executable's runtime, or undefined when it can: the runtime is
+ * the engines floor's major and no release of it before the floor itself, where `fs.mkdtempDisposableSync`, which
+ * the first lay-out runs, arrived (24.4); an executable built on an earlier 24 crashes at its first start.
+ */
+export function hostNodeRefusal(version: string): string | undefined {
+  if (coerce(version)?.major === FLOOR_MAJOR && satisfies(version, ENGINES_NODE)) return undefined;
+
+  return `the node on PATH is ${version}; the executable carries it, so it must be Node ${FLOOR_MAJOR} within engines.node ${ENGINES_NODE}`;
 }
 
 /** The release asset's name for `platform` and `arch`, `verbatim-<target triple>` with `.exe` on Windows, or none for a pair no release carries. */
@@ -125,11 +137,8 @@ if (import.meta.main) {
     "build the executable into an absent or empty directory",
   );
   const node = await hostNode();
-  if (coerce(node.version)?.major !== FLOOR) {
-    fail(
-      `the node on PATH is ${node.version}; the executable carries it, so it must be Node ${FLOOR}`,
-    );
-  }
+  const refusal = hostNodeRefusal(node.version);
+  if (refusal !== undefined) fail(refusal);
   const name = executableName(node.platform, node.arch);
   if (name === undefined) fail(`no release executable for ${node.platform}/${node.arch}`);
 

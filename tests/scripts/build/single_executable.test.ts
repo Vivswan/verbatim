@@ -14,7 +14,7 @@ import type { InlineCode, Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { findAll } from "tree-visit";
 import { parse } from "yaml";
-import { executableName, TRIPLES } from "../../../scripts/build_executable.ts";
+import { executableName, hostNodeRefusal, TRIPLES } from "../../../scripts/build_executable.ts";
 import { PROGRAMS } from "../../../scripts/bundle_entries.ts";
 import {
   LAYOUT_DIR,
@@ -91,6 +91,26 @@ test("the script names one release asset per platform: the names the release wor
     .filter((value) => value.startsWith("verbatim-"));
   expect(named.toSorted()).toEqual(listed.toSorted());
 });
+
+// The floor is a minor, not the major alone: fs.mkdtempDisposableSync, which the executable's first lay-out runs,
+// arrived in Node 24.4, and an executable built on an earlier 24 crashes at its first start. The gate holds the
+// node on PATH to package.json's engines.node and names it in the refusal.
+test.each([
+  [
+    "24.3.0",
+    "the node on PATH is 24.3.0; the executable carries it, so it must be Node 24 within engines.node >=24.4",
+  ],
+  ["24.4.0", undefined],
+  [
+    "26.0.0",
+    "the node on PATH is 26.0.0; the executable carries it, so it must be Node 24 within engines.node >=24.4",
+  ],
+])(
+  "the host node gate holds %s to engines.node, the floor's major and no earlier than the floor",
+  (version, refusal) => {
+    expect(hostNodeRefusal(version)).toBe(refusal);
+  },
+);
 
 test("the executable lays the package out once, passes the release legs' smoke, runs the example's fetched launcher, and writes a session under the profile built through it", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-executable-"));
