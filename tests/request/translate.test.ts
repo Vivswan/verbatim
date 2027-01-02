@@ -450,7 +450,7 @@ test("a retained arguments text lists every number the object form sends otherwi
 
   expect(dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].extras.arguments"]);
   // Every number listed as `<written> as <sent>`, and no other: 42, 1.50 and 9007199254740992 lose nothing.
-  expect(dropped[0]?.why.match(/-?\d[\d.eE+-]* as (?:-?\d[\d.eE+-]*|null)\b/g)).toEqual([
+  expect(dropped[0]?.why.match(/spells (.+?) in /)?.[1]?.split(", ")).toEqual([
     "1000000000000000128 as 1000000000000000100",
     "9007199254740993 as 9007199254740992",
     "1e310 as null",
@@ -1990,9 +1990,13 @@ test("an edited deep argument is honored: the retained text no longer encodes th
   expect(sent).not.toContain("1e310");
 });
 
-test.each(['{"id":1,"id":2}', '{"id":1,"id":1}', '{"id":[],"id":{}}'])(
+test.each([
+  ['{"id":1,"id":2}', '{"id":2}'],
+  ['{"id":1,"id":1}', '{"id":1}'],
+  ['{"id":[],"id":{}}', '{"id":{}}'],
+])(
   "a retained arguments text that repeats a key is listed whatever the two values, since the object form keeps the last alone (a scanner skipping equal repeats would not tell [] from {}): %s",
-  (text) => {
+  (text, sent) => {
     const parsed = DIALECTS["openai-responses"].parse(
       {
         model: "m",
@@ -2005,10 +2009,13 @@ test.each(['{"id":1,"id":2}', '{"id":1,"id":1}', '{"id":[],"id":{}}'])(
       HEAD,
     );
 
-    const { dropped } = translate(parsed, "openai-chat");
+    const { request, dropped } = translate(parsed, "openai-chat");
 
     expect(dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].extras.arguments"]);
-    expect(dropped[0]?.why).toContain('repeats the key "id"');
+    expect(dropped[0]?.why).toContain('"id"');
+    expect(DIALECTS["openai-chat"].render(request)).toMatchObject({
+      messages: [{ tool_calls: [{ function: { arguments: sent } }] }, { role: "tool" }],
+    });
   },
 );
 
@@ -2346,10 +2353,10 @@ test("a wide retained arguments text still encoding its object is compared witho
 });
 
 // A leading instruction turn becomes Anthropic system blocks, which carry no stamps: a part the derive stamped would
-// lose them in silence, so the promotion lists the stamps as dropped by path, through the one contract renderRequest
-// promises (an UnsupportedFieldsError without `dropUnsupported`, the listed drop with it); the text itself is
-// carried. No harness stamps an instruction today.
-test("anthropic: a leading instruction turn whose text part carries stamps lists the stamps as dropped by path and carries the text, never refusing outside the public contract", () => {
+// lose them in silence, so the promotion lists the stamps as dropped by path and the wire carries the text alone.
+// renderRequest's refusal of a listed drop without `dropUnsupported` is tests/api/request/request.test.ts's pin.
+// No harness stamps an instruction today.
+test("anthropic: a leading instruction turn whose text part carries stamps lists the stamps as dropped by path, and the wire's system is the text alone", () => {
   const parsed = DIALECTS["openai-responses"].parse(
     {
       model: "m",
@@ -2378,9 +2385,9 @@ test("anthropic: a leading instruction turn whose text part carries stamps lists
   const stamped = translate(withStamps([{ start: 12, end: 32, kind: "timestamp" }]), "anthropic");
 
   expect(stamped.dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].stamps"]);
-  expect(stamped.request.system?.map((block) => block.text)).toEqual([
+  expect(DIALECTS.anthropic.render(stamped.request).system).toBe(
     "The time is 2026-01-01T01:02:03Z.",
-  ]);
+  );
   // The controls: no stamps, and an empty list, which loses nothing, both translate clean.
   expect(translate(parsed, "anthropic").dropped).toEqual([]);
   expect(translate(withStamps([]), "anthropic").dropped).toEqual([]);
