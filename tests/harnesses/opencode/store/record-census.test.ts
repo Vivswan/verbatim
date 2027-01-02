@@ -61,6 +61,7 @@ import {
   buildStore,
   fixture,
   fixtureDocument,
+  noticeRow,
   PROFILE,
   type RowsFixture,
   readStore,
@@ -99,6 +100,7 @@ const U1 = "msg_example0000000000000000u1";
 const A3 = "msg_example0000000000000000a3";
 const A4 = "msg_example0000000000000000a4";
 const I1 = "msg_example0000000000000000i1";
+const I3 = "msg_example0000000000000000i3";
 const C1 = "msg_example0000000000000000c1";
 const C2 = "msg_example0000000000000000c2";
 const CHILD2 = "msg_example00000000000000child2";
@@ -218,11 +220,8 @@ function dataOf(row: Row): JsonObject {
   return row.data as JsonObject;
 }
 
-// The fixture's rows with every row shape 2.7.0 writes that the fixture and the foreign document lack, hand
-// authored: a reasoning row with time and native data; a prompt with metadata, mentions, and a file from a uri;
-// an idle row with metadata and an error; a response with metadata, a snapshot, native data, and a retry; calls
-// with native data, running, and streaming; compactions running and completed; a text row with native data; and
-// a response holding a text, a reasoning, and a tool item inline.
+// The fixture's rows with every row shape 2.7.0 writes that the fixture and the foreign document lack, each hand
+// authored to its schema member, so the census mutates the declared objects the other two documents never hold.
 function coverageRows(): RowsFixture {
   const rows = withReasoningRow();
   const messages = (rows.session_message ?? []).flatMap((row): Row[] => {
@@ -278,6 +277,7 @@ function coverageRows(): RowsFixture {
         },
       ];
     }
+    if (row.id === I3) return [row, noticeRow(ROOT, Number(row.seq) + 1) as Row];
     if (row.id === C1) {
       return [
         { ...row, data: { ...data, native: { messages: [] } } },
@@ -545,7 +545,7 @@ test.each(SOURCES)(
 
 // The three documents reach every object node the schema declares under its roots (tests/harnesses/census/schema-objects.ts):
 // a declared node no census document holds is one the mutations never met. The fixture and the foreign document
-// alone leave sixteen uncovered; the coverage document is hand authored to close them.
+// alone leave a set uncovered; the coverage document is hand authored to close it.
 test("the census documents reach every object the record schema declares", async () => {
   const records: (readonly [string, JsonValue])[] = [];
   for (const [, documentOf] of SOURCES) {

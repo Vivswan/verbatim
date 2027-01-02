@@ -35,8 +35,10 @@ test("every row kind of the probe session comes back blanked, with the schema be
     "schema",
     "session",
   ]);
-  expect(found.schema?.migrations).toEqual(fixture<SchemaFixture>("schema.json").migrations);
-  expect(found.schema?.statements).toHaveLength(6);
+  // The statements come back in the schema table's rowid order, the order the fixture's were created in.
+  const schema = fixture<SchemaFixture>("schema.json");
+  expect(found.schema?.statements).toEqual(schema.statements);
+  expect(found.schema?.migrations).toEqual(schema.migrations);
   expect(found.session).toMatchObject({
     id: null,
     directory: null,
