@@ -48,7 +48,7 @@ import {
   viewRemove,
   viewWrite,
 } from "../../../sandbox/view/view.ts";
-import { within } from "../../../shared/fs.ts";
+import { asciiFolded, within } from "../../../shared/fs.ts";
 import {
   byUtf8Bytes,
   isJsonObject,
@@ -74,7 +74,7 @@ import type { InjectedKind } from "../harness/records.ts";
 import { isUserInstructionsText } from "../resumed/replay.ts";
 import { retainsFragment } from "../resumed/updates.ts";
 import { exemplarOf } from "../store/items.ts";
-import { asciiLower, trimWhiteSpace } from "../store/util.ts";
+import { trimWhiteSpace } from "../store/util.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
 import type { OriginatedItem } from "./wire.ts";
 
@@ -1233,7 +1233,7 @@ function recordsInterface(
   const interfaceDirectory = posix.dirname(SKILL_INTERFACE);
 
   return entries.some(([name, kind]) => {
-    if (asciiLower(name) !== interfaceDirectory) return false;
+    if (asciiFolded(name) !== interfaceDirectory) return false;
     if (kind === "directory") return true;
 
     return kind === "link" && walk.followLinks && fs.kind(join(level.walked, name)) === "directory";

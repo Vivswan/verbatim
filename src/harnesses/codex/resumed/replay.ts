@@ -18,6 +18,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import { omit } from "es-toolkit";
 import { SaxesParser } from "saxes";
 import { v5 } from "uuid";
+import { asciiFolded } from "../../../shared/fs.ts";
 import {
   isJsonObject,
   type JsonObject,
@@ -34,7 +35,6 @@ import { approximateTokens } from "../request/listing.ts";
 import { type OriginatedItem, recordList, stringList } from "../request/wire.ts";
 import { isBaseFragmentItem, OUTPUT_KIND_BY_CALL, type OutputOfCall } from "../store/items.ts";
 import {
-  asciiLower,
   foldWorld,
   kindOf,
   spelledId,
@@ -306,10 +306,10 @@ export function matchesMarked(text: string, [open, close]: readonly [string, str
   if (open === "" || close === "") return false;
 
   const led = trimLeadingWhiteSpace(text);
-  const starts = asciiLower(led.slice(0, open.length)) === asciiLower(open);
+  const starts = asciiFolded(led.slice(0, open.length)) === asciiFolded(open);
   const trimmed = trimTrailingWhiteSpace(led);
   const ends =
-    asciiLower(trimmed.slice(Math.max(0, trimmed.length - close.length))) === asciiLower(close);
+    asciiFolded(trimmed.slice(Math.max(0, trimmed.length - close.length))) === asciiFolded(close);
 
   return starts && ends;
 }
@@ -796,9 +796,9 @@ function isContextualDevFragment(part: JsonValue): boolean {
   const text = inputText(part);
   if (text === undefined) return false;
 
-  const led = asciiLower(trimLeadingWhiteSpace(text));
+  const led = asciiFolded(trimLeadingWhiteSpace(text));
 
-  return CONTEXTUAL_DEVELOPER_PREFIXES.some((prefix) => led.startsWith(asciiLower(prefix)));
+  return CONTEXTUAL_DEVELOPER_PREFIXES.some((prefix) => led.startsWith(asciiFolded(prefix)));
 }
 
 // `contextual_dev_fragments` (event_mapping.rs L67-77): a part by its stamped kind, else by its text; the kinds

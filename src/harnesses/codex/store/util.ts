@@ -863,8 +863,3 @@ export function loadedOnResume<T>(
 
   return newest < 0 ? entries : entries.slice(newest);
 }
-
-/** `text` with its ASCII letters lowered and nothing else, the fold `eq_ignore_ascii_case` compares by. */
-export function asciiLower(text: string): string {
-  return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
