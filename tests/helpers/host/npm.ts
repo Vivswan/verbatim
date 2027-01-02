@@ -7,12 +7,12 @@ import { join } from "node:path";
 import { outputFileSync } from "fs-extra/esm";
 import { create } from "tar";
 import type { NpmLaunch } from "../../../src/harnesses/contract/harness/launch.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import {
   type HarnessRef,
   printHarnessRef,
 } from "../../../src/harnesses/contract/records/records.ts";
 import { UnservedVersionError } from "../../../src/shared/error.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { withVariable } from "./env.ts";
 
 /** A stand-in binary inside a platform package: its path under `package/`, and its shell script after the shebang. */

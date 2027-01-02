@@ -6,21 +6,21 @@ import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { UnservedVersionError } from "../../src/shared/error.ts";
-import { pathsUnder } from "../../src/shared/fs.ts";
 import {
   extractTarball,
   latestVersion,
   NPM_REGISTRY_VARIABLE,
   npmRegistry,
-} from "../../src/shared/npm.ts";
-import { CHILD_CAP } from "../helpers/host/constants.ts";
-import { withVariable } from "../helpers/host/env.ts";
-import { tarballOf, withRegistry } from "../helpers/host/npm.ts";
+} from "../../../../src/harnesses/contract/harness/npm.ts";
+import { UnservedVersionError } from "../../../../src/shared/error.ts";
+import { pathsUnder } from "../../../../src/shared/fs.ts";
+import { CHILD_CAP } from "../../../helpers/host/constants.ts";
+import { withVariable } from "../../../helpers/host/env.ts";
+import { tarballOf, withRegistry } from "../../../helpers/host/npm.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
-const CONTRIBUTING = resolve(import.meta.dir, "..", "..", "CONTRIBUTING.md");
+const CONTRIBUTING = resolve(import.meta.dir, "..", "..", "..", "..", "CONTRIBUTING.md");
 
 test("CONTRIBUTING names the variable the fetch reads", () => {
   expect(readFileSync(CONTRIBUTING, "utf8")).toContain(`\`${NPM_REGISTRY_VARIABLE}\``);

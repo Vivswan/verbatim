@@ -166,10 +166,9 @@
     },
     // A command parses its arguments and calls the library: a module under src/cli/ imports node's builtins,
     // commander and its companion typings, src/cli/app/ and each command module beside it by name, the library's
-    // entry, and the three shared modules the list names under src/shared/, nothing else; src/shared/npm.ts is the
-    // plug-ins' fetch route and stays out on purpose. A command module is named, never its folder globbed, since
-    // from a shallower module `../profile/*` would spell the top-level src/profile/. The version reader has a list
-    // of its own in the override after this one.
+    // entry, and the three shared modules the list names under src/shared/, nothing else. A command module is
+    // named, never its folder globbed, since from a shallower module `../profile/*` would spell the top-level
+    // src/profile/. The version reader has a list of its own in the override after this one.
     //
     // The rule matches specifiers, so the list allows exactly those spellings from the CLI's one depth and denies every
     // other, a new top-level folder, a shallower or deeper CLI module, an api module behind the entry, and a

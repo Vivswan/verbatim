@@ -21,6 +21,7 @@ import type { Conversation } from "../../../src/harnesses/antigravity/harness/re
 import { readTrajectory } from "../../../src/harnesses/antigravity/session/read.ts";
 import { writeConversation } from "../../../src/harnesses/antigravity/store/store.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { INSTALLED } from "../../../src/harnesses/contract/records/records.ts";
 import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
 import { RECORD_KEYS } from "../../../src/harnesses/contract/walk/walk.ts";
@@ -52,7 +53,6 @@ import {
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { isPresent } from "../../../src/shared/fs.ts";
 import { fieldPath } from "../../../src/shared/json.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { readFixture } from "../../fixtures/sessions/antigravity/build.ts";
 import {
   CONVERSATION,

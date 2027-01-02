@@ -16,6 +16,7 @@ import { join, resolve } from "node:path";
 import { outputFileSync, outputJsonSync, readJsonSync } from "fs-extra/esm";
 import type { VerifyResult } from "../../../src/api/entry/index.ts";
 import { USER_VARIABLE } from "../../../src/harnesses/contract/harness/launch.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { CONFIG_PATH, OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
@@ -23,7 +24,6 @@ import { binaryDir, cacheRoot, PROBE_MODEL } from "../../../src/profile/store/re
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
 import type { KeyHeader } from "../../../src/request/records.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { exampleSessionFile, fixture } from "../../cli/app/fixture.ts";
 import { sessionOnlyFile } from "../../harnesses/example/harness/fixtures.ts";
 import { WORKSPACE as RECORDED_WORKSPACE } from "../../harnesses/opencode/harness/foreign.ts";

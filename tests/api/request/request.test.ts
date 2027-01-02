@@ -72,6 +72,7 @@ import {
   droppedBefore,
   ExternalRunError,
 } from "../../../src/harnesses/contract/harness/harness.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { sessionDocumentOf } from "../../../src/harnesses/contract/records/stream.ts";
 import {
@@ -113,7 +114,6 @@ import {
 } from "../../../src/request/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { isPresent, pathsUnder } from "../../../src/shared/fs.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import * as temp from "../../../src/shared/temp.ts";
 import {
   beforeCompaction,

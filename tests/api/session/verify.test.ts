@@ -19,11 +19,11 @@ import {
   verify,
 } from "../../../src/api/entry/index.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as exampleHarness } from "../../../src/harnesses/example/harness/harness.ts";
 import { binaryDir, type CacheRoot, PROBE_MODEL } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";
 import { FULL_SESSION } from "../../harnesses/claude-code/harness/fixtures.ts";
 import {

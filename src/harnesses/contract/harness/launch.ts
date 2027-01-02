@@ -16,11 +16,11 @@ import { execaSync } from "execa";
 import which from "which";
 import { type Collected, runCollected } from "../../../sandbox/process/util.ts";
 import { EXECUTABLE_MODE, errorCode, isFile, within } from "../../../shared/fs.ts";
-import { extractTarball, latestVersion, npmRegistry } from "../../../shared/npm.ts";
 import { tempRoot, tempVariables } from "../../../shared/temp.ts";
 import type { Binary, Endpoint, Placement, Rebind } from "../records/records.ts";
 import { fencedView, type Halt, isStanding, resolvePath } from "../view/resolve.ts";
 import type { Launch } from "./harness.ts";
+import { extractTarball, latestVersion, npmRegistry } from "./npm.ts";
 
 const PACKAGE_DIR = "package";
 const VERSION_FLAG = "--version";

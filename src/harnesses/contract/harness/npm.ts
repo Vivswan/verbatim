@@ -8,8 +8,8 @@
 import { mkdir } from "node:fs/promises";
 import { trimEnd } from "es-toolkit";
 import { extract } from "tar";
-import { UnservedVersionError } from "./error.ts";
-import { isJsonObject } from "./json.ts";
+import { UnservedVersionError } from "../../../shared/error.ts";
+import { isJsonObject } from "../../../shared/json.ts";
 
 const REGISTRY = "https://registry.npmjs.org";
 const LATEST_TAG = "latest";

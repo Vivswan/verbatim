@@ -23,6 +23,7 @@ import {
 import { binaryFor, bindHarness, profileFor } from "../../../src/api/profile/harnesses.ts";
 import { program } from "../../../src/cli/app/program.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { INSTALLED, printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
@@ -37,7 +38,6 @@ import {
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { readProfile, writeProfile } from "../../../src/profile/store/store.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { nonsenseClaude } from "../../cli/app/nonsense-claude.ts";
 import {
   CLAUDE_BINARY,

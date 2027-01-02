@@ -16,6 +16,7 @@ import { dirname, join, resolve } from "node:path";
 import { escapeRegExp } from "es-toolkit";
 import which from "which";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/harnesses/contract/harness/npm.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
 import { THREADS_VARIABLE } from "../../../src/profile/build/pool.ts";
 import {
@@ -27,7 +28,6 @@ import {
 } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
 import { runCollected } from "../../../src/sandbox/process/util.ts";
-import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
 import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
