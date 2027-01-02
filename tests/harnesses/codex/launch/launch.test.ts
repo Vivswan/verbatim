@@ -25,6 +25,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { parse as parseCsv } from "csv-parse/sync";
+import { escapeRegExp } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import { parse as parseToml } from "smol-toml";
 import { homeConfig } from "../../../../src/harnesses/codex/config/file.ts";
@@ -161,7 +163,7 @@ function fakeCodex(dir: string, exit = 0, versionLine = "codex-cli 9.9.9"): stri
       "#!/bin/sh",
       `if [ "$1" = "--version" ]; then echo "${versionLine}"; exit 0; fi`,
       `if [ "$1" = "debug" ]; then printf '%s' '${FAKE_CATALOG}'; exit 0; fi`,
-      `printf '%s\\n' "$@" > "$CODEX_HOME/args.txt"`,
+      `printf '%s\\037' "$@" >> "$CODEX_HOME/args.txt"; printf '\\036' >> "$CODEX_HOME/args.txt"`,
       'pwd > "$CODEX_HOME/cwd.txt"',
       `printf '%s\\n' "$HOME" > "$CODEX_HOME/home.txt"`,
       'echo "fake failure" >&2',
@@ -172,6 +174,20 @@ function fakeCodex(dir: string, exit = 0, versionLine = "codex-cli 9.9.9"): stri
   chmodSync(path, 0o755);
 
   return path;
+}
+
+// The argument lists the stand-in was run with under `home`, one per run in run order: a run is one record of
+// args.txt, its arguments each closed by a unit separator and the record by a record separator, so a second run,
+// an empty argument and a newline anywhere in an argument all read back.
+function invocations(home: string): string[][] {
+  if (!existsSync(join(home, "args.txt"))) return [];
+
+  return parseCsv(readFileSync(join(home, "args.txt"), "utf8"), {
+    delimiter: "\x1f",
+    record_delimiter: "\x1f\x1e",
+    quote: false,
+    relax_column_count: true,
+  }) as string[][];
 }
 
 /** The config `env` writes under `home` once the thread's rollout there is `rollout`: the provider fields read back. */
@@ -337,36 +353,47 @@ test("the compaction prompt behind a link out of the workspace reads where the l
 
 test("env writes the config.toml a private CODEX_HOME reads, with the keys this version accepts, the recorder's key in the variable env_key names, and names both homes", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-codex-launch-"));
-  const home = scratch.path;
+  const userHome = scratch.path;
+  const home = join(userHome, "codex-home");
   const env = await launch.env({
     home,
-    userHome: home,
-    workspace: join(home, "ws"),
+    userHome,
+    workspace: join(userHome, "ws"),
     endpoint: RECORDER,
     window: launch.probeWindow,
     tempDir: "/tmp/example-temp",
     runtimeDir: "/tmp/example-runtime",
-    environment: fenceStart(home, "/tmp/example-temp"),
+    environment: fenceStart(userHome, "/tmp/example-temp"),
     model: "example-model",
     sessionId: SESSION,
   });
-  const config = readFileSync(join(home, "config.toml"), "utf8");
+  const config = parseToml(readFileSync(join(home, "config.toml"), "utf8"), {
+    integersAsBigInt: true,
+  });
+  const providers = config.model_providers as Record<string, Record<string, unknown>>;
 
-  expect(env).toEqual({ HOME: home, CODEX_HOME: home, OPENAI_API_KEY: RECORDER.key });
-  expect(config).toContain('model = "example-model"');
-  expect(config).toContain('model_provider = "verbatim"');
-  expect(config).toContain('base_url = "http://127.0.0.1:4242/v1"');
-  expect(config).toContain('env_key = "OPENAI_API_KEY"');
-  expect(config).toContain('wire_api = "responses"');
-  expect(config).toContain("[analytics]\nenabled = false");
-  expect(config).toContain('web_search = "disabled"');
+  expect(env).toEqual({ HOME: userHome, CODEX_HOME: home, OPENAI_API_KEY: RECORDER.key });
+  expect(config).toMatchObject({
+    model: "example-model",
+    model_provider: "verbatim",
+    web_search: "disabled",
+    analytics: { enabled: false },
+  });
+  expect(providers).toEqual({
+    verbatim: {
+      name: "verbatim",
+      base_url: "http://127.0.0.1:4242/v1",
+      env_key: "OPENAI_API_KEY",
+      wire_api: "responses",
+    },
+  });
+  expect(env[String(providers.verbatim?.env_key)]).toBe(RECORDER.key);
   // An integer in kind, whatever the writer does with a home's floats: Codex's `Option<i64>` key refuses a float.
-  const autoCompact = parseToml(config, { integersAsBigInt: true }).model_auto_compact_token_limit;
+  const autoCompact = config.model_auto_compact_token_limit;
   expect(typeof autoCompact).toBe("bigint");
   expect(Number(autoCompact)).toBeGreaterThan(0);
   expect(launch.tokensBeforeCompact).toBeGreaterThan(Number(autoCompact));
-  expect(config).not.toContain("preferred_auth_method");
-  expect(config).not.toContain("http_headers");
+  expect(config).not.toHaveProperty("preferred_auth_method");
 });
 
 // A real provider's endpoint: codex appends /responses to base_url, so the URL goes as given, path included; the
@@ -518,8 +545,9 @@ test("env refuses a laid config.toml that is not TOML by its path and position, 
     thrown = messageOf(error);
   }
 
-  expect(thrown).toMatch(/config\.toml:\d+:\d+ is not TOML$/);
-  expect(thrown).not.toContain("sk-private-value");
+  expect(thrown).toMatch(
+    new RegExp(`^${escapeRegExp(join(home, "config.toml"))}:\\d+:\\d+ is not TOML$`),
+  );
 });
 
 // JSON's escaping leaves a DEL raw, and TOML refuses one raw in a basic string: the hand-written config was not
@@ -684,7 +712,7 @@ test("resume refuses a home whose sessions path cannot be read, rather than seed
   await expect(
     launch.resume({ home, userHome: dir, workspace: dir, sessionId: SESSION, text: "x", binary }),
   ).rejects.toThrow("ENOTDIR");
-  expect(existsSync(join(home, "args.txt"))).toBe(false);
+  expect(invocations(home)).toEqual([]);
 });
 
 // `exec resume` keeps the thread's recorded model over the config's (`launch_value` in `exec/src/lib.rs`: config.toml
@@ -717,17 +745,19 @@ test("resume runs the given binary in the workspace: the headless flags, the con
     binary,
   });
 
-  expect(readFileSync(join(home, "args.txt"), "utf8").trimEnd().split("\n")).toEqual([
-    "exec",
-    "--skip-git-repo-check",
-    "--dangerously-bypass-approvals-and-sandbox",
-    "--json",
-    "--model",
-    "m",
-    "resume",
-    SESSION,
-    "--",
-    "-C is text here",
+  expect(invocations(home)).toEqual([
+    [
+      "exec",
+      "--skip-git-repo-check",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--json",
+      "--model",
+      "m",
+      "resume",
+      SESSION,
+      "--",
+      "-C is text here",
+    ],
   ]);
   // The stand-in prints its physical working directory, so a scratch root behind a symlink is resolved too.
   expect(readFileSync(join(home, "cwd.txt"), "utf8").trimEnd()).toBe(realpathSync(dir));
@@ -809,7 +839,7 @@ test("resume on a home without the thread seeds one session_meta line under the 
     userHome: dir,
     workspace: dir,
     sessionId: SESSION,
-    text: "Again.",
+    text: "\nAgain.\nAnd more.",
     binary,
   });
 
@@ -834,7 +864,7 @@ test("resume on a home without the thread seeds one session_meta line under the 
   });
   expect(first.payload.base_instructions).toBeUndefined();
   expect(first.payload.multi_agent_version).toBeUndefined();
-  expect(readFileSync(join(home, "args.txt"), "utf8")).toContain("Again.");
+  expect(invocations(home).map((args) => args.at(-1))).toEqual(["Hello.", "\nAgain.\nAnd more."]);
 });
 
 test("compact is one more resumed turn, and a non-zero exit surfaces with the binary's stderr", async () => {
@@ -849,7 +879,18 @@ test("compact is one more resumed turn, and a non-zero exit surfaces with the bi
     sessionId: SESSION,
     binary: { path: fakeCodex(dir), version: "9.9.9" },
   });
-  expect(readFileSync(join(home, "args.txt"), "utf8")).toContain("resume\n");
+  expect(invocations(home)).toEqual([
+    [
+      "exec",
+      "--skip-git-repo-check",
+      "--dangerously-bypass-approvals-and-sandbox",
+      "--json",
+      "resume",
+      SESSION,
+      "--",
+      "Continue.",
+    ],
+  ]);
 
   const failing = { path: fakeCodex(join(dir, "home"), 3), version: "9.9.9" };
   await expect(
