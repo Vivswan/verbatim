@@ -10,9 +10,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readJsonSync } from "fs-extra/esm";
 import type { RuleSlug } from "../../../src/atif/document/records.ts";
 import { parseAtifV1 } from "../../../src/atif/v1/read.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
+import type { JsonObject } from "../../../src/shared/json.ts";
 import { refusal } from "../../helpers/atif/refusal.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
@@ -41,6 +43,19 @@ function refused(text: string): readonly [RuleSlug, string] {
   const error = refusal(() => parseAtifV1(text));
 
   return [error.rule, error.detail];
+}
+
+// The subagent fixture at `version` with its one reference replaced by `ref`: under v1.6 the child carries the
+// session_id that minor requires, and a reference may stand on a legacy session_id alone.
+function subagentDocument(version: string, ref: JsonObject): string {
+  const document = readJsonSync(join(FIXTURES, "subagent-trajectory.v1.json"));
+  const [child] = document.subagent_trajectories;
+  document.schema_version = version;
+  child.schema_version = version;
+  if (version === "ATIF-v1.6") child.session_id = "sess-worker";
+  document.steps[1].observation.results[0].subagent_trajectory_ref = [ref];
+
+  return JSON.stringify(document);
 }
 
 test.each(V1_FIXTURES)("%s reads to its hand-written v2 twin, byte for byte", (name) => {
@@ -286,15 +301,18 @@ test('an observation extra keyed "__proto__" survives the merge into observation
   expect(written).toContain('"observation_extra":{"exit_code":0,"__proto__":{"planted":true}}');
 });
 
-// An empty trajectory_id names nothing, as an empty legacy session_id names nothing.
-test("a v1 subagent reference with an empty trajectory_id is refused as naming nothing", () => {
-  const text = readFileSync(join(FIXTURES, "subagent-trajectory.v1.json"), "utf8").replace(
-    '{ "trajectory_id": "worker", "extra"',
-    '{ "trajectory_id": "", "extra"',
-  );
-
-  expect(refused(text)).toEqual([
-    "v1-invalid-subagent-ref",
-    "the document.steps[1].observation.results[0].subagent_trajectory_ref[0]: names neither trajectory_id nor trajectory_path",
-  ]);
-});
+// An empty trajectory_id names nothing, and so does an empty legacy session_id, the one name a v1.6 reference
+// may stand on; the same reference with its name filled in reads.
+test.each([
+  ["ATIF-v1.7", { trajectory_id: "" }, { trajectory_id: "worker" }],
+  ["ATIF-v1.6", { session_id: "" }, { session_id: "sess-worker" }],
+])(
+  "an %s subagent reference whose one name is empty, %p, is refused as naming nothing",
+  (version, empty, named) => {
+    expect(refused(subagentDocument(version, empty))).toEqual([
+      "v1-invalid-subagent-ref",
+      "the document.steps[1].observation.results[0].subagent_trajectory_ref[0]: names neither trajectory_id nor trajectory_path",
+    ]);
+    expect(parseAtifV1(subagentDocument(version, named)).warnings).toEqual([]);
+  },
+);
