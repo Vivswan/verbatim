@@ -5,6 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { hash } from "@opencode/core/instructions/index";
 import { omit } from "es-toolkit";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import {
@@ -26,7 +27,6 @@ import {
   fixture,
   fixtureDocument,
   instructionEpochRows,
-  instructionHash,
   NEXT_DATE,
   noticeRow,
   type RowsFixture,
@@ -345,7 +345,7 @@ test("a system row, the notice of an instruction source that changed, is kept wi
     metadata: {
       notice: "instructions",
       instructionSources: ["core/date"],
-      instructionDelta: { "core/date": instructionHash(NEXT_DATE) },
+      instructionDelta: { "core/date": hash(NEXT_DATE) },
     },
   });
 });
@@ -362,12 +362,12 @@ test("the instruction epoch is read from the store by session id, its values par
     ...fixture<RowsFixture>("session.json"),
     ...instructionEpochRows(ROOT),
   });
-  const hash = instructionHash(EPOCH_DATE);
+  const hashed = hash(EPOCH_DATE);
   expect(instructionEpoch(home.path, ROOT)).toEqual({
     start: 1,
-    initial: { "core/date": hash },
-    current: { "core/date": hash },
-    blobs: { [hash]: EPOCH_DATE },
+    initial: { "core/date": hashed },
+    current: { "core/date": hashed },
+    blobs: { [hashed]: EPOCH_DATE },
   });
   expect(instructionEpoch(home.path, "ses_example00000000000000000child")).toBeUndefined();
 });
@@ -383,7 +383,7 @@ test("an instruction epoch naming a blob the store lacks is refused by the hash"
     instruction_state: state,
   });
   expect(() => instructionEpoch(home.path, ROOT)).toThrow(
-    `the instruction epoch of ${ROOT} names a blob the store lacks: ${instructionHash(EPOCH_DATE)}`,
+    `the instruction epoch of ${ROOT} names a blob the store lacks: ${hash(EPOCH_DATE)}`,
   );
 });
 

@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { hash } from "@opencode/core/instructions/index";
 import { omit } from "es-toolkit";
 import {
   type Action,
@@ -378,14 +379,9 @@ export function agentSwitchedRow(sessionId: string, seq: number): Record<string,
   };
 }
 
-/** The date source's value at the fixture epoch's start and the one a later day reads, in the `Date.toDateString()` form the harness hashes (instructions/builtins.ts). */
+/** The date source's value at the fixture epoch's start and the one a later day reads, in the `Date.toDateString()` form the harness hashes with its own `hash` (instructions/builtins.ts, instructions/index.ts). */
 export const EPOCH_DATE = "Wed Jan 15 2025";
 export const NEXT_DATE = "Thu Jan 16 2025";
-
-/** The hash 2.7.0 stores an instruction source's value under: sha256 of its JSON (instructions/index.ts hash). */
-export function instructionHash(value: string): string {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
 
 /**
  * The `system` row 2.7.0 stores before a turn whose day differs from the epoch's, hand authored to the projector's
@@ -409,7 +405,7 @@ export function noticeRow(sessionId: string, seq: number): Record<string, unknow
       metadata: {
         notice: "instructions",
         instructionSources: ["core/date"],
-        instructionDelta: { "core/date": instructionHash(NEXT_DATE) },
+        instructionDelta: { "core/date": hash(NEXT_DATE) },
       },
     },
   };
@@ -425,7 +421,7 @@ export function instructionEpochRows(
   epochStart = 1,
   date = EPOCH_DATE,
 ): RowsFixture {
-  const hash = instructionHash(date);
+  const hashed = hash(date);
 
   return {
     instruction_state: [
@@ -433,10 +429,10 @@ export function instructionEpochRows(
         session_id: sessionId,
         epoch_start: epochStart,
         through_seq: epochStart,
-        initial_values: { "core/date": hash },
-        current_values: { "core/date": hash },
+        initial_values: { "core/date": hashed },
+        current_values: { "core/date": hashed },
       },
     ],
-    instruction_blob: [{ hash, value: JSON.stringify(date) }],
+    instruction_blob: [{ hash: hashed, value: JSON.stringify(date) }],
   };
 }
