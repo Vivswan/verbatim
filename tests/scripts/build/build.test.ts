@@ -48,6 +48,7 @@ import { parseNetworkCheck } from "../../../src/sandbox/fence/control/network.ts
 import { CONTROL_FAILED } from "../../../src/sandbox/fence/select/records.ts";
 import {
   type Collected,
+  runCollected,
   runCollectedSync,
   SANDBOX_SCRIPTS,
 } from "../../../src/sandbox/process/util.ts";
@@ -525,7 +526,8 @@ test("a read of the Bun global is a free Bun reference, or Bun read or destructu
   expect(reads.map(([text]): [string, number] => [text, bunReads(text)])).toEqual([...reads]);
 });
 
-// The gate's controls; the build above is its positive case on the real bundles and the real list.
+// The gate's controls in process; the build above is its positive case on the real bundles and the real list, and
+// the planted manifest below its refusal.
 test("the reading keeps an output's package specifiers, bun's require binding included, drops builtins and a string holding a require, refuses an output it cannot parse, and the drift names each package once by its output", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
   const output = join(scratch.path, "cli.js");
@@ -551,6 +553,44 @@ test("the reading keeps an output's package specifiers, bun's require binding in
     dependencyDrift(["@scope/pkg", "diff", "js-jsonl", "tar", "which", "yaml"], shipped),
   ).toEqual(["package.json's dependencies list diff, which the outputs inline or never import"]);
 });
+
+// The build's argv in a checkout whose manifest is planted and whose sources are this one's: a copy of the script
+// beside a link to the real bundle list, since bun resolves a linked module by its real path.
+//   bundle_entries.ts linked  -> REPO_ROOT, SRC, the adapters' paths and the declarations' tsconfig stay this checkout's
+//   build.ts copied           -> `manifest` is the package.json laid beside the copy
+//   a named output directory  -> this checkout's dist/ is never touched
+function plantedManifest(root: string, dependencies: Readonly<Record<string, string>>): string[] {
+  const scripts = join(root, "scripts");
+  mkdirSync(scripts);
+  copyFileSync(BUILD, join(scripts, "build.ts"));
+  symlinkSync(join(REPO_ROOT, "scripts", "bundle_entries.ts"), join(scripts, "bundle_entries.ts"));
+  symlinkSync(join(REPO_ROOT, "src"), join(root, "src"));
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(root, "node_modules"));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ ...manifest, dependencies }));
+
+  return [process.execPath, join(scripts, "build.ts"), join(root, "out")];
+}
+
+// The gate on the real build: a manifest listing one dependency no output imports is refused by that name once the
+// outputs are written, that refusal the build's only one, and the build exits 1.
+test(
+  "the build refuses a package.json dependency the outputs never import, naming it, and exits 1",
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-test-"));
+    const argv = plantedManifest(scratch.path, {
+      ...manifest.dependencies,
+      "example-unused": "1.0.0",
+    });
+
+    const run = await runCollected(argv, { cwd: scratch.path, env: process.env });
+
+    expect(run.code).toBe(1);
+    expect(run.stderr.split("\n").filter((line) => line.startsWith("build: "))).toEqual([
+      "build: package.json's dependencies list example-unused, which the outputs inline or never import",
+    ]);
+  },
+  PACKAGE_BUILD_CAP,
+);
 
 test("the declaration reading keeps a package named by an import declaration, a re-export or an inline import type, drops builtins and relative modules, and refuses text it cannot parse", () => {
   expect(declarationImports(DECLARATION)).toEqual([
