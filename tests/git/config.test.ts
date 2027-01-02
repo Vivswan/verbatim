@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { attempt } from "es-toolkit";
 import {
   booleanOf,
   type ConfigEntry,
@@ -98,6 +99,14 @@ function gitValue(tree: string, home: string, key: string): string {
     env: gitEnv(home),
     encoding: "utf8",
   }).replace(/\n$/, "");
+}
+
+// What `run` throws, so a refusal's class and detail are held on the one throw; a call that throws nothing fails.
+function thrown(run: () => unknown): Error {
+  const [error] = attempt(run);
+  if (!(error instanceof Error)) throw new Error("the call threw nothing");
+
+  return error;
 }
 
 test(
@@ -349,6 +358,14 @@ test(
     git("-C", repository, "config", "core.repositoryformatversion", "0");
     writeFileSync(join(scratch.path, ".gitconfig"), "\uFEFF[user]\n\tname = After Mark\n");
     expect(read(repository)).toBe("After Mark");
+    expect(read(repository)).toBe(gitValue(repository, scratch.path, "user.name"));
+    // The include is followed where its line stands: a key the including file sets after it wins over the
+    // included file's.
+    writeFileSync(
+      join(scratch.path, ".gitconfig"),
+      "[include]\n\tpath = work.inc\n[user]\n\tname = After Include\n",
+    );
+    expect(read(repository)).toBe("After Include");
     expect(read(repository)).toBe(gitValue(repository, scratch.path, "user.name"));
   },
 );
@@ -650,7 +667,9 @@ test("the files a user-level configuration names beside itself are listed under 
   const outside = join(elsewhere.path, "outside.ignore");
   writeFileSync(outside, "*.bak\n");
   writeFileSync(join(scratch.path, ".gitconfig"), `[core]\n\texcludesFile = ${outside}\n`);
-  expect(() => configuredUserPaths(scratch.path)).toThrow(/no placement lays under the user home/);
+  const outsideRefusal = thrown(() => configuredUserPaths(scratch.path));
+  expect(outsideRefusal).toBeInstanceOf(ConfigError);
+  expect(outsideRefusal.message).toContain(outside);
   writeFileSync(
     join(scratch.path, ".gitconfig"),
     "[core]\n\texcludesFile = /nonexistent/elsewhere\n",
@@ -667,9 +686,9 @@ test("the files a user-level configuration names beside itself are listed under 
   const above = join("..", basename(elsewhere.path), "above.inc");
   writeFileSync(join(elsewhere.path, "above.inc"), "[user]\n\tname = Above\n");
   writeFileSync(join(scratch.path, ".gitconfig"), `[include]\n\tpath = ${above}\n`);
-  expect(() => configuredUserPaths(scratch.path)).toThrow(
-    `names ${above}, which no placement lays under the user home`,
-  );
+  const aboveRefusal = thrown(() => configuredUserPaths(scratch.path));
+  expect(aboveRefusal).toBeInstanceOf(ConfigError);
+  expect(aboveRefusal.message).toContain(above);
   writeFileSync(join(scratch.path, ".gitconfig"), "");
   writeFileSync(
     join(repository, ".git", "config"),
@@ -682,9 +701,9 @@ test("the files a user-level configuration names beside itself are listed under 
   expect(configuredUserPaths(scratch.path)).toEqual(["attributes", "b.conf"]);
   for (const spelling of ["~/sub/..", "~/sub/../"]) {
     writeFileSync(join(scratch.path, ".gitconfig"), `[include]\n\tpath = ${spelling}\n`);
-    expect(() => configuredUserPaths(scratch.path), spelling).toThrow(
-      `names ${spelling}, which no placement lays under the user home`,
-    );
+    const refusal = thrown(() => configuredUserPaths(scratch.path));
+    expect(refusal, spelling).toBeInstanceOf(ConfigError);
+    expect(refusal.message, spelling).toContain(spelling);
   }
 });
 
