@@ -30,7 +30,7 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../../src/harnesses/contract/records/records.ts";
-import { localDate, slotValues } from "../../../../src/profile/measure/slots.ts";
+import { localDate, rulesOf, slotValues } from "../../../../src/profile/measure/slots.ts";
 import type { Profile, SlotValues } from "../../../../src/profile/store/records.ts";
 import type { Request } from "../../../../src/request/records.ts";
 import type { JsonObject, JsonValue } from "../../../../src/shared/json.ts";
@@ -133,13 +133,16 @@ export function filledFor(
   const model = slots.model ?? modelOf(document.trajectory);
   if (model === undefined) throw new Error("the document names no model; give one in the slots");
 
-  const values = slotValues({
-    ...placement,
-    temp: "/tmp/probe/temp",
-    model,
-    date: slots.date ?? localDate(),
-    env: process.env,
-  });
+  const values = slotValues(
+    {
+      ...placement,
+      temp: "/tmp/probe/temp",
+      model,
+      date: slots.date ?? localDate(),
+      env: process.env,
+    },
+    rulesOf(harness),
+  );
 
   return { profile, values };
 }

@@ -4,7 +4,13 @@ import type { Harness } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { continuous, launch } from "../launch/launch.ts";
 import { PROBE } from "../launch/probe.ts";
-import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
+import {
+  DECLARED_SLOTS,
+  deriveRequest,
+  OWN_SLOT_RULES,
+  placementPaths,
+  slotSite,
+} from "../request/derive.ts";
 import { REPOSITORY_MARKERS } from "../request/discovery.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { exemplars } from "../session/exemplars.ts";
@@ -34,8 +40,8 @@ export const harness: Harness = {
   },
   probe: () => PROBE,
   repositoryMarkers: REPOSITORY_MARKERS,
-  // No git state: agy writes none into a request, and two tool descriptions spell the word `false` as prose.
-  slots: ["cwd", "home", "model", "os", "shell"],
+  slots: DECLARED_SLOTS,
+  slotRules: OWN_SLOT_RULES,
   placementPaths,
   // Where a tool the home configures would land; the prompt's skills list and rules share one message with the
   // prompt, undeclared.

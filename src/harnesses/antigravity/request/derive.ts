@@ -15,6 +15,7 @@ import {
   fillSpliced,
   fillText,
   localDate,
+  rulesOf,
   type Splice,
 } from "../../../profile/measure/slots.ts";
 import {
@@ -49,6 +50,7 @@ import {
   homeOf,
   PROBE_INPUT_TOKENS,
 } from "../harness/records.ts";
+import { shellRule } from "../launch/shell.ts";
 import { exemplarRecord } from "../session/retained.ts";
 import { admitted, conversationIdOf } from "../session/write.ts";
 import { CONFIG_PATHS, refuseExternalRuns } from "./config.ts";
@@ -121,6 +123,12 @@ const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
 // The same form for date-fns's format: `uuuu` is the extended year, where `yyyy` prints the year 0000 as 0001.
 const LOCAL_DATE_FORMAT = "uuuu-MM-dd";
 
+/** The slots agy prints, which the harness declares and the derive fills by; no git slot, since agy writes no git state into a request and two tool descriptions spell the word `false` as prose. */
+export const DECLARED_SLOTS: readonly SlotName[] = ["cwd", "home", "model", "os", "shell"];
+
+/** The plug-in's own reading of a slot: the shell as agy names it (`shellRule`), the shared rules for the rest. */
+export const OWN_SLOT_RULES = { shell: shellRule } as const;
+
 /** What the placement puts into the prompt: its skill roots' names and skills, and its rules block, none without rules. */
 interface PlacementContent {
   readonly roots: readonly string[];
@@ -176,6 +184,8 @@ export function slotSite(name: SlotName, value: string): SlotSites {
 
   return [{ before: "", text: value }];
 }
+
+const RULES = rulesOf({ slots: DECLARED_SLOTS, slotSite, slotRules: OWN_SLOT_RULES });
 
 // What the last call agy made reported, which it measures its context by: the last generator row's usage, unless
 // a checkpoint came after it, whose summary call leaves no generator row and keeps its usage on the checkpoint
@@ -242,7 +252,7 @@ export function skillsSplice(
   const close = marked.indexOf(SKILLS_CLOSE, listStart);
   if (close === -1) throw new Error("the system prompt's skills block has no closing tag");
 
-  const fill = (text: string): string => fillText(text, slots, slotSite);
+  const fill = (text: string): string => fillText(text, slots, slotSite, RULES);
   const own = roots.map((root) => `${resolve(root)}${sep}`);
   const listed: Skill[] = [];
   const rest: string[] = [];
@@ -306,7 +316,7 @@ function rebuiltPrompt(marked: string, content: PlacementContent, slots: SlotVal
   ];
   splices.sort((a, b) => a.from - b.from || a.to - b.to);
 
-  return fillSpliced(marked, splices, slots, slotSite);
+  return fillSpliced(marked, splices, slots, slotSite, RULES);
 }
 
 // agy sends its system prompt as a content list of one text part; a block whose text is rewritten keeps that
@@ -588,7 +598,7 @@ export function deriveRequest(
   const kind = kindOf(turn);
   const notice = noticeFor(steps.length, asked, now);
   // The profile is filled once for everything cloned from it; the marked bodies serve the cuts alone.
-  const filled = fillProfile(profile, slots, slotSite);
+  const filled = fillProfile(profile, slots, slotSite, RULES);
   const live = requestsUnder(filled, asked);
   const bodies = parsedRequests(live.request, filled.harness);
   const generations = keptGenerations(trajectory, filled);
