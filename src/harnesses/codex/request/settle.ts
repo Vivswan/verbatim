@@ -1,6 +1,7 @@
 // What settles a resumed thread's request beside its history: the compaction limit config.toml sets and the turn it
 // decides against the count Codex seeds from the rollout, and the request settings the thread's last owned settings
 // record and the home's config.toml settle, each rendered into the live body as a fenced run measured Codex sends it.
+import { sumBy } from "es-toolkit";
 import type { TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
@@ -132,7 +133,7 @@ function reasoningTokens(encoded: string): number {
 // `last_server_reported_usage_item_count`, the items its last usage covered, a count the derivation does not read
 // (GAPS `compaction`).
 function retainedReasoningTokens(encrypted: readonly string[]): number {
-  return encrypted.reduce((tokens, content) => tokens + reasoningTokens(content), 0);
+  return sumBy(encrypted, reasoningTokens);
 }
 
 /** The settings readings the resume's backward scan collects. */
