@@ -35,7 +35,7 @@ import {
   requestHeaders,
 } from "../../../request/records.ts";
 import { isEntry, lastLine, runCollectedSync } from "../../../sandbox/process/util.ts";
-import { deepestError } from "../../../shared/ajv.ts";
+import { checkKeyword, deepestError } from "../../../shared/ajv.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { isPresent } from "../../../shared/fs.ts";
 import type { JsonObject } from "../../../shared/json.ts";
@@ -134,6 +134,24 @@ const REPLY_SCHEMA = {
     stop_reason: { type: "string" },
   },
 } as const;
+// A reply is held to the turn it answers too, under one keyword whose value names the turn.
+//   a tool_use stop with no tool_use block  -> the loop would post the same body again (the stop is one or more calls)
+//   a compaction answered with a call       -> the call would be lost and the written summary empty
+//   a compaction answered with no text      -> the next turn would refuse the empty summary before sending
+const ANSWERS = "answers";
+const answersTurn = checkKeyword<ReplyMessage>(ANSWERS, "object", "string", (reply, kind) => {
+  const called = reply.content.some((block) => block.type === TOOL_USE_STOP);
+  const worded = reply.content.some((block) => block.type === "text" && block.text !== "");
+  if (kind === "compact" && called) {
+    return { message: "calls a tool where the compaction summary is due" };
+  }
+  if (kind === "compact" && !worded) return { message: "holds no text for the compaction summary" };
+  if (reply.stop_reason === TOOL_USE_STOP && !called) {
+    return { message: `stops for ${TOOL_USE_STOP} with no ${TOOL_USE_STOP} block` };
+  }
+
+  return undefined;
+});
 
 // The draft's own schemas, by the ids Ajv registers them under as its meta-schemas.
 const DRAFT_SCHEMA_IDS = [
@@ -148,12 +166,20 @@ const DRAFT_SCHEMA_IDS = [
     "content",
   ].map((vocabulary) => `https://json-schema.org/draft/2020-12/meta/${vocabulary}`),
 ];
-const profileAjv = new Ajv2020({ allErrors: false, discriminator: true }).addSchema(
-  profileSchema,
-  PROFILE_SCHEMA_KEY,
-);
+const profileAjv = new Ajv2020({ allErrors: false, discriminator: true })
+  .addKeyword(answersTurn)
+  .addSchema(profileSchema, PROFILE_SCHEMA_KEY);
 const validTools = profileAjv.compile<FunctionTool[]>(TOOLS_SCHEMA);
-const validReply = profileAjv.compile<ReplyMessage>(REPLY_SCHEMA);
+// The reply's validator for the kind of turn it answers. The keyword is a second allOf member, since Ajv documents no
+// keyword order inside one schema, so it reads a content the first member has held to its fields.
+const validReply = {
+  user: profileAjv.compile<ReplyMessage>({
+    allOf: [REPLY_SCHEMA, { type: "object", [ANSWERS]: "user" }],
+  }),
+  compact: profileAjv.compile<ReplyMessage>({
+    allOf: [REPLY_SCHEMA, { type: "object", [ANSWERS]: "compact" }],
+  }),
+} as const satisfies Record<Turn["type"], unknown>;
 
 // The draft's schemas as Ajv ships them, read off the instance that registered them as its meta-schemas; one
 // missing leaves a reference the compile below cannot resolve, which names it.
@@ -332,9 +358,10 @@ function framingOf(home: string, workspace: string, version: string): Framing {
   };
 }
 
-function parseReply(body: unknown): Reply {
-  if (!validReply(body)) {
-    const fault = deepestError(validReply.errors);
+function parseReply(body: unknown, answering: Turn["type"]): Reply {
+  const valid = validReply[answering];
+  if (!valid(body)) {
+    const fault = deepestError(valid.errors);
 
     throw new Error(`reply${fault?.instancePath ?? ""} ${fault?.message ?? "is not a message"}`);
   }
@@ -378,7 +405,7 @@ async function post(run: ScriptRun, body: JsonObject, send: Send): Promise<Reply
     throw new Error(`${answer.status} from ${url}: ${answer.text}`);
   }
 
-  return parseReply(JSON.parse(answer.text));
+  return parseReply(JSON.parse(answer.text), run.turn.type);
 }
 
 function runTool(call: ToolUse, workspace: string): Pick<Action, "output" | "errored"> {
@@ -591,8 +618,9 @@ function parseRun(
  * session the home holds none of starts empty under the id its path names. A user text opening with `/` is a
  * command the script answers itself, as a harness answers its slash commands: no call, the session untouched.
  *
- * @throws {Error} the session is unreadable, neither it nor the environment names a model, or the endpoint
- *   refused a request
+ * @throws {Error} the session is unreadable, neither it nor the environment names a model, the endpoint refused a
+ *   request, or a reply is not one the turn can take: a block off its shape, a tool_use stop with no call, or a
+ *   compaction answered with a call or no text
  */
 export async function runScript(run: ScriptRun, send: Send = sendOverHttp): Promise<void> {
   if (run.turn.type === "user" && run.turn.text.startsWith(LOCAL_COMMAND_PREFIX)) {

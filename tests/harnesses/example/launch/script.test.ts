@@ -1,12 +1,13 @@
 // The script is the harness under test everywhere else, so its own turn loop is pinned here against the recorder
 // in-process: the workspace's AGENTS.md left out of the prompt, a tool result that did not open the next call, a
 // failed read not flagged as an error, a read reaching outside the workspace by path or by link, a path the
-// filesystem cannot resolve crashing the script, a session touched after a refused
-// post, or an empty or conflicting flag let through to fail at the endpoint would each show up later as a probe that
-// disagreed with the derivation for no visible reason. The home's tools file is the one piece the derivation leaves
-// to the live side: a file not offered, or a malformed one posted, would hide the home's tools from a check. The
-// home's hooks file is the one thing the script starts outside the process: a command not run, run elsewhere than
-// the workspace, or its output left out of the prompt would make --live agree with a derive that refuses it.
+// filesystem cannot resolve crashing the script, a session touched after a refused post, or an empty or conflicting
+// flag let through to fail at the endpoint would each show up later as a probe that disagreed with the derivation
+// for no visible reason. A reply no next turn could take, written as it came, would fail that later turn instead.
+// The home's tools file is the one piece the derivation leaves to the live side: a file not offered, or a malformed
+// one posted, would hide the home's tools from a check. The home's hooks file is the one thing the script starts
+// outside the process: a command not run, run elsewhere than the workspace, or its output left out of the prompt
+// would make --live agree with a derive that refuses it.
 import { expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   existsSync,
@@ -37,6 +38,7 @@ import { readLog } from "../../../../src/recorder/log.ts";
 import type { ScriptedTurn } from "../../../../src/recorder/records.ts";
 import { startRecorder } from "../../../../src/recorder/server.ts";
 import type { FunctionTool } from "../../../../src/request/records.ts";
+import type { JsonObject } from "../../../../src/shared/json.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import {
@@ -598,35 +600,69 @@ test("a refused post rejects with the answer's status and text after the one sen
   expect(readFileSync(session, "utf8")).toBe(before);
 });
 
-const MALFORMED_REPLIES: readonly [name: string, content: unknown, message: string][] = [
+// Beyond a block's fields, a reply is held to the turn it answers: a tool_use stop is one or more calls, and a
+// compaction's reply is the summary the next turn resumes from, so each of the last three would post the same body
+// again or write a session the next turn fails on.
+const CALL = { type: "tool_use", id: "call_1", name: "read_file", input: { path: "notes.txt" } };
+const COMPACT: ScriptRun["turn"] = { type: "compact" };
+// What every post after the first is answered with: a loop that posts the refused shape's request again ends on
+// this reply, so the test fails on the missing rejection instead of spinning on an answer that repeats.
+const ENDING = { content: [{ type: "text", text: "Milk." }], stop_reason: "end_turn" };
+const REFUSED_REPLIES: readonly [
+  name: string,
+  turn: ScriptRun["turn"],
+  reply: JsonObject,
+  message: string,
+][] = [
   [
     "a tool_use block with no id",
-    [{ type: "tool_use", name: "read_file", input: {} }],
+    ASK,
+    { content: [{ type: "tool_use", name: "read_file", input: {} }], stop_reason: "end_turn" },
     "reply/content/0 must have required property 'id'",
   ],
   [
     "a tool_use block with an empty id",
-    [{ type: "tool_use", id: "", name: "read_file", input: { path: "notes.txt" } }],
+    ASK,
+    { content: [{ ...CALL, id: "" }], stop_reason: "end_turn" },
     'reply/content/0/id must match pattern "^[a-zA-Z0-9_-]+$"',
   ],
   [
     "a block of a type the script does not record",
-    [{ type: "thinking", thinking: "Milk." }],
+    ASK,
+    { content: [{ type: "thinking", thinking: "Milk." }], stop_reason: "end_turn" },
     'reply/content/0 value of tag "type" must be in oneOf',
+  ],
+  [
+    "a tool_use stop with no tool_use block",
+    ASK,
+    { content: [], stop_reason: "tool_use" },
+    "reply stops for tool_use with no tool_use block",
+  ],
+  [
+    "no text answering a compaction",
+    COMPACT,
+    { content: [], stop_reason: "end_turn" },
+    "reply holds no text for the compaction summary",
+  ],
+  [
+    "a tool call answering a compaction",
+    COMPACT,
+    { content: [CALL], stop_reason: "tool_use" },
+    "reply calls a tool where the compaction summary is due",
   ],
 ];
 
-test.each(MALFORMED_REPLIES)(
-  "%s in a reply is refused by its path after the one send, and leaves the session file as it was",
-  async (_name, content, message) => {
+test.each(REFUSED_REPLIES)(
+  "%s in a reply is refused by name after the one send, and leaves the session file as it was",
+  async (_name, turn, reply, message) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
     const { workspace, session, before } = await writtenSession(scratch.path);
     const answering = mock<Send>(async () => ({
       status: 200,
-      text: JSON.stringify({ content, stop_reason: "end_turn" }),
-    }));
+      text: JSON.stringify(ENDING),
+    })).mockImplementationOnce(async () => ({ status: 200, text: JSON.stringify(reply) }));
 
-    await expect(runThrough(session, workspace, ASK, answering)).rejects.toThrow(message);
+    await expect(runThrough(session, workspace, turn, answering)).rejects.toThrow(message);
 
     expect(answering).toHaveBeenCalledTimes(1);
     expect(readFileSync(session, "utf8")).toBe(before);
