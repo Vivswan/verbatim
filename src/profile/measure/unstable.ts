@@ -8,7 +8,7 @@
 // second at every turn (measured on one harness's pinned version in the fence); the declaring rule's grammar owns
 // it, a stamped path through the stamps its derived part carries (compare.ts's stampedOwnership).
 import { diffWordsWithSpace } from "diff";
-import { uniq, uniqBy } from "es-toolkit";
+import { takeWhile, uniq, uniqBy } from "es-toolkit";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import type { NamedSpan, Span } from "../../request/records.ts";
 import { pathReader } from "../../shared/json.ts";
@@ -126,6 +126,8 @@ export interface UnstableLeaves {
 
 /** The spans in text order with overlapping and touching ones joined, as bare spans whatever else each carried. */
 export function mergedSpans(spans: readonly Span[]): Span[] {
+  // merge-ranges takes [start, end] tuples and sorts and widens them in place, so a call would copy every span in
+  // and map the tuples back out.
   const out: Span[] = [];
 
   for (const span of [...spans].sort((a, b) => a.start - b.start || a.end - b.end)) {
@@ -163,13 +165,9 @@ function joined(pairs: readonly SpanPair[]): SpanPair[] {
 }
 
 // Texts as code points, so a shared surrogate half is never split off.
+// common-prefix compares UTF-16 units: two astral characters under one high surrogate share a lone surrogate there.
 function commonPrefix(texts: readonly string[][]): string[] {
-  const first = texts[0] ?? [];
-  let length = 0;
-  while (length < first.length && texts.every((text) => text[length] === first[length]))
-    length += 1;
-
-  return first.slice(0, length);
+  return takeWhile(texts[0] ?? [], (point, at) => texts.every((text) => text[at] === point));
 }
 
 /** The prefix and the suffix every text shares, by code point; the two never overlap inside the shortest text, or they would claim its content twice. */

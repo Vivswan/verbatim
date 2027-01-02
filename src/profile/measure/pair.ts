@@ -67,6 +67,8 @@ function itemAt<T>(items: readonly T[], index: number): T {
 
 // The candidates in the order they are taken: the highest score first, place by place, then the earliest live
 // item, then the earliest reference item.
+// A missing place counts as 0, so [3] ties [3, 0], where effect's Order.Array puts the shorter first; one pass
+// mixes lengths (compare.ts's standing: [HELD_CALL] beside [1 + rank, ratio]).
 function byScore(a: Candidate, b: Candidate): number {
   const places = Math.max(a.score.length, b.score.length);
   for (let at = 0; at < places; at++) {
@@ -119,6 +121,9 @@ export function subsequence<T>(
 
 // Spare pairs by score, the highest taken first, each item in one pair at most; `taken` grows with what this pass
 // pairs, so a later pass passes those over.
+// The strongest claim wins even where two weaker claims would pair more items; munkres (compare.ts) pairs the most
+// items at the lowest total cost over a scalar matrix, and a rank vector is no scalar.
+//   live1/ref1 [3], live1/ref2 [2], live2/ref1 [2]  -> live1 takes ref1, live2 stays spare
 function assign<T>(
   found: Subsequence<T>,
   taken: Taken,
