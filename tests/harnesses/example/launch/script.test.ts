@@ -7,7 +7,7 @@
 // to the live side: a file not offered, or a malformed one posted, would hide the home's tools from a check. The
 // home's hooks file is the one thing the script starts outside the process: a command not run, run elsewhere than
 // the workspace, or its output left out of the prompt would make --live agree with a derive that refuses it.
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -24,7 +24,12 @@ import {
   EXAMPLE_TOOLS,
   EXAMPLE_VERSION,
 } from "../../../../src/harnesses/example/harness/records.ts";
-import { main, runScript } from "../../../../src/harnesses/example/launch/script.ts";
+import {
+  main,
+  runScript,
+  type ScriptRun,
+  type Send,
+} from "../../../../src/harnesses/example/launch/script.ts";
 import { lay, locate } from "../../../../src/harnesses/example/session/locate.ts";
 import { read } from "../../../../src/harnesses/example/session/read.ts";
 import { write } from "../../../../src/harnesses/example/session/write.ts";
@@ -144,6 +149,41 @@ async function takeTurn(
   const session = written.paths[0] ?? "";
 
   return { session, log: await resumed(session, workspace, log, turns) };
+}
+
+// A session written under a fresh layout and its bytes, for a turn that must leave the file as it was.
+async function writtenSession(
+  root: string,
+): Promise<{ readonly workspace: string; readonly session: string; readonly before: string }> {
+  const { home, workspace } = layout(root, {});
+  const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
+  const session = written.paths[0] ?? "";
+
+  return { workspace, session, before: readFileSync(session, "utf8") };
+}
+
+// One run of the script on `session` against the closed port, posting through `send`.
+function runThrough(
+  session: string,
+  workspace: string,
+  turn: ScriptRun["turn"],
+  send: Send,
+): Promise<void> {
+  return runScript(
+    {
+      session,
+      wire: {},
+      turn,
+      endpoint: ENV.EXAMPLE_ENDPOINT,
+      key: ENV.EXAMPLE_KEY,
+      keyHeader: "authorization",
+      headers: {},
+      model: "env-model",
+      workspace,
+      version: EXAMPLE_VERSION,
+    },
+    send,
+  );
 }
 
 test("the prompt folds the workspace's AGENTS.md in, and the tool's result opens the second call", async () => {
@@ -544,28 +584,17 @@ test("a file the tool cannot read comes back as an errored result and the turn s
   });
 });
 
-test("a refused post leaves the session file as it was", async () => {
+// The send is the one boundary a refusal crosses; a rejection raised before it is no refused post.
+test("a refused post rejects with the answer's status and text after the one send, and leaves the session file as it was", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
-  const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
-  const session = written.paths[0] ?? "";
-  const before = readFileSync(session, "utf8");
+  const { workspace, session, before } = await writtenSession(scratch.path);
+  const refusing = mock<Send>(async () => ({ status: 429, text: "over the limit" }));
 
-  await expect(
-    runScript({
-      session,
-      wire: {},
-      turn: ASK,
-      endpoint: ENV.EXAMPLE_ENDPOINT,
-      key: ENV.EXAMPLE_KEY,
-      keyHeader: "authorization",
-      headers: {},
-      model: undefined,
-      workspace,
-      version: EXAMPLE_VERSION,
-    }),
-  ).rejects.toThrow();
+  await expect(runThrough(session, workspace, ASK, refusing)).rejects.toThrow(
+    "429 from http://127.0.0.1:1/v1/messages: over the limit",
+  );
 
+  expect(refusing).toHaveBeenCalledTimes(1);
   expect(readFileSync(session, "utf8")).toBe(before);
 });
 
@@ -627,26 +656,16 @@ test("an empty EXAMPLE_MODEL counts as unset, so a session naming no model is re
   ).rejects.toThrow("names no model and EXAMPLE_MODEL is unset");
 });
 
-test("a user text opening with a slash is answered by the script itself: no call reaches the endpoint, and the session is left as it was", async () => {
+test("a user text opening with a slash is answered by the script itself on stdout: nothing is sent, and the session is left as it was", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-script-test-"));
-  const { home, workspace } = layout(scratch.path, {});
-  const written = await write(sessionWith([]), exampleProfile(), placedAt(home, workspace));
-  const session = written.paths[0] ?? "";
-  const before = readFileSync(session, "utf8");
+  const { workspace, session, before } = await writtenSession(scratch.path);
+  const posting = mock<Send>(() => Promise.reject(new Error("a call reached the endpoint")));
+  using stdout = spyOn(process.stdout, "write").mockReturnValue(true);
 
-  await runScript({
-    session,
-    wire: {},
-    turn: { type: "user", text: "/help" },
-    endpoint: "http://127.0.0.1:1",
-    key: ENV.EXAMPLE_KEY,
-    keyHeader: "authorization",
-    headers: {},
-    model: "env-model",
-    workspace,
-    version: EXAMPLE_VERSION,
-  });
+  await runThrough(session, workspace, { type: "user", text: "/help" }, posting);
 
+  expect(stdout.mock.calls).toEqual([["/help: answered by the example itself, no model call\n"]]);
+  expect(posting).not.toHaveBeenCalled();
   expect(readFileSync(session, "utf8")).toBe(before);
 });
 
