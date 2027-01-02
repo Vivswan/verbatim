@@ -1,6 +1,6 @@
 {
   "name": "@vivswan/verbatim",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Converts agent trajectories (ATIF) to and from coding-agent harness sessions and returns the request a harness would send to the model at the next turn",
   "license": "SEE LICENSE IN LICENSE.md",
   "type": "module",
