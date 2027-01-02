@@ -8,6 +8,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { render as renderGuidance } from "@opencode/core/session/system-prompt";
 import { ADAPTERS, BUNDLE_TARGET, SRC } from "../../../scripts/bundle_entries.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
@@ -154,8 +155,9 @@ test("every core module a source under the plug-in imports starts through the bu
   // Every module of the census started as a namespace; the builders ran, not only imported: the user row's
   // attachments inlined and the pdf refused by the media pass, the call and its result split as the harness splits
   // them under the call's id, the checkpoint with its lists and the closing tag escaped, the switch row's effort
-  // note, the window decoded, the text counted, the recent text, the guidance's line per offered tool and none for
-  // a tool the renderer has no line for, and a policy rendered.
+  // note, each message's parts counted, the window decoded, the text counted, the recent text, each offered tool's
+  // own guidance lines in the offered order and none for a tool the renderer has no line for, and the verdict an
+  // empty rule set gives.
   const output = node.output ?? {};
   expect(output.started).toEqual(CALLED.map(() => "object"));
   const messages = output.messages as JsonObject[];
@@ -190,16 +192,15 @@ test("every core module a source under the plug-in imports starts through the bu
   expect(checkpoint).toContain(`<subagents>\n- ${SUBAGENT} (idle)\n</subagents>`);
   expect(checkpoint).toContain("<background-work>\n- shell (sh_1): echo\n</background-work>");
   expect(messages[4]?.content).toEqual([{ type: "effort", effort: "high", previous: "low" }]);
-  expect((output.counts as number[]).every((count) => count >= 0)).toBe(true);
+  expect(output.counts).toEqual([29, 4, 1, 199, 0]);
   expect(output.window).toBe("Some");
   expect(output.tokens).toBe(5);
   expect(output.recent).toContain("[User]: hi");
-  const guidance = String(output.guidance).split("\n");
-  expect(guidance).toHaveLength(4);
-  expect(guidance.map((line) => line.startsWith("- "))).toEqual([true, true, true, true]);
-  expect(guidance.slice(0, 2).every((line) => line.includes("shell"))).toBe(true);
-  expect(guidance[2]).toContain("write tool");
-  expect(guidance[3]).toContain("edit tool");
+  const guidance = ["shell", "write", "edit"].map((tool) =>
+    renderGuidance(GUIDANCE_PLACEHOLDER, [tool]).split("\n"),
+  );
+  expect(guidance.map((lines) => lines.length)).toEqual([2, 1, 1]);
+  expect(String(output.guidance).split("\n")).toEqual(guidance.flat());
   expect(output.unknown).toBe("");
-  expect(["allow", "ask", "deny"]).toContain(String(output.policy));
+  expect(output.policy).toBe("ask");
 });
