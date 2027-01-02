@@ -311,13 +311,13 @@ if (reader === undefined) {
 
 // The version, the binaries and the fence are settled when a reader asks, once each: a reader of the pins alone
 // asks no registry and raises no fence; the binary lookup's `--version` run is on the host (the exception CONTRIBUTING
-// documents), every catalog command inside the fence; a container fence has its image fetched before the pick, as every
-// fenced entry point does.
+// documents), every catalog command inside the fence. Under `--fence container` the image is fetched before every
+// sandbox, as every fenced run fetches (a store read, the pull only when the store lacks it), so the fetch stays
+// outside the one pick, whose control needs the image there; auto and none fetch nothing.
 const resolved = once(() =>
   resolvedBinary(pin.plugin, { name: wanted.name, version: wanted.version ?? pin.version }, notice),
 );
 const picked = once(async () => {
-  await fetchForFence(fence, notice);
   // An auto pick that finds no backend falls to none, which would run the binary unfenced: refused before any
   // sandbox opens, as the release tier refuses it; `--fence none` asks for that by name.
   const chosen = await pickFence(fence, notice);
@@ -334,8 +334,10 @@ const reading: Reading = {
   fetched: once(async () =>
     cachedBinary(pin.plugin, (await resolved()).version, cacheRoot(process.env), notice),
   ),
-  sandbox: async (binary, model) =>
-    openPickedSandbox(await picked(), {
+  sandbox: async (binary, model) => {
+    await fetchForFence(fence, notice);
+
+    return openPickedSandbox(await picked(), {
       harness: pin.plugin,
       homeLayout: "default",
       binary,
@@ -343,7 +345,8 @@ const reading: Reading = {
       files: () => [],
       // A fresh home with nothing of the host's configuration: no path of the launch's is shown inside.
       configured: [],
-    }),
+    });
+  },
 };
 let read: CatalogReading;
 try {

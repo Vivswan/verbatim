@@ -13,6 +13,7 @@
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quote } from "shlex";
+import { CONTAINER_IMAGE } from "../../../../src/sandbox/fence/backends/container.ts";
 import {
   SHOWN_TEXT,
   TREE_FILES,
@@ -21,8 +22,23 @@ import {
 import { shownTree } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { FenceBackend, FencedProgram } from "../../../../src/sandbox/fence/select/records.ts";
 
+// The network control's reading under a fence that holds: the loopback up, the outbound route unreachable.
 const PASSING_CHECK = { loopback: true, outbound: { reading: "unreachable", code: "ENETUNREACH" } };
+
+// The reading under a fence that leaks: the outbound route reachable.
 const LEAKING_CHECK = { loopback: true, outbound: { reading: "reachable", code: "connected" } };
+
+/** A runtime stub's answers where its store holds the image: `info` and `image inspect` exit 0. */
+export const HOLDING = { info: 0, image: 0 };
+
+/** A runtime stub's answers where its store lacks the image: `image inspect` exits 1 (any non-zero reads as lacking) and the pull 0. */
+export const LACKING = { info: 0, image: 1, pull: 0 };
+
+/** What a fetch logs at a stub whose store holds the image. */
+export const INSPECTED = `info\nimage inspect ${CONTAINER_IMAGE}\n`;
+
+/** What a fetch logs at a stub whose store lacks the image: the inspect, then the pull. */
+export const PULLED = `${INSPECTED}pull ${CONTAINER_IMAGE}\n`;
 
 /** What a scripted backend's controls read: a tree at the claim or a directory elsewhere, a fence that holds or one that leaks, and what its prepare or its release throws, when one does. */
 export interface Scripted {

@@ -175,15 +175,9 @@ export function cellRuns(pin: Pin): Cell[] {
   ];
 }
 
-/**
- * The named fence the tier's runs open, settled once per process: the choice as given, or under auto the first
- * backend whose control passes here, its image fetched first where the choice is the container. None is refused
- * before any real binary runs, since it would reach the network.
- *
- * @throws {Error} the fence named outright cannot be raised, or no fence can
- */
-export const tierFence: () => Promise<Exclude<Fence, "none">> = once(async () => {
-  await fetchForFence(FENCE_CHOICE, () => {});
+// The backend the tier's runs open, picked once per process: the choice as given, or under auto the first whose
+// control passes here. None is refused before any real binary runs, since it would reach the network.
+const pickedFence: () => Promise<Exclude<Fence, "none">> = once(async () => {
   const { backend } = await pickFence(FENCE_CHOICE, () => {});
   if (backend.name === "none") {
     throw new Error(
@@ -193,6 +187,19 @@ export const tierFence: () => Promise<Exclude<Fence, "none">> = once(async () =>
 
   return backend.name;
 });
+
+/**
+ * The named fence the tier's runs open: where the choice is the container its image is fetched on every call (a
+ * store read, the pull only when the store lacks it), as every fenced run fetches, and the backend is picked once
+ * per process after the first fetch, whose image its control needs.
+ *
+ * @throws {Error} the fence named outright cannot be raised, or no fence can
+ */
+export async function tierFence(): Promise<Exclude<Fence, "none">> {
+  await fetchForFence(FENCE_CHOICE, () => {});
+
+  return pickedFence();
+}
 
 /**
  * One proof of a harness outside the harness test, registered once under `name`, its disposition decided here

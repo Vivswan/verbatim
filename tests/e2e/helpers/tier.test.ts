@@ -4,8 +4,11 @@
 // declare, or one named beside the probe name or with no string's run, refuses too, and an empty fence variable
 // reads as absent, where the CLI's choices would refuse the empty string. The cells the settled run fans out into
 // follow: every cell of the pin with no run named, the one cell named otherwise. All read process.env at load, so
-// each case loads the module in a child under its own environment.
+// each case loads the module in a child under its own environment. The tier's fence work runs in a child too: the
+// image is fetched on every call and the backend picked once.
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtempDisposableSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { omit } from "es-toolkit";
 import { PROBE_MODEL } from "../../../src/profile/store/records.ts";
@@ -18,11 +21,13 @@ import {
   cellsOf,
   pinnedModels,
 } from "../../helpers/repo/pins.ts";
+import { HOLDING, INSPECTED, LACKING, PULLED } from "../../sandbox/fence/select/fixtures.ts";
 import { PINS } from "./tier.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
 const TIER = join(import.meta.dir, "tier.ts");
+const FIXTURES = join(import.meta.dir, "..", "..", "sandbox", "fence", "select", "fixtures.ts");
 // The first pin stands in for the subject where none is named, so the printed cells are one pin's either way.
 const FIRST = PINS[0]?.plugin.name ?? "";
 const PRINT = [
@@ -32,16 +37,38 @@ const PRINT = [
   "console.log(JSON.stringify([...settled, tier.cellRuns(pin)]));",
 ].join(" ");
 
+// The tier's fence called three times with a docker stub at the first argument: its store holds the image on the
+// first two calls and lacks it on the third. The stub runs no control, so each call ends in the pick's refusal,
+// printed.
+const FENCED = [
+  `const { stubRuntime } = await import(${JSON.stringify(FIXTURES)});`,
+  `const { tierFence } = await import(${JSON.stringify(TIER)});`,
+  "const refusals = [];",
+  `for (const store of ${JSON.stringify([HOLDING, HOLDING, LACKING])}) {`,
+  '  stubRuntime(process.argv[1], "docker", store);',
+  "  try { await tierFence(); refusals.push(null); } catch (error) { refusals.push(error.message); }",
+  "}",
+  "console.log(JSON.stringify(refusals));",
+].join(" ");
+
 // The selectors a release job sets, cleared before each case's own, so the case reads what it set and not the job's
 // (a string job's run carried into the probe-name case once).
 const SELECTORS = [...Object.values(CELL_VARIABLES), "VERBATIM_E2E_FENCE"];
 
-// The module loaded in a child under `env` over the launcher's less the selectors, printing the fence choice, the
-// subject, the run and the provider it settled, and the cells of the subject's pin (the first pin's with no subject).
-function loaded(env: Readonly<Record<string, string>>): Promise<Collected> {
+// The module loaded in a child under `env` over the launcher's less the selectors, running `script` with `args`: by
+// default printing the fence choice, the subject, the run and the provider it settled, and the cells of the
+// subject's pin (the first pin's with no subject).
+function loaded(
+  env: Readonly<Record<string, string>>,
+  script = PRINT,
+  args: readonly string[] = [],
+): Promise<Collected> {
   const inherited = omit(process.env, SELECTORS);
 
-  return runCollected(["bun", "-e", PRINT], { cwd: process.cwd(), env: { ...inherited, ...env } });
+  return runCollected([process.execPath, "-e", script, ...args], {
+    cwd: process.cwd(),
+    env: { ...inherited, ...env },
+  });
 }
 
 // Every cell of a pin, what a run with no run named fans out into.
@@ -230,6 +257,27 @@ test(
     expect(JSON.parse(named.stdout)[0]).toBe("none");
     expect(wrong.code).not.toBe(0);
     expect(wrong.stderr).toContain("argument 'bogus' is invalid");
+  },
+  CLI_CAP,
+);
+
+// The image fetch reads the runtime's store and pulls only when the store lacks the image; wrapped in the one once
+// with the pick, a second call in the process never read the store again, and a pull an emptied store needed was
+// skipped. The one pick shows as the stub's one `run` line, the control's, its arguments the fence's own.
+test(
+  "the tier's fence fetches the image on every call and picks the backend once: a store holding the image is inspected on each call, and one lacking it on a later call is pulled into",
+  async () => {
+    using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
+    const run = await loaded({ PATH: bin.path, VERBATIM_E2E_FENCE: "container" }, FENCED, [
+      bin.path,
+    ]);
+
+    expect([run.stderr, run.code]).toEqual(["", 0]);
+    expect(JSON.parse(run.stdout)).toEqual(
+      Array.from({ length: 3 }, () => expect.stringMatching(/^--fence container: /)),
+    );
+    const logged = readFileSync(join(bin.path, "docker.log"), "utf8").replace(/^run .*$/gm, "run");
+    expect(logged).toBe(`${INSPECTED}${INSPECTED}run\n${INSPECTED}${PULLED}`);
   },
   CLI_CAP,
 );
