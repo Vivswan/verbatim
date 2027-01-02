@@ -73,6 +73,7 @@ import {
   type StoreRow,
   SYNTHETIC_KIND,
 } from "../harness/records.ts";
+import { gitRule } from "../launch/git.ts";
 import { shellRule } from "../launch/shell.ts";
 import { type AgentListing, agentListingOf, CONFIG_AGENTS_DIR } from "../listings/agents.ts";
 import {
@@ -423,8 +424,8 @@ export const DECLARED_SLOTS: readonly SlotName[] = [
   "token-budget",
 ];
 
-/** The plug-in's own reading of a slot: the shell as claude-code picks it (`shellRule`), the shared rules for the rest. */
-export const OWN_SLOT_RULES = { shell: shellRule } as const;
+/** The plug-in's own reading of a slot: the shell as claude-code picks it (`shellRule`), the git line as it stats the `.git` entry (`gitRule`), the shared rules for the rest. */
+export const OWN_SLOT_RULES = { shell: shellRule, git: gitRule } as const;
 
 // The environment piece's listing of the current line's model ids, each quoted after its name (`Model IDs - Fable
 // 5.2: 'claude-fable-5-2', Opus 5.6: 'claude-opus-5-6', ...` at 2.1.358): the harness's own prose, where a build
@@ -464,7 +465,7 @@ export function slotSite(name: SlotName, value: string): SlotSites {
   return label === undefined ? [own] : [{ before: label, text: value }];
 }
 
-// The rules the derive fills by: the shared ones, the shell's the plug-in's own, so a refusal names its reading.
+// A missing slot names the rule the plug-in uses to read it.
 const RULES = rulesOf({ slots: DECLARED_SLOTS, slotSite, slotRules: OWN_SLOT_RULES });
 
 /** How the harness meets a turn: a session it has not written yet or one verbatim wrote, a turn after its own compaction with no snapshot row since the boundary, or one more turn. */
