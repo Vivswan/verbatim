@@ -1125,7 +1125,7 @@ test("a regular file at .claude/rules holds no rules, and a directory named CLAU
 });
 
 // Store data is refused at the boundary, never healed: an instructions entry short of its three fields names
-// the row and the index, and a `files` field that is no list names the row.
+// the row and the deepest field at fault, and a `files` field that is no list names the row and the field.
 test("a stored instructions entry without its content, or a files field that is no list, refuses by the row's uuid", async () => {
   await withScratch(async (home) => {
     const placement = placed(home, ELSEWHERE, PROJECT_FILE);
@@ -1134,12 +1134,12 @@ test("a stored instructions entry without its content, or a files field that is 
       withFiles([STORED_PROJECT, { path: "/home/example/x.md", type: "User" }]),
     );
     expect(() => derivedAt(short, placement)).toThrow(
-      /instructions row [0-9a-f-]+ stores an entry at index 1/,
+      /instructions row [0-9a-f-]+: files\[1\]\.content: a required property/,
     );
 
     const bad = await written(home, withFiles("bad"));
     expect(() => derivedAt(bad, placement)).toThrow(
-      /instructions row [0-9a-f-]+ stores files that are no list/,
+      /instructions row [0-9a-f-]+: files: must be array/,
     );
   });
 });
@@ -1295,14 +1295,14 @@ test.each<{ name: string; files: JsonValue; snapshot: JsonObject; tree: Files; r
     files: [STORED_PROJECT],
     snapshot: { additionalWorkingDirectories: "/home/example/other" },
     tree: PROJECT_FILE,
-    refused: /additionalWorkingDirectories is not a list of strings/,
+    refused: /additionalWorkingDirectories: must be array/,
   },
   {
     name: "a snapshot storing the worktree flag as no boolean",
     files: [STORED_PROJECT],
     snapshot: { isWorktree: "true" },
     tree: PROJECT_FILE,
-    refused: /isWorktree is not a boolean/,
+    refused: /isWorktree: must be boolean/,
   },
 ])("unmeasured, refused by name: $name", async ({ files, snapshot, tree, refused }) => {
   await withScratch(async (home) => {

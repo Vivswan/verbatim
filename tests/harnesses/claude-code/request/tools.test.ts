@@ -465,7 +465,7 @@ test("the identity block is the latest prompt_snapshot row's cliPrefix where it 
 
     expect(() =>
       derive(planted(read, snapshotKeys(latest, "cliPrefix"), 7), { type: "compact" }),
-    ).toThrow("cliPrefix that is no string");
+    ).toThrow("cliPrefix: must be string");
   });
 });
 

@@ -680,7 +680,7 @@ test("a user turn after the harness's own boundary under another model string se
       snapshot: { ...matchingRow.snapshot, isWorktree: "true" },
     };
     expect(() => systemOf(withRows(stored, [malformedRow]), {})).toThrow(
-      "isWorktree is not a boolean",
+      "isWorktree: must be boolean",
     );
   });
 });

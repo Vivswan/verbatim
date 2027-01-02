@@ -7,7 +7,9 @@
 // `toolSetOf` the set a stored tool reference is held to. The deny rules whose effect no capture measured refuse
 // here by file. A row without ToolSearch turns tool search off, and the list goes inline (`inlineTools`).
 
-import { difference, differenceBy, partition, uniq } from "es-toolkit";
+import type { SchemaObject } from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
+import { compact, difference, differenceBy, memoize, partition, uniq } from "es-toolkit";
 import type {
   OutputContentPart,
   Step,
@@ -18,6 +20,7 @@ import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/j
 import type { Turn } from "../../contract/records/records.ts";
 import { compareListedNames, INLINE_TOOLS_MEMBER } from "../harness/records.ts";
 import type { AdmittedStep, AdmittedTrajectory } from "../session/admitted.ts";
+import { faultText, reportedFault } from "../store/schema.ts";
 import {
   isMcpName,
   type McpName,
@@ -49,6 +52,40 @@ const DEFER_LOADING = "defer_loading";
 
 // The snapshot row's `systemPrompt` sections join as the prompt block's blank lines (measured on fifteen sections).
 const SECTION_SEPARATOR = "\n\n";
+
+// The row's fields the resume replays, at the shapes the harness writes them in, a tool entry ROW_ENTRY's apart.
+const SNAPSHOT_ROW: SchemaObject = {
+  type: "object",
+  properties: {
+    systemPrompt: { type: "array", items: { type: "string" } },
+    cliPrefix: { type: "string" },
+    tools: { type: "array" },
+  },
+  required: ["systemPrompt"],
+};
+
+// A row's tool entry: a whole wire definition under `schema`, a name and an `input_schema` (`rowEntryOf`).
+const ROW_ENTRY: SchemaObject = {
+  type: "object",
+  properties: {
+    schema: {
+      type: "object",
+      properties: { name: { type: "string" }, input_schema: { type: "object" } },
+      required: ["name", "input_schema"],
+    },
+  },
+  required: ["schema"],
+};
+
+// The validators are compiled on the first snapshot row read, so the CLI starts without them.
+const snapshotValidators = memoize(() => {
+  const ajv = new Ajv2020({ strict: true });
+
+  return {
+    row: ajv.compile<SnapshotRow>(SNAPSHOT_ROW),
+    entry: ajv.compile<RowEntryShape>(ROW_ENTRY),
+  };
+});
 
 // The tools whose bare deny rule does more or less than remove the tool, so the derive refuses them (GAPS
 // `settings-files`): Read took the CLAUDE.md reminder with it in the one capture; ToolSearch's removal loads the MCP
@@ -148,24 +185,33 @@ interface RowEntry {
   readonly keyed: boolean;
 }
 
-// A snapshot row's tool entry: its wire definition under `schema`, which is what the harness replays (a marked inner
-// description and an added schema property came back; the outer `description` did not), and its `server` key, any
-// string, which a harness-written MCP entry carries. A definition without its `input_schema` would render as a tool
-// with no parameters, so it is none.
+/** The latest snapshot row's replayed fields, as the shape read has them (`SNAPSHOT_ROW`). */
+interface SnapshotRow {
+  readonly systemPrompt: readonly string[];
+  readonly cliPrefix?: string;
+  readonly tools?: readonly JsonValue[];
+}
+
+/** A row's tool entry as the shape read has it (`ROW_ENTRY`): a whole definition under `schema`, and `server` as written, any string a harness-written MCP entry's. */
+interface RowEntryShape {
+  readonly schema: NamedTool & { readonly input_schema: JsonObject };
+  readonly server?: JsonValue;
+}
+
+// A snapshot row's tool entry as the harness replays it: the wire definition under `schema` (a marked inner
+// description and an added schema property came back; the outer `description` did not). An entry out of
+// `ROW_ENTRY`'s shape is none, since a definition without its `input_schema` would render as a tool with no
+// parameters; `snapshotOf` refuses the row for it.
 function rowEntryOf(tool: JsonValue): RowEntry | undefined {
-  if (!isJsonObject(tool)) return undefined;
+  const entry: unknown = tool;
+  if (!snapshotValidators().entry(entry)) return undefined;
 
-  const { schema, server } = tool;
-  if (schema === undefined || !isNamedTool(schema) || !isJsonObject(schema.input_schema)) {
-    return undefined;
-  }
-
-  return { definition: schema, keyed: typeof server === "string" };
+  return { definition: entry.schema, keyed: typeof entry.server === "string" };
 }
 
 function refuseSnapshotShape(what: string): never {
   throw new Error(
-    `the session's latest ${SNAPSHOT_KIND} row carries ${what}, so it does not read as one; what the harness sends for such a row is unmeasured (GAPS prompt-snapshot); run with --live`,
+    `the session's latest ${SNAPSHOT_KIND} row does not read as one (${what}); what the harness sends for such a row is unmeasured (GAPS prompt-snapshot); run with --live`,
   );
 }
 
@@ -231,12 +277,11 @@ function mcpToolsOf(entries: readonly RowEntry[], servers: McpServers): PartedTo
  * one of `REPLAYED_PREFIXES`, and its `tools`, where the row carries them, as the tool definitions. None for a
  * session without such a row (one verbatim wrote, or the turn after the harness's own compaction), whose prompt
  * and tools the harness builds afresh, as the profile's.
- * A row whose sections are not strings, whose cliPrefix is no string, or whose tools carry no whole definition,
- * is refused: the binary carries a refusal for a row that does not read as one, and what it sends then is
- * unmeasured beyond the numeric cliPrefix case (a number drew its own sentence and prompt, the row dropped
- * whole). The row's MCP entries are parted off, kept or dropped by `mcpToolsOf`, the config file's `servers` read
- * among them. A row naming the placeholder, which the harness adds itself, refuses before either tool list is
- * composed from the row.
+ * A row out of `SNAPSHOT_ROW`'s shape, or with a tool entry out of `ROW_ENTRY`'s, is refused: the binary carries a
+ * refusal for a row that does not read as one, and what it sends then is unmeasured beyond the numeric cliPrefix
+ * case (a number drew its own sentence and prompt, the row dropped whole). The row's MCP entries are parted off,
+ * kept or dropped by `mcpToolsOf`, the config file's `servers` read among them. A row naming the placeholder, which
+ * the harness adds itself, refuses before either tool list is composed from the row.
  */
 export function snapshotOf(
   trajectory: TrajectoryWithSteps,
@@ -245,33 +290,24 @@ export function snapshotOf(
   const latest = attachmentsOf(sinceCompaction(trajectory.steps), SNAPSHOT_KIND).at(-1);
   if (latest === undefined) return undefined;
 
-  const sections = latest.systemPrompt;
-  if (
-    !Array.isArray(sections) ||
-    !sections.every((section): section is string => typeof section === "string")
-  ) {
-    refuseSnapshotShape("no systemPrompt list of strings");
-  }
+  const { row } = snapshotValidators();
+  const value: unknown = latest;
+  if (!row(value)) refuseSnapshotShape(faultText(reportedFault(row.errors, value)));
 
-  const { cliPrefix } = latest;
-  if (cliPrefix !== undefined && typeof cliPrefix !== "string") {
-    refuseSnapshotShape("a cliPrefix that is no string");
-  }
-
-  const prompt = sections.join(SECTION_SEPARATOR);
+  const { systemPrompt, cliPrefix, tools } = value;
+  const prompt = systemPrompt.join(SECTION_SEPARATOR);
   const prefix =
     cliPrefix !== undefined && REPLAYED_PREFIXES.has(cliPrefix) ? cliPrefix : undefined;
-  const { tools } = latest;
   // An empty list reads as no tools: the string's own, tool search on (a hand-authored row under fable).
-  if (tools === undefined || (Array.isArray(tools) && tools.length === 0)) {
+  if (tools === undefined || tools.length === 0) {
     return { prompt, prefix, tools: undefined, mcp: [], servers: new Set(), dropped: new Set() };
   }
 
-  const entries = Array.isArray(tools) ? tools.map(rowEntryOf) : [];
-  const read = entries.filter((entry): entry is RowEntry => entry !== undefined);
-  if (!Array.isArray(tools) || read.length !== entries.length) {
+  const entries = tools.map(rowEntryOf);
+  const read = compact(entries);
+  if (read.length !== entries.length) {
     refuseSnapshotShape(
-      "tools without a whole definition under schema (a name and an input_schema)",
+      "tools without a whole definition under schema, a name and an input_schema",
     );
   }
   if (read.some(({ definition }) => definition.name === DEFERRED_TOOL_PLACEHOLDER)) {

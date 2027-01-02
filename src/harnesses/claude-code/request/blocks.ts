@@ -10,8 +10,10 @@
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import type { SchemaObject } from "ajv";
+import Ajv2020 from "ajv/dist/2020.js";
 import { projectPathToHash } from "cc-session-io";
-import { difference } from "es-toolkit";
+import { difference, memoize, pick } from "es-toolkit";
 import type { Nodes } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import stripBom from "strip-bom";
@@ -34,6 +36,7 @@ import { claimedPath, type Placement } from "../../contract/records/records.ts";
 import { type Block, PROJECTS_DIR, type StoreRow } from "../harness/records.ts";
 import { FRONTMATTER } from "../listings/frontmatter.ts";
 import { recordedBlocksOf, resultIdsOf } from "../store/retained.ts";
+import { faultText, reportedFault } from "../store/schema.ts";
 import { type AttributionStrings, type RequestSettings, refusedBy } from "./settings.ts";
 
 const REMINDER_OPEN = "<system-reminder>\n";
@@ -113,6 +116,48 @@ const WORKTREE_LINES: readonly string[] = [
 ];
 const WORKTREE_GONE_LINE = " - The primary working directory is no longer a git worktree.";
 const WORKTREE_FIELD = "isWorktree";
+
+// The fields of a stored instruction entry: the schema's required keys, and the three the derive keeps of an entry.
+const STORED_FILE_KEYS = ["path", "type", "content"] as const;
+
+// An instructions row's `files` as the store's row shape has them, each entry its three fields (the record schema leaves an attachment open).
+const STORED_FILES: SchemaObject = {
+  type: "object",
+  properties: {
+    files: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          type: { type: "string" },
+          content: { type: "string" },
+        },
+        required: [...STORED_FILE_KEYS],
+      },
+    },
+  },
+};
+
+// The environment snapshot's launch fields, neither required: the hand-authored fixtures of earlier versions have none.
+const LAUNCH_FIELDS: SchemaObject = {
+  type: "object",
+  properties: {
+    [DIRECTORIES_FIELD]: { type: "array", items: { type: "string" } },
+    [WORKTREE_FIELD]: { type: "boolean" },
+  },
+};
+
+// The validators are compiled on the first row read, so the CLI starts without them.
+const rowValidators = memoize(() => {
+  const ajv = new Ajv2020({ strict: true });
+
+  return {
+    files: ajv.compile<StoredFiles>(STORED_FILES),
+    launch: ajv.compile<LaunchFields>(LAUNCH_FIELDS),
+  };
+});
+
 // The notification a resume sends for the background agents the rows launched and never heard back from (fenced
 // captures of 2.1.353 under fable, one and two agents): the harness's preamble on every background-task event, then
 // the task notification naming each agent; the newline past the reminder's close is the seam the turn's text puts on
@@ -891,36 +936,30 @@ export interface StoredInstructionsRow {
   readonly files: unknown;
 }
 
+/** The row's `files` as the shape read has them (`STORED_FILES`). */
+interface StoredFiles {
+  readonly files?: readonly StoredInstruction[];
+}
+
 /**
  * The stored instruction files a row's `files` list holds, in the row's order, each one the derive can answer
- * for; store data is refused at this boundary, never healed, so an entry short of a path, a type, or a content
- * refuses by the row and its index.
+ * for; store data is refused at this boundary, never healed, so a list out of shape refuses by the row and the
+ * deepest field at fault.
  *
- * @throws {Error} an entry out of shape, a stored file of a type the derive does not lay, one stored twice, or a
+ * @throws {Error} the files out of shape, a stored file of a type the derive does not lay, one stored twice, or a
  *   stored CLAUDE.md that imports a file
  */
 export function storedInstructions(row: StoredInstructionsRow): StoredInstruction[] {
-  if (row.files === undefined) return [];
-  if (!Array.isArray(row.files)) {
+  const { files } = rowValidators();
+  const value: unknown = row;
+  if (!files(value)) {
     throw new Error(
-      `the session's instructions row ${row.uuid ?? "(no uuid)"} stores files that are no list, which the store's row shape requires`,
+      `the session's instructions row ${row.uuid ?? "(no uuid)"}: ${faultText(reportedFault(files.errors, value))}, outside the store's row shape`,
     );
   }
 
-  const stored = row.files.map((file, index): StoredInstruction => {
-    if (
-      !isJsonObject(file) ||
-      typeof file.path !== "string" ||
-      typeof file.type !== "string" ||
-      typeof file.content !== "string"
-    ) {
-      throw new Error(
-        `the session's instructions row ${row.uuid ?? "(no uuid)"} stores an entry at index ${index} without a path, a type, and a content, which the store's row shape requires`,
-      );
-    }
-
-    return { path: file.path, type: file.type, content: file.content };
-  });
+  // The three fields alone: a key the harness adds beside them stays out of the derive's record.
+  const stored = (value.files ?? []).map((file) => pick(file, STORED_FILE_KEYS));
   checkStored(stored);
   for (const file of stored) {
     if (file.type !== MEMORY_TYPE && importsAnother(file.content)) refuseImport(file.path);
@@ -1205,38 +1244,17 @@ export interface LaunchEnvironment {
   readonly directories: readonly string[];
 }
 
+/** The environment snapshot's launch fields as the shape read has them (`LAUNCH_FIELDS`). */
+interface LaunchFields {
+  readonly [DIRECTORIES_FIELD]?: readonly string[];
+  readonly [WORKTREE_FIELD]?: boolean;
+}
+
 // A snapshot field as the environment block prints it: a boolean as `true` or `false`, a string as it is.
 function printed(value: unknown): string | undefined {
   if (typeof value === "boolean") return String(value);
 
   return typeof value === "string" ? value : undefined;
-}
-
-// The additional working directories the snapshot stores, the harness's own list of strings; none where the row
-// has no field, as the hand-authored fixtures of earlier versions have none.
-function storedDirectories(snapshot: JsonObject): string[] {
-  const stored = snapshot[DIRECTORIES_FIELD];
-  if (stored === undefined) return [];
-  if (!Array.isArray(stored) || !stored.every((entry) => typeof entry === "string")) {
-    refuseResume(
-      `the session's environment row's ${DIRECTORIES_FIELD} is not a list of strings, which no capture wrote`,
-    );
-  }
-
-  return stored;
-}
-
-// The worktree flag the snapshot stores, the harness's own boolean; none where the row has no field.
-function storedWorktree(snapshot: JsonObject): boolean | undefined {
-  const stored = snapshot[WORKTREE_FIELD];
-  if (stored === undefined) return undefined;
-  if (typeof stored !== "boolean") {
-    refuseResume(
-      `the session's environment row's ${WORKTREE_FIELD} is not a boolean, which no capture wrote`,
-    );
-  }
-
-  return stored;
 }
 
 /** Where the launch's lines go in the environment piece: the piece with the worktree lines it carried taken out, and the splices that put the launch's lines around its git line. */
@@ -1298,8 +1316,15 @@ export function environmentChange(
   slots: SlotValues,
   directories: readonly string[],
 ): EnvironmentChange | undefined {
-  const stored = storedDirectories(snapshot);
-  const worktree = storedWorktree(snapshot);
+  const { launch } = rowValidators();
+  const value: unknown = snapshot;
+  if (!launch(value)) {
+    refuseResume(
+      `the session's environment row's ${faultText(reportedFault(launch.errors, value))}, which no capture wrote`,
+    );
+  }
+
+  const { [DIRECTORIES_FIELD]: stored = [], [WORKTREE_FIELD]: worktree } = value;
 
   const now: Readonly<Record<string, string | undefined>> = {
     workingDirectory: workspace,

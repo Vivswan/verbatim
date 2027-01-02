@@ -53,16 +53,20 @@ export function faultText(fault: Fault): string {
 }
 
 /**
- * The deepest reported field of `value` out of the shape of `definition`, by its name under the schema's `$defs`
- * (`entries[0].row.uuid`, with `must be string` said of it), or the saying alone of the value itself; nothing when it
- * fits.
+ * The fault a validator's `errors` report on `value`: the deepest reported field (`entries[0].row.uuid`, with
+ * `must be string` said of it), or the saying alone of the value itself where none is reported.
  */
+export function reportedFault(errors: ValidateFunction["errors"], value: unknown): Fault {
+  const error = deepestError(errors);
+  if (error === undefined) return { field: "", said: "does not fit the record" };
+
+  return errorFault(error, value);
+}
+
+/** The fault of `value` against the shape of `definition`, by its name under the schema's `$defs`; nothing when it fits. */
 export function faultOf(definition: string, value: unknown): Fault | undefined {
   const validate = validatorOf(definition);
   if (validate(value)) return undefined;
 
-  const error = deepestError(validate.errors);
-  if (error === undefined) return { field: "", said: "does not fit the record" };
-
-  return errorFault(error, value);
+  return reportedFault(validate.errors, value);
 }
