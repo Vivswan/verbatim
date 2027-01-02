@@ -35,7 +35,17 @@ function found(tree: string): Repository {
   return repository;
 }
 
-test("a linked worktree's HEAD and index are its own while its refs and objects are the common directory's: the library resolves the worktree's branch through the placed reads", async () => {
+// The reader's index entries in `git ls-files --stage`'s rows.
+async function stagesOf(repository: Repository): Promise<string[][]> {
+  return (await indexEntriesOf(repository)).map((entry) => [
+    entry.mode.toString(8),
+    entry.oid,
+    String(entry.stage),
+    entry.path,
+  ]);
+}
+
+test("a linked worktree's HEAD and index are its own while its refs and objects are the common directory's: the library resolves the worktree's branch, its commit, and its staged entries through the placed reads", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-git-layout-"));
   const { repository, linked, env, git: run } = scratchRepositories(scratch.path);
   run("-C", linked, "checkout", "-q", "-b", "side");
@@ -53,6 +63,9 @@ test("a linked worktree's HEAD and index are its own while its refs and objects 
     "-m",
     "side",
   );
+  // Staged in the worktree and not committed: an entry its own index holds and the main checkout's does not.
+  writeFileSync(join(linked, "staged.txt"), "staged\n");
+  run("-C", linked, "add", "staged.txt");
   const worktree = found(linked);
   expect(worktree.own).not.toBe(worktree.common);
 
@@ -72,6 +85,9 @@ test("a linked worktree's HEAD and index are its own while its refs and objects 
   );
   const commit = await git.readCommit({ fs, gitdir: worktree.own, oid: head });
   expect(commit.commit.message.trim()).toBe("side");
+  expect(listedStages(linked, env)).not.toEqual(listedStages(repository, env));
+  expect(await stagesOf(worktree)).toEqual(listedStages(linked, env));
+  expect(await stagesOf(main)).toEqual(listedStages(repository, env));
 });
 
 test(
@@ -89,13 +105,7 @@ test(
     chmodSync(join(repository, "run.sh"), 0o755);
     run("-C", repository, "add", ".");
     run("-C", repository, ...identity, "commit", "-q", "-m", "base");
-    const read = async (): Promise<string[][]> =>
-      (await indexEntriesOf(found(repository))).map((entry) => [
-        entry.mode.toString(8),
-        entry.oid,
-        String(entry.stage),
-        entry.path,
-      ]);
+    const read = (): Promise<string[][]> => stagesOf(found(repository));
     expect(await read()).toEqual(listedStages(repository, env));
 
     writeFileSync(join(repository, "promised.txt"), "later\n");
