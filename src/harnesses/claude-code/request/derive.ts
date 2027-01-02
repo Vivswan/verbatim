@@ -31,7 +31,7 @@
 
 import { resolve } from "node:path";
 import { projectPathToHash } from "cc-session-io";
-import { difference, partition, union, uniqBy } from "es-toolkit";
+import { difference, partition, union } from "es-toolkit";
 import { markedContent, rootTrajectory, stepIdAt } from "../../../atif/document/model.ts";
 import type { Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import { userGitPaths } from "../../../git/config.ts";
@@ -85,8 +85,8 @@ import {
 } from "../listings/skills.ts";
 import type { AdmittedDocument, AdmittedTrajectory } from "../session/admitted.ts";
 import { sessionIdOf } from "../session/locate.ts";
-import { admitted, type FileRows, mainFileRows } from "../session/write.ts";
-import { recordOf, recordOfAction, resultBlocksOf, rowKindOf } from "../store/retained.ts";
+import { admitted, type FileRows, firstAnswers, mainFileRows } from "../session/write.ts";
+import { recordOf, recordOfAction, rowKindOf } from "../store/retained.ts";
 import { firstChainRow, lastRowEffort } from "../store/rows.ts";
 import { strings } from "../store/tasks.ts";
 import {
@@ -2225,16 +2225,6 @@ export function placementPaths(placement: Placement): readonly HomePath[] {
       (path) => ({ root: "userHome", path }) as const,
     ),
   ];
-}
-
-// The block the harness answers each call with on resume: the first result row in the written file for the call,
-// on the chain or off (GAPS forked-chain), read off the rows the writer emits as the harness reads the file.
-function firstAnswers(rows: readonly StoreRow[]): ReadonlyMap<string, Block> {
-  return new Map(
-    uniqBy(rows.flatMap(resultBlocksOf), (block) => block.tool_use_id).flatMap((block) =>
-      typeof block.tool_use_id === "string" ? [[block.tool_use_id, block] as const] : [],
-    ),
-  );
 }
 
 // A session in auto mode refuses before anything is composed (GAPS `auto-mode-request`).

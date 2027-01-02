@@ -19,6 +19,17 @@ import { reminder } from "../request/blocks.ts";
 // The member holding a turn's results and the rows the harness renders after them (GAPS `result-reminders`).
 const RESULT_REMINDERS_MEMBER = "result-reminders";
 
+// The member holding a Bash output past the harness's limit (GAPS `persisted-output`).
+const LONG_OUTPUT_MEMBER = "long-output";
+
+// A Bash output past the 30,000-byte limit, ten bytes a line: the writer saves it beside the session and stores
+// the persisted block, which the live resume sends as stored, so the build pins the cut, the note and the path.
+const LONG_OUTPUT_LINES = 3100;
+const LONG_OUTPUT_TEXT = Array.from(
+  { length: LONG_OUTPUT_LINES },
+  (_line, index) => `note ${String(index + 1).padStart(4, "0")}`,
+).join("\n");
+
 // The identity every planted row carries; the writer rechains the row and gives it the session's own. The build
 // resumes a member headless (`-p`), whose rows the harness stamps `sdk-cli`; the derive reads the entrypoint back
 // off the rows into the billing metadata, so a planted row says what the live rows say.
@@ -216,8 +227,28 @@ export const RESULT_REMINDERS: SuiteMembers[string] = {
   turn: { type: "user", text: "Which note is longest?" },
 };
 
+/** One Bash result past the limit, written persisted, so the live resume pins that the block goes out as stored. */
+export const LONG_OUTPUT: SuiteMembers[string] = {
+  trajectory: rowTimed(
+    document("probe-long-output", [
+      userStep("Number the notes."),
+      agentStep("Numbering them.", [
+        toolAction(
+          "call-1",
+          "Bash",
+          { command: `seq -f 'note %04g' ${LONG_OUTPUT_LINES}`, description: "Number the notes" },
+          LONG_OUTPUT_TEXT,
+        ),
+      ]),
+      agentStep("Numbered."),
+    ]),
+  ),
+  turn: { type: "user", text: "How many notes are there?" },
+};
+
 /** The plug-in's members by name, in the order a build runs them after the shared budget. */
 export const suite: SuiteMembers = {
   [INLINE_TOOLS_MEMBER]: INLINE_TOOLS,
   [RESULT_REMINDERS_MEMBER]: RESULT_REMINDERS,
+  [LONG_OUTPUT_MEMBER]: LONG_OUTPUT,
 };

@@ -10,7 +10,7 @@
 // steps not yet settled, the side rows waiting for the next chain row, and the bytes its images name; the whole
 // document only where a caller folds the stream.
 
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { omit } from "es-toolkit";
 import {
@@ -31,6 +31,7 @@ import {
   verbatimExtension,
 } from "../../../atif/document/records.ts";
 import { endAfter } from "../../../atif/v2/hydrate.ts";
+import { isFileSync } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import type {
   SessionDocument,
@@ -80,7 +81,8 @@ import {
 import { type Line, readJson, readRows, StoreError, type Where, whereOf } from "../store/rows.ts";
 import { faultOf } from "../store/schema.ts";
 import { countsOf } from "./counts.ts";
-import { locate } from "./locate.ts";
+import { locate, toolResultsDir } from "./locate.ts";
+import { CUT_TOOL, persistedPathOf } from "./output-cut.ts";
 
 const SUBAGENT_REASON = "subagent";
 
@@ -91,6 +93,8 @@ const SUBAGENT_REASON = "subagent";
 interface Source {
   readonly file: string;
   readonly path: string;
+  /** The folder of the session's persisted outputs (toolResultsDir), the main file's for a sidechain too. */
+  readonly persisted: string;
   readonly sessionId: string;
   readonly trajectoryId: string;
   readonly version: string;
@@ -288,6 +292,7 @@ function stepOfAgent(draft: AgentDraft): Step {
  */
 class Builder {
   readonly #file: string;
+  readonly #persisted: string;
   readonly #dead: ReadonlySet<number>;
   readonly #settled: ReadonlyMap<number, number>;
   readonly #drafts: Draft[] = [];
@@ -305,8 +310,14 @@ class Builder {
   #count = 0;
   #opened = 0;
 
-  constructor(file: string, dead: ReadonlySet<number>, settled: ReadonlyMap<number, number>) {
+  constructor(
+    file: string,
+    persisted: string,
+    dead: ReadonlySet<number>,
+    settled: ReadonlyMap<number, number>,
+  ) {
     this.#file = file;
+    this.#persisted = persisted;
     this.#dead = dead;
     this.#settled = settled;
   }
@@ -492,9 +503,18 @@ class Builder {
       throw new StoreError(where, { rule: "result-after-blocks" });
     }
 
+    // The digest is over the results as this reader gives them, a persisted output restored whole where its file
+    // stands, so the writer tells an edit past the block's preview from the output as recorded.
+    const restored = results.map((block) => {
+      const content = block.content as string | readonly Block[] | undefined;
+      const cut = typeof content === "string" && this.#callName(block.tool_use_id) === CUT_TOOL;
+      const text = cut ? this.#persistedOutput(content) : undefined;
+
+      return { block: text === undefined ? block : { ...block, content: text }, content, text };
+    });
     const entry = {
       ...this.#entry(withoutResultContent(row, results, rest), line),
-      digest: resultDigest(results),
+      digest: resultDigest(restored.map(({ block }) => block)),
     };
     let response: AgentDraft | undefined;
     for (const [index, block] of results.entries()) {
@@ -505,9 +525,11 @@ class Builder {
       }
 
       response = draft;
-      const content = block.content as string | readonly Block[] | undefined;
+      const { content, text } = restored[index] ?? { content: undefined, text: undefined };
       const output =
-        content === undefined ? [] : (this.#take(partsOfContent(content)) as OutputContentPart[]);
+        content === undefined
+          ? []
+          : (this.#take(partsOfContent(text ?? content)) as OutputContentPart[]);
       draft.results.set(id, {
         ...(index === 0 ? { entry } : {}),
         line,
@@ -519,6 +541,30 @@ class Builder {
     }
 
     if (rest.length > 0) this.#addTurn(row, rest, tailExtension(row), line);
+  }
+
+  // The tool the last draft making `id` called it by; the harness persists a Bash result alone, so only its block
+  // is read back from the file (#persistedOutput), another tool's text of that shape standing as stored.
+  #callName(id: unknown): string | undefined {
+    if (typeof id !== "string") return undefined;
+
+    for (const reads of this.#byCall.get(id)?.runs.values() ?? []) {
+      const call = reads.find(({ action }) => action?.action_id === id)?.action;
+      if (call !== undefined) return call.name;
+    }
+
+    return undefined;
+  }
+
+  // The output a persisted block stands for (GAPS `persisted-output`): the file's text where the file stands beside
+  // the session, else nothing, the block's own text being all the session holds once the file is gone.
+  #persistedOutput(content: string): string | undefined {
+    const named = persistedPathOf(content);
+    if (named === undefined) return undefined;
+
+    const file = join(this.#persisted, basename(named));
+
+    return isFileSync(file) ? readFileSync(file, "utf8") : undefined;
   }
 
   // The response a result answers by the call it names: the one that made it, not yet answered. A second result
@@ -803,7 +849,7 @@ async function* stepsOf(
   seen?: (step: Step) => void,
 ): AsyncGenerator<Step, Trajectory> {
   const dead = scan.index.deadLines();
-  const builder = new Builder(source.path, dead, scan.index.settledLines(dead));
+  const builder = new Builder(source.path, source.persisted, dead, scan.index.settledLines(dead));
   // A row appended since the first pass is left for the next read, so both passes see one file.
   for await (const line of readRows(source.path)) {
     if (line.line > scan.lastLine) break;
@@ -888,7 +934,14 @@ async function* trajectoriesOf(
     session_id: sessionId,
     trajectory_id: sessionId,
     steps: stepsOf(
-      { file: basename(path), path, sessionId, trajectoryId: sessionId, version: first.version },
+      {
+        file: basename(path),
+        path,
+        persisted: toolResultsDir(path, sessionId),
+        sessionId,
+        trajectoryId: sessionId,
+        version: first.version,
+      },
       scan,
       blobs,
       (step) => main.seen(step),
@@ -909,6 +962,7 @@ async function* trajectoriesOf(
         {
           file: relative(dirname(path), file),
           path: file,
+          persisted: toolResultsDir(path, sessionId),
           sessionId,
           trajectoryId,
           version,

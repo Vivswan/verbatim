@@ -27,6 +27,7 @@ import {
   SYNTHETIC_KIND,
   SYNTHETIC_MODEL,
 } from "../harness/records.ts";
+import { outputCutOf } from "../session/output-cut.ts";
 import {
   type AnsweredCall,
   isNoticeStep,
@@ -39,6 +40,8 @@ import type { Faults, Walk } from "./identities.ts";
 import { REFUSED_STEP, type ResultStanding, type StepJudgment } from "./identities.ts";
 import {
   checkPart,
+  extrasStand,
+  goneOf,
   injectedLeft,
   judgedBySlot,
   judgedParts,
@@ -129,18 +132,11 @@ function checkAction(
   // rule of a written row holds that record, which goes by its path rather than in silence; an output given empty
   // is an empty result row, written as any.
   const standing = standingOutput(out, action, at, walk);
-  const answered = action.output !== undefined && (action.output.length === 0 || standing > 0);
-  if (!answered) {
-    for (const key of RESULT_FIELDS) {
-      if (action[key] !== undefined) refuseField(out, [...at, key], UNANSWERED_RESULT);
-    }
-    if (verbatimExtension("action", action)?.record !== undefined) {
-      refuseField(out, recordKeys(at), UNWRITTEN_RECORD);
-    }
-    const unanswered = omit(action, ["output", "errored", "end_time"]);
-
-    return { action: unanswered, entries: [] };
-  }
+  const measured = standing.length === 0 || measuredCut(out, action, at, walk, standing);
+  const answered =
+    action.output !== undefined &&
+    (action.output.length === 0 || (standing.length > 0 && measured));
+  if (!answered) return unansweredCall(out, action, at);
 
   const trusted = retained(out, action, "result", at, walk, (result) =>
     resultLineFault(action, result, response, answeredCalls),
@@ -149,6 +145,55 @@ function checkAction(
   if (action.errored === false) refuseField(out, [...at, "errored"], FALSE_FLAG);
 
   return { action, entries: record?.entries ?? [] };
+}
+
+// A call left without an output: its result fields and its record go by their paths, in the pass that left it,
+// the record whole over whatever a rule before named under it, and never claimed, so a tail naming its row is
+// refused in the same pass.
+function unansweredCall(out: Out, action: Action, at: readonly FieldKey[]): AnsweredCall {
+  for (const key of RESULT_FIELDS) {
+    if (action[key] !== undefined) refuseField(out, [...at, key], UNANSWERED_RESULT);
+  }
+  if (verbatimExtension("action", action)?.record !== undefined) {
+    refuseWhole(out, recordKeys(at), UNWRITTEN_RECORD);
+  }
+  const unanswered = omit(action, ["output", "errored", "end_time"]);
+
+  return { action: unanswered, entries: [] };
+}
+
+// A Bash output past the harness's limit is cut as measured (session/output-cut.ts) over the parts that stand, a
+// text part whose extras this pass took counting as bare; one whose stored form is unmeasured loses every standing
+// part whole by its path, which folds the call away as an output with no part left is. The cut reads the result
+// alone, never its record, so the verdict stands whatever the record rules after it decide.
+function measuredCut(
+  out: Out,
+  action: Action,
+  at: readonly FieldKey[],
+  walk: Walk,
+  standing: readonly number[],
+): boolean {
+  const output = action.output ?? [];
+  const parts = standing.flatMap((index) => {
+    const part = output[index];
+
+    return part === undefined ? [] : [part];
+  });
+  const [firstIndex] = standing;
+  const [first] = parts;
+  const bare =
+    parts.length === 1 &&
+    first?.type === "text" &&
+    firstIndex !== undefined &&
+    !extrasStand(first, [...at, "output", firstIndex], goneOf(out, walk))
+      ? first.text
+      : undefined;
+  const cut = outputCutOf(action.name, action.errored === true, bare ?? parts);
+  if (cut.kind !== "unmeasured") return true;
+
+  for (const index of standing) refuseWhole(out, [...at, "output", index], cut.why);
+
+  return false;
 }
 
 // A model is written by its name: one naming the synthetic model goes whole (the harness's own row, which the

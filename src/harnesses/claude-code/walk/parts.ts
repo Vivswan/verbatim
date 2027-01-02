@@ -372,14 +372,14 @@ export function refuseUncarriedMarks(
   }
 }
 
-// The parts of a call's output that stand: a marker read out of a tool_result goes whole, the rest go by their
-// block's rule. An output none of whose parts stands goes whole with the shared fold, leaving a call without one.
+// The parts of a call's output that stand, by index: a marker read out of a tool_result goes whole, the rest go by
+// their block's rule. An output none of whose parts stands goes whole with the shared fold, leaving a call without one.
 export function standingOutput(
   out: Out,
   action: Action,
   at: readonly FieldKey[],
   walk: Walk,
-): number {
+): number[] {
   const output: readonly ContentPart[] = action.output ?? [];
   const standing: number[] = [];
   for (const [index, part] of output.entries()) {
@@ -393,7 +393,7 @@ export function standingOutput(
   }
   refuseUncarriedMarks(out, output, standing, [...at, "output"], undefined);
 
-  return standing.length;
+  return standing;
 }
 
 // The kind the harness injected the step's text as, as the writer will see it: off the text parts whose payload

@@ -9,10 +9,10 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { deleteInUnsafe, getInUnsafe, setInUnsafe } from "@thi.ng/paths";
-import { maxBy, memoize, pickBy } from "es-toolkit";
+import { maxBy, memoize, pickBy, uniqBy } from "es-toolkit";
 import { outputFileSync } from "fs-extra/esm";
 import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/records.ts";
 import type { Profile } from "../../../profile/store/records.ts";
@@ -77,6 +77,7 @@ import {
   recordedBlocks,
   recordedBlocksOf,
   recordOfTrajectory,
+  resultBlocksOf,
   rowKindOf,
   sideRowsOf,
   stepGroups,
@@ -87,6 +88,7 @@ import { replayTasks, taskDirectory, taskFiles } from "../store/tasks.ts";
 import { admission } from "../walk/walk.ts";
 import type {
   AdmittedCompaction,
+  AdmittedContent,
   AdmittedDocument,
   AdmittedResponse,
   AdmittedResult,
@@ -96,7 +98,8 @@ import type {
   AdmittedTurn,
 } from "./admitted.ts";
 import { COUNT_NAMES, type Counts, countsOf } from "./counts.ts";
-import { sessionIdOf, sessionPath } from "./locate.ts";
+import { PERSISTED_SUFFIX, sessionIdOf, sessionPath, toolResultsDir } from "./locate.ts";
+import { outputCutOf, persistedName, persistedText, recordedPersistedPath } from "./output-cut.ts";
 
 const RESPONSE_PREFIX = "msg_";
 
@@ -177,11 +180,21 @@ function liveChainRows(group: Emitted): Set<StoreRow> {
 interface Context {
   readonly sessionId: string;
   readonly cwd: string;
+  readonly home: string;
   readonly profile: Profile;
   readonly agentId: string | undefined;
 
   /** The turns read from the blocks after a result row's results, by the row each names as its tail; the row takes their blocks back (resultRow). */
   readonly tails: ReadonlyMap<string, AdmittedTurn>;
+
+  /** The persisted outputs the rows built so far name (cutContent), for writeSession to lay beside the session; shared by every file's context. */
+  readonly persisted: PersistedFile[];
+}
+
+/** A Bash output the rows name as saved beside the session: where it goes under the target home, and its raw text. */
+interface PersistedFile {
+  readonly path: string;
+  readonly text: string;
 }
 
 /** The writer's running state over one trajectory: the last row's time, for a row that brings none. */
@@ -546,30 +559,89 @@ function synthesizedAssistantRows(
   }));
 }
 
-// The harness keeps a tool's own result beside the block; a synthesized row keeps the result's text there.
-function resultText(action: Action): string {
-  const text = (action.output ?? [])
-    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-    .join("\n");
+// The harness keeps a tool's own structured copy of a result beside the block; a row written anew keeps the text
+// its block holds, `Error: ` first where the call errored, as the harness spells a failed call's copy.
+function toolUseResultOf(action: Action, written: AdmittedContent): string {
+  const text =
+    typeof written === "string"
+      ? written
+      : (action.output ?? [])
+          .flatMap((part) => (part.type === "text" ? [part.text] : []))
+          .join("\n");
 
   return action.errored === true ? `Error: ${text}` : text;
 }
 
+// The content a result writes: a Bash output past the harness's limit in the store's own cut (output-cut.ts), the
+// persisted file noted for writeSession under the session's own folder, a sidechain's too (GAPS `persisted-output`).
+// A row's copy names one file, the first result's, so that result keeps the recorded name and every other takes
+// the writer's own; the note names the path as recorded, which a resume sends as stored, and the file is laid under
+// the target home either way.
+function cutContent(
+  action: Action,
+  content: AdmittedContent,
+  row: StoreRow | undefined,
+  first: boolean,
+  context: Context,
+): AdmittedContent {
+  const recorded = recordedPersistedPath(row);
+  const cut = outputCutOf(action.name, action.errored === true, content);
+  if (cut.kind === "unmeasured")
+    throw new Error(`the walk admitted ${action.action_id}'s output: ${cut.why}`);
+  if (cut.kind === "whole") return content;
+  if (cut.kind === "errored") return cut.text;
+
+  const dir = toolResultsDir(
+    sessionPath(context.home, context.cwd, context.sessionId),
+    context.sessionId,
+  );
+  const own = join(dir, `${persistedName(action.action_id, context.agentId)}${PERSISTED_SUFFIX}`);
+  const named = first && recorded !== undefined ? recorded : own;
+  context.persisted.push({ path: join(dir, basename(named)), text: cut.text });
+
+  return persistedText(cut.note, named, cut.preview);
+}
+
+// The content each call a recorded row holds, by call id: as the walk admitted it (`cut` false), which the
+// record's digest is held against, or as the store cuts it (cutContent), which the row writes.
+function heldContents(
+  response: AdmittedResponse,
+  holds: readonly string[],
+  row: StoreRow,
+  context: Context,
+  cut: boolean,
+): ReadonlyMap<string, AdmittedContent> {
+  return new Map(
+    holds.flatMap((id, index) => {
+      const result = response.plan.results.find(({ action }) => action.action_id === id);
+      if (result === undefined) return [];
+
+      const content = cut
+        ? cutContent(result.action, result.content, row, index === 0, context)
+        : result.content;
+
+      return [[id, content] as const];
+    }),
+  );
+}
+
 // The result blocks a recorded result row writes back, by the plan (resultPlan): each call the row holds
 // (`holds`, in the row's order) over the block the record kept for it, with the result's content as the walk
-// admitted it.
+// admitted it and the store cuts it (`contents`).
 function recordedResults(
   response: AdmittedResponse,
   holds: readonly string[],
   places: ReadonlyMap<string, ResultPlace>,
+  contents: ReadonlyMap<string, AdmittedContent>,
 ): Block[] {
   return holds.flatMap((id) => {
     const result = response.plan.results.find(({ action }) => action.action_id === id);
     const template = places.get(id)?.template;
+    const content = contents.get(id);
 
-    return result === undefined || template === undefined
+    return result === undefined || template === undefined || content === undefined
       ? []
-      : [resultBlock(result.action, template, result.content)];
+      : [resultBlock(result.action, template, content)];
   });
 }
 
@@ -588,25 +660,33 @@ function resultRow(
   if (entry !== undefined) {
     const row = restored(entry, context);
     const message = isJsonObject(row.message) ? row.message : {};
-    const results = recordedResults(response, holds, response.plan.places);
-    const unchanged = entry.digest !== undefined && entry.digest === resultDigest(results);
+    const contents = heldContents(response, holds, row, context, true);
+    const results = recordedResults(response, holds, response.plan.places, contents);
+    // The record's digest is over the results as the reader gave them, a persisted output restored whole, so an
+    // edit past the preview, which leaves the block as it was, still replaces the harness's copy.
+    const given = heldContents(response, holds, row, context, false);
+    const unchanged =
+      entry.digest !== undefined &&
+      entry.digest === resultDigest(recordedResults(response, holds, response.plan.places, given));
     const tail = context.tails.get(String(row.uuid));
     const trailing = tail === undefined ? [] : blocksOfContent(tail.content);
+    const own = contents.get(action.action_id) ?? content;
 
     return {
       ...timed(row, at, chain),
       message: { ...message, content: [...results, ...trailing] },
-      ...(unchanged ? {} : { toolUseResult: resultText(action) }),
+      ...(unchanged ? {} : { toolUseResult: toolUseResultOf(action, own) }),
     };
   }
 
   const exemplar = exemplarOf(context, "tool_result");
   const message = isJsonObject(exemplar.message) ? exemplar.message : {};
+  const written = cutContent(action, content, undefined, true, context);
 
   return {
     ...identified(exemplar, context, chain, at),
-    message: { ...message, content: [resultBlock(action, undefined, content)] },
-    toolUseResult: resultText(action),
+    message: { ...message, content: [resultBlock(action, undefined, written)] },
+    toolUseResult: toolUseResultOf(action, written),
   };
 }
 
@@ -1339,13 +1419,25 @@ function composedUnder(
           efforts: file.efforts,
           fallback: lastRowEffort(file.rows) ?? control.effort,
         };
+  // The index hashes what the harness sent, so a result composes as the file answers its call: the cut block, not
+  // the output as admitted.
   const composed = composeMessages(trajectory, layoutOf(bodyMessages(body)), "all", {
     controls,
+    answers: firstAnswers(file.rows),
   })
     .seen.flatMap(sentForms)
     .map(messageHash);
 
   return new Set(composed);
+}
+
+/** The block the harness answers each call with on resume: the first result row in `rows` for the call, on the chain or off (GAPS forked-chain), read off the rows the writer emits as the harness reads the file. */
+export function firstAnswers(rows: readonly StoreRow[]): ReadonlyMap<string, Block> {
+  return new Map(
+    uniqBy(rows.flatMap(resultBlocksOf), (block) => block.tool_use_id).flatMap((block) =>
+      typeof block.tool_use_id === "string" ? [[block.tool_use_id, block] as const] : [],
+    ),
+  );
 }
 
 // The write asked `profilesUnder` for every string `recordedModels` names, so a string without one here is that
@@ -1456,9 +1548,11 @@ function mainContext(walked: AdmittedDocument, profile: Profile, target: Session
   return {
     sessionId: sessionIdOf(walked.main.entry.trajectory_id),
     cwd: target.workspace,
+    home: target.home,
     profile,
     agentId: undefined,
     tails: new Map(),
+    persisted: [],
   };
 }
 
@@ -1553,6 +1647,10 @@ export async function writeSession(
   const tasks = taskFiles(target.home, sessionId, replayTasks(main.entry));
 
   for (const file of pending) await file.write();
+  // The persisted outputs the rows name go beside the transcripts, each the raw text the harness would have saved;
+  // the folder an earlier write of this session laid goes first, as the task store's does.
+  rmSync(toolResultsDir(path, sessionId), { recursive: true, force: true });
+  for (const file of context.persisted) outputFileSync(file.path, file.text);
 
   // The task store is the replay's alone: the folder an earlier write of this session laid goes once the
   // transcripts are written, then the replay's files are laid.
@@ -1561,6 +1659,10 @@ export async function writeSession(
 
   return {
     sessionId,
-    paths: [...pending.map((file) => file.path), ...tasks.map((file) => file.path)],
+    paths: [
+      ...pending.map((file) => file.path),
+      ...context.persisted.map((file) => file.path),
+      ...tasks.map((file) => file.path),
+    ],
   };
 }

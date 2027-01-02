@@ -126,6 +126,8 @@ export const BARE_BLOCK =
   "a data part's block is written as given and read back bare, so nothing under its namespace comes back";
 export const MAIN_META =
   "a sidechain's meta rides beside its transcript; the session has no meta file, so its record carries none";
+export const PARTS_PAST_LIMIT =
+  "a Bash output of several parts, or of a text part with extras, past the harness's limit, whose stored form is unmeasured (GAPS persisted-output); a bare one-text output is cut as measured";
 export const MARK_NOT_CARRIED =
   "the row this step writes carries no such mark back: the reader gives the row's own kind to a system step's text, and none to any other";
 export const SOURCE_EXTRAS =

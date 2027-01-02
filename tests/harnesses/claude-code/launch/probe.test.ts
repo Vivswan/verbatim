@@ -11,6 +11,7 @@ import {
   CONTEXT_OPENING,
   gitStatusText,
 } from "../../../../src/harnesses/claude-code/request/blocks.ts";
+import { PERSISTED_OVER_BYTES } from "../../../../src/harnesses/claude-code/session/output-cut.ts";
 import { slotValues } from "../../../../src/profile/measure/slots.ts";
 import type {
   ModelStep,
@@ -221,4 +222,15 @@ test("the with-repository suite's workspace derives the reminder git itself prin
     "?? hello.sh",
   ]);
   expect(log.split("\n").map((line) => line.slice(8))).toEqual(["add the guide", "add the notes"]);
+});
+
+test("the long-output suite's Bash step prints past the harness's 30,000-byte limit and expects the line its preview opens with, so the build measures the persisted form rather than a whole result", () => {
+  const { calls } = suite("long-output");
+  const [call] = calls.filter((candidate) => candidate.name === "Bash");
+  // `yes '<line>' | head -n <count>` prints the line and a line end, count times.
+  const printed = /^yes '([^']*)' \| head -n (\d+)$/.exec(String(call?.arguments.command));
+  const [, line = "", count = "0"] = printed ?? [];
+  expect(printed).not.toBeNull();
+  expect((Buffer.byteLength(line) + 1) * Number(count)).toBeGreaterThan(PERSISTED_OVER_BYTES);
+  expect(call?.expect.result_contains).toBe(line);
 });

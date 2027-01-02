@@ -283,6 +283,11 @@ test.each([
       '<system-reminder>\nNote: the file "/w/hello.sh" was read or changed before this conversation was summarized. Its contents',
     named: { start: 18, end: 107, kind: "file-reference" },
   },
+  {
+    first: "Full output saved to: /h/.claude/projects/-w/s/tool-results/b0exampl1.txt\n",
+    second: "Full output saved to: /h/.claude/projects/-w/s/tool-results/b0exampl2.txt\n",
+    named: { start: 47, end: 73, kind: "persisted-name" },
+  },
 ])(
   "$first against $second is the token $named.start..$named.end, a $named.kind",
   ({ first, second, named }) => {
@@ -296,6 +301,10 @@ test.each([
   {
     first: "key ff11111111-1111-4111-8111-111111111111 here",
     second: "key ff11111111-1111-4111-8111-222222222222 here",
+  },
+  {
+    first: "saved to: /s/tool-results/x0exampl1.txt",
+    second: "saved to: /s/tool-results/x0exampl2.txt",
   },
 ])("$first against $second names nothing, the control for the naming", ({ first, second }) => {
   expect(unstableSpan(vary(first, second))).toBeUndefined();

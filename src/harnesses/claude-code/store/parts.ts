@@ -357,12 +357,18 @@ export function contentOfParts(
   actions: readonly Action[],
   blobs: Blobs,
 ): string | readonly Block[] {
-  const [first] = parts;
-  if (parts.length === 1 && first?.type === "text" && payloadOf(first).extras === undefined) {
-    return first.text;
-  }
+  const bare = bareTextOf(parts);
 
-  return parts.map((part) => blockOfPart(part, actions, blobs));
+  return bare ?? parts.map((part) => blockOfPart(part, actions, blobs));
+}
+
+// The one text a content of `parts` is: one text part without extras, which the rows spell bare; none otherwise.
+function bareTextOf(parts: readonly ContentPart[]): string | undefined {
+  const [first] = parts;
+  const bare =
+    parts.length === 1 && first?.type === "text" && payloadOf(first).extras === undefined;
+
+  return bare ? first.text : undefined;
 }
 
 /** A message's content as blocks: a bare string as one text block, blocks as they are. */

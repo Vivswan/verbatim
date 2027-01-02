@@ -10,12 +10,14 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { harness } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   INLINE_TOOLS,
+  LONG_OUTPUT,
   RESULT_REMINDERS,
 } from "../../../../src/harnesses/claude-code/launch/suite.ts";
 import {
   attachmentOf,
   composeMessages,
 } from "../../../../src/harnesses/claude-code/request/wire.ts";
+import { PERSISTED_OVER_BYTES } from "../../../../src/harnesses/claude-code/session/output-cut.ts";
 import type { SuiteMembers } from "../../../../src/profile/probe/suite/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 
@@ -80,4 +82,17 @@ test("the result-reminders member's rows pass the walk whole and compose as a bu
   expect(results?.content[4]?.text).toStartWith(memory);
   expect(turn?.role).toBe("system");
   expect(turn?.content).toEqual([{ type: "text", text: budget }]);
+});
+
+test("the long-output member's one Bash result passes the walk whole and is past the harness's 30,000-byte limit, so a build writes it persisted and pins the cut", () => {
+  expect(walkRefusals(LONG_OUTPUT)).toEqual([]);
+
+  const [step] =
+    LONG_OUTPUT.trajectory.trajectories[0]?.steps.filter(
+      (candidate) => candidate.actions !== undefined,
+    ) ?? [];
+  const [action] = step?.actions ?? [];
+  const text = (action?.output ?? []).flatMap((part) => (part.type === "text" ? [part.text] : []));
+  expect(action?.name).toBe("Bash");
+  expect(Buffer.byteLength(text.join(""))).toBeGreaterThan(PERSISTED_OVER_BYTES);
 });

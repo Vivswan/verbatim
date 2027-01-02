@@ -124,6 +124,28 @@ const SECOND_TURN: readonly ProbeStep[] = [
   { type: "model", text: "They said: probe notes.", tool_calls: [] },
 ];
 
+// A Bash output past the harness's 30,000-byte limit (twelve bytes a line), so the build measures the stored form,
+// the file saved beside the session and the request the next turn carries (GAPS `persisted-output`).
+const LONG_OUTPUT_LINES = 3000;
+const LONG_OUTPUT_TURN: readonly ProbeStep[] = [
+  { type: "user", text: "Print the notes three thousand times." },
+  {
+    type: "model",
+    text: "Printing.",
+    tool_calls: [
+      {
+        name: "Bash",
+        arguments: {
+          command: `yes 'probe notes' | head -n ${LONG_OUTPUT_LINES}`,
+          description: "Print the notes three thousand times",
+        },
+        expect: { result_contains: "probe notes" },
+      },
+    ],
+  },
+  { type: "model", text: "Printed.", tool_calls: [] },
+];
+
 // The greet skill's description edited mid-session by the model, so the resume after it recomputes a listing whose
 // entry differs from the session's skill_listing row (GAPS `listings`): what the harness sends then is measured here.
 const GREET_DESCRIBED_ANEW: ToolCall = {
@@ -199,7 +221,7 @@ function read(path: string, expect: string): ToolCall {
   return { name: "Read", arguments: { file_path: path }, expect: { result_contains: expect } };
 }
 
-/** The suites, each a whole session: the plain run, the same run with a skill described anew, with a memory file, over a repository with a history, and compacted. */
+/** The suites, each a whole session: the plain run, the same run with a skill described anew, with a memory file, over a repository with a history, compacted, and with a Bash output past the limit. */
 export const PROBE: readonly ProbeSuite[] = [
   {
     name: "fresh-session",
@@ -237,5 +259,10 @@ export const PROBE: readonly ProbeSuite[] = [
       { type: "user", text: "And after the summary, what is left to do?" },
       { type: "model", text: "Nothing is left.", tool_calls: [] },
     ],
+  },
+  {
+    name: "long-output",
+    files: placementFiles,
+    steps: [...LONG_OUTPUT_TURN, ...SECOND_TURN],
   },
 ];

@@ -32,6 +32,17 @@ export function sessionPath(home: string, workspace: string, sessionId: string):
   return join(home, PROJECTS_DIR, projectPathToHash(workspace), `${sessionId}${SESSION_SUFFIX}`);
 }
 
+// The folder under the session's own folder where the harness saves a Bash output past its limit (GAPS `persisted-output`).
+const TOOL_RESULTS_DIR = "tool-results";
+
+/** What a persisted output's file name ends in under that folder. */
+export const PERSISTED_SUFFIX = ".txt";
+
+/** The folder holding the persisted outputs of the session at `path` with `sessionId`, under the folder of its name beside the file. */
+export function toolResultsDir(path: string, sessionId: string): string {
+  return join(dirname(path), sessionId, TOOL_RESULTS_DIR);
+}
+
 // Two listings, project folders then their files, not a walk (pathsUnder): the session files sit at this one depth,
 // and a walk's order by whole path puts `-repo-a/<id>` before `-repo/<id>`, where this puts `-repo` first, the file
 // locate returns for an id under both.
