@@ -2,7 +2,7 @@
 // ran under, or the harness's own run-to-run variation (an id minted at the turn, the text quoted in its unstable
 // rows) counted as drift would fail every healthy check of such a harness, and a changed prompt not counted would
 // let the harness move unseen.
-import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { unstableSpan as claudeCodeSpans } from "../../../src/harnesses/claude-code/harness/unstable.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
@@ -93,7 +93,8 @@ const OTHER_RUN = {
 };
 
 // Two builds of the minting example, as a check compares a stored profile with a rebuilt one: its runs vary in a
-// wire leaf, and its unstable rows quote the minted id.
+// wire leaf, and its unstable rows quote the minted id. The pair is this file's: the runner keeps the module for the
+// whole process, so the memo is let go once the file's cases are done.
 let binary: Binary;
 let mintingBuilds: Promise<[Profile, Profile]> | undefined;
 
@@ -107,6 +108,10 @@ function minting(): Promise<[Profile, Profile]> {
 
 beforeAll(async () => {
   binary = await exampleBinary();
+});
+
+afterAll(() => {
+  mintingBuilds = undefined;
 });
 
 test.concurrent(
