@@ -3,8 +3,9 @@
 // of that folder, named by its stem), or the example's, built from its live requests since the template ships no
 // authored file. An authored profile names the version the plug-in is verified at, which the registry census holds
 // and the pins bump moves, so a cache planted from one serves `<name>@<verified>`.
-import { readFileSync } from "node:fs";
+
 import { join, resolve } from "node:path";
+import { readJsonSync } from "fs-extra/esm";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { HARNESSES } from "../../../src/harnesses/contract/harness/registry.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
@@ -33,9 +34,7 @@ export function fixtureProfile(harness: Harness, stem = "profile"): Profile {
   const rules = RULES_DIGESTS.get(harness.name);
   if (rules === undefined) throw new Error(`${harness.name} is not a registered plug-in`);
 
-  const profile = JSON.parse(
-    readFileSync(join(FIXTURES, harness.name, `${stem}.json`), "utf8"),
-  ) as Profile;
+  const profile = readJsonSync(join(FIXTURES, harness.name, `${stem}.json`)) as Profile;
 
   return {
     ...profile,

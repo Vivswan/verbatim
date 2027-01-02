@@ -3,10 +3,12 @@
 // its session's epoch's and its own, keeps both as the slot and stores no notice of the second.
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { tmpdir } from "node:os";
-import type { CapturedUnder, Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { Binary } from "../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
+import { type AnsweredTurn, liveOf } from "../../../src/profile/build/capture.ts";
 import { profileDrift } from "../../../src/profile/build/check.ts";
 import {
   fillProfile,
@@ -17,12 +19,14 @@ import {
   type SlotRenderer,
   type SlotValues,
 } from "../../../src/profile/measure/slots.ts";
+import { freshDocument } from "../../../src/profile/probe/runner/run.ts";
 import {
   type LiveRequest,
   PROBE_MODEL,
   type Profile,
   type TurnValues,
 } from "../../../src/profile/store/records.ts";
+import type { Answered } from "../../../src/recorder/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { unpinned } from "../../helpers/profile/census.ts";
@@ -52,6 +56,9 @@ const PLACED: SlotValues = {
   git: "true",
   temp: tmpdir(),
 };
+
+/** A binary no case runs: the build's reading of a captured turn (liveOf) takes the plug-in and the model alone. */
+const UNRUN_BINARY: Binary = { path: "unrun", version: "0.0.0" };
 
 /** The example whose build a case bends: its plug-in, and what the case undoes after the build. */
 interface Bent {
@@ -149,6 +156,42 @@ function captured(stored: Profile, render: SlotRenderer, epoch: Day, turn: Day):
   return { ...live, body: { ...live.body, messages: noted } };
 }
 
+// The probe's record of a turn whose call sent `live`, what the build reads a captured turn by: the call's head
+// and bytes as the recorder kept them, and the turn's kind. The record's other fields are its shape, read nowhere here.
+function answeredTurn(live: LiveRequest): AnsweredTurn {
+  const call: Answered & { readonly answer: "scripted" } = {
+    serial: 1,
+    time: "2025-01-16T00:00:00.000Z",
+    method: "POST",
+    path: "/v1/messages",
+    headers: {},
+    credentials: [],
+    body: JSON.stringify(live.body),
+    answer: "scripted",
+    dialect: "anthropic",
+    request: {
+      harness: { name: opencode.name, version: UNRUN_BINARY.version },
+      dialect: "anthropic",
+      query: live.query,
+      headers: live.headers,
+      model: PROBE_MODEL,
+      params: {},
+    },
+    streamed: false,
+  };
+
+  return {
+    turn: { type: "user", text: "" },
+    before: freshDocument("session", opencode.name, PROBE_MODEL, undefined),
+    tree: "",
+    home: "",
+    pinned: {},
+    first: call,
+    scriptedCalls: [call],
+    slots: { values: PLACED },
+  };
+}
+
 // The fixture's turn body after a completed compaction: the checkpoint's user message before the prompt's, the
 // history the probe's own later turn runs under.
 function afterCheckpoint(stored: Profile): Profile {
@@ -190,12 +233,10 @@ test.each([
   BUILD_CAP,
 );
 
-// A turn on a later day than its session's instruction epoch prints two days: the epoch's on the prompt's date line,
-// which the store pins, and its own in the notice the harness stores before the prompt. The build reads the body
-// without the notice (the plug-in's lift) and marks it under both, so each is the date slot and the stored body is
-// a turn's on the epoch's own day: a profile built across midnight verifies against one built inside a day either
-// way and against one built across another midnight, under both placements the compiler lays the notice at. Under
-// the pinned day alone, as a build once read it, the notice keeps its day where it was laid and drifts.
+// A turn on a later day than its session's epoch prints two days: the epoch's on the pinned date line and its own
+// in a notice. The build reads the body without the notice (liveOf) and marks it under both days, so builds across
+// different nights verify against each other. Marked unlifted, the notice's day is the date slot too: the lift
+// takes a block away, never a day.
 test.each([
   ["the prompt's message first, the notice a message of its own", (stored: Profile) => stored, 0],
   ["after a checkpoint, the notice on the checkpoint's message", afterCheckpoint, 1],
@@ -204,31 +245,43 @@ test.each([
   (_name, shape, block) => {
     const render = rendererOf(opencode);
     const stored = shape(fixtureProfile(opencode));
-    const lift = opencode.withoutNotices;
-    if (lift === undefined) throw new Error("the plug-in lifts no notice");
-    const under: CapturedUnder = { model: PROBE_MODEL, kind: "user" };
+    const input = buildInput(opencode, UNRUN_BINARY);
     const profileWith = (turn: LiveRequest): Profile => ({
       ...stored,
       request: { ...stored.request, turn },
     });
+    const crossingValues = (epoch: Day, turn: Day): TurnValues => ({
+      read: { ...PLACED, date: turn.slot },
+      pinned: { date: epoch.slot },
+    });
     const marked = (epoch: Day, turn: Day, values: TurnValues): Profile =>
       profileWith(
-        markLive(lift(captured(stored, render, epoch, turn), values, under), values, render, [
-          "turn",
-        ]),
+        markLive(
+          liveOf(answeredTurn(captured(stored, render, epoch, turn)), input, values),
+          values,
+          render,
+          ["turn"],
+        ),
       );
     const crossing = (epoch: Day, turn: Day): Profile =>
-      marked(epoch, turn, { read: { ...PLACED, date: turn.slot }, pinned: { date: epoch.slot } });
+      marked(epoch, turn, crossingValues(epoch, turn));
     const pinnedAlone = (epoch: Day, turn: Day): Profile =>
       marked(epoch, turn, unpinned({ ...PLACED, date: epoch.slot }));
     const drifts = (before: Profile, after: Profile): string[] =>
       profileDrift(before, after, opencode).entries.map((entry) => entry.path);
     const [first] = captured(stored, render, EPOCH, NEXT).body.messages as JsonObject[];
+    const unlifted = markLive(
+      captured(stored, render, EPOCH, NEXT),
+      crossingValues(EPOCH, NEXT),
+      render,
+      ["turn"],
+    );
     const body = JSON.stringify(crossing(EPOCH, NEXT).request.turn.body);
 
     expect((first?.content as JsonObject[] | undefined)?.[block]).toEqual(
       noticeBlock(NEXT.printed),
     );
+    expect(JSON.stringify(unlifted.body)).toContain("Today's date is now: {date}");
     expect(crossing(EPOCH, NEXT).request.turn).toEqual(crossing(EPOCH, EPOCH).request.turn);
     expect(body).toContain("Today's date: {date}");
     expect(body).not.toContain("Today's date is now");
@@ -237,6 +290,7 @@ test.each([
     expect(drifts(crossing(EPOCH, NEXT), crossing(OTHER_EPOCH, OTHER_NEXT))).toEqual([]);
     expect(drifts(crossing(EPOCH, EPOCH), crossing(OTHER_EPOCH, OTHER_EPOCH))).toEqual([]);
 
+    // Under the pinned day alone, as a build once read it, the notice keeps its day where it was laid and drifts.
     const kept = pinnedAlone(EPOCH, NEXT);
     expect(JSON.stringify(kept.request.turn.body)).toContain(
       `Today's date is now: ${NEXT.printed}`,
