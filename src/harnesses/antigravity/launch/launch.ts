@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Schema } from "effect";
 import { extract } from "tar";
 import which from "which";
 import { driveLines, firstLine, runCollected } from "../../../sandbox/process/util.ts";
@@ -71,6 +72,14 @@ const RESULT_EVENT = "result";
 const SUCCESS_STATUS = "SUCCESS";
 const TOKENS_BEFORE_COMPACT = unlimited(PROBE_INPUT_TOKENS);
 
+// An empty field is a malformed manifest, never a version offered: no url or sha512 to fetch by, no version to pin.
+const ManifestSchema = Schema.Struct({
+  version: Schema.NonEmptyString,
+  url: Schema.NonEmptyString,
+  sha512: Schema.NonEmptyString,
+}) satisfies Schema.Schema<Manifest>;
+const isManifest: (value: unknown) => value is Manifest = Schema.is(ManifestSchema);
+
 interface Manifest {
   readonly version: string;
   readonly url: string;
@@ -104,16 +113,6 @@ async function fetchBytes(url: string, sha512: string): Promise<Buffer> {
     throw new Error(`${url}: sha512 ${digest} is not the manifest's ${sha512}`);
 
   return bytes;
-}
-
-function isManifest(value: unknown): value is Manifest {
-  if (!isJsonObject(value)) return false;
-
-  const { version, url, sha512 } = value;
-
-  // An empty field is a malformed manifest, never a version offered: the installer refuses an empty url or sha512,
-  // and an empty version would name nothing to judge a pin against.
-  return [version, url, sha512].every((field) => typeof field === "string" && field !== "");
 }
 
 // The archive unpacks from memory in a folder of its own under `into`, removed on every path, and only the binary
