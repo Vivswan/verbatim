@@ -36,7 +36,9 @@ const NetworkCheckSchema = Schema.Struct({
 export const EXACT = { onExcessProperty: "error" } as const;
 const decodeNetworkCheck = Schema.decodeUnknownOption(NetworkCheckSchema, EXACT);
 
-// What the socket said: `connected`, `timeout`, or the error's code.
+// What the socket said: `connected`, `timeout`, or the error's code. is-port-reachable is the library for a connect
+// with a deadline, refused for its one boolean: ENETUNREACH (no route) and ECONNREFUSED (a host answered) are both
+// `false` to it. `outboundReadingOf` tells them apart by the code.
 function attempt(port: number, host: string): Promise<string> {
   return new Promise((settle) => {
     const socket = connect(port, host);

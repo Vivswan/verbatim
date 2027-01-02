@@ -346,6 +346,8 @@ export function driveLines(argv: readonly string[], options: DriveOptions): Line
       ending = true;
       child.stdin?.end();
       const within = options.closeWithin ?? CLOSE_WITHIN_MS;
+      // execa bounds a child from its spawn (timeout), from a caller's abort (cancelSignal) and after a SIGTERM
+      // (forceKillAfterDelay). None runs from stdin's end to the exit, which is this timer's span.
       // A child that exited before the bound, its promise not yet settled, is not ended: node has its exit by then.
       const bound = setTimeout(() => {
         const { exitCode, signalCode } = child.nodeChildProcess;

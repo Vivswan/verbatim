@@ -66,6 +66,9 @@ export interface SandboxHome extends AsyncDisposable {
   readonly paths: SandboxPaths;
 }
 
+// xdg-basedir's xdgRuntime is the library for the user's runtime directory, refused on one input: a relative
+// XDG_RUNTIME_DIR, which it hands on as read where this refuses it. It also reads process.env at its load, so no
+// test can hand it an environment.
 /** Where a sandbox's runtime directory goes: the user's runtime directory, else `/tmp`; nothing where neither stands, and the OS temp directory takes it. */
 export function runtimeParent(): string | undefined {
   const runtime = process.env[RUNTIME_PARENT_VARIABLE];
