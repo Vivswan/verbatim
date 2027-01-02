@@ -33,7 +33,7 @@ const DIGEST_PLACEMENT: Placement = {
  * model, its own suite members, the leaves its grammar declares, its slot declaration and rules, its declared
  * providers, and whether it derives the continuous history.
  */
-export type Digested = Pick<
+type Digested = Pick<
   Plugin,
   | "name"
   | "probe"
@@ -107,7 +107,7 @@ async function staleDigests(
 }
 
 /** What the cache holds under a key as the keep rule reads it: nothing; a profile that stands; a readable profile built under digests that moved; or a file the current build does not read as the key's profile, stale by its shape. */
-export type StoredState =
+type StoredState =
   | { readonly state: "absent" }
   | { readonly state: "standing"; readonly profile: Profile }
   | { readonly state: "stale"; readonly changed: ChangedDigests; readonly profile: Profile }

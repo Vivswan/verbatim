@@ -67,7 +67,7 @@ export interface BuildInput {
 }
 
 /** What a listing's command run of the sandbox's binary is asked under: the model, the provider identity where the plug-in has one, and the session id the launcher's variables name, minted where the caller names none. */
-export interface ListingOptions {
+interface ListingOptions {
   readonly model: string;
   readonly provider?: string;
   readonly sessionId?: string;

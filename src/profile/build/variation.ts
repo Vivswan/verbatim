@@ -94,7 +94,7 @@ export interface LeafLists {
 type PairsOf = (mine: string, theirs: string, leaf?: string) => SpanPair[];
 
 /** What the plug-in makes of the places two texts disagree: the tokens its grammar owns, and the places it does not. */
-export interface NamedPlaces {
+interface NamedPlaces {
   readonly named: readonly NamedSpan[];
   readonly unnamed: readonly Variation[];
 }
