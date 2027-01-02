@@ -16,6 +16,7 @@ import type {
 import type { Credential } from "../../../request/records.ts";
 import { within } from "../../../shared/fs.ts";
 
+// parse-package-name 1.0.0 is not this grammar: a bare name is latest there, and a scope or a path passes.
 const REF_GRAMMAR =
   /^(?<name>[a-z][a-z0-9-]*)(?:@(?<version>[A-Za-z0-9]+(?:[.+-][A-Za-z0-9]+)*))?$/;
 

@@ -109,6 +109,9 @@ function accountName(account: () => { readonly username: string }): string | und
  * `env`'s USER (USERNAME on Windows), an empty one read as unset, else the operating system's account name; none
  * where neither names one, which leaves a harness its own reading. Resolved on the host alone: once per run for the
  * fence, which gets the value in its input file and resolves none of its own, and once per `{user}` the derive fills.
+ *
+ * username 7.0.0 is not this reading: it tries SUDO_USER and LOGNAME before USER, against the recorded order. It
+ * reads process.env once, memoized, so an injected `env` never reaches it.
  */
 export function callerUser(
   env: Readonly<Record<string, string | undefined>> = process.env,
