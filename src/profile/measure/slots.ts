@@ -45,6 +45,7 @@ import {
   type SlotName,
   type SlotSite,
   type SlotSites,
+  type TurnValues,
   UNDECLARED_SITE_KIND,
   type UndeclaredSiteGap,
   type WireLeaf,
@@ -249,17 +250,6 @@ export type SlotRules = Readonly<Record<SlotName, SlotRule>>;
 
 /** The value of each slot a request has one for. */
 export type SlotValues = Readonly<Partial<Record<SlotName, string>>>;
-
-/**
- * The slot values a live request printed: the ones read where the harness ran, and the ones the session's store
- * fixed for the turn (`Harness.session.pinned`), which the request prints where the prompt prints the slot while
- * the reading stands where the turn announces a change (a date notice on a later day). A body is marked under
- * both, and filled under the pinned values over the read ones.
- */
-export interface TurnValues {
-  readonly read: SlotValues;
-  readonly pinned: SlotValues;
-}
 
 /**
  * Where and how a harness prints a slot's value, every spelling, or none for one it never prints: a plug-in's

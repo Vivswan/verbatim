@@ -1,13 +1,13 @@
 // The day a build fills is the day the harness printed: each live call's instant formatted in the build's resolved
 // zone, the one the sandbox hands the harness as TZ, never the build's own clock; and a turn that prints two days,
-// its session's epoch's and its own, keeps both as the slot.
+// its session's epoch's and its own, keeps both as the slot and stores no notice of the second.
 import { expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { tmpdir } from "node:os";
-import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
+import type { CapturedUnder, Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { harness as example } from "../../../src/harnesses/example/harness/harness.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
-import { type Drift, profileDrift } from "../../../src/profile/build/check.ts";
+import { profileDrift } from "../../../src/profile/build/check.ts";
 import {
   fillProfile,
   localDate,
@@ -16,9 +16,13 @@ import {
   rendererOf,
   type SlotRenderer,
   type SlotValues,
-  type TurnValues,
 } from "../../../src/profile/measure/slots.ts";
-import { type LiveRequest, PROBE_MODEL, type Profile } from "../../../src/profile/store/records.ts";
+import {
+  type LiveRequest,
+  PROBE_MODEL,
+  type Profile,
+  type TurnValues,
+} from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { unpinned } from "../../helpers/profile/census.ts";
@@ -111,9 +115,8 @@ function farZone(): Bent {
   return { plugin: example, restore };
 }
 
-// The notice the runner stores before a user turn on a later day than the epoch's, as the compiler folds it into the
-// user message before the prompt, the checkpoint's after a completed compaction: a text block of its own, wrapped as
-// a text update (the opencode derive test pins the wrapping).
+// The notice the runner stores before a user turn on a later day than the epoch's, as the compiler lowers a text
+// update for a model taking no native one: wrapped, a text block of its own (the opencode derive test pins the wrapping).
 function noticeBlock(printed: string): JsonObject {
   return {
     type: "text",
@@ -121,27 +124,45 @@ function noticeBlock(printed: string): JsonObject {
   };
 }
 
-// The blocks of a turn body's first message, where a notice before the prompt is folded.
-function firstBlocks(live: LiveRequest): readonly JsonObject[] {
-  const [first] = live.body.messages as JsonObject[];
-  if (first === undefined || !Array.isArray(first.content)) {
-    throw new Error("the turn body's first message holds no blocks");
-  }
-
-  return first.content as JsonObject[];
-}
-
 // The fixture's turn body as the harness sent it on a turn whose session's epoch started on `epoch` and which ran on
-// `turn`: the date line prints the epoch's day, and the notice of the turn's own day stands in the first message
-// where the days differ.
+// `turn`: the date line prints the epoch's day, and the notice of the turn's own day stands where the compiler lays
+// a text update stored before the prompt (anthropic-messages.ts appendToUserTurn, which the derive runs): on the
+// message before the prompt where that is a user's (the checkpoint's after a completed compaction, which the
+// probe's own later turn meets), else as a user message of its own. Laid by hand after that rule, which the
+// opencode derive test pins through the compiler itself; the check's reading of the stored profile is the point here.
 function captured(stored: Profile, render: SlotRenderer, epoch: Day, turn: Day): LiveRequest {
   const live = fillProfile(stored, { ...PLACED, date: epoch.slot }, render).request.turn;
   if (epoch.slot === turn.slot) return live;
 
-  const [first, ...rest] = live.body.messages as JsonObject[];
-  const noted = { ...first, content: [...firstBlocks(live), noticeBlock(turn.printed)] };
+  const messages = live.body.messages as JsonObject[];
+  const before = messages.at(-2);
+  const notice = noticeBlock(turn.printed);
+  const noted =
+    before?.role === "user"
+      ? [
+          ...messages.slice(0, -2),
+          { ...before, content: [...(before.content as JsonObject[]), notice] },
+          ...messages.slice(-1),
+        ]
+      : [...messages.slice(0, -1), { role: "user", content: [notice] }, ...messages.slice(-1)];
 
-  return { ...live, body: { ...live.body, messages: [noted, ...rest] } };
+  return { ...live, body: { ...live.body, messages: noted } };
+}
+
+// The fixture's turn body after a completed compaction: the checkpoint's user message before the prompt's, the
+// history the probe's own later turn runs under.
+function afterCheckpoint(stored: Profile): Profile {
+  const { turn } = stored.request;
+  const checkpoint: JsonObject = {
+    role: "user",
+    content: [{ type: "text", text: "Checkpoint: the note was read." }],
+  };
+  const messages = [checkpoint, ...(turn.body.messages as JsonObject[])];
+
+  return {
+    ...stored,
+    request: { ...stored.request, turn: { ...turn, body: { ...turn.body, messages } } },
+  };
 }
 
 // Each case builds the dated example exact with its day a slot of the prompt and of the stored body: inside one day
@@ -170,40 +191,58 @@ test.each([
 );
 
 // A turn on a later day than its session's instruction epoch prints two days: the epoch's on the prompt's date line,
-// which the store pins, and its own in the notice the harness stores before the prompt. The build marks the body
-// under both, so each is the date slot, and a profile built across one midnight is no drift against one built
-// across another; a turn on the epoch's own day, which prints one day, is the control. Marked under the pinned day
-// alone, as a build once did, the notice keeps its day and drifts.
-test("a captured date notice is the date slot: a turn body printing the epoch's day and its own marks both, and two such bodies on other nights are no drift", () => {
-  const render = rendererOf(opencode);
-  const stored = fixtureProfile(opencode);
-  const profileWith = (turn: LiveRequest): Profile => ({
-    ...stored,
-    request: { ...stored.request, turn },
-  });
-  const marked = (epoch: Day, turn: Day, values: TurnValues): Profile =>
-    profileWith(markLive(captured(stored, render, epoch, turn), values, render, ["turn"]));
-  const crossing = (epoch: Day, turn: Day): Profile =>
-    marked(epoch, turn, { read: { ...PLACED, date: turn.slot }, pinned: { date: epoch.slot } });
-  const pinnedAlone = (epoch: Day, turn: Day): Profile =>
-    marked(epoch, turn, unpinned({ ...PLACED, date: epoch.slot }));
-  const paths = (drift: Drift): string[] => drift.entries.map((entry) => entry.path);
-  const body = JSON.stringify(crossing(EPOCH, NEXT).request.turn.body);
+// which the store pins, and its own in the notice the harness stores before the prompt. The build reads the body
+// without the notice (the plug-in's lift) and marks it under both, so each is the date slot and the stored body is
+// a turn's on the epoch's own day: a profile built across midnight verifies against one built inside a day either
+// way and against one built across another midnight, under both placements the compiler lays the notice at. Under
+// the pinned day alone, as a build once read it, the notice keeps its day where it was laid and drifts.
+test.each([
+  ["the prompt's message first, the notice a message of its own", (stored: Profile) => stored, 0],
+  ["after a checkpoint, the notice on the checkpoint's message", afterCheckpoint, 1],
+])(
+  "a captured date notice is the date slot and no stored block, %s: the crossing body is stored as the same day's and drifts against no other night's; under the pinned day alone its day drifts",
+  (_name, shape, block) => {
+    const render = rendererOf(opencode);
+    const stored = shape(fixtureProfile(opencode));
+    const lift = opencode.withoutNotices;
+    if (lift === undefined) throw new Error("the plug-in lifts no notice");
+    const under: CapturedUnder = { model: PROBE_MODEL, kind: "user" };
+    const profileWith = (turn: LiveRequest): Profile => ({
+      ...stored,
+      request: { ...stored.request, turn },
+    });
+    const marked = (epoch: Day, turn: Day, values: TurnValues): Profile =>
+      profileWith(
+        markLive(lift(captured(stored, render, epoch, turn), values, under), values, render, [
+          "turn",
+        ]),
+      );
+    const crossing = (epoch: Day, turn: Day): Profile =>
+      marked(epoch, turn, { read: { ...PLACED, date: turn.slot }, pinned: { date: epoch.slot } });
+    const pinnedAlone = (epoch: Day, turn: Day): Profile =>
+      marked(epoch, turn, unpinned({ ...PLACED, date: epoch.slot }));
+    const drifts = (before: Profile, after: Profile): string[] =>
+      profileDrift(before, after, opencode).entries.map((entry) => entry.path);
+    const [first] = captured(stored, render, EPOCH, NEXT).body.messages as JsonObject[];
+    const body = JSON.stringify(crossing(EPOCH, NEXT).request.turn.body);
 
-  expect(firstBlocks(crossing(EPOCH, NEXT).request.turn)).toEqual([
-    ...firstBlocks(stored.request.turn),
-    noticeBlock("{date}"),
-  ]);
-  expect(body).toContain("Today's date: {date}");
-  expect(body).not.toContain(EPOCH.printed);
-  expect(body).not.toContain(NEXT.printed);
-  expect(
-    paths(profileDrift(crossing(EPOCH, NEXT), crossing(OTHER_EPOCH, OTHER_NEXT), opencode)),
-  ).toEqual([]);
-  expect(
-    paths(profileDrift(crossing(EPOCH, EPOCH), crossing(OTHER_EPOCH, OTHER_EPOCH), opencode)),
-  ).toEqual([]);
-  expect(
-    paths(profileDrift(pinnedAlone(EPOCH, NEXT), pinnedAlone(OTHER_EPOCH, OTHER_NEXT), opencode)),
-  ).toEqual(["request.turn.body.messages[0].content[1].text"]);
-});
+    expect((first?.content as JsonObject[] | undefined)?.[block]).toEqual(
+      noticeBlock(NEXT.printed),
+    );
+    expect(crossing(EPOCH, NEXT).request.turn).toEqual(crossing(EPOCH, EPOCH).request.turn);
+    expect(body).toContain("Today's date: {date}");
+    expect(body).not.toContain("Today's date is now");
+    expect(drifts(crossing(EPOCH, NEXT), crossing(OTHER_EPOCH, OTHER_EPOCH))).toEqual([]);
+    expect(drifts(crossing(EPOCH, EPOCH), crossing(OTHER_EPOCH, OTHER_NEXT))).toEqual([]);
+    expect(drifts(crossing(EPOCH, NEXT), crossing(OTHER_EPOCH, OTHER_NEXT))).toEqual([]);
+    expect(drifts(crossing(EPOCH, EPOCH), crossing(OTHER_EPOCH, OTHER_EPOCH))).toEqual([]);
+
+    const kept = pinnedAlone(EPOCH, NEXT);
+    expect(JSON.stringify(kept.request.turn.body)).toContain(
+      `Today's date is now: ${NEXT.printed}`,
+    );
+    expect(drifts(kept, pinnedAlone(OTHER_EPOCH, OTHER_NEXT))).toEqual([
+      `request.turn.body.messages[0].content[${block}].text`,
+    ]);
+  },
+);

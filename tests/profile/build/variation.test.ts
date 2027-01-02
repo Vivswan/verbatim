@@ -14,10 +14,13 @@ import {
   type VariedLeaf,
   variedLeaves,
 } from "../../../src/profile/build/variation.ts";
-import type { TurnValues } from "../../../src/profile/measure/slots.ts";
 import { ISO_TIMESTAMP, spanNamer, UUID_PATTERN } from "../../../src/profile/measure/unstable.ts";
 import type { FirstTurnReading } from "../../../src/profile/measure/wrapping.ts";
-import type { FirstTurnFraming, Variation } from "../../../src/profile/store/records.ts";
+import type {
+  FirstTurnFraming,
+  TurnValues,
+  Variation,
+} from "../../../src/profile/store/records.ts";
 import type { NamedSpan } from "../../../src/request/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";

@@ -46,11 +46,13 @@ import { RECORD_KEYS } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
   CONFIG_PATH,
+  COPILOT_PROVIDER,
   configurationOf,
   OWN_PROVIDER,
   PACKAGES,
   providerEntryOf,
 } from "../../../../src/harnesses/opencode/harness/provider.ts";
+import { compactionOutcomeOf } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { runEnvironmentOf } from "../../../../src/harnesses/opencode/launch/launch.ts";
 import {
   deriveRequest,
@@ -4091,3 +4093,114 @@ test("the date line prints the instruction epoch's day from the placement's stor
   expect(systemText(compact, 2)).toContain(`Today's date: ${EPOCH_DATE}\n`);
   expect(JSON.stringify(compact.messages)).not.toContain("Today's date is now");
 });
+
+/** A route the build captures a crossing turn under: the profile, its dialect, the model, and what the compiler laid the notice as, read off the crossing and the same-day requests. */
+type LiftCase = readonly [
+  string,
+  Profile,
+  keyof typeof DIALECTS,
+  string,
+  (crossing: LiveRequest, sameDay: LiveRequest) => void,
+];
+
+const NOTICE_TEXT = `Today's date is now: ${NEXT_DATE}`;
+
+// The three layings the compilers give the notice of a turn after a checkpoint (the checkpoint's user message before
+// the prompt): a block on the checkpoint's message under Messages, the suffix joined to the checkpoint's text under
+// Chat, and, under a model taking native updates, a system message after the prompt, which the copilot hook then
+// reads as the final message and marks the head agent-initiated.
+const LIFT_CASES: readonly LiftCase[] = [
+  [
+    "Messages, the block on the checkpoint's message",
+    PROFILE,
+    "anthropic",
+    "probe-model",
+    (crossing) => {
+      expect(blocks(crossing.body.messages as JsonObject[], 0).at(-1)).toEqual({
+        type: "text",
+        text: `<system-update>\n${NOTICE_TEXT}\n</system-update>`,
+      });
+    },
+  ],
+  [
+    "Chat, the suffix joined to the checkpoint's text",
+    CHAT_PROFILE,
+    "openai-chat",
+    "gemini-4-neon",
+    (crossing) => {
+      const [, checkpoint] = crossing.body.messages as JsonObject[];
+      expect(String(checkpoint?.content)).toEndWith(
+        `\n<system-update>\n${NOTICE_TEXT}\n</system-update>`,
+      );
+    },
+  ],
+  [
+    "a native model under copilot, the system message after the prompt",
+    { ...PROFILE, provider: COPILOT_PROVIDER },
+    "anthropic",
+    "claude-opus-4.8",
+    (crossing, sameDay) => {
+      expect((crossing.body.messages as JsonObject[]).at(-1)).toEqual({
+        role: "system",
+        content: [{ type: "text", text: NOTICE_TEXT }],
+      });
+      expect(crossing.headers["x-initiator"]).toBe("agent");
+      expect(sameDay.headers["x-initiator"]).toBe("user");
+    },
+  ],
+];
+
+// A build across midnight captures the date notice in the turn's request as the model's compiler laid it, where a
+// build inside a day captures none, and the plug-in lifts it back out for the build to store: the same day's
+// request, head included. The control: the same-day request lifts to itself.
+test.each(LIFT_CASES)(
+  "the date notice lifts out of a captured request as the compiler laid it, %s: the request of a turn after a checkpoint on a later day is the same day's, head included",
+  async (_name, profile, dialect, model, laid) => {
+    using place = await scratch();
+    const [root] = place.document.trajectory.trajectories;
+    if (root === undefined) throw new Error("the fixture has no trajectory");
+    const lift = harness.withoutNotices;
+    if (lift === undefined) throw new Error("the plug-in lifts no notice");
+    // The history a completed compaction leaves is its checkpoint alone, the user message the probe's own turn follows.
+    const at = root.steps.findIndex(
+      (step, index) =>
+        step.compaction !== undefined &&
+        compactionOutcomeOf(step, `steps[${index}]`) === "completed",
+    );
+    const checkpointed = withSteps(place.document, root.steps.slice(0, at + 1));
+    const dated = withEpoch(place, 1);
+    const turn = { type: "user", text: "Thanks again." } as const;
+    const captured = (date: string): LiveRequest => {
+      const request = derive(checkpointed, turn, dated, { date, model }, profile);
+
+      return {
+        query: request.query,
+        headers: request.headers,
+        body: DIALECTS[dialect].render(request),
+      };
+    };
+    const under = {
+      model,
+      ...(profile.provider === undefined ? {} : { provider: profile.provider }),
+      kind: "user",
+    } as const;
+    const crossing = captured("2025-01-16");
+    const sameDay = captured("2025-01-15");
+    // The derive mints a trace context per request (wire.ts mintedTrace), so the heads compare without it.
+    const untraced = (live: LiveRequest): LiveRequest => ({
+      ...live,
+      headers: omit(live.headers, ["b3", "traceparent"]),
+    });
+
+    laid(crossing, sameDay);
+    expect(JSON.stringify(sameDay)).not.toContain("Today's date is now");
+    expect(
+      untraced(
+        lift(crossing, { read: { date: "2025-01-16" }, pinned: { date: "2025-01-15" } }, under),
+      ),
+    ).toEqual(untraced(sameDay));
+    expect(
+      lift(sameDay, { read: { date: "2025-01-15" }, pinned: { date: "2025-01-15" } }, under),
+    ).toBe(sameDay);
+  },
+);

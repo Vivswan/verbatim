@@ -13,11 +13,13 @@ import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
   Exemplars,
   Gap,
+  LiveRequest,
   ModelLabel,
   Profile,
   SlotName,
   SlotSites,
   SlotValues,
+  TurnValues,
   UnstableNamer,
 } from "../../../profile/store/records.ts";
 import type {
@@ -397,9 +399,10 @@ export interface SessionStore {
    * The slot values the session's store under `home` fixes for the next turn of `id`, which the harness prints
    * where the prompt prints the slot in place of the turn's own reading: a value it took when the session began
    * and keeps printing (a date line that shows the day the session's instructions were first read), while the
-   * reading stands where the turn announces the change. A build marks a turn's live request under these beside
-   * the values read where the harness ran; the derive of that turn still gets the turn's own reading. None for a
-   * store that fixes nothing, a session it does not hold, or a plug-in without one.
+   * reading stands where the turn announces the change. A build reads a turn's live request without the
+   * announcement (`Harness.withoutNotices`) and marks it under these beside the values read where the harness
+   * ran; the derive of that turn still gets the turn's own reading. None for a store that fixes nothing, a session
+   * it does not hold, or a plug-in without one.
    */
   pinned?(home: string, id: string): SlotValues;
 
@@ -437,6 +440,13 @@ export interface SessionStore {
  */
 /** The harness's own prose that spells a name slot's value as a word of its text, by slot: global patterns whose matches the build's census passes over. */
 export type SlotProse = Readonly<Partial<Record<SlotName, readonly RegExp[]>>>;
+
+/** What a live request was captured under: the model string and the provider identity the build runs under, and the turn's kind. */
+export interface CapturedUnder {
+  readonly model: string;
+  readonly provider?: string;
+  readonly kind: Turn["type"];
+}
 
 /**
  * The model a request runs under, settled once on the document as given, before any drop, and carried whole
@@ -649,6 +659,17 @@ export interface Harness {
    * `undeclared-site` row. A sentence that moves past its pattern is reported again. The probe digest covers it.
    */
   readonly slotProse?: SlotProse;
+
+  /**
+   * A live request as this harness sends it while its reading of every slot is the value its store pinned
+   * (`session.pinned`): the notice it printed because a reading in `values.read` differs from `values.pinned` (a
+   * date notice) lifted from the body in each form its compilers lay a text update, a message holding nothing else
+   * gone with it, and a head field a provider derives from the body (an initiator) recomputed over the lifted body
+   * under `under.kind`. A build reads every live request through it, so a profile built across midnight is the
+   * profile built inside a day and its two runs compare alike; the derive renders the notice from the session. The
+   * request as it is where nothing differs; absent on a plug-in whose store pins nothing.
+   */
+  withoutNotices?(live: LiveRequest, values: TurnValues, under: CapturedUnder): LiveRequest;
 
   /**
    * What varies in a prompt or message text where the two probe runs disagreed: the span of the first run's text

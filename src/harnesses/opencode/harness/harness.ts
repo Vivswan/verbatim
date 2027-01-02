@@ -10,7 +10,7 @@ import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discov
 import { launch, launchVariables, runEnvironmentOf, startEnvironment } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
 import { deriveRequest, placementPaths, slotSite } from "../request/derive.ts";
-import { instructionEpochOf } from "../request/epoch.ts";
+import { instructionEpochOf, withoutDateNotice } from "../request/epoch.ts";
 import { unstableSpan } from "../request/unstable.ts";
 import { dialectOf, languageModelOf } from "../request/wire.ts";
 import { exemplars } from "../session/exemplars.ts";
@@ -136,6 +136,8 @@ export const harness: Harness = {
   // share their system block with the prompt, undeclared.
   owned: [{ owner: "home", kind: "tools", paths: ["body.tools"] }],
   slotSite,
+  // The date notice a turn on a later day than its epoch's drew, lifted from a captured request (GAPS `instruction-epoch`).
+  withoutNotices: withoutDateNotice,
   unstableSpan,
   // The instructions and the skill listing ride in the system prompt of every request, so the two histories may
   // coincide; a derive from a trajectory without the store's records is unmeasured against the probe's turn-N

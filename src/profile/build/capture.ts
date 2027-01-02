@@ -6,7 +6,11 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { uniqBy } from "es-toolkit";
-import type { ListingInput, Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
+import type {
+  CapturedUnder,
+  ListingInput,
+  Harness as Plugin,
+} from "../../harnesses/contract/harness/harness.ts";
 import { callerUser } from "../../harnesses/contract/harness/launch.ts";
 import type { Binary } from "../../harnesses/contract/records/records.ts";
 import type { Answered } from "../../recorder/records.ts";
@@ -16,7 +20,7 @@ import { harnessEnvironment, recorderEndpoint } from "../../sandbox/process/envi
 import { sandboxPlacement } from "../../sandbox/process/home.ts";
 import { openPickedSandbox, type Sandbox } from "../../sandbox/process/run.ts";
 import type { JsonObject } from "../../shared/json.ts";
-import { processZone, type SlotValues, type TurnValues } from "../measure/slots.ts";
+import { processZone, type SlotValues } from "../measure/slots.ts";
 import type { ProbeSuite } from "../probe/runner/records.ts";
 import {
   type CapturedTurn,
@@ -33,6 +37,7 @@ import {
   type ModelLabel,
   modelUnder,
   type SideCall,
+  type TurnValues,
 } from "../store/records.ts";
 import { type BuildFence, type Concurrency, settledInOrder, underPermit } from "./pool.ts";
 
@@ -374,13 +379,26 @@ export function firstCompaction(captures: readonly ProbeCapture[]): CapturedComp
   return undefined;
 }
 
-/** A call's live request: the head the recorder kept, and the body read off the bytes as sent. */
-export function liveOf(call: Answered): LiveRequest {
-  return {
-    query: call.request.query,
-    headers: call.request.headers,
-    body: JSON.parse(call.body) as JsonObject,
+/**
+ * A turn's live request as the build reads it: the head the recorder kept and the body read off the bytes as sent,
+ * in the form the plug-in sends while its reading is every pinned value (`Harness.withoutNotices` under `values`;
+ * as sent for a plug-in without one), so a build across midnight stores and compares what one inside a day does.
+ * The derive's exactness reads the call itself.
+ */
+export function liveOf(turn: AnsweredTurn, input: BuildInput, values: TurnValues): LiveRequest {
+  const { request, body } = turn.first;
+  const live: LiveRequest = {
+    query: request.query,
+    headers: request.headers,
+    body: JSON.parse(body) as JsonObject,
   };
+  const under: CapturedUnder = {
+    model: input.model,
+    ...(input.provider === undefined ? {} : { provider: input.provider }),
+    kind: turn.turn.type,
+  };
+
+  return input.plugin.withoutNotices?.(live, values, under) ?? live;
 }
 
 /**

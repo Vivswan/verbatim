@@ -30,7 +30,6 @@ import {
   rendererOf,
   rulesOf,
   type SlotRenderer,
-  type TurnValues,
   undeclaredSiteGap,
   undeclaredSites,
   type Varying,
@@ -56,6 +55,7 @@ import {
   type OpenGap,
   type Profile,
   type ProfileFields,
+  type TurnValues,
   type UndeclaredSiteGap,
 } from "../store/records.ts";
 import {
@@ -341,7 +341,7 @@ function memberRequest(
   if (!answered(captured)) return undefined;
 
   const values = printedOf(captured, `${MEMBER_LABELS.own} ${name}`);
-  const live = markLive(liveOf(captured.first), values, rendererOf(input.plugin), [
+  const live = markLive(liveOf(captured, input, values), values, rendererOf(input.plugin), [
     "members",
     name,
   ]);

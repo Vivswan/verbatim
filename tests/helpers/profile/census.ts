@@ -7,10 +7,10 @@ import {
   type MeasuredFields,
   type SlotRenderer,
   type SlotValues,
-  type TurnValues,
   undeclaredSiteGap,
   undeclaredSites,
 } from "../../../src/profile/measure/slots.ts";
+import type { TurnValues } from "../../../src/profile/store/records.ts";
 
 /** A live body's values with nothing pinned over its reading, as every plug-in whose store fixes no value prints them. */
 export function unpinned(values: SlotValues): TurnValues {

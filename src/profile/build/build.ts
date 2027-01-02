@@ -34,7 +34,6 @@ import {
   type SlotRules,
   type SlotValues,
   slotsMarkedIn,
-  type TurnValues,
   UNPRINTED,
   unmarkedPrintedSlots,
   unvaluedPrintedSlots,
@@ -60,6 +59,7 @@ import {
   type ProfileFields,
   type Prompt,
   profileOf,
+  type TurnValues,
   type UnverifiedGap,
 } from "../store/records.ts";
 import {
@@ -250,25 +250,23 @@ interface ProcessDraft {
   readonly live: LiveRequest | null;
 }
 
-function processOf(continuous: readonly ProbeCapture[]): ProcessDraft {
+function processOf(continuous: readonly ProbeCapture[], input: BuildInput): ProcessDraft {
   const [base] = continuous;
   if (base === undefined) return { session: null, values: UNPRINTED, live: null };
   const last = lastUserTurn(base);
+  const values = printedOf(last, base.suite);
 
-  return {
-    session: base.files.sessionId,
-    values: printedOf(last, base.suite),
-    live: liveOf(last.first),
-  };
+  return { session: base.files.sessionId, values, live: liveOf(last, input, values) };
 }
 
 // The draft's measured fields marked: the prompt and the tools come from the first call, each stored body from its
 // own turn, so each is marked with the days of the call it came from (the turn's own and the one its store pinned,
-// `printedOf`), and a base suite whose turns straddle midnight keeps every day a slot.
+// `printedOf`), and a base suite whose turns straddle midnight keeps every day a slot, each body read without the
+// notice of its own crossing (liveOf).
 async function draftFields(measured: Measurement): Promise<DraftFields> {
   const { input, first, second, continuous, compaction, reading, lists, render, labels, catalog } =
     measured;
-  const process = processOf(continuous);
+  const process = processOf(continuous, input);
   const unmarked: ProfileFields = {
     harness: { name: input.plugin.name, version: input.binary.version },
     model: input.model,
@@ -311,8 +309,8 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
     process: process.values,
   };
   const live: LiveRequests = {
-    turn: liveOf(lastUser.first),
-    compact: compaction === undefined ? null : liveOf(compaction.turn.first),
+    turn: liveOf(lastUser, input, values.turn),
+    compact: compaction === undefined ? null : liveOf(compaction.turn, input, values.compact),
     members: {},
     process: process.live,
   };

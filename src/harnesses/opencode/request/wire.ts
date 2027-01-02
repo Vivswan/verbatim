@@ -36,8 +36,15 @@ import type {
   SystemBlock,
 } from "../../../request/records.ts";
 import { fieldPath, isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
+import type { CapturedUnder } from "../../contract/harness/harness.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
-import { COPILOT_PROVIDER, PACKAGES, type ProviderEntry } from "../harness/provider.ts";
+import {
+  COPILOT_PROVIDER,
+  OWN_PROVIDER,
+  PACKAGES,
+  type ProviderEntry,
+  providerEntryOf,
+} from "../harness/provider.ts";
 import { refusal } from "../harness/records.ts";
 import { sessionIdOf } from "../session/write.ts";
 import type { Route } from "./layout.ts";
@@ -408,6 +415,24 @@ export function languageModelOf(entry: ProviderEntry): LanguageModel {
       ),
     ),
   );
+}
+
+/**
+ * `headers` with the copilot initiator recomputed over `body` as the plug-in's hook sets it for a request of
+ * `under`'s kind (copilotHeaders: agent for a compaction's, else by the body's final message), where the head
+ * carries one; the headers as they are where it carries none. The head's own value is what is recomputed here, so
+ * it is no fallback.
+ */
+export function initiatorOver(
+  headers: Record<string, string>,
+  body: JsonObject,
+  under: CapturedUnder,
+): Record<string, string> {
+  if (headers[INITIATOR_HEADER] === undefined) return headers;
+  const { api } = languageModelOf(providerEntryOf(under.provider ?? OWN_PROVIDER, under.model));
+  const agent = under.kind === "compact" || requestMetadata(api.name, body).agent;
+
+  return { ...headers, [INITIATOR_HEADER]: agent ? AGENT_INITIATOR : USER_INITIATOR };
 }
 
 /**

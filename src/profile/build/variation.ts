@@ -7,7 +7,7 @@ import type { Harness as Plugin } from "../../harnesses/contract/harness/harness
 import type { NamedSpan } from "../../request/records.ts";
 import { withinReordered } from "../measure/compare.ts";
 import { type DiffEntry, pathOf, structuralDiff } from "../measure/diff.ts";
-import { rendererOf, type SlotRenderer, slotMatches, type TurnValues } from "../measure/slots.ts";
+import { rendererOf, type SlotRenderer, slotMatches } from "../measure/slots.ts";
 import {
   leafPattern,
   leafText,
@@ -23,6 +23,7 @@ import {
   FIRST_TURN_KEYS,
   type Gap,
   type LiveRequest,
+  type TurnValues,
   type UnstableRow,
   type Variation,
   type VariedText,
@@ -382,35 +383,39 @@ export function leafLists(leaves: readonly VariedLeaf[]): LeafLists {
   };
 }
 
-// One turn's live request as the harness sent it, with the slot values it printed (the reading and the store's
-// pinned values, as the body is marked) and the session the run continued; the values under the requested string,
-// as `request` fills (the wire's model may be the harness's rewriting of it).
-function runRequest(turn: AnsweredTurn, capture: ProbeCapture): RunRequest {
-  return {
-    live: liveOf(turn.first),
-    values: printedOf(turn, capture.suite),
-    sessionId: capture.files.sessionId,
-  };
+// One turn's live request as the build reads it (liveOf: the notice of its own crossing lifted, so a run across
+// midnight compares with one inside a day leaf by leaf), with the slot values it printed (the reading and the
+// store's pinned values, as the body is marked) and the session the run continued; the values under the requested
+// string, as `request` fills (the wire's model may be the harness's rewriting of it).
+function runRequest(turn: AnsweredTurn, capture: ProbeCapture, input: BuildInput): RunRequest {
+  const values = printedOf(turn, capture.suite);
+
+  return { live: liveOf(turn, input, values), values, sessionId: capture.files.sessionId };
 }
 
 // The same turn of the same suite in the other run, when it drew a call.
-function otherRequest(other: Run, suite: string, index: number): RunRequest | undefined {
+function otherRequest(
+  other: Run,
+  suite: string,
+  index: number,
+  input: BuildInput,
+): RunRequest | undefined {
   const capture = other.captures.find((candidate) => candidate.suite === suite);
   const turn = capture?.turns[index];
   if (capture === undefined || turn === undefined || !answered(turn)) return undefined;
 
-  return runRequest(turn, capture);
+  return runRequest(turn, capture, input);
 }
 
 /** Every captured turn of the first run paired with the second run's same turn. */
 export function pairedTurns(input: BuildInput, first: Run, second: Run): PairedTurn[] {
   return first.captures.flatMap((capture) =>
     capture.turns.map((turn, index) => {
-      const other = otherRequest(second, capture.suite, index);
+      const other = otherRequest(second, capture.suite, index, input);
       const leaves =
         !answered(turn) || other === undefined
           ? []
-          : variedLeaves(input.plugin, runRequest(turn, capture), other);
+          : variedLeaves(input.plugin, runRequest(turn, capture, input), other);
 
       return {
         capture,

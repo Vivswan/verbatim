@@ -40,13 +40,17 @@ import {
   slotIdentity,
   slotsMarkedIn,
   slotValues,
-  type TurnValues,
   undeclaredSiteGap,
   undeclaredSites,
   unmarkedPrintedSlots,
   unvaluedPrintedSlots,
 } from "../../../src/profile/measure/slots.ts";
-import type { LiveRequest, SlotName, SlotSite } from "../../../src/profile/store/records.ts";
+import type {
+  LiveRequest,
+  SlotName,
+  SlotSite,
+  TurnValues,
+} from "../../../src/profile/store/records.ts";
 import { memberNameOf } from "../../../src/profile/store/records.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
 import { tempRoot } from "../../../src/shared/temp.ts";

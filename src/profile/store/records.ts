@@ -112,6 +112,18 @@ export type SlotName =
 export type SlotValues = Partial<Record<SlotName, string>>;
 
 /**
+ * The slot values a live request printed: the ones read where the harness ran, and the ones the session's store
+ * fixed for the turn (`Harness.session.pinned`), which the request prints where the prompt prints the slot while
+ * the reading stands where the turn announces a change (a date notice on a later day). A body is read without
+ * the announcement (`Harness.withoutNotices`), marked under both, and filled under the pinned values over the
+ * read ones.
+ */
+export interface TurnValues {
+  readonly read: Readonly<SlotValues>;
+  readonly pinned: Readonly<SlotValues>;
+}
+
+/**
  * Where a harness prints a slot: `text` is the value as the harness spells it, `before` the text the harness prints
  * just before it, and `at` the wire leaf it fills with it, so the finder marks the value there and nowhere a word
  * happens to spell the same; `before` empty and `at` absent for a path, which the harness prints wherever it refers
