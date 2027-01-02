@@ -14,7 +14,7 @@ import {
 import { isPlainObject, mapValues, pick, sortBy, trimEnd, trimStart } from "es-toolkit";
 import { stringify as losslessStringify } from "lossless-json";
 import { isDirectorySync } from "../../../shared/fs.ts";
-import { fieldPath } from "../../../shared/json.ts";
+import { type FieldKey, fieldPath } from "../../../shared/json.ts";
 import { type ExternalRun, ExternalRunError } from "../../contract/harness/harness.ts";
 import type { HomePath, HomeRoot } from "../../contract/records/records.ts";
 import { fencedView, resolvePath } from "../../contract/view/resolve.ts";
@@ -1010,6 +1010,26 @@ function pathRank(path: readonly (string | number)[], shape: object, value: unkn
   return rank;
 }
 
+// A required key the table lacks is read off the value, since the formatter's leaf says only `Missing key` there and
+// TOML sets no key to undefined.
+function shapeRefusal(
+  config: ConfigFile,
+  key: string,
+  value: unknown,
+  path: readonly FieldKey[],
+  expected: string,
+): string {
+  const set = valueAt(value, path);
+  const setAt = set === undefined ? path.slice(0, -1) : path;
+  const named = setAt.filter((step): step is string => typeof step === "string");
+  const sets = `${config.fileOf(key, ...named)} sets ${fieldPath(key, ...setAt)}`;
+  if (set === undefined) {
+    return `${sets} without ${path.at(-1)}, which Codex's loader requires there`;
+  }
+
+  return `${sets} to ${spelled(set)}; Codex's loader reads ${expected} there`;
+}
+
 // Every issue is collected and the one named is the first in the declared order (`pathRank`), the decoder's own
 // order breaking a tie, so the named sub-key never follows the decoder's traversal.
 function decodedShape<S extends Schema.ConstraintDecoder<unknown>>(
@@ -1035,10 +1055,7 @@ function decodedShape<S extends Schema.ConstraintDecoder<unknown>>(
   const [issue] = issues.toSorted((a, b) => BY_RANK(a.rank, b.rank) || a.index - b.index);
   const path = issue?.path ?? [];
   const expected = issue?.message.replace(/^Expected /, "") ?? "another shape";
-  const named = path.filter((step): step is string => typeof step === "string");
-  throw new Error(
-    `${config.fileOf(key, ...named)} sets ${fieldPath(key, ...path)} to ${spelled(valueAt(value, path))}; Codex's loader reads ${expected} there`,
-  );
+  throw new Error(shapeRefusal(config, key, value, path, expected));
 }
 
 // A measured table's sub-keys in the order `declaredSubKeys` gives (the decoder drops the keys the shape does not

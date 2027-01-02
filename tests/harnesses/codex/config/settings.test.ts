@@ -519,7 +519,7 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
       "sets features.code_mode, a switch no fenced run measured, so use --live",
     ],
     // Under a list of tables and a record of tables the element's and the value's declared order holds too, and
-    // a required sub-key the table lacks ranks by its declared place.
+    // a required sub-key the table lacks ranks by its declared place, named as absent.
     [
       "skills.config = [{ name = 1, path = 1, enabled = true }]\n",
       "sets skills.config[0].path to 1; Codex's loader reads string there",
@@ -540,7 +540,14 @@ test("a loader-refused value, an unmeasured key or switch, a catalog-resolved ef
       "skills.config = [{ name = 1 }]\n",
       "sets skills.config[0].name to 1; Codex's loader reads string there",
     ],
-    ["tool_suggest.discoverables = [{ id = 1 }]\n", "sets tool_suggest.discoverables[0].type"],
+    [
+      "tool_suggest.discoverables = [{ id = 1 }]\n",
+      "sets tool_suggest.discoverables[0] without type, which Codex's loader requires there",
+    ],
+    [
+      "tool_suggest.discoverables = [{}]\n",
+      "sets tool_suggest.discoverables[0] without type, which Codex's loader requires there",
+    ],
     // After every key: the compaction prompt file at the reader's end, then the settle's personality, then its tier.
     [
       'experimental_compact_prompt_file = "/home/example/missing-compact.md"\nmodel_catalog_json = "models.json"\n',
