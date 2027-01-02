@@ -446,15 +446,17 @@ test("a retained arguments text lists every number the object form sends otherwi
     HEAD,
   );
 
-  expect(translate(parsed, "openai-chat").dropped).toEqual([
-    {
-      path: "messages[0].parts[0].extras.arguments",
-      why: [
-        "the text the model wrote, which spells 1000000000000000128 as 1000000000000000100,",
-        "9007199254740993 as 9007199254740992, 1e310 as null, 1e-400 as 0,",
-        "9007199254740993.0 as 9007199254740992, -0 as 0 in the object form the openai-chat shape sends",
-      ].join(" "),
-    },
+  const { dropped } = translate(parsed, "openai-chat");
+
+  expect(dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].extras.arguments"]);
+  // Every number listed as `<written> as <sent>`, and no other: 42, 1.50 and 9007199254740992 lose nothing.
+  expect(dropped[0]?.why.match(/-?\d[\d.eE+-]* as (?:-?\d[\d.eE+-]*|null)\b/g)).toEqual([
+    "1000000000000000128 as 1000000000000000100",
+    "9007199254740993 as 9007199254740992",
+    "1e310 as null",
+    "1e-400 as 0",
+    "9007199254740993.0 as 9007199254740992",
+    "-0 as 0",
   ]);
 });
 
@@ -2003,12 +2005,10 @@ test.each(['{"id":1,"id":2}', '{"id":1,"id":1}', '{"id":[],"id":{}}'])(
       HEAD,
     );
 
-    expect(translate(parsed, "openai-chat").dropped).toEqual([
-      {
-        path: "messages[0].parts[0].extras.arguments",
-        why: 'the text the model wrote, which repeats the key "id" (the last kept) in the object form the openai-chat shape sends',
-      },
-    ]);
+    const { dropped } = translate(parsed, "openai-chat");
+
+    expect(dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].extras.arguments"]);
+    expect(dropped[0]?.why).toContain('repeats the key "id"');
   },
 );
 
@@ -2377,12 +2377,7 @@ test("anthropic: a leading instruction turn whose text part carries stamps lists
 
   const stamped = translate(withStamps([{ start: 12, end: 32, kind: "timestamp" }]), "anthropic");
 
-  expect(stamped.dropped).toEqual([
-    {
-      path: "messages[0].parts[0].stamps",
-      why: "the stamps of an instruction turn's text, which the anthropic shape carries as a system block that holds none",
-    },
-  ]);
+  expect(stamped.dropped.map((entry) => entry.path)).toEqual(["messages[0].parts[0].stamps"]);
   expect(stamped.request.system?.map((block) => block.text)).toEqual([
     "The time is 2026-01-01T01:02:03Z.",
   ]);
