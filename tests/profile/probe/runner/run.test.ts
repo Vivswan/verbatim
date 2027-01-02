@@ -4,9 +4,15 @@
 // no model call dying on the log it never wrote instead of coming back with none, would each make the profile a
 // record of the wrong run or no record at all. The step types it dispatches on are checked at compile time below.
 import { beforeAll, expect, expectTypeOf, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempDisposableSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Types } from "effect";
 import type { Binary } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness as example } from "../../../../src/harnesses/example/harness/harness.ts";
@@ -26,6 +32,7 @@ import type { Answered } from "../../../../src/recorder/records.ts";
 import { pickFence } from "../../../../src/sandbox/fence/select/pick.ts";
 import type { PickedFence } from "../../../../src/sandbox/fence/select/records.ts";
 import type { Sandbox } from "../../../../src/sandbox/process/run.ts";
+import { pathsUnder } from "../../../../src/shared/fs.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { SANDBOX_CAP, scaled } from "../../../helpers/host/constants.ts";
 
@@ -387,7 +394,9 @@ test("a suite that starts with a model reply, or a user turn with no reply, is r
 
 test("evidence of a turn with no model call keeps the session files and no log; a turn with a log keeps both, under one folder per turn", async () => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-evidence-test-"));
-  const store = join(scratch.path, "store.db");
+  const home = join(scratch.path, "home");
+  mkdirSync(home);
+  const store = join(home, "store.db");
   const log = join(scratch.path, "requests.jsonl");
   writeFileSync(store, "rows");
   writeFileSync(log, `${JSON.stringify(CALL)}\n`);
@@ -400,10 +409,10 @@ test("evidence of a turn with no model call keeps the session files and no log; 
     evidence,
     "suite/2-compact",
     join(scratch.path, "never-written.jsonl"),
-    [store],
+    { home, files: [store] },
     tree,
   );
-  await keepEvidence(evidence, "suite/1-user", log, [store], tree);
+  await keepEvidence(evidence, "suite/1-user", log, { home, files: [store] }, tree);
 
   expect(readdirSync(join(evidence, "suite", "2-compact")).sort()).toEqual(["session", "tree"]);
   expect(readdirSync(join(evidence, "suite", "2-compact", "tree"))).toEqual(["notes.txt"]);
@@ -413,6 +422,32 @@ test("evidence of a turn with no model call keeps the session files and no log; 
     "session",
     "tree",
   ]);
+});
+
+// A session that lays files named alike in two of its folders (one output file per row, a subagent's file beside
+// its parent's) had one of them in the evidence, the last copied, while the copy went by base name.
+test("session files named alike in two folders are both kept, each at its path under the home", async () => {
+  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-evidence-test-"));
+  const home = join(scratch.path, "home");
+  const first = join(home, "rows", "1", "output.txt");
+  const second = join(home, "rows", "2", "output.txt");
+  mkdirSync(dirname(first), { recursive: true });
+  mkdirSync(dirname(second), { recursive: true });
+  writeFileSync(first, "first row\n");
+  writeFileSync(second, "second row\n");
+  const tree = join(scratch.path, "tree");
+  mkdirSync(tree);
+  const evidence = join(scratch.path, "evidence");
+
+  await keepEvidence(evidence, "suite/1-user", [], { home, files: [first, second] }, tree);
+
+  const session = join(evidence, "suite", "1-user", "session");
+  expect(pathsUnder(session, (entry) => entry.isFile())).toEqual([
+    "rows/1/output.txt",
+    "rows/2/output.txt",
+  ]);
+  expect(readFileSync(join(session, "rows", "1", "output.txt"), "utf8")).toBe("first row\n");
+  expect(readFileSync(join(session, "rows", "2", "output.txt"), "utf8")).toBe("second row\n");
 });
 
 // A suite measures the harness's token arithmetic through the counts the recorder reports, so a reply's own counts

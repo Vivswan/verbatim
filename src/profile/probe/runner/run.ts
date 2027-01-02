@@ -5,7 +5,7 @@
 // continuous probe drives the same suite as one process of the plug-in's continuous run, every user step typed into
 // it up to the first compact step, the session read between turns from the copies the run leaves.
 import { copyFile, cp, mkdir } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { takeWhile } from "es-toolkit";
 import { ATIF_SCHEMA_VERSION, type AtifTrajectory } from "../../../atif/document/records.ts";
 import type { Harness as Plugin } from "../../../harnesses/contract/harness/harness.ts";
@@ -22,7 +22,7 @@ import type { Answered, Recorded, ScriptedTurn } from "../../../recorder/records
 import type { Metrics } from "../../../request/records.ts";
 import { toolResultText } from "../../../request/util.ts";
 import type { PickedFence } from "../../../sandbox/fence/select/records.ts";
-import { sandboxPlacement } from "../../../sandbox/process/home.ts";
+import { copySession, sandboxPlacement } from "../../../sandbox/process/home.ts";
 import type { LaidFile, SandboxRun, SlotReading } from "../../../sandbox/process/records.ts";
 import { openPickedSandbox, type Sandbox } from "../../../sandbox/process/run.ts";
 import { isPresent } from "../../../shared/fs.ts";
@@ -295,16 +295,17 @@ function checkReplies(
 }
 
 /**
- * Keep one turn's evidence under `dir/label`: the turn's calls, the recorder's log when the turn's run has one of
- * its own (the recorder writes it at the first call, so a compact turn with none has no log) or the turn's own
- * slice of a process's log written as one, the session's files under one folder by their base names, so a
- * store of several files (a database and its sidecars) is kept whole, and the tree the turn is derived under.
+ * Keep one turn's evidence under `dir/label`: the turn's calls, the session's files, and the tree the turn is
+ * derived under. The calls are the recorder's log when the turn's run has one of its own, or the turn's own slice of
+ * a process's log written as one. A compact turn whose run made no call has no log, since the recorder writes it at
+ * the first call. The session's files sit under one folder at their paths under the home, so files named alike in
+ * two folders of one session are kept apart and a store of several files (a database and its sidecars) is kept whole.
  */
 export async function keepEvidence(
   dir: string,
   label: string,
   calls: string | readonly Recorded[],
-  sessionFiles: readonly string[],
+  session: { readonly home: string; readonly files: readonly string[] },
   tree: string,
 ): Promise<void> {
   const target = join(dir, label);
@@ -315,9 +316,7 @@ export async function keepEvidence(
   } else {
     for (const call of calls) await appendRecord(join(target, EVIDENCE_LOG), call);
   }
-  for (const path of sessionFiles) {
-    await copyFile(path, join(target, EVIDENCE_SESSION_DIR, basename(path)));
-  }
+  await copySession(session.files, session.home, join(target, EVIDENCE_SESSION_DIR));
 }
 
 /** A document with one empty trajectory and no blobs: the session before its first turn. */
@@ -513,7 +512,10 @@ export async function runContinuousProbe(
         options.evidence,
         `${suite.name}/process-${index + 1}-user`,
         calls,
-        options.plugin.session.files(record.sessionHome, sessionId),
+        {
+          home: record.sessionHome,
+          files: options.plugin.session.files(record.sessionHome, sessionId),
+        },
         tree,
       );
     }
@@ -612,7 +614,7 @@ export async function runProbe(suite: ProbeSuite, options: ProbeOptions): Promis
         options.evidence,
         `${suite.name}/${index + 1}-${turn.type}`,
         outcome.run.requestsLog,
-        options.plugin.session.files(sandbox.home, sessionId),
+        { home: sandbox.home, files: options.plugin.session.files(sandbox.home, sessionId) },
         paths.tree,
       );
     }
