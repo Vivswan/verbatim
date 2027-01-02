@@ -20,7 +20,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { getInUnsafe } from "@thi.ng/paths";
-import { omit, once } from "es-toolkit";
+import { omit } from "es-toolkit";
 import {
   type AtifTrajectory,
   type Step,
@@ -125,7 +125,7 @@ const KINDS: readonly RecordKind[] = [
   "tool",
 ];
 const OPENCODE = RECORD_SCHEMA.$id;
-// The object nodes the record schema declares under its seven roots (the shared helper's enumeration).
+// The object nodes the record schema declares under its roots, one per kind (the shared helper's enumeration).
 const OBJECTS = schemaObjects({
   documents: { [OPENCODE]: RECORD_SCHEMA as unknown as JsonObject },
   roots: KINDS.map((kind) => `${OPENCODE}#/$defs/${kind}`),
@@ -528,11 +528,11 @@ async function census(document: SessionDocument): Promise<string[]> {
   return wrong;
 }
 
-/** The three documents the census runs over, each built by the first test that reads it. */
+/** The three documents the census runs over, each built by the test that reads it and dropped with it, so none outlives this file in the runner's process. */
 const SOURCES: readonly (readonly [string, () => Promise<SessionDocument>])[] = [
-  ["the fixture's", once(() => fixtureDocument())],
-  ["the foreign document's", once(() => stored(foreignDocument()))],
-  ["the coverage document's", once(() => coverageDocument())],
+  ["the fixture's", fixtureDocument],
+  ["the foreign document's", () => stored(foreignDocument())],
+  ["the coverage document's", coverageDocument],
 ];
 
 test.each(SOURCES)(

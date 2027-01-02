@@ -50,7 +50,7 @@ interface Workflow {
   jobs: { pins: { steps: Step[] } };
 }
 
-// A release row runs at the tree whose origin cannot be read, so its verdict is seen to come from the subject alone.
+// A release row runs at the tree whose origin cannot be read, so its verdict is seen to stand without a readable origin.
 const ROWS: readonly [
   name: string,
   message: string,
@@ -100,7 +100,7 @@ const ROWS: readonly [
     { group: "ref", run: false },
   ],
   [
-    "an ordinary subject with a ref the origin lacks: exit 2, nothing printed",
+    "an ordinary subject with a ref the origin lacks: exit 2, an empty stdout and the read's failure on stderr",
     ORDINARY,
     "tip",
     MISSING_REF,
@@ -184,59 +184,73 @@ function bound(step: Step, sha: string, message: string): Record<string, string>
   );
 }
 
-test("the decision table: a release subject keeps its own lane and runs, its origin unread; an ordinary one takes the branch's lane, run only at the tip; one merely naming the phrase is ordinary; a missing ref exits 2, nothing printed", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-catalog-lane-"));
-  const origin = originOf(scratch.path);
-  // The control behind the release rows: the read the script would make of their origin fails, with git's exit for
-  // a repository it cannot reach, so a release verdict that made it would fail with it.
-  expect((await remoteRead(origin.unreadable)).code).toBe(GIT_UNREACHABLE);
+test(
+  [
+    "the decision table: a release subject keeps its own lane and runs with its origin unreadable; an ordinary",
+    "one takes the branch's lane, run only at the tip; one merely naming the phrase is ordinary; a missing ref",
+    "exits 2 with an empty stdout and the read's failure on stderr",
+  ].join(" "),
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-catalog-lane-"));
+    const origin = originOf(scratch.path);
+    // The control behind the release rows: the read the script would make of their origin fails, with git's exit for
+    // a repository it cannot reach, so a release verdict that depended on it could not come out.
+    expect((await remoteRead(origin.unreadable)).code).toBe(GIT_UNREACHABLE);
 
-  const outcomes = await Promise.all(
-    ROWS.map(async ([name, message, sha, ref, tree]) => [
-      name,
-      await lane(origin[tree], [origin[sha], ref, message]),
-    ]),
-  );
+    const outcomes = await Promise.all(
+      ROWS.map(async ([name, message, sha, ref, tree]) => [
+        name,
+        await lane(origin[tree], [origin[sha], ref, message]),
+      ]),
+    );
 
-  expect(outcomes).toEqual(
-    ROWS.map(([name, , sha, ref, , verdict]) => [name, printed(origin[sha], ref, verdict)]),
-  );
-});
+    expect(outcomes).toEqual(
+      ROWS.map(([name, , sha, ref, , verdict]) => [name, printed(origin[sha], ref, verdict)]),
+    );
+  },
+);
 
 // The step's text runs at a tree whose `scripts` is the checkout's (bun resolves the script's imports from its real
 // path) and whose origin is the bare repository here, or the unreadable one, so the env names the step binds, the
 // script's path and the redirect are held together: the seeded file tells an append from an overwrite, and the
 // ordinary row tells the sha's binding from the ref's, since swapped, ls-remote finds no such ref.
-test("post-green.yml's lane step, run as a step runs it, binds the sha, ref and message under the script's names and appends its two lines after what the output file held: the release row, origin unread, and the ordinary row at the tip", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-catalog-lane-"));
-  const origin = originOf(scratch.path);
-  for (const tree of [origin.work, origin.unreadable]) {
-    symlinkSync(join(REPO_ROOT, "scripts"), join(tree, "scripts"));
-  }
-  const workflow = parse(readFileSync(WORKFLOW, "utf8")) as Workflow;
-  const step = workflow.jobs.pins.steps.find((entry) => entry.id === LANE_STEP);
-  const text = step?.run;
-  if (step === undefined || text === undefined) {
-    throw new Error(`post-green.yml's pins job has no ${LANE_STEP} step with a run`);
-  }
+test(
+  [
+    "post-green.yml's lane step, run as a step runs it, binds the sha, ref and message under the script's names",
+    "and appends its two lines after what the output file held: the release row at the unreadable origin, and",
+    "the ordinary row at the tip",
+  ].join(" "),
+  async () => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-catalog-lane-"));
+    const origin = originOf(scratch.path);
+    for (const tree of [origin.work, origin.unreadable]) {
+      symlinkSync(join(REPO_ROOT, "scripts"), join(tree, "scripts"));
+    }
+    const workflow = parse(readFileSync(WORKFLOW, "utf8")) as Workflow;
+    const step = workflow.jobs.pins.steps.find((entry) => entry.id === LANE_STEP);
+    const text = step?.run;
+    if (step === undefined || text === undefined) {
+      throw new Error(`post-green.yml's pins job has no ${LANE_STEP} step with a run`);
+    }
 
-  const runs = await Promise.all(
-    STEP_ROWS.map(async ([message, sha, tree], index) => {
-      const output = join(scratch.path, `output-${index}`);
-      writeFileSync(output, SEEDED);
-      const run = await runCollected(["sh", "-e", "-c", text], {
-        cwd: origin[tree],
-        env: { ...process.env, ...bound(step, origin[sha], message), GITHUB_OUTPUT: output },
-      });
+    const runs = await Promise.all(
+      STEP_ROWS.map(async ([message, sha, tree], index) => {
+        const output = join(scratch.path, `output-${index}`);
+        writeFileSync(output, SEEDED);
+        const run = await runCollected(["sh", "-e", "-c", text], {
+          cwd: origin[tree],
+          env: { ...process.env, ...bound(step, origin[sha], message), GITHUB_OUTPUT: output },
+        });
 
-      return [run, readFileSync(output, "utf8")];
-    }),
-  );
+        return [run, readFileSync(output, "utf8")];
+      }),
+    );
 
-  expect(runs).toEqual(
-    STEP_ROWS.map(([, sha, , group]) => [
-      { code: 0, stdout: "", stderr: "" },
-      `${SEEDED}${printed(origin[sha], REF, { group, run: true }).stdout}`,
-    ]),
-  );
-});
+    expect(runs).toEqual(
+      STEP_ROWS.map(([, sha, , group]) => [
+        { code: 0, stdout: "", stderr: "" },
+        `${SEEDED}${printed(origin[sha], REF, { group, run: true }).stdout}`,
+      ]),
+    );
+  },
+);

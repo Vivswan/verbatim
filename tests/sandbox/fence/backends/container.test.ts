@@ -22,7 +22,7 @@ import type { FenceMounts, RootPlan } from "../../../../src/sandbox/fence/select
 import { type Collected, runCollected } from "../../../../src/sandbox/process/util.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
-import { stubRuntime } from "../select/fixtures.ts";
+import { HOLDING, INSPECTED, LACKING, PULLED, stubRuntime } from "../select/fixtures.ts";
 
 setDefaultTimeout(CHILD_CAP);
 
@@ -43,16 +43,11 @@ const USER =
   process.getuid === undefined || process.getgid === undefined
     ? []
     : ["--user", `${process.getuid()}:${process.getgid()}`];
-// The fetch tests' PATH is the stub directory alone, so a real runtime on this machine is never the one found: a
-// stub whose store holds the image answers `image inspect` 0, one whose store lacks it 1, one non-zero exit among
-// those a runtime gives (the code reads any as lacking), and is then pulled.
-const HOLDING = { info: 0, image: 0 };
-const LACKING = { info: 0, image: 1, pull: 0 };
-const INSPECTED = `info\nimage inspect ${CONTAINER_IMAGE}\n`;
-const PULLED = `${INSPECTED}pull ${CONTAINER_IMAGE}\n`;
-// A second process's fetch: the module loaded in a child of its own, which prints nothing when the fetch went through.
-const CONTAINER = join(import.meta.dir, "../../../../src/sandbox/fence/backends/container.ts");
-const FETCH = `const { fetchImage } = await import(${JSON.stringify(CONTAINER)}); await fetchImage(() => {});`;
+// The fetch tests' PATH is the stub directory alone, so a real runtime on this machine is never the one found.
+// A second process's fetch through the entry every fenced run takes, the module loaded in a child of its own, which
+// prints nothing when the fetch went through.
+const BUILD = join(import.meta.dir, "../../../../src/profile/build/build.ts");
+const FETCH = `const { fetchForFence } = await import(${JSON.stringify(BUILD)}); await fetchForFence("container", () => {});`;
 const QUIET: Collected = { code: 0, stdout: "", stderr: "" };
 
 // The plan a run over `mounts` makes for the claim, as the sandbox makes it: its rebinds are the whole table an

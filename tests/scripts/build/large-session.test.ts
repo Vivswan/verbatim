@@ -91,12 +91,16 @@ const RETAINED_ROWS = 6;
 const RETAINED_BYTES = 100 * 1024 * 1024;
 const WHOLE_READ = "require('node:fs').readFileSync(process.argv[1], 'utf8')";
 const TOO_LONG = `Cannot create a string longer than ${V8_CAP_HEX} characters`;
-// The read-back of the written document through the reader, by the source under node: no shipped operation reads an
-// ATIF file back without a session writer or a profile.
-const READ_BACK = `
+// The read-back of the written document through the reader, by the source under node (no shipped operation reads an
+// ATIF file back without a session writer or a profile): per trajectory, each step's source and the digest of every
+// part's text (a part without text by its type), so a step whose text came back changed shows whatever its length.
+const STEPS_BACK = `
+  const { createHash } = await import("node:crypto");
   const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/read.ts"))});
   const { document } = await readAtifFile(process.argv[1]);
-  process.stdout.write(JSON.stringify(document.trajectories.map((entry) => entry.steps.map((step) => step.content?.[0]?.text?.length))));
+  const digest = (text) => createHash("sha256").update(text).digest("hex");
+  process.stdout.write(JSON.stringify(document.trajectories.map((entry) => entry.steps.map((step) =>
+    [step.source, (step.content ?? []).map((part) => part.type === "text" ? digest(part.text) : part.type)]))));
 `;
 // The lineage's write-back by the source under node: the leaf read with its base, laid into another home through
 // the writer under the hand profile, the written files' paths printed.
@@ -188,18 +192,6 @@ const STORES: readonly (readonly [name: string, modeled: boolean])[] = [
   ["antigravity", false],
 ];
 const EXAMPLE = "example";
-// The written document's steps read back by the source under node: each step's source, the length of its text,
-// and its digest.
-const STEPS_BACK = `
-  const { createHash } = await import("node:crypto");
-  const { readAtifFile } = await import(${JSON.stringify(resolve(import.meta.dir, "../../../src/atif/v2/read.ts"))});
-  const { document } = await readAtifFile(process.argv[1]);
-  const digest = (text) => createHash("sha256").update(text).digest("hex");
-  process.stdout.write(JSON.stringify(document.trajectories.flatMap((entry) => entry.steps.map((step) => {
-    const text = step.content?.[0]?.text ?? "";
-    return [step.source, text.length, digest(text)];
-  }))));
-`;
 // The lineage case reads its 629 MB prefix three times (the CLI, the source's read-back, the write-back's read) and
 // writes it twice.
 const LINEAGE_CAP = PACKAGE_BUILD_CAP + 600_000;
@@ -245,7 +237,7 @@ let scratch: ReturnType<typeof mkdtempDisposableSync>;
 let dist: string;
 // The cache every `to` runs with, each shipped plug-in's fixture profile planted so no binary is probed.
 let cache: string;
-// The digest of each retained step's text, in step order.
+// The digest of each retained step's text, in step order, for as many steps as the write lays.
 let retainedDigests: string[];
 
 /** A run of node with `args` from the built package, and what it printed, exited with, and peaked at. */
@@ -254,6 +246,22 @@ interface Run {
   readonly stdout: string;
   readonly stderr: string;
   readonly maxRSS: number;
+}
+
+// The text of retained step `index`, RETAINED_BYTES long and opening with the index, so a step lost or moved
+// shows in the digests.
+function retainedText(index: number): string {
+  return String(index).padEnd(RETAINED_BYTES, "a");
+}
+
+// The sha256 of `text` in hex, as the read-back prints a text part.
+function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+// The read-back of user steps of one text part each, by the parts' digests.
+function userSteps(digests: readonly string[]): (readonly [string, readonly string[]])[] {
+  return digests.map((digest) => ["user", [digest]]);
 }
 
 // The read's lines: one row, then PAD_LINES blank lines of PAD_BYTES.
@@ -328,9 +336,8 @@ function* wideStepLines(sessionId: string, snapshots: number): Generator<string>
   })}\n`;
 }
 
-// The write's lines: `rows` user rows chained by uuid, each carrying RETAINED_BYTES of text the reader keeps.
+// The write's lines: `rows` user rows chained by uuid, each carrying its index's retained text, which the reader keeps.
 function* retainedLines(rows: number): Generator<string> {
-  const text = "a".repeat(RETAINED_BYTES);
   let parentUuid: string | null = null;
   for (let index = 0; index < rows; index += 1) {
     const uuid = `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`;
@@ -340,7 +347,7 @@ function* retainedLines(rows: number): Generator<string> {
       uuid,
       timestamp: `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`,
       sessionId: WRITE_SESSION_ID,
-      message: { role: "user", content: text },
+      message: { role: "user", content: retainedText(index) },
     };
     yield `${JSON.stringify(row)}\n`;
     parentUuid = uuid;
@@ -402,14 +409,17 @@ function codexTurnContext(ordinal: number, timestamp: string): string {
   return `${JSON.stringify({ timestamp, ordinal, type: "turn_context", payload })}\n`;
 }
 
-// The base rollout's lines: its header, a turn context, then LINEAGE_ROWS user rows of RETAINED_BYTES each, all
+// The base rollout's lines: its header, a turn context, then LINEAGE_ROWS user rows of the retained text, all
 // retained.
 function* baseLines(): Generator<string> {
   yield codexHeader(0, "2026-03-04T09:00:00.000Z", {});
   yield codexTurnContext(1, "2026-03-04T09:00:00.500Z");
-  const text = "a".repeat(RETAINED_BYTES);
   for (let index = 1; index <= LINEAGE_ROWS; index += 1) {
-    yield codexUserLine(index + 1, `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`, text);
+    yield codexUserLine(
+      index + 1,
+      `2026-03-04T09:00:${String(index).padStart(2, "0")}.000Z`,
+      retainedText(index - 1),
+    );
   }
 }
 
@@ -452,14 +462,14 @@ beforeAll(async () => {
   for (const harness of HARNESSES) {
     await writeProfile(cacheRoot({ XDG_CACHE_HOME: cache }), fixtureProfile(harness));
   }
-  retainedDigests = Array.from({ length: RETAINED_ROWS }, (_, index) =>
-    createHash("sha256").update(retainedText(index)).digest("hex"),
-  );
+  retainedDigests = Array.from({ length: WRITE_ROWS }, (_, index) => digestOf(retainedText(index)));
 }, PACKAGE_BUILD_CAP);
 
-// The scratch holds gigabytes by the end, which the removal takes seconds over.
+// The scratch holds gigabytes by the end, which the removal takes seconds over; the digests go with it, so nothing
+// of this file's outlives it in the runner's process.
 afterAll(() => {
   scratch[Symbol.dispose]();
+  retainedDigests = [];
 }, scaled(60_000));
 
 test(
@@ -660,6 +670,9 @@ test(
       expect([written.stderr, written.code, written.stdout]).toEqual(["", 0, `${out}\n`]);
       const { size } = statSync(out);
       expect(size).toBeGreaterThan(V8_MAX_STRING_LENGTH);
+      // The empty node's reading is its own only because this process, which laid the rows, peaks over one row's
+      // text (resourceUsage reports kilobytes): a reading floored at the parent's would read over.
+      expect(process.resourceUsage().maxRSS * 1024).toBeGreaterThan(RETAINED_BYTES);
       expect(node(["-e", ""]).maxRSS).toBeLessThan(RETAINED_BYTES);
       const floor = node(from(FLOOR_SESSION_ID, floorOut));
       expect([floor.stderr, floor.code]).toEqual(["", 0]);
@@ -695,23 +708,15 @@ test(
       const whole = node(["-e", WHOLE_READ, out]);
       expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
 
-      const back = node(["--input-type=module", "-e", READ_BACK, out]);
+      const back = node(["--input-type=module", "-e", STEPS_BACK, out]);
       expect([back.stderr, back.code]).toEqual(["", 0]);
-      expect(JSON.parse(back.stdout)).toEqual([
-        Array.from({ length: WRITE_ROWS }, () => RETAINED_BYTES),
-      ]);
+      expect(JSON.parse(back.stdout)).toEqual([userSteps(retainedDigests)]);
     } finally {
       for (const target of [home, out, floorOut]) rmSync(target, { recursive: true, force: true });
     }
   },
   CAP,
 );
-
-// The text of retained step `index`, RETAINED_BYTES long and opening with the index, so a step lost or moved
-// shows in the digests.
-function retainedText(index: number): string {
-  return `${index}${"a".repeat(RETAINED_BYTES - 1)}`;
-}
 
 // The document `to` writes: `steps` under a header naming no model (claude-code, opencode, and antigravity carry
 // none for a session no response wrote) unless `modeled`, which codex needs, writing one on every turn.
@@ -806,9 +811,7 @@ test.each(STORES)(
     expect([read.stderr, read.code, read.stdout]).toEqual(["", 0, `${back}\n`]);
     const steps = node(["--input-type=module", "-e", STEPS_BACK, back]);
     expect([steps.stderr, steps.code]).toEqual(["", 0]);
-    expect(JSON.parse(steps.stdout)).toEqual(
-      retainedDigests.map((digest) => ["user", RETAINED_BYTES, digest]),
-    );
+    expect(JSON.parse(steps.stdout)).toEqual([userSteps(retainedDigests.slice(0, RETAINED_ROWS))]);
 
     for (const path of [atif, back, written.home]) rmSync(path, { recursive: true, force: true });
   },
@@ -894,10 +897,7 @@ test(
     const whole = node(["-e", WHOLE_READ, base]);
     expect([whole.code, whole.stderr]).toEqual([1, expect.stringContaining(TOO_LONG)]);
 
-    const lengths = [
-      ...Array.from({ length: LINEAGE_ROWS }, () => RETAINED_BYTES),
-      LINEAGE_LAST.length,
-    ];
+    const steps = userSteps([...retainedDigests.slice(0, LINEAGE_ROWS), digestOf(LINEAGE_LAST)]);
     const out = join(scratch.path, "lineage.atif.jsonl");
     const read = node([
       join(dist, "cli.js"),
@@ -911,9 +911,9 @@ test(
       out,
     ]);
     expect([read.stderr, read.code, read.stdout]).toEqual(["", 0, `${out}\n`]);
-    const back = node(["--input-type=module", "-e", READ_BACK, out]);
+    const back = node(["--input-type=module", "-e", STEPS_BACK, out]);
     expect([back.stderr, back.code]).toEqual(["", 0]);
-    expect(JSON.parse(back.stdout)).toEqual([lengths]);
+    expect(JSON.parse(back.stdout)).toEqual([steps]);
 
     const target = join(scratch.path, "lineage-target");
     const written = node(["--input-type=module", "-e", WRITE_BACK, child, target, CODEX_PROFILE]);
@@ -941,8 +941,8 @@ test(
       again,
     ]);
     expect([reread.stderr, reread.code]).toEqual(["", 0]);
-    const backAgain = node(["--input-type=module", "-e", READ_BACK, again]);
-    expect(JSON.parse(backAgain.stdout)).toEqual([lengths]);
+    const backAgain = node(["--input-type=module", "-e", STEPS_BACK, again]);
+    expect(JSON.parse(backAgain.stdout)).toEqual([steps]);
   },
   LINEAGE_CAP,
 );

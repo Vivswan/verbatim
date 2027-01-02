@@ -7,7 +7,7 @@
 // Its exits read as a runtime's: 127 absent, anything else broken; its prepare and release do nothing, or throw the
 // message scripted for them.
 //
-// And a runtime stub on PATH, a docker or podman whose subcommands exit as scripted, for the pick's and the pull's
+// And a runtime stub on PATH, a docker or podman whose subcommands exit as scripted, for the pick's and the fetch's
 // reading of a client.
 
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
