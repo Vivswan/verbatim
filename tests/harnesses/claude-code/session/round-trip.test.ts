@@ -26,6 +26,7 @@ import {
   isChainKind,
   isChainRow,
   type Row,
+  SESSION_FILE_SUFFIX,
   type StoreRow,
 } from "../../../../src/harnesses/claude-code/harness/records.ts";
 import { deriveRequest } from "../../../../src/harnesses/claude-code/request/derive.ts";
@@ -180,7 +181,7 @@ function withMainSteps(
   };
 }
 
-test("to(from(s)) writes the session, its sidechain, and the sidechain's meta byte for byte", async () => {
+test("to(from(s)) writes the session and its sidechain byte for byte, and the sidechain's meta as the same JSON", async () => {
   await withScratch(async (home) => {
     const written = await writeChecked(
       await readSession(FULL_SESSION),
@@ -967,14 +968,18 @@ test("a foreign response without a model takes the trajectory's; one with no con
   });
 });
 
-test("a read session written for another workspace claims it on every row and files under its slug", async () => {
+test("a read session written for another workspace claims it on every chain row of every transcript and files them all under its slug", async () => {
   const read = await readSession(FULL_SESSION);
   await withScratch(async (home) => {
     const written = await writeChecked(read, profile(), placedAt(home, "/home/example/other"));
-    expect(written.paths[0]).toContain("/projects/-home-example-other/");
-    const rows = await rowsOf<{ cwd?: string }>(written.paths[0] ?? "");
-    for (const row of rows) {
-      if (row.cwd !== undefined) expect(row.cwd).toBe("/home/example/other");
+    expect(written.paths).toHaveLength(3);
+    for (const path of written.paths) expect(path).toContain("/projects/-home-example-other/");
+    const transcripts = written.paths.filter((path) => SESSION_FILE_SUFFIX.test(path));
+    expect(transcripts).toHaveLength(2);
+    for (const path of transcripts) {
+      const claimed = (await rowsOf<Row>(path)).filter(isChainRow).map((row) => row.cwd);
+      expect(claimed.length, path).toBeGreaterThan(0);
+      expect([...new Set(claimed)], path).toEqual(["/home/example/other"]);
     }
   });
 });
