@@ -2,7 +2,7 @@
 // tool result, the rule files, or the skills list would pass every other test and only show as a live diff. The
 // profile reaches the derive as built with every slot value, as the CLI and the build hand them, so every test
 // hands the fixture over with its values.
-import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { expect, type Mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -170,20 +170,38 @@ test("the fixture conversation plus one user turn derives the expected request, 
 // At the filesystem root a filled skill path opens with a double slash; the skills rebuild must still tell the
 // placement's own line apart from a built-in one and spell the kept line from the root. The rebuild is pure, so it
 // is exercised on the lines a root placement fills, the roots and the skills a placement would hand it, and no
-// host path is read: the filesystem spies see the derive read a real placement first (the control) and nothing
-// afterwards.
+// host path is read: with every synchronous node:fs function spied on, the derive of a real placement fires the
+// lookups it makes (the control) and the two rebuilds fire none.
 test("the skills rebuild at the filesystem root drops the placement's own line and spells a kept line from the root, reading no host path", async () => {
   const fixture = profileFixture();
-  const reads = [spyOn(fs, "existsSync"), spyOn(fs, "readdirSync"), spyOn(fs, "readFileSync")];
+  // realpathSync.native is a function on a function, so it gets a spy of its own, placed before the export's.
+  const native = spyOn(fs.realpathSync, "native");
+  const names = Object.entries(fs)
+    .filter(([name, value]) => name.endsWith("Sync") && typeof value === "function")
+    .map(([name]) => name as keyof typeof fs);
+  const reads = new Map<string, Mock<(...args: never[]) => unknown>>([
+    ["realpathSync.native", native],
+    ...names.map((name) => [name, spyOn(fs, name)] as const),
+  ]);
+  const fired = (): string[] =>
+    [...reads].filter(([, spy]) => spy.mock.calls.length > 0).map(([name]) => name);
+  const clear = (): void => {
+    for (const spy of reads.values()) spy.mockClear();
+  };
   try {
     await withScratch(async (dir) => {
       const placement = placementIn(dir, true);
       const document = await readTrajectory(fixtureDb(dir));
       const { profile, values } = filledFor(fixture, document, placement);
+      clear();
       deriveRequest(document, ownProfile(profile), SAY_HELLO, placement, values);
+      // The derive resolves the claim, lists the skill folders, reads the rule and skill files, and stats what it
+      // walks.
+      expect(fired()).toEqual(
+        expect.arrayContaining(["realpathSync.native", "readdirSync", "readFileSync", "statSync"]),
+      );
     });
-    expect(reads.some((spy) => spy.mock.calls.length > 0)).toBe(true);
-    for (const spy of reads) spy.mockClear();
+    clear();
 
     const zeta = {
       name: "zeta-skill",
@@ -200,9 +218,9 @@ test("the skills rebuild at the filesystem root drops the placement's own line a
       `${GUIDE_SPELLED}\n`,
     );
 
-    for (const spy of reads) expect(spy).toHaveBeenCalledTimes(0);
+    expect(fired()).toEqual([]);
   } finally {
-    for (const spy of reads) spy.mockRestore();
+    for (const spy of reads.values()) spy.mockRestore();
   }
 });
 
@@ -1006,33 +1024,39 @@ test("under the continuous history a later turn carries no restart notice, a res
 });
 
 // The continuous derive clones the later turn of the one process the build drove, the profile's process body,
-// never the resumed turn's (the store's contract, src/profile/store/records.ts): a header that body alone carries
-// reaches the derived request under the continuous history and not under the resumed one, and a profile holding
-// no process body refuses by name under the continuous history while the resumed one derives.
-test("under the continuous history the request clones the process body, and a profile without one refuses by name", async () => {
+// never the resumed turn's (the store's contract, src/profile/store/records.ts): the head and a body value that
+// request alone carries reach the derived request under the continuous history and not under the resumed one,
+// and a profile missing the process request or the session it continued refuses by name under the continuous
+// history while the resumed one derives.
+test("under the continuous history the request clones the process head and body, and a profile missing the process request or its session refuses by name", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(profileFixture(), document, placement);
     const { process, turn } = profile.request;
     if (process === null) throw new Error("the fixture profile holds no process body");
-    const under = (history: "resumed" | "continuous", own: Profile = profile) =>
+    // The two bodies told apart by a value the derive carries from the body into the request's params.
+    const distinct: Profile = setInUnsafe(
+      setInUnsafe(profile, ["request", "process", "body", "temperature"], 0.25),
+      ["request", "turn", "body", "temperature"],
+      0.75,
+    );
+    const under = (history: "resumed" | "continuous", own: Profile = distinct) =>
       deriveRequest(document, ownProfile(own), SAY_HELLO, placement, values, history);
 
     // The control: the fixture's process head differs from its turn head, so the clone's source shows.
     expect(process.headers).not.toEqual(turn.headers);
-    expect(under("continuous").headers).toEqual(process.headers);
-    expect(under("resumed").headers).toEqual(turn.headers);
+    const continuous = under("continuous");
+    const resumed = under("resumed");
+    expect([continuous.headers, continuous.params.temperature]).toEqual([process.headers, 0.25]);
+    expect([resumed.headers, resumed.params.temperature]).toEqual([turn.headers, 0.75]);
 
-    const unbuilt = {
-      ...profile,
-      request: { ...profile.request, process: null },
-      sessions: { ...profile.sessions, process: null },
-    };
-    expect(() => under("continuous", unbuilt)).toThrow(
-      "the profile holds no process body: it was built before the plug-in drove one process through the probe (GAPS continuous-history); rebuild it with profile build --rebuild",
-    );
-    expect((under("resumed", unbuilt).messages ?? []).length).toBeGreaterThan(1);
+    const withoutRequest = { ...profile, request: { ...profile.request, process: null } };
+    const withoutSession = { ...profile, sessions: { ...profile.sessions, process: null } };
+    for (const unbuilt of [withoutRequest, withoutSession]) {
+      expect(() => under("continuous", unbuilt)).toThrow("the profile holds no process body");
+      expect((under("resumed", unbuilt).messages ?? []).length).toBeGreaterThan(1);
+    }
   });
 });
 
