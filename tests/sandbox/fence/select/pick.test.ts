@@ -625,8 +625,15 @@ test("with no backend passing the placement control none works, each probe carry
   const { working, probes } = await firstWorking([first, second], { placing: CLAIMING });
 
   expect(working).toBeUndefined();
-  expect(probes.map((probe) => probe.tool)).toEqual(["first", "second"]);
-  expect(probes.every((probe) => !probe.works && probe.reason !== "")).toBe(true);
+  expect(probes).toEqual(
+    ["first", "second"].map((tool) => ({
+      fence: "container",
+      tool,
+      works: false,
+      kind: "broken",
+      reason: `under ${tool}, the program stood at /elsewhere, not at ${CLAIM}`,
+    })),
+  );
   expect(log).toEqual(["first:network", "first:placement", "second:network", "second:placement"]);
 });
 
