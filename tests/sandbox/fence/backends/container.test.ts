@@ -225,7 +225,8 @@ test(VOLUME_RENDERED, () => {
 
 // The daemon mounts the overlay from the upper and work directories, so both must stand before the run; the kernel
 // makes the work directory root's, so the release removes both as root inside the image, bound at their own path,
-// and a failed release names the runtime's words. A bound plan needs and leaves nothing.
+// and a failed release names the runtime's words. A bound plan needs and leaves nothing, read after the prepare and
+// again after the release: a directory the prepare made and the release removed passes the later reading alone.
 test("the container prepares the overlay's two directories under the plan's upper, releases them through a root container, names a failed release by the runtime's stderr, and does neither for a bound plan", async () => {
   if (DOCKER === undefined) throw new Error("no docker backend");
   const docker = DOCKER;
@@ -258,6 +259,8 @@ test("the container prepares the overlay's two directories under the plan's uppe
 
     const logged = readFileSync(join(bin.path, "docker.log"), "utf8");
     docker.prepare(bound);
+    expect(readdirSync(root.path).sort()).toEqual(["bound", "overlay"]);
+    expect(readdirSync(tree)).toEqual([]);
     docker.release(bound);
     expect(readdirSync(root.path).sort()).toEqual(["bound", "overlay"]);
     expect(readdirSync(tree)).toEqual([]);
