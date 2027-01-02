@@ -427,8 +427,8 @@ test("a number leaf the two runs disagree in is a varied leaf by its decimal spe
   expect(variedLeaves(seconds, stamped(7), stamped("7"))).toEqual([]);
 });
 
-// The two reminders a compaction leaves for the files read before it came back in opposite orders in two builds of
-// claude-code 2.1.353, under its plug-in's own grammar: the profile keeps the leaf as the grammar measured it, for
+// The two reminders a compaction leaves for the files read before it come back in either order between two builds
+// of claude-code, under its plug-in's own grammar: the profile keeps the leaf as the grammar measured it, for
 // `request --check`, and as the grammar's own throughout, for `profile check`; the check's own list leaves a
 // reorder out, since it reads the reorder itself. A pattern is owned only where every leaf under it was: the
 // check would otherwise hold a leaf under it to a grammar the build saw fail at a sibling.
