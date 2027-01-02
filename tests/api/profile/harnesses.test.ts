@@ -45,7 +45,7 @@ import {
 } from "../../harnesses/claude-code/launch/fixtures.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { type FolderScope, folderScope, onPath, withVariable } from "../../helpers/host/env.ts";
-import { unreachableRegistry, withRegistry } from "../../helpers/host/npm.ts";
+import { unfetchedBinary, unreachableRegistry, withRegistry } from "../../helpers/host/npm.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { exampleProfile, olderProfileFile } from "../../helpers/profile/example.ts";
 
@@ -140,11 +140,7 @@ test("binaryFor fetches the settled version once and hands it back after; a refu
 
   await expect(
     withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () => binaryFor(bound, hear)),
-  ).rejects.toThrow(
-    new RegExp(
-      `^the ${escapeRegExp(ref)} binary could not be fetched: .*ECONNREFUSED.*; \`verbatim profile build ${plugin.name} --rebuild\` fetches it ahead of the next run$`,
-    ),
-  );
+  ).rejects.toThrow(unfetchedBinary(verified));
   expect(lines).toEqual([`fetching ${ref} into ${folder}`]);
   expect(readdirSync(dirname(folder))).toEqual([]);
 

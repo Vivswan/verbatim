@@ -50,7 +50,7 @@ import {
 } from "../../harnesses/opencode/harness/store.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
-import { unreachableRegistry } from "../../helpers/host/npm.ts";
+import { unfetchedBinary, unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample } from "../../helpers/profile/example.ts";
@@ -160,9 +160,9 @@ test(
 
 // The derived row's launch model is the id the asked label resolves to, settled before the id's profile is built: a
 // build that then fails (its binary could not be fetched) leaves the id standing for the result. The check row
-// receives the label as the caller gave it and fails on the same fetch; the run's notice names the resolution once,
-// however many rows made it (saidOnce). claude-code carries the case: a planted profile whose table lists the label,
-// no profile under the id, and the registry unreachable, so the id's first-use build fails on its fetch.
+// fails as the derived row does, class and detail alike; the run's notice names the resolution once, however many
+// rows made it (saidOnce). claude-code carries the case: a planted profile whose table lists the label, no profile
+// under the id, and the registry unreachable, so the id's first-use build fails on its fetch.
 test("verify reports the id a label resolved to as the launch model even when the id's profile build fails on its fetch", async () => {
   using cache = cacheScope();
   const authored = fixtureProfile(claudeCodeHarness);
@@ -172,10 +172,13 @@ test("verify reports the id a label resolved to as the launch model even when th
   });
   const settled = { ...authored.harness, binary: undefined };
   const lines: string[] = [];
+  // The fetch's refusal whole, the connection error's own words aside; nothing dropped before it.
   const unfetched = {
     outcome: "failed",
-    detail: expect.stringContaining("binary could not be fetched: "),
-  };
+    class: "Error",
+    detail: expect.stringMatching(unfetchedBinary(authored.harness)),
+    dropped: [],
+  } as const;
 
   const result = await withVariable(NPM_REGISTRY_VARIABLE, await unreachableRegistry(), () =>
     verify({
@@ -187,8 +190,14 @@ test("verify reports the id a label resolved to as the launch model even when th
   );
 
   expect([result.model, result.launchModel]).toEqual(["Labeled Id (High)", "labeled-id"]);
-  expect(result.steps.derived).toMatchObject(unfetched);
-  expect(result.steps.check).toMatchObject(unfetched);
+  expect(result.steps.derived).toEqual({ step: "derived", ...unfetched });
+  expect(result.steps.check).toEqual({
+    step: "check",
+    ...unfetched,
+    homeOwned: [],
+    launcherOwned: [],
+    reordered: [],
+  });
   // One notice line whether one row or both resolved the label: saidOnce drops a repeat of it.
   expect(lines.filter((line) => line.includes("under the name"))).toEqual([
     `${printHarnessRef(authored.harness)} shows labeled-id under the name "Labeled Id (High)", so the model is labeled-id`,

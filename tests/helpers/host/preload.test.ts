@@ -39,6 +39,22 @@ const HELD_CASE = "held past the cap";
 // The case of a held run beside the held one, under a longer cap, whose child it ends in time.
 const LONGER_CASE = "under a longer cap beside it";
 
+// The word a holder spawned through node's child_process ends its command with.
+const DIRECT_ROUTE = "node:child_process";
+
+// The word a holder spawned through Bun.spawn ends its command with.
+const BUN_ROUTE = "Bun.spawn";
+
+// A holder's line whole: its pid, a live state with the kernel function it waits in where /proc names one, the held
+// case, and its command ending in its route's word.
+const HELD_LINE = new RegExp(
+  [
+    `^${CHILD_LINE} pid (\\d+) [RSD](?: \\([\\w.]+\\))? after \\d+\\.\\d s, under `,
+    `"tests/planted[.]test[.]ts > ${HELD_CASE}", command ${SHIPPED_RUNTIME} -e setTimeout\\(\\(\\) => \\{\\}, \\d+\\) `,
+    `(${RegExp.escape(DIRECT_ROUTE)}|${RegExp.escape(BUN_ROUTE)})$`,
+  ].join(""),
+);
+
 // The word the pause between two readings of an unreaped child waits on, which nothing notifies.
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 
@@ -56,10 +72,11 @@ setDefaultTimeout(CHILD_CAP);
 // A holder's timer runs twice the cap, so it ends on its own at any scale.
 const HOLDING = \`setTimeout(() => {}, \${2 * CHILD_CAP})\`;
 
-// One holder per spawn route; a direct holder inherits no stderr, so the run's end never waits on it.
+// One holder per spawn route, its route's word last on its command; a direct holder inherits no stderr, so the
+// run's end never waits on it.
 test.concurrent(${JSON.stringify(HELD_CASE)}, async () => {
-  spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", HOLDING]);
-  Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", HOLDING], { stderr: "ignore" });
+  spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", HOLDING, ${JSON.stringify(DIRECT_ROUTE)}]);
+  Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", HOLDING, ${JSON.stringify(BUN_ROUTE)}], { stderr: "ignore" });
   await once(spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", ${JSON.stringify(EXITING)}]), "exit");
   await Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", ${JSON.stringify(EXITING)}]).exited;
   await new Promise(() => {});
@@ -171,7 +188,7 @@ test("a run shaped as the launcher shapes it passes the preload and runs its tes
 });
 
 test.skipIf(!PROCFS)(
-  "a child still there as its case's cap nears is named on stderr with its state before the timeout, through either spawn route; one that exited, or one under a concurrent case with a longer cap, is not",
+  "a child still there as its case's cap nears is named on stderr with its state before the timeout, one line per spawn route; one that exited, or one under a concurrent case with a longer cap, is not",
   () => {
     using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-preload-test-"));
     const run = bareRun(root.path, { [SCALE_VARIABLE]: HELD_SCALE }, () => HELD_TEST);
@@ -185,17 +202,16 @@ test.skipIf(!PROCFS)(
 
     expect(run.code).toBe(1);
     expect(Bun.stripANSI(run.stderr)).toMatch(/\n 1 pass\n/);
-    expect(lines).toHaveLength(2);
-    for (const line of lines) {
-      expect(line).toMatch(
-        new RegExp(`^${CHILD_LINE} pid \\d+ S( \\(\\w+\\))? after \\d+\\.\\d s, under `),
-      );
-      expect(line).toMatch(
-        new RegExp(
-          `under "tests/planted[.]test[.]ts > ${HELD_CASE}", command ${SHIPPED_RUNTIME} -e setTimeout\\(\\(\\) => \\{\\}, \\d+\\)$`,
-        ),
-      );
-    }
+    // One line per route, each its own holder; a line off the shape stands as itself in both places.
+    const holders = lines
+      .map((line) => {
+        const [pid = line, route = line] = HELD_LINE.exec(line)?.slice(1) ?? [];
+
+        return { pid, route };
+      })
+      .toSorted((a, b) => a.route.localeCompare(b.route));
+    expect(holders.map(({ route }) => route)).toEqual([BUN_ROUTE, DIRECT_ROUTE]);
+    expect(holders[0]?.pid).not.toBe(holders[1]?.pid);
     expect(run.stderr.lastIndexOf(CHILD_LINE)).toBeLessThan(run.stderr.indexOf("timed out after"));
   },
 );

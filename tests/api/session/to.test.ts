@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync, symlinkSync
 import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setInUnsafe } from "@thi.ng/paths";
-import { attemptAsync, escapeRegExp, omit, pick } from "es-toolkit";
+import { attemptAsync, omit, pick } from "es-toolkit";
 import { jsonl } from "js-jsonl";
 import {
   type AtifTrajectory,
@@ -53,7 +53,7 @@ import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../helpers/host/constants.ts";
 import { withVariable } from "../../helpers/host/env.ts";
 import { listed, lockedDirectory } from "../../helpers/host/fs.ts";
-import { unreachableRegistry } from "../../helpers/host/npm.ts";
+import { unfetchedBinary, unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import { builtExample, builtProfile, type SuiteFixture } from "../../helpers/profile/example.ts";
@@ -524,11 +524,7 @@ test("to builds a recorded model string's missing profile before writing, a refu
   );
 
   expect(refusal).toBeInstanceOf(Error);
-  expect((refusal as Error).message).toMatch(
-    new RegExp(
-      `^the ${escapeRegExp(printHarnessRef(authored.harness))} binary could not be fetched: .*ECONNREFUSED`,
-    ),
-  );
+  expect((refusal as Error).message).toMatch(unfetchedBinary(authored.harness));
   expect(lines[0]).toBe(
     `building the profile of ${printHarnessRef(authored.harness)} under the model example-model on first use`,
   );
@@ -685,9 +681,7 @@ test("to keys the profile by the entry the plug-in resolves the root under, the 
         to({ harness: settled, atif, home, notice: (line) => lines.push(line) }),
       )
     )[0];
-  const unfetched = new RegExp(
-    `^the ${escapeRegExp(printHarnessRef(id))} binary could not be fetched: .*ECONNREFUSED`,
-  );
+  const unfetched = unfetchedBinary(id);
   const unreachable = await unreachableRegistry();
 
   const resolvedHome = join(fx.work, "home-opencode-resolved");

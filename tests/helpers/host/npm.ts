@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { outputFileSync } from "fs-extra/esm";
 import { create } from "tar";
 import type { NpmLaunch } from "../../../src/harnesses/contract/harness/launch.ts";
+import {
+  type HarnessRef,
+  printHarnessRef,
+} from "../../../src/harnesses/contract/records/records.ts";
 import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import { withVariable } from "./env.ts";
 
@@ -107,4 +111,14 @@ export async function unreachableRegistry(): Promise<string> {
   await server.stop(true);
 
   return `http://127.0.0.1:${port}`;
+}
+
+/**
+ * The refusal `binaryFor` throws when the registry refuses the fetch of `ref`, whole: the connection error's own
+ * words stand in, and the hint spells the bare name, as it does for a reference at the plug-in's current line.
+ */
+export function unfetchedBinary(ref: HarnessRef): RegExp {
+  return new RegExp(
+    `^the ${RegExp.escape(printHarnessRef(ref))} binary could not be fetched: .*ECONNREFUSED.*; \`verbatim profile build ${RegExp.escape(ref.name)} --rebuild\` fetches it ahead of the next run$`,
+  );
 }

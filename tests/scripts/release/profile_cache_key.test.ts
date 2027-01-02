@@ -6,7 +6,7 @@ import { aroundAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdtempDisposableSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { maxBy } from "es-toolkit";
+import { maxBy, uniqBy } from "es-toolkit";
 import { parse } from "yaml";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
 import { printHarnessRef } from "../../../src/harnesses/contract/records/records.ts";
@@ -22,14 +22,7 @@ import {
 } from "../../../src/profile/store/records.ts";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
 import { CLI_CAP } from "../../helpers/host/constants.ts";
-import {
-  allMembers,
-  cellsOf,
-  keyOfCell,
-  pinnedHarness,
-  pinnedModels,
-  pinsOf,
-} from "../../helpers/repo/pins.ts";
+import { allMembers, cellsOf, keyOfCell, pinnedHarness, pinsOf } from "../../helpers/repo/pins.ts";
 
 // Every case runs the script as a bun child, which loads the registry and every plug-in.
 setDefaultTimeout(CLI_CAP);
@@ -120,7 +113,7 @@ const PINS_FILE = join(REPO_ROOT, PINS_PATH);
 // The committed pins, read once for the codex pin and the longest cells.
 const PINS = pinsOf(readFileSync(PINS_FILE, "utf8"));
 
-// The codex pin: the harness the closure cases and the step cases run under.
+// The codex pin: the harness the closure block's cases run under.
 const CODEX = pinnedHarness(PINS, "codex", PINS_PATH);
 
 // Codex as the committed file pins it.
@@ -172,33 +165,13 @@ const REFUSALS = [
   },
 ];
 
-// The first string codex's pin lists: the step's run under its declared provider.
-const LISTED = pinnedModels(CODEX)[0];
-if (LISTED === undefined) throw new Error(`${PINS_PATH} lists no string for codex`);
-
-// That run's key file name under the openai route, as a pattern.
-const ROUTED = RegExp.escape(`${modelFileName(LISTED)}@openai`);
-
-// The step's two routes: the probe name with the provider variable empty (the launcher's route), and the listed
-// string under codex's declared `openai` route, so the step forwarding the provider word is held by the second,
-// which an unforwarded word would fail.
-const ROUTES = [
-  {
-    name: "own",
-    model: PROBE_MODEL,
-    provider: "",
-    printed:
-      /^key=profile-Linux-X64-container-codex@[^\n]*\npath=.*\/codex@[^\n]*\/probe-model\.json\n$/,
-  },
-  {
-    name: "openai",
-    model: LISTED,
-    provider: CODEX.plugin.providers?.[0]?.id ?? "",
-    printed: new RegExp(
-      `^key=profile-Linux-X64-container-codex@[^\\n]*-${ROUTED}-[^\\n]+\\npath=.*\\/codex@[^\\n]*\\/${ROUTED}\\.json\\n$`,
-    ),
-  },
-];
+// One cell per route the committed pins' cells run under, the first in the file's order: the probe name under the
+// launcher's own route, then one string under each declared provider. The step forwarding the harness is held under
+// every route, and the provider word by the cells under a named provider, which an unforwarded word would fail.
+const ROUTES = uniqBy(
+  PINS.flatMap((pin) => cellsOf(pin, allMembers).map((cell) => ({ pin, cell }))),
+  ({ cell }) => cell.provider,
+).map(({ pin, cell }) => ({ name: cell.provider ?? "launcher's own", pin, cell }));
 
 /** One step of the e2e job as the yaml spells it. */
 interface Step {
@@ -504,8 +477,8 @@ test.each(["auto", "none"])(
 );
 
 test.each(ROUTES)(
-  "release-gate.yml's profile step, run as a step runs under the $name route, writes to the step's output file what the script prints for the committed pins file",
-  async ({ model, provider, printed }) => {
+  "release-gate.yml's profile step, run as a step runs under the $name route, writes to the step's output file the key the script prints for the committed pins file",
+  async ({ pin, cell }) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
     const steps = (parse(readFileSync(WORKFLOW, "utf8")) as Workflow).jobs.e2e?.steps ?? [];
     const step = steps.find((entry) => entry.id === PROFILE_STEP);
@@ -513,34 +486,28 @@ test.each(ROUTES)(
     const output = join(scratch.path, "output");
     writeFileSync(output, "");
 
-    const [run, expected] = await Promise.all([
-      runCollected(["sh", "-e", "-c", step?.run ?? "exit 99"], {
-        cwd: REPO_ROOT,
-        env: {
-          ...process.env,
-          ...RUNNER,
-          HARNESS: "codex",
-          VERBATIM_E2E_MODEL: model,
-          VERBATIM_E2E_FENCE: FENCE,
-          VERBATIM_E2E_PROVIDER: provider,
-          VERBATIM_E2E_CACHE: cache,
-          GITHUB_OUTPUT: output,
-        },
-      }),
-      key(
-        REPO_ROOT,
-        { ...RUNNER, XDG_CACHE_HOME: cache },
-        PINS_FILE,
-        "codex",
-        model,
-        FENCE,
-        provider,
-      ),
-    ]);
+    const run = await runCollected(["sh", "-e", "-c", step?.run ?? "exit 99"], {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        ...RUNNER,
+        HARNESS: cell.harness,
+        VERBATIM_E2E_MODEL: cell.model,
+        VERBATIM_E2E_FENCE: FENCE,
+        VERBATIM_E2E_PROVIDER: cell.provider ?? "",
+        VERBATIM_E2E_CACHE: cache,
+        GITHUB_OUTPUT: output,
+      },
+    });
 
     expect(run).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(expected.code).toBe(0);
-    expect(readFileSync(output, "utf8")).toBe(expected.stdout);
-    expect(expected.stdout).toMatch(printed);
+    expect(readFileSync(output, "utf8")).toBe(
+      printedKey({
+        ...keyOfCell(cell, pin.version),
+        probe: probeDigest(pin.plugin, cell.model, cell.provider),
+        rules: await rulesDigest(pin.plugin.name),
+        cache,
+      }),
+    );
   },
 );

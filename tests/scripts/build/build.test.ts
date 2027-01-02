@@ -120,8 +120,8 @@ const OUTPUT = [
   "export { equal, fs, lazy, other, paths, readFileSync, tar, which };",
   "",
 ].join("\n");
-// A rolled declaration as the plugin writes one. Its inline import types and re-exports escape the chunk's import
-// list, and each form names a different package, so a form the reading misses reads as a missing name.
+// A rolled declaration as the plugin writes one. Each form names a different package, so a form the reading misses
+// reads as a missing name. The inline import types are the one form the chunk's own import list leaves out.
 const DECLARATION = [
   'import { Stats } from "node:fs";',
   'import type { Options } from "csv-parse";',
