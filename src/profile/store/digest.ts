@@ -3,6 +3,7 @@
 // stale by a digest that moved, or unreadable by its shape.
 
 import { createHash } from "node:crypto";
+import stableStringify from "json-stable-stringify";
 import type { Harness as Plugin } from "../../harnesses/contract/harness/harness.ts";
 import { rulesDigest } from "../../harnesses/contract/harness/rules.ts";
 import type { Placement } from "../../harnesses/contract/records/records.ts";
@@ -67,7 +68,7 @@ export function probeDigest(plugin: Digested, model: string, provider?: string):
     ? ["resumed", "continuous"]
     : ["resumed"];
   hash.update(
-    JSON.stringify({
+    stableStringify({
       probe,
       provider: provider ?? null,
       dialect: plugin.dialect(model, provider),
@@ -82,7 +83,7 @@ export function probeDigest(plugin: Digested, model: string, provider?: string):
       ),
       providers: plugin.providers ?? [],
       histories,
-    }),
+    }) ?? "{}",
   );
 
   return `sha256:${hash.digest("hex")}`;

@@ -32,8 +32,8 @@ const CLOCK = /\d{2}:\d{2}:\d{2}/g;
 // The digest decides a rebuild on first use, so it covers what the build read of the plug-in: its suites, its slot
 // declaration, how it spells a slot, and its own reading of one, and the leaves its rules declare under their
 // grammar, which every comparison of the profile reads; the slot declaration's order is no fact, so a reordered
-// one keeps every stored profile current.
-test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, its prose, a declared leaf, and a launcher-owned leaf, not with the slot declaration's order", () => {
+// one keeps every stored profile current; a record's key order is the plug-in's spelling, no fact of the probe digest.
+test("probeDigest moves with a probe suite, the model's dialect, a declared slot, a slot's spelling, a rule of the plug-in's own, its prose, a declared leaf, and a launcher-owned leaf, not with the slot declaration's order or a record's key order", () => {
   const digest = probeDigest(example, PROBE_MODEL);
 
   // A plug-in that now routes the model to another dialect serves another body from the same suites: a stored
@@ -44,6 +44,13 @@ test("probeDigest moves with a probe suite, the model's dialect, a declared slot
     digest,
   );
   expect(probeDigest({ ...example, slots: example.slots.slice(1) }, PROBE_MODEL)).not.toBe(digest);
+  // A provider spelled compaction-first: the same plug-in, its source reordered.
+  expect(
+    probeDigest(
+      { ...example, providers: [{ compaction: "local", id: "example-provider" }] },
+      PROBE_MODEL,
+    ),
+  ).toBe(digest);
   expect(
     probeDigest({ ...example, probe: (model) => example.probe(model).slice(1) }, PROBE_MODEL),
   ).not.toBe(digest);
