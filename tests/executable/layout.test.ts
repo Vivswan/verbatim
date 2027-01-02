@@ -6,12 +6,13 @@ import {
   existsSync,
   mkdirSync,
   mkdtempDisposableSync,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   type Assets,
@@ -68,7 +69,7 @@ test("layOut writes every asset under the root, the programs alone executable, a
   expect(statSync(join(root, WORKER)).mode & EXECUTABLE_BITS).toBe(EXECUTABLE_BITS);
   expect(statSync(join(root, MANIFEST_ASSET)).mode & EXECUTABLE_BITS).toBe(0);
   expect(statSync(join(root, NOTICES_ASSET)).mode & EXECUTABLE_BITS).toBe(0);
-  expect(existsSync(`${root}.${process.pid}`)).toBe(false);
+  expect(readdirSync(dirname(root))).toEqual([DIGEST]);
   expect(statSync(root).mode & EXECUTABLE_MODE).toBe(EXECUTABLE_MODE);
 
   expect(layOut(root, assets)).toBe(root);
@@ -86,10 +87,11 @@ test("a lay-out whose asset read halts midway leaves no root, and the next call 
 
   expect(() => layOut(root, assets)).toThrow("the asset read halted");
   expect(existsSync(root)).toBe(false);
+  expect(readdirSync(dirname(root))).toEqual([]);
   expect(layOut(root, assets)).toBe(root);
   expect(reads).toBe(2);
   expect(laidTexts(root)).toEqual(TEXTS);
-  expect(existsSync(`${root}.${process.pid}`)).toBe(false);
+  expect(readdirSync(dirname(root))).toEqual([DIGEST]);
 });
 
 test("programOf names an absolute path to an existing .js, .mjs or .cjs file as a file URL and nothing else", () => {

@@ -33,7 +33,7 @@ const MAIN_DIR = "main";
 const BLOB = "verbatim.blob";
 const CONFIG = "sea-config.json";
 const PRODUCT = "verbatim";
-// What a CommonJS main cannot hold: a library's `import.meta`, which Bun's CommonJS output leaves in place.
+// What a CommonJS main cannot hold: an `import.meta` a bundled import carries, which Bun's CommonJS output leaves in place.
 const FORBIDDEN_IN_MAIN = "import.meta";
 const TRIPLES: Readonly<Record<string, string>> = {
   "linux/x64": "x86_64-unknown-linux-gnu",
@@ -139,7 +139,9 @@ if (import.meta.main) {
   const [main] = await bundle(join(out, MAIN_DIR), executableBundle(digest, [...assets.keys()]));
   if (main === undefined) fail("the main's bundle wrote nothing");
   if (readFileSync(main, "utf8").includes(FORBIDDEN_IN_MAIN)) {
-    fail(`${main} holds ${FORBIDDEN_IN_MAIN}, which a CommonJS main cannot: it imported a library`);
+    fail(
+      `${main} holds ${FORBIDDEN_IN_MAIN}, which a CommonJS main cannot: an import's bundle carries it`,
+    );
   }
   const config = {
     main,
