@@ -38,5 +38,6 @@ verbatim converts agent trajectories (ATIF) to and from coding-agent harness ses
 - No compatibility code: one shape per thing, old shapes deleted outright; the latest line of each harness only.
 - Fixtures are hand-authored, never recorded from a real session; a probe's outputs are evidence, never fixtures.
 - Every temp directory a script or test creates is removed on every path, failure included; tests run only through `bun run test`.
+- Operating envelope: one user on their own machine; it reads the harness session stores and the ATIF files that user hands it; one run at a time, beside the harnesses it models and the fence it starts; several agent sessions share this repository through worktrees; it can replace the ATIF output the user names and a session with its files in the harness home the user names, nothing else.
 
 Pointers: [README.md](README.md) for what it does, [GAPS.md](GAPS.md) for each harness's slots, unstable spans, open gaps, and unverified facts, [CONTRIBUTING.md](CONTRIBUTING.md) for the checks, the test tiers, and adding a harness.
