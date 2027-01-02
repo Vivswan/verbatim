@@ -4,11 +4,11 @@
 // else to notice, a writer's or a derive's refusal of one turn would abort the build instead of standing as that
 // member's gap, and a writer's typed refusal by path would open the member instead of settling the paths dropped
 // from it.
-import { beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { countBy, omit, takeWhile } from "es-toolkit";
+import { countBy, omit, sortBy, takeWhile } from "es-toolkit";
 import { validate, version } from "uuid";
 import { UnwritableDocumentError } from "../../../src/atif/document/model.ts";
 import { harness as claudeCode } from "../../../src/harnesses/claude-code/harness/harness.ts";
@@ -183,6 +183,8 @@ function input(plugin: Harness, model = PROBE_MODEL): BuildInput {
 
 // The one build of the unmodified example, started by the first test that reads it and shared with the rest: the
 // exact profile itself, and the control beside a failed fill and beside a model name the profile does not declare.
+// The build is this file's: the runner keeps the module for the whole process, so the memo is let go once the
+// file's cases are done.
 function exactBuild(): Promise<Profile> {
   exactBuilt ??= buildProfile(input(example));
 
@@ -279,71 +281,111 @@ function failingFill(): Harness {
   };
 }
 
+// A session before its first step: the document the probe's first turn starts from.
+function stepless(document: SessionDocument): boolean {
+  return document.trajectory.trajectories[0]?.steps.length === 0;
+}
+
+// The documents in one order, since the members' turns run at once: by their content.
+function inOneOrder(documents: readonly SessionDocument[]): SessionDocument[] {
+  return sortBy([...documents], [(document) => JSON.stringify(document.trajectory)]);
+}
+
 // claude-code's walk takes no session without a step (requireModels), and the probe's first turn starts from one:
 // the build's drop cannot reduce such a session, so the first turn derives the document as given and the build
-// stays exact. The example's own admission takes an empty session; this one refuses it the way claude-code does.
-function refusingEmptySession(): Harness {
-  return {
+// stays exact. The example's own admission takes an empty session; this one refuses it the way claude-code does,
+// keeping each document it refused, and its derive keeps every stepless document it is handed.
+function refusingEmptySession(): {
+  plugin: Harness;
+  refused: SessionDocument[];
+  derived: SessionDocument[];
+} {
+  const refused: SessionDocument[] = [];
+  const derived: SessionDocument[] = [];
+  const plugin: Harness = {
     ...example,
     session: {
       ...example.session,
       admit: (document, profile, target) => {
-        if (document.trajectory.trajectories[0]?.steps.length === 0) {
+        if (stepless(document)) {
+          refused.push(document);
           throw new UnwritableDocumentError("a session with no step", { harness: example.name });
         }
 
         return example.session.admit(document, profile, target);
       },
     },
+    deriveRequest: (document, ...rest) => {
+      if (stepless(document)) derived.push(document);
+
+      return example.deriveRequest(document, ...rest);
+    },
   };
+
+  return { plugin, refused, derived };
 }
 
 // A store whose walk refuses a field of the fresh document the probe's first turn starts from (antigravity's and
 // codex's refuse the agent's model on a trajectory with no model step or turn context), its derive admitting the
 // document as its writer does: the build's drop takes the field first, so the first turn derives from the document
 // the store would write and the build stays exact. The example's own walk takes the fresh document; this one
-// refuses its model the way those stores do.
-function refusingFreshModel(): Harness {
-  const refuse = (document: SessionDocument) => {
+// refuses its model the way those stores do, counting the refusals at each site and the stepless documents the
+// derive then takes.
+function refusingFreshModel(): {
+  plugin: Harness;
+  counts: { refusedAtStore: number; refusedAtDerive: number; derivedStepless: number };
+} {
+  const counts = { refusedAtStore: 0, refusedAtDerive: 0, derivedStepless: 0 };
+  const refuse = (document: SessionDocument, site: "refusedAtStore" | "refusedAtDerive") => {
     const root = document.trajectory.trajectories[0];
-    if (
-      root !== undefined &&
-      root.steps.length === 0 &&
-      root.trajectory.agent.model !== undefined
-    ) {
+    if (stepless(document) && root?.trajectory.agent.model !== undefined) {
+      counts[site] += 1;
       throw new UnsupportedFieldsError(example.name, [
         { path: "agent.model", why: "no model step carries the agent's model" },
       ]);
     }
   };
-
-  return {
+  const plugin: Harness = {
     ...example,
     session: {
       ...example.session,
       admit: (document, profile, target) => {
-        refuse(document);
+        refuse(document, "refusedAtStore");
 
         return example.session.admit(document, profile, target);
       },
     },
     deriveRequest: (document, ...rest) => {
-      refuse(document);
+      refuse(document, "refusedAtDerive");
+      if (stepless(document)) counts.derivedStepless += 1;
 
       return example.deriveRequest(document, ...rest);
     },
   };
+
+  return { plugin, counts };
 }
 
 beforeAll(async () => {
   binary = await exampleBinary();
 });
 
+afterAll(() => {
+  exactBuilt = undefined;
+});
+
 test.concurrent(
   "a store whose walk refuses a field of the fresh document still derives the first turn: the build's drop takes it first",
   async () => {
-    const profile = await buildProfile(input(refusingFreshModel()));
+    const { plugin, counts } = refusingFreshModel();
 
+    const profile = await buildProfile(input(plugin));
+
+    // The walk refused the fresh document at the store and never at the derive, which took it less the field: the
+    // drop ran first, and the first turn was derived.
+    expect(counts.refusedAtStore).toBeGreaterThan(0);
+    expect(counts.refusedAtDerive).toBe(0);
+    expect(counts.derivedStepless).toBeGreaterThan(0);
     // `request` refuses under any open gap of the resumed history (refuseInexact), so that list is held empty.
     expect(profile.gaps.open.filter((gap) => gap.history === "resumed")).toEqual([]);
     expect(profile.derived_exact).toBe(true);
@@ -354,8 +396,13 @@ test.concurrent(
 test.concurrent(
   "a store that cannot write an empty session still derives the first turn: the build's drop leaves the fresh document as given",
   async () => {
-    const profile = await buildProfile(input(refusingEmptySession()));
+    const { plugin, refused, derived } = refusingEmptySession();
 
+    const profile = await buildProfile(input(plugin));
+
+    // The store refused each fresh document, and the derive got each one as given.
+    expect(refused.length).toBeGreaterThan(0);
+    expect(inOneOrder(derived)).toEqual(inOneOrder(refused));
     expect(profile.gaps.open.filter((gap) => gap.kind === "derive")).toEqual([]);
     expect(profile.derived_exact).toBe(true);
   },
@@ -449,7 +496,7 @@ test.concurrent(
 // (the resumed one proven by the resumed runs) leaves the resumed derive served; the continuous rows come from the
 // one process the continuous run drives per suite, its user turns before the compact step.
 test.concurrent(
-  "a derive off under the continuous history alone opens rows naming that history only, one per turn of the continuous run, and leaves the resumed history's rows empty",
+  "a derive off under the continuous history alone opens rows naming that history only and the wire key, one per turn of the continuous run, and leaves the resumed history's rows empty",
   async () => {
     const half: Harness = {
       ...example,
@@ -467,6 +514,9 @@ test.concurrent(
     expect(profile.derived_exact).toBe(false);
     expect(profile.gaps.open.map((gap) => gap.history)).toEqual(
       profile.gaps.open.map(() => "continuous"),
+    );
+    expect(profile.gaps.open.map((gap) => gap.kind)).toEqual(
+      profile.gaps.open.map(() => "max_tokens"),
     );
     expect(profile.gaps.open.map((gap) => gap.note)).toEqual(
       PROCESS_TURNS.map((label) => `${label}: derived differs from live at body.max_tokens`),
@@ -545,10 +595,11 @@ test.concurrent(
   BUILD_CAP,
 );
 
-// The mirror: a difference under the resumed history alone opens rows naming that history, one per resumed turn,
-// and leaves the continuous derive, proven by the one process, served.
+// The mirror: a difference under the resumed history alone opens rows naming that history and the wire key, one per
+// resumed turn (each probe turn, then the writer suite's two per member), and leaves the continuous derive, proven
+// by the one process, served.
 test.concurrent(
-  "a derive off under the resumed history alone opens rows naming that history only and leaves the continuous history's rows empty",
+  "a derive off under the resumed history alone opens rows naming that history only and the wire key, one per resumed turn, and leaves the continuous history's rows empty",
   async () => {
     const half: Harness = {
       ...example,
@@ -567,28 +618,15 @@ test.concurrent(
     expect(profile.gaps.open.map((gap) => gap.history)).toEqual(
       profile.gaps.open.map(() => "resumed"),
     );
-    expect(profile.gaps.open.length).toBeGreaterThan(0);
+    expect(profile.gaps.open.map((gap) => gap.kind)).toEqual(
+      profile.gaps.open.map(() => "max_tokens"),
+    );
+    expect(profile.gaps.open.map((gap) => gap.note)).toEqual(
+      [...PROBE_TURNS, ...WRITER_TURNS].map(
+        (label) => `${label}: derived differs from live at body.max_tokens`,
+      ),
+    );
     expect(openUnder(profile, "continuous")).toEqual([]);
-  },
-  BUILD_CAP,
-);
-
-test.concurrent(
-  "a derive that disagrees with the live request turns derived off, naming the wire key",
-  async () => {
-    const wrong: Harness = {
-      ...example,
-      deriveRequest: (document, profiles, turn, placement, slots, history) => {
-        const derived = example.deriveRequest(document, profiles, turn, placement, slots, history);
-
-        return { ...derived, params: { ...derived.params, max_tokens: 1 } };
-      },
-    };
-
-    const profile = await buildProfile(input(wrong));
-
-    expect(profile.derived_exact).toBe(false);
-    expect([...new Set(profile.gaps.open.map((gap) => gap.kind))]).toEqual(["max_tokens"]);
   },
   BUILD_CAP,
 );
@@ -978,12 +1016,14 @@ test(
   async () => {
     const model = "other-model";
     const written: (string | undefined)[][] = [];
+    const members: (string | undefined)[] = [];
     const plugin: Harness = {
       ...example,
       providers: [{ id: "remote", compaction: "remote" }],
       session: {
         ...example.session,
         write: async (document, profile, target) => {
+          members.push(memberOf(document));
           written.push(
             document.trajectory.trajectories.map(
               (entry) => entry.trajectory.agent?.model?.provider,
@@ -1009,10 +1049,11 @@ test(
       `writer suite: ${REMOTE_COMPACTION}`,
     ]);
     // Every member reached the writer under the provider, the compacting one twice: whole, refused at its planted
-    // field, then less it, the refusal settled.
+    // field, then less it, the refusal settled; the subagent member carries its two trajectories.
     expect(profile.gaps.settled).toContainEqual(SETTLED);
-    expect(written.length).toBe(SUITE_TRAJECTORIES.length + 1);
+    expect(countBy(members, String)).toEqual({ ...ASKED });
     expect(written.flat()).toEqual(written.flat().map(() => "remote"));
+    expect(written.some((names) => names.length > 1)).toBe(true);
   },
   BUILD_CAP,
 );
