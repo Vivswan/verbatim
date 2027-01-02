@@ -8,8 +8,7 @@
 //
 // The derive numbers steps and parts on the document as written; every coordinate a caller reads, a refusal's path
 // included, is mapped back to the caller's document.
-import { cp, stat } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { stat } from "node:fs/promises";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { escapeRegExp, uniqBy } from "es-toolkit";
@@ -73,7 +72,7 @@ import {
 } from "../../request/records.ts";
 import { translate } from "../../request/translate.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
-import { sandboxPlacement } from "../../sandbox/process/home.ts";
+import { copySession, sandboxPlacement } from "../../sandbox/process/home.ts";
 import { layoutOf, placementLayout, placementOf } from "../../sandbox/process/placement.ts";
 import type {
   BoundWorkspace,
@@ -82,7 +81,7 @@ import type {
 } from "../../sandbox/process/records.ts";
 import { openSandbox } from "../../sandbox/process/run.ts";
 import { messageOf } from "../../shared/error.ts";
-import { freshDirectory, rebased, resolvedDirectory, within } from "../../shared/fs.ts";
+import { freshDirectory, rebased, resolvedDirectory } from "../../shared/fs.ts";
 import type { FieldKey, JsonObject } from "../../shared/json.ts";
 import { osTempDir } from "../../shared/temp.ts";
 import {
@@ -796,7 +795,7 @@ async function afterDrop<T>(
 
 // The files the store lists for the session, as the harness left them after the turn, each copied to its path
 // under the sandbox's harness home, so the directory is a home the store reads back. A file the store names
-// outside its home is its defect, refused before anything lands outside the directory.
+// outside its home is its defect, which the copy refuses before anything lands.
 async function keepSessionFiles(
   plugin: Plugin,
   placement: Placement,
@@ -810,13 +809,7 @@ async function keepSessionFiles(
     );
   }
 
-  for (const file of files) {
-    if (!within(placement.home, file)) {
-      throw new Error(`the ${plugin.name} store lists ${file} outside its home ${placement.home}`);
-    }
-
-    await cp(file, join(into, relative(placement.home, file)), { recursive: true });
-  }
+  await copySession(files, placement.home, into);
 }
 
 // The workspace the live run has: a directory the caller named, bound at the session's claim (the recorded cwd,

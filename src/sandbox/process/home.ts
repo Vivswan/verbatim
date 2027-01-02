@@ -24,8 +24,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { copy } from "fs-extra/esm";
 import type { Placement } from "../../harnesses/contract/records/records.ts";
 import { isMissing, isUnreached, within } from "../../shared/fs.ts";
 import { isRunning, type TempRoot, tempRoot, tempRootUnder } from "../../shared/temp.ts";
@@ -78,6 +79,28 @@ export function sandboxPlacement(paths: SandboxPaths): Placement {
   const { home, userHome, workspace, tree, mounts } = paths;
 
   return { home, userHome, workspace, tree, ...(mounts === undefined ? {} : { mounts }) };
+}
+
+/**
+ * The session's `files` under `home`, as the plug-in lists them, copied under `root` at their paths under `home`, so
+ * the plug-in's own reader reads the session there as it stood. A parent a copy needs is made, and a link is copied
+ * as its target's bytes, since the target may sit outside the home the fence shows.
+ *
+ * @throws {Error} a listed file is outside `home`, refused before anything is written
+ */
+export async function copySession(
+  files: readonly string[],
+  home: string,
+  root: string,
+): Promise<void> {
+  const outside = files.find((file) => !within(home, file));
+  if (outside !== undefined) {
+    throw new Error(`the session file ${outside} is listed outside its home ${home}`);
+  }
+
+  for (const file of files) {
+    await copy(file, join(root, relative(home, file)), { dereference: true });
+  }
 }
 
 // The default harness home is the plug-in's own under the user home; one placed anywhere else would be written outside

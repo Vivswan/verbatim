@@ -3,9 +3,8 @@
 // compact, whose spawn inherits that environment. Its result goes to a file on every exit path of its own, so
 // the outer process tells a run that stopped short from a fence that never launched it.
 
-import { copyFile, mkdir } from "node:fs/promises";
 import { platform, release } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Harness, RunStart } from "../../harnesses/contract/harness/harness.ts";
 import { harnessNamed } from "../../harnesses/contract/harness/registry.ts";
@@ -17,6 +16,7 @@ import { messageOf } from "../../shared/error.ts";
 import { provedFence } from "../fence/control/network.ts";
 import type { NetworkCheck } from "../fence/select/records.ts";
 import { harnessEnvironment, recorderEndpoint } from "./environment.ts";
+import { copySession } from "./home.ts";
 import {
   type InsideInput,
   type InsideRecorder,
@@ -95,21 +95,6 @@ function replaceEnvironment(environment: Readonly<Record<string, string>>): void
   Object.assign(process.env, environment);
 }
 
-// A copy of the session's files as they stand, under `root` laid out as the harness home, so the plug-in's own
-// reader reads the session as it stood after a turn.
-async function copySession(
-  harness: Harness,
-  home: string,
-  sessionId: string,
-  root: string,
-): Promise<void> {
-  for (const file of harness.session.files(home, sessionId)) {
-    const target = join(root, relative(home, file));
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(file, target);
-  }
-}
-
 // One process fed every segment's text: a plug-in that declares no run cannot be asked for one. A turn answered
 // is on record before the next is typed, so a run that stops short keeps the turns it answered.
 async function driveProcess(
@@ -137,7 +122,7 @@ async function driveProcess(
     for (const [index, segment] of run.segments.entries()) {
       await process.turn(segment.text);
       const sessionHome = join(input.logDirectory, `${TURN_DIR}-${index + 1}`);
-      await copySession(harness, home, sessionId, sessionHome);
+      await copySession(harness.session.files(home, sessionId), home, sessionHome);
       turns.push({ calls: (await readLog(log)).length, sessionHome });
     }
   } catch (error) {

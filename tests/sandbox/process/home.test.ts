@@ -13,6 +13,7 @@ import {
   readlinkSync,
   realpathSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -20,7 +21,12 @@ import { pathToFileURL } from "node:url";
 import type { Placement } from "../../../src/harnesses/contract/records/records.ts";
 import type { ProbeFile } from "../../../src/profile/probe/runner/records.ts";
 import { laidText } from "../../../src/profile/probe/runner/run.ts";
-import { makeHome, OWNER_FILE, RUNTIME_PREFIX } from "../../../src/sandbox/process/home.ts";
+import {
+  copySession,
+  makeHome,
+  OWNER_FILE,
+  RUNTIME_PREFIX,
+} from "../../../src/sandbox/process/home.ts";
 import type { Laid } from "../../../src/sandbox/process/records.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
 import { CHILD_CAP } from "../../helpers/host/constants.ts";
@@ -174,6 +180,31 @@ test("a laid file is written as its bytes with its mode, a laid copy as its sour
     expect(readdirSync(join(home.paths.userHome, ".agents", "skills"))).toEqual([]);
   }
   expect(tmp.leftovers()).toEqual(["sources"]);
+});
+
+// A session copy is read back by the plug-in's own reader, so a link among the listed files arrives as its target's
+// bytes, and a listing that names a file outside the home is refused before anything is written under the root.
+test("a session copy lays a linked session file as its target's bytes, and refuses a listing with a file outside the home before any write", async () => {
+  using tmp = tmpdirScope("verbatim-home-test-");
+  const home = join(tmp.path, "home");
+  const target = join(tmp.path, "elsewhere", "session.json");
+  const link = join(home, "sessions", "s.json");
+  mkdirSync(dirname(target), { recursive: true });
+  mkdirSync(dirname(link), { recursive: true });
+  writeFileSync(target, '{"id":"s"}\n');
+  symlinkSync(target, link);
+
+  const root = join(tmp.path, "turn-1");
+  await copySession([link], home, root);
+  const copied = join(root, "sessions", "s.json");
+  expect(lstatSync(copied).isSymbolicLink()).toBe(false);
+  expect(readFileSync(copied, "utf8")).toBe('{"id":"s"}\n');
+
+  const other = join(tmp.path, "turn-2");
+  await expect(copySession([link, target], home, other)).rejects.toThrow(
+    `the session file ${target} is listed outside its home ${home}`,
+  );
+  expect(existsSync(other)).toBe(false);
 });
 
 // A copy's source gone between the walk and the lay is the tree changing under the run: refused by the path the
