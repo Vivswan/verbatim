@@ -9,10 +9,10 @@ import {
   checkoutTrustOf,
   projectLayerDirectories,
   trustLookup,
-} from "../../../../src/harnesses/codex/request/trust.ts";
+} from "../../../../src/harnesses/codex/config/trust.ts";
 import type { Placement } from "../../../../src/harnesses/contract/records/records.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
-import { layRepositories, withPlacement } from "./helpers.ts";
+import { layRepositories, withPlacement } from "../request/helpers.ts";
 
 setDefaultTimeout(STORE_CAP);
 

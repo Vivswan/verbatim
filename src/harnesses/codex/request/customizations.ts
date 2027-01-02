@@ -58,6 +58,13 @@ import {
 import { claimedPath, type Placement, spelledUnder } from "../../contract/records/records.ts";
 import { fencedView, isStanding, type View } from "../../contract/view/resolve.ts";
 import {
+  instructionDirectories,
+  PROJECT_LAYER_DIR,
+  projectLayerDirectories,
+  resolvedPath,
+  skillProjectDirectories,
+} from "../config/trust.ts";
+import {
   injectedOpening,
   SKILLS_INSTRUCTIONS_CLOSE,
   SKILLS_INSTRUCTIONS_OPEN,
@@ -69,13 +76,6 @@ import { retainsFragment } from "../resumed/updates.ts";
 import { exemplarOf } from "../store/items.ts";
 import { asciiLower, trimWhiteSpace } from "../store/util.ts";
 import { checkListing, type ListingBudget } from "./listing.ts";
-import {
-  instructionDirectories,
-  PROJECT_LAYER_DIR,
-  projectLayerDirectories,
-  resolvedPath,
-  skillProjectDirectories,
-} from "./trust.ts";
 import type { OriginatedItem } from "./wire.ts";
 
 export const AGENTS_FILES = ["AGENTS.override.md", "AGENTS.md"];

@@ -40,7 +40,7 @@ import {
   parsedObject,
 } from "../../../shared/json.ts";
 import type { Placement } from "../../contract/records/records.ts";
-import { checkoutOf } from "./trust.ts";
+import { checkoutOf } from "../config/trust.ts";
 
 /** The client metadata key whose string carries the turn's own ids, model, and start; the model slot's site inside it is declared by that key. */
 export const TURN_METADATA = "x-codex-turn-metadata";

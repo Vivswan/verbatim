@@ -42,7 +42,7 @@ import {
   parsedConfig,
   SETTINGS_ROW,
   type TrustLevel,
-} from "./settings.ts";
+} from "../request/settings.ts";
 
 // The most a `.git` file, a worktree's `gitdir` or `commondir` may hold for the trust root walk to read it
 // (`MAX_GIT_METADATA_FILE_BYTES` in `git-utils/src/trust.rs`).

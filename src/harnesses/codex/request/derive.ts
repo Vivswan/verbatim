@@ -68,6 +68,15 @@ import {
   type SlotProse,
 } from "../../contract/harness/harness.ts";
 import type { HomePath, Placement, SessionDocument, Turn } from "../../contract/records/records.ts";
+import {
+  type CheckoutTrust,
+  checkoutTrustOf,
+  hooksFileBeside,
+  hooksFileRun,
+  projectLayerRun,
+  trustedLayers,
+  trustLookup,
+} from "../config/trust.ts";
 import { BASE_INSTRUCTIONS } from "../harness/blocks.ts";
 import { strictText } from "../harness/files.ts";
 import {
@@ -178,15 +187,6 @@ import {
   settleRequest,
   skillsBudget,
 } from "./settings.ts";
-import {
-  type CheckoutTrust,
-  checkoutTrustOf,
-  hooksFileBeside,
-  hooksFileRun,
-  projectLayerRun,
-  trustedLayers,
-  trustLookup,
-} from "./trust.ts";
 import {
   BLOCK_ATTRIBUTION,
   CONFIGURATION_UPDATE_TYPE,
