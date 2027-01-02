@@ -3,9 +3,9 @@
 // text where the history holds a second user text; a resume sends none. The build runs it as the binary of an
 // example whose derive renders the opening's and whose plug-in declares the announcement.
 
-import { TURNS_MODE } from "../../../../src/harnesses/example/harness/records.ts";
-import { isJsonObject } from "../../../../src/shared/json.ts";
-import { ANNOUNCED_TEXT } from "./announcing.ts";
+import { TURNS_MODE } from "../../../src/harnesses/example/harness/records.ts";
+import { isJsonObject } from "../../../src/shared/json.ts";
+import { ANNOUNCED_TEXT } from "../../harnesses/example/launch/announcing.ts";
 import { runPatched } from "./patched_example.ts";
 
 await runPatched((body) => {

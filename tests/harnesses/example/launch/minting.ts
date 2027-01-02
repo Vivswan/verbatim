@@ -1,7 +1,7 @@
-// The example as a harness that mints a wire id at every call and stamps one fixed clock: the script beside this
-// module puts a fresh `metadata.user_id` and the same `metadata.stamped_at` into every request body, the grammar
-// owns both, and the derive mints an id of its own and stamps another instant. The two runs agree on the stamp, so
-// only its rule's declaration makes the leaf the profile's.
+// The example as a harness that mints a wire id at every call and stamps one fixed clock: the script at
+// `MINTING_SCRIPT` puts a fresh `metadata.user_id` and the same `metadata.stamped_at` into every request body,
+// the grammar owns both, and the derive mints an id of its own and stamps another instant. The two runs agree on
+// the stamp, so only its rule's declaration makes the leaf the profile's.
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { Harness } from "../../../../src/harnesses/contract/harness/harness.ts";
@@ -15,7 +15,10 @@ import {
 } from "../../../../src/profile/measure/unstable.ts";
 
 /** The example's script minting a `metadata.user_id` and stamping `metadata.stamped_at` at every call, run as the minting example's binary. */
-export const MINTING_SCRIPT = resolve(import.meta.dir, "minting_example.ts");
+export const MINTING_SCRIPT = resolve(
+  import.meta.dir,
+  "../../../helpers/launch/minting_example.ts",
+);
 
 /** The wire leaf the script mints, as the profile's `unstable_leaves` spell it. */
 export const MINTED_LEAF = "body.metadata.user_id";

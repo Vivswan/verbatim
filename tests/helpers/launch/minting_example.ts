@@ -4,7 +4,7 @@
 // id and stamps another instant.
 
 import { randomUUID } from "node:crypto";
-import { LIVE_STAMP } from "./minting.ts";
+import { LIVE_STAMP } from "../../harnesses/example/launch/minting.ts";
 import { runPatched } from "./patched_example.ts";
 
 await runPatched((body) => ({

@@ -170,7 +170,7 @@ const PROCESS_TURNS: readonly string[] = example.probe(PROBE_MODEL).flatMap((sui
 const LISTING_FLAG = "--listing";
 
 // The example's script with a compaction that asks again, judging a summary by its heading.
-const ASKING_SCRIPT = resolve(import.meta.dir, "../../harnesses/example/launch/asking_example.ts");
+const ASKING_SCRIPT = resolve(import.meta.dir, "../../helpers/launch/asking_example.ts");
 
 // The probe reply after each compact step under the asking example, which its heading takes.
 const ASKING_REPLY: ModelStep = {
