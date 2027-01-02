@@ -807,7 +807,10 @@ function objectDisagreement(
  * The first populated value of `preview` that `body` does not carry, judged as the conformance comparator judges
  * a manifest: a typed object by the keys the preview carries, a list and a map of payloads whole, a key the body
  * lacks a disagreement unless the preview's is an empty list outside a payload, scalars as scalarsAgree says.
- * isDeepStrictEqual cannot give the subset reading, the instants, or the tolerance, so the walk is written here.
+ *
+ * isDeepStrictEqual gives neither the subset reading, the instants, nor the tolerance. pairLeaves gives a pair
+ * neither the hold inherited from above nor its parent holders, and stops at no first disagreement. So the walk is
+ * written here.
  */
 function valueDisagreement(
   preview: unknown,

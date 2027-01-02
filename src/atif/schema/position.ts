@@ -211,6 +211,8 @@ function below(at: Placed, shape: Shape, key: string | number): Placed | undefin
   return shape.values;
 }
 
+// No json-schema-library getNode here: it settles a oneOf by the data at the pointer, and the readers here
+// (valueDisagreement, schemaAt) ask by keys alone, for the kind over every branch with free told from namespaces.
 /**
  * What the schema types at `keys` under `root`: a name is a property of the record there, else a key of its map,
  * and an index an element of its list.
