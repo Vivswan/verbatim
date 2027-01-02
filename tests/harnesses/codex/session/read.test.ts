@@ -694,8 +694,9 @@ const APPROVAL_POLICIES = [
   },
 ] as const;
 
-// The thread's cwd, the one it resumes under, is the trajectory's one environment, which `to`, `request` and
-// `verify` claim (recordedCwd in src/api/session/to.ts): the header's where no settings event of the thread's own
+// The thread's cwd, the one it resumes under, is the trajectory's one environment, which `request` claims, and `to`
+// where it is given no directory (recordedCwd in src/api/session/to.ts): the header's where no settings event of
+// the thread's own
 // stands. No line records an os, and the stored world state's shell is the block Codex last sent, the resumed
 // replay's to read, not the thread's, so the environment names neither.
 test("the trajectory's one environment is the thread's cwd, session_meta's without a settings event, with no shell or os", async () => {

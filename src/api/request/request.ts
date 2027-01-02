@@ -379,9 +379,10 @@ async function settingsOf(
   // of the field that spelled it still names the model the request runs under.
   const model = requestModelOf(options.model || undefined, session.trajectory);
   if (model === undefined) throw new MissingModelError();
-  // The cwd the trajectory records is the session's claim, as `to` claims it (with none, the workspace claims its
-  // tree, the caller's directory or the temp one, settled at the placement); read before the roots, so a document
-  // with no trajectory is refused before a root that is not there.
+  // The cwd the trajectory records is the session's claim, since the fence shows the workspace's files there (`to`,
+  // with no fence, claims the directory given first); with none, the workspace claims its tree, the caller's
+  // directory or the temp one, settled at the placement. Read before the roots, so a document with no trajectory is
+  // refused before a root that is not there.
   const claim = recordedCwd(session.trajectory);
   // The roots the caller named are settled after the document and before the profile, and held as the kernel
   // resolves them, so what is laid, judged, and copied lands in the directory checked.
@@ -949,8 +950,8 @@ async function derivedOf(run: Prepared): Promise<Mapped> {
   const { settings, placement } = run;
   // The document is judged against the workspace the placement claims, the one directory the derive admits it
   // under and renders for: the trajectory's recorded cwd, else the tree the derive reads (the directory given as
-  // the kernel resolves it, else the empty temp one). `to` judges the same with a cwd recorded or a directory
-  // given; with neither it claims the process's directory, which a derived request never claims.
+  // the kernel resolves it, else the empty temp one). `to` judges the directory given first, else the same
+  // recorded cwd; with neither it claims the process's directory, which a derived request never claims.
   const reduced = resolvedReduced(
     run,
     await reduceSession(

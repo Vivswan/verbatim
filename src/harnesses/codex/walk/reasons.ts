@@ -15,7 +15,7 @@ export const EMPTY_ENVIRONMENTS =
 export const ONE_ENVIRONMENT =
   "the rollout records one environment, the thread's: the cwd it resumes under";
 export const CWD_FROM_TARGET =
-  "the thread's cwd is the workspace the rollout is written for, which `to` takes from this field; written for another, it would read back as that one";
+  "the thread's cwd is the workspace the rollout is written for (the directory `to` is given, else this field's); written for another, it would read back as that one";
 export const CWD_ABSOLUTIZED = (word: string): string =>
   `the cwd reads back as the deserialize absolutizes it, ${word}; the rollout carries that spelling`;
 export const SHELL_FROM_WORLD =

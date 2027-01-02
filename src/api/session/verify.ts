@@ -64,7 +64,7 @@ import {
 import { type RequestInputs, request, requestCheck } from "../request/request.ts";
 import { writeAtif } from "./atif.ts";
 import { from } from "./from.ts";
-import { type ToResult, to } from "./to.ts";
+import { claimedSession, recordedCwd, type ToResult, to } from "./to.ts";
 
 /** The user turn the request is derived for when the caller names none. */
 export const DEFAULT_TURN = "Continue.";
@@ -179,7 +179,9 @@ export interface VerifyLayout {
  * `model`, `home`, `userHome` and `workspace` are as `request` takes them (`model` the string the request is for
  * over the trajectory's, an empty one none; `home` a copy of the user's harness home the derive reads and the live
  * side lays, a scratch home when absent; `userHome` the HOME the harness reads, whose configuration the write, the
- * derive and the check resolve the session's provider under, a scratch one when absent), `dropUnsupported` holds
+ * derive and the check resolve the session's provider under, a scratch one when absent; `workspace` the directory
+ * the files come from, which the written session claims as its cwd over the recorded one, as `to` claims it, while
+ * the derive and the check claim the recorded one), `dropUnsupported` holds
  * for every write, `outDir` is an empty or absent directory the homes and the ATIF file are kept under in place
  * of a temp root, where the kernel resolves it, and `notice` hears what the steps report, each line once.
  */
@@ -315,6 +317,32 @@ interface StepRun {
   readonly layout: VerifyLayout;
 }
 
+/** The workspace a step judges the document under, and the document as that step hands it to the store. */
+interface StepClaim {
+  readonly workspace: string;
+  readonly session: SessionDocument;
+}
+
+// The write's claim: `to`'s (claimedSession), the directory named and the document relocated to it.
+function writeClaim(run: StepRun, document: SessionDocument): StepClaim {
+  const { workspace, session } = claimedSession(run.bound.plugin, run.options.workspace, document);
+
+  return { workspace: workspace.path, session };
+}
+
+// The derive's and the launch's claim: `request`'s, the recorded cwd, else the directory given as the kernel
+// resolves it, else none, on the document as given.
+function requestClaim(run: StepRun, document: SessionDocument): StepClaim {
+  const given = run.options.workspace;
+  const workspace =
+    recordedCwd(document.trajectory) ??
+    (given === undefined
+      ? ""
+      : resolvedDirectory(given, "name a workspace whose resolved path is UTF-8"));
+
+  return { workspace, session: document };
+}
+
 /**
  * The provider the store writes the session under as a step reads it (the plug-in's `underProviders` through
  * namedProvider), given the request's `model`: none for `to`, which writes the recorded document alone, the
@@ -325,32 +353,29 @@ interface StepRun {
  */
 function providerUnder(
   run: StepRun,
-  document: SessionDocument,
+  claim: StepClaim,
   model: string | undefined,
 ): string | undefined {
-  return providerOf(run, document, model).provider;
+  return providerOf(run, claim, model).provider;
 }
 
 // The session's provider as `request` resolves it: under the caller's homes where named (the harness home's
-// copy, the user home whose configuration the resolution reads), else the laid target's, and the workspace as
-// asked; on the document reduced under `dropUnsupported` first, a refusal on the reduction named in the caller's
-// coordinates (underCaller).
-function providerOf(
-  run: StepRun,
-  document: SessionDocument,
-  model: string | undefined,
-): SessionProvider {
+// copy, the user home whose configuration the resolution reads), else the laid target's, and the step's claim on
+// the document the step hands the store; the document reduced under `dropUnsupported` first, a refusal on the
+// reduction named in the caller's coordinates (underCaller).
+function providerOf(run: StepRun, claim: StepClaim, model: string | undefined): SessionProvider {
   const { bound, options, layout } = run;
   const { plugin } = bound;
+  const { workspace, session } = claim;
   const target: SessionTarget = {
     home: options.home ?? layout.target.home,
     userHome: options.userHome ?? layout.target.userHome,
-    workspace: options.workspace ?? "",
+    workspace,
   };
-  const reduced = reducedForProvider(plugin, document, target, options.dropUnsupported === true);
+  const reduced = reducedForProvider(plugin, session, target, options.dropUnsupported === true);
 
-  return underCaller(document, reduced, () =>
-    sessionProvider(plugin, reduced.document, target, requestModelOf(model, document.trajectory)),
+  return underCaller(session, reduced, () =>
+    sessionProvider(plugin, reduced.document, target, requestModelOf(model, session.trajectory)),
   );
 }
 
@@ -375,7 +400,7 @@ function launchProviderUnder(
   model: string | undefined,
 ): LaunchResolution {
   try {
-    const { provider, resolved } = providerOf(run, document, model);
+    const { provider, resolved } = providerOf(run, requestClaim(run, document), model);
 
     return {
       provider: run.bound.plugin.session.underProviders === undefined ? provider : resolved,
@@ -401,7 +426,7 @@ async function profileUnder(
   recorded: string | undefined,
 ): Promise<void> {
   const { bound, options, notice } = run;
-  const provider = providerUnder(run, document, undefined);
+  const provider = providerUnder(run, writeClaim(run, document), undefined);
   const writes =
     recorded === undefined
       ? undefined
@@ -651,12 +676,14 @@ async function rootedUnder(
  *   named `userHome` is no directory the kernel resolves to a UTF-8 path, before `lay` and `from` run (as `request`
  *   refuses its roots); an `outDir` that cannot be made or is not empty, like any step's own failure, is its row
  */
-export async function verify(options: VerifyOptions): Promise<VerifyResult> {
+export async function verify(given: VerifyOptions): Promise<VerifyResult> {
+  // An empty `model` is none, as `request` takes it, the trajectory's standing in once `from` has read it; an empty
+  // `workspace` is none here, read once so the write, the derive and the check claim alike.
+  const options = { ...given, workspace: given.workspace || undefined };
   const notice = saidOnce(options.notice ?? SILENT);
   const bound = bindHarness(options.harness);
   const { plugin } = bound;
   const classes = coveredClasses(plugin.owned);
-  // An empty `model` is none, as `request` takes it; the trajectory's stands in once `from` has read it.
   const override = options.model || undefined;
   let model = override;
   let launchModel: string | undefined;
@@ -713,7 +740,7 @@ export async function verify(options: VerifyOptions): Promise<VerifyResult> {
     model: override,
   };
   const made = await derivedVerdict(bound, options, notice, inputs, model, () =>
-    providerUnder(run, document, override),
+    providerUnder(run, requestClaim(run, document), override),
   );
   launchModel = made.launchModel;
   const { derived } = made;

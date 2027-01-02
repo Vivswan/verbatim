@@ -66,6 +66,8 @@ A leaf the launcher owns (the harness's `launcher-owned` row in [GAPS.md](GAPS.m
 
 `to` and `verify` take `--user-home` the same way, since a harness that resolves a session's provider from the user's configuration (opencode) reads it there for the write, the derive and the check.
 
+`to --workspace` names the directory the written session claims as its cwd, over the trajectory's recorded cwd: the session is written as the harness would have recorded it there, every row and project entry carrying the directory, and a session that moved between directories while it ran is refused; with no directory named the session claims the recorded cwd, else the process's.
+
 `to` and `request` refuse by default any field the harness's store cannot carry, naming every such field at once by its path from the root trajectory down (`agent.identifier`, `steps[4].metrics.cost_usd`, `steps[2].extensions["com.example.other"]`, another record whole as `trajectories[1]`): `to` writes no session and `request` builds no request.
 
 `verbatim to <harness> --atif run.atif.jsonl --home H --drop-unsupported` drops exactly those fields, writes the session, and lists each dropped path on stderr. Each harness's `atif-fields` row in [GAPS.md](GAPS.md) names what it cannot carry, and its `cross-harness` row counts what it drops of each other harness's fixture session on the way through ATIF.

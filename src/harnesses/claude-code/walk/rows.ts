@@ -3,16 +3,20 @@
 // tail's place among the rows before, and the plan of a response's result rows. Nothing is named under a record
 // refused whole.
 
-import { takeWhile } from "es-toolkit";
+import { setInUnsafe } from "@thi.ng/paths";
+import { takeWhile, uniq } from "es-toolkit";
+import { rootTrajectory } from "../../../atif/document/model.ts";
 import type {
   Action,
   ContentPart,
   Extensible,
   Step,
   Trajectory,
+  TrajectoryWithSteps,
 } from "../../../atif/document/records.ts";
-import { verbatimExtension } from "../../../atif/document/records.ts";
-import { type FieldKey, fieldKeys, fieldPath } from "../../../shared/json.ts";
+import { VERBATIM_EXTENSION_NAMESPACE, verbatimExtension } from "../../../atif/document/records.ts";
+import { type FieldKey, fieldKeys, fieldPath, isJsonObject } from "../../../shared/json.ts";
+import { movedSession, type SessionDocument } from "../../contract/records/records.ts";
 import { strictlyUnder } from "../../contract/walk/paths.ts";
 import {
   allRefused,
@@ -39,6 +43,7 @@ import {
   type RecordKind,
   type ResultConflict,
   type ResultPlan,
+  recordAsListed,
   recordedBlocksOf,
   recordFault,
   recordKeys,
@@ -56,6 +61,7 @@ import { injectedLeft } from "./parts.ts";
 import {
   BOUNDARY_COUNTS,
   BOUNDARY_FIELDS,
+  ENVIRONMENT_ATTACHMENT,
   KEPT,
   NAMESPACE,
   NAMESPACE_KEY,
@@ -346,6 +352,89 @@ export function attachmentRowOf(step: Step, record: RowRecord | undefined): Stor
   const mapped = turnRowOf(step, record?.entries[0], injectedLeft(step));
 
   return mapped.kind === "attachment" ? mapped.entry.row : undefined;
+}
+
+/** Where a step's record keeps an environment attachment's working directory: the entry's index and the directory. */
+interface AttachmentDirectory {
+  readonly entry: number;
+  readonly workingDirectory: string;
+}
+
+// The environment attachments a step's record keeps, the record held to the store's shape first (recordFault), so
+// a record of another shape (a foreign harness's, a malformed one) is left to the walk, which refuses it by path.
+function attachmentDirectories(step: Step, agentId: string | undefined): AttachmentDirectory[] {
+  const record = recordAsListed("step", step);
+  if (record === undefined || recordFault(recordKindOf(step), record, agentId) !== undefined)
+    return [];
+
+  return record.entries.flatMap((entry, index) => {
+    const attachment = isJsonObject(entry.row.attachment) ? entry.row.attachment : undefined;
+    const snapshot = isJsonObject(attachment?.snapshot) ? attachment.snapshot : undefined;
+
+    return attachment?.type === ENVIRONMENT_ATTACHMENT &&
+      typeof snapshot?.workingDirectory === "string"
+      ? [{ entry: index, workingDirectory: snapshot.workingDirectory }]
+      : [];
+  });
+}
+
+// The step with every environment attachment's snapshot naming `to`, in the document's own listing order
+// (recordAsListed); as given where it keeps none.
+function movedStep(step: Step, agentId: string | undefined, to: string): Step {
+  const moved = new Set(attachmentDirectories(step, agentId).map((place) => place.entry));
+  const record = recordAsListed("step", step);
+  if (record === undefined || moved.size === 0) return step;
+
+  const entries = record.entries.map((entry, index) =>
+    moved.has(index)
+      ? setInUnsafe(entry, ["row", "attachment", "snapshot", "workingDirectory"], to)
+      : entry,
+  );
+
+  return setInUnsafe(
+    step,
+    ["extensions", VERBATIM_EXTENSION_NAMESPACE, "record", "entries"],
+    entries,
+  );
+}
+
+/**
+ * The document as Claude Code would have recorded it at `to` in place of `from` (the plug-in's `relocate`): every
+ * environment attachment's snapshot names `to` as its working directory, the row the reader takes the session's
+ * cwd from before the rows' own. The attachments and `from` naming more than one directory between them is a
+ * session that moved while it ran, which no measurement covers, so it is refused by name (movedSession).
+ *
+ * @throws {Error} the attachments and `from` name more than one working directory
+ */
+export function relocatedRecords(
+  document: SessionDocument,
+  from: string | undefined,
+  to: string,
+): SessionDocument {
+  const { trajectory } = document;
+  const root = rootTrajectory(trajectory);
+  const agentIdOf = (record: TrajectoryWithSteps) =>
+    record === root ? undefined : record.trajectory_id;
+  const recorded = uniq([
+    ...(from === undefined ? [] : [from]),
+    ...trajectory.trajectories.flatMap((record) =>
+      record.steps.flatMap((step) =>
+        attachmentDirectories(step, agentIdOf(record)).map((place) => place.workingDirectory),
+      ),
+    ),
+  ]);
+  if (recorded.length > 1) throw new Error(movedSession(recorded));
+
+  return {
+    ...document,
+    trajectory: {
+      ...trajectory,
+      trajectories: trajectory.trajectories.map((record) => ({
+        ...record,
+        steps: record.steps.map((step) => movedStep(step, agentIdOf(record), to)),
+      })),
+    },
+  };
 }
 
 // A person's or the harness's record restores its row where the row is of the kind the step maps to (turnRowOf);

@@ -44,7 +44,7 @@ function line() {
     )
     .option(
       "--workspace <dir>",
-      "the session's cwd when the trajectory records none (default: the process's); a recorded cwd is kept",
+      "the directory the session claims as its cwd, written as the harness would have recorded it there (default: the trajectory's recorded cwd, else the process's)",
     )
     .addOption(dropUnsupportedOption("the store"))
     .addOption(fenceOption("the profile built on first use"));

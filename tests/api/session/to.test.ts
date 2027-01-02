@@ -1,5 +1,5 @@
 // `to` through the library: the result names the version it settled on, the session's files, and the workspace with
-// its source (the trajectory's first environment, else the caller's, else the process's cwd). A store that cannot
+// its source (the caller's, else the trajectory's first environment, else the process's cwd). A store that cannot
 // carry a field refuses by type before anything is written, `dropUnsupported` lists what it dropped, and a write
 // that fails after the drop still names it.
 //
@@ -254,9 +254,10 @@ test("the result names the settled version, the session's files, and the workspa
 
   const given = await to({ harness: example, atif: fx.atif("fresh"), home, workspace: "/w" });
   const fromTrajectory = await to({ harness: example, atif: cwdPath, home });
-  // A recording names the cwd the session had, so it is kept whatever directory the caller names; an empty one
-  // names no directory and claims nothing.
+  // The directory the caller names is the claim whatever cwd the recording names, since the harness resumes on
+  // this machine; an empty recording names no directory and claims nothing.
   const both = await to({ harness: example, atif: cwdPath, home, workspace: "/w" });
+  const emptyGiven = await to({ harness: example, atif: cwdPath, home, workspace: "" });
   const emptyPath = join(fx.work, "empty-cwd.atif.jsonl");
   await writeFile(emptyPath, atifText(withRecordedCwd(FRESH.trajectory, "")));
   const emptied = await to({ harness: example, atif: emptyPath, home, workspace: "/w" });
@@ -281,21 +282,10 @@ test("the result names the settled version, the session's files, and the workspa
     home,
     workspace: `${file}/sub`,
   });
-  // A fallback the kernel refuses to even look at (a link to itself, ELOOP) blocks nothing when the recording names
-  // the cwd, since only the selected workspace is resolved; without a recording it is the claim, and refused.
+  // A directory the caller names is the claim whether or not the recording names a cwd, so one the kernel refuses
+  // to even look at (a link to itself, ELOOP) is refused either way; a recording's cwd is never resolved.
   symlinkSync("loop", join(fx.work, "loop"));
-  const recordedOverLoop = await to({
-    harness: example,
-    atif: cwdPath,
-    home,
-    workspace: join(fx.work, "loop"),
-  });
-  const loopClaimed = to({
-    harness: example,
-    atif: fx.atif("fresh"),
-    home,
-    workspace: join(fx.work, "loop"),
-  });
+  const loop = join(fx.work, "loop");
 
   // The home as the kernel reaches it, which the paths name; the temp directory may be an alias of it.
   expect(given).toEqual({
@@ -307,16 +297,45 @@ test("the result names the settled version, the session's files, and the workspa
   });
   // The recorded cwd reaches the writer as recorded, its separator included, as the caller's spelling does.
   expect(fromTrajectory.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
-  expect(both.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
+  expect(both.workspace).toEqual({ path: "/w", source: "given" });
+  // An empty name names no directory, as an empty recording records none.
+  expect(emptyGiven.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
   expect(emptied.workspace).toEqual({ path: "/w", source: "given" });
   expect(fromProcess.workspace).toEqual({ path: process.cwd(), source: "process" });
   expect(slashed.workspace).toEqual({ path: "/w/", source: "given" });
   expect(atFile.workspace).toEqual({ path: file, source: "given" });
   expect(atLink.workspace).toEqual({ path: join(fx.work, "to-a-file"), source: "given" });
   expect(underFile.workspace).toEqual({ path: `${file}/sub`, source: "given" });
-  expect(recordedOverLoop.workspace).toEqual({ path: "/from/atif/", source: "trajectory" });
-  await expect(loopClaimed).rejects.toThrow(expect.objectContaining({ code: "ELOOP" }));
+  await expect(to({ harness: example, atif: cwdPath, home, workspace: loop })).rejects.toThrow(
+    expect.objectContaining({ code: "ELOOP" }),
+  );
+  await expect(
+    to({ harness: example, atif: fx.atif("fresh"), home, workspace: loop }),
+  ).rejects.toThrow(expect.objectContaining({ code: "ELOOP" }));
   expect(existsSync(given.paths[0] ?? "")).toBe(true);
+});
+
+// A session that moved between directories while it ran records more than one cwd, so there is no one place to
+// relocate it to and nothing measures such a move: a named claim refuses it by name, before any store judges it,
+// while with no directory named the session is written as recorded.
+test("to refuses a trajectory recording more than one cwd under a named workspace by name; with none named it writes as recorded", async () => {
+  const home = join(fx.work, "home-moved");
+  const moved = setInUnsafe(
+    FRESH.trajectory,
+    ["trajectories", 0, "trajectory", "environments"],
+    [
+      { name: "old", cwd: "/home/example/old" },
+      { name: "new", cwd: "/home/example/new" },
+    ],
+  ) as AtifTrajectory;
+  const path = join(fx.work, "moved.atif.jsonl");
+  await writeFile(path, atifText(moved));
+
+  await expect(to({ harness: example, atif: path, home, workspace: "/w" })).rejects.toThrow(
+    "the session moved between /home/example/old and /home/example/new while it ran: relocating a moved session is unmeasured, so --workspace cannot place it",
+  );
+  const written = await to({ harness: example, atif: path, home });
+  expect(written.workspace).toEqual({ path: "/home/example/old", source: "trajectory" });
 });
 
 // The home is made as spelled before the profile and resolved once it stands: a spelling the kernel refuses is its

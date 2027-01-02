@@ -618,7 +618,7 @@ A profile is built under the exact model string a request names (`request --mode
   - a compaction record's summary entry (`entries[1]`) on a step naming no summary goes by its path, the rows before it with it, and the boundary row is written alone; its uuid is not claimed for the file
   - an end on an answered response whose start and result times are all unknown reads back as the chain's time, so one given is refused by its path (RESULT_END), as any end the result rows would not give back
 - `json-numbers` a number JSON changes (a negative zero, an integer past 2^53 - 1) is refused by its path with the shared leaf check's reason; on a count a row always writes, the owner goes whole; a retained record holding such a number goes whole; a lone surrogate round-trips through the JSONL as its escape and stands
-- `workspace` a session is written claiming the cwd the trajectory records, else the directory `--workspace` names, so a `--workspace` apart from a recording changes no row; a session recording none and written for a workspace gets it as the `cwd` of every row and its folder under projects/; the same workspace writes the rows byte for byte
+- `workspace` a session is written claiming the directory `--workspace` names, else the cwd the trajectory records, as every row's `cwd`, the environment attachments' working directory, and its folder under projects/; a `--workspace` beside a recording moves the session there, and one that moved between directories while it ran is refused, relocating it being unmeasured; the same workspace writes the rows byte for byte
 
 Settled by the fenced probe of 2.1.353, the controls beside the rows that ran one:
 

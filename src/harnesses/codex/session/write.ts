@@ -9,8 +9,8 @@
 // earlier file comes back as the prefix its successor retained. The files alone are the session: codex-cli
 // 0.180.0 resumes the newest by the id in its name with no index beside it, follows each header's history base
 // by the rollout id in a file name, and the cwd it records is the target workspace as the deserialize absolutizes
-// it, which `to` takes from the trajectory's first environment (src/api/session/to.ts) and the walk holds that
-// environment's cwd to.
+// it (the directory `to` is given, else the trajectory's first environment's, src/api/session/to.ts), which the
+// walk holds that environment's cwd to.
 
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";

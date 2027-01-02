@@ -5,9 +5,10 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { deleteIn, setIn, updateIn } from "@thi.ng/paths";
-import { omit } from "es-toolkit";
+import { deleteIn, setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
+import { omit, uniq } from "es-toolkit";
 import permutations from "just-permutations";
+import { claimedSession } from "../../../../src/api/session/to.ts";
 import { markedStep, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import type {
   Action,
@@ -19,6 +20,7 @@ import type {
 } from "../../../../src/atif/document/records.ts";
 
 import { VERBATIM_EXTENSION_NAMESPACE } from "../../../../src/atif/document/records.ts";
+import { harness as claudeCode } from "../../../../src/harnesses/claude-code/harness/harness.ts";
 import {
   type ApiRequestRow,
   type Block,
@@ -36,6 +38,7 @@ import {
   mainFileRows,
   writeRows,
 } from "../../../../src/harnesses/claude-code/session/write.ts";
+import { recordAsListed } from "../../../../src/harnesses/claude-code/store/retained.ts";
 import { lastRowEffort } from "../../../../src/harnesses/claude-code/store/rows.ts";
 import { unsupportedFields } from "../../../../src/harnesses/claude-code/walk/walk.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
@@ -91,7 +94,10 @@ import {
   expectRefusal,
   fixture,
   type Refusal,
+  recordOf,
   withPart,
+  withRecord,
+  withRow,
   withStep,
 } from "../harness/refusal-cases.ts";
 
@@ -968,20 +974,93 @@ test("a foreign response without a model takes the trajectory's; one with no con
   });
 });
 
-test("a read session written for another workspace claims it on every chain row of every transcript and files them all under its slug", async () => {
+// The document as `to --workspace` hands the writer (claimedSession): its recorded cwd moved to the other
+// workspace in every trajectory and in every environment attachment, which the reader takes the session's cwd
+// from first, so the walk holds nothing against it and the read-back names the other workspace throughout.
+test("a read session written for another workspace claims it on every chain row of every transcript, in the environment attachments, and files them all under its slug; the reader gives it back", async () => {
   const read = await readSession(FULL_SESSION);
+  const other = "/home/example/other";
+  const { session } = claimedSession(claudeCode, other, read);
   await withScratch(async (home) => {
-    const written = await writeChecked(read, profile(), placedAt(home, "/home/example/other"));
+    const written = await writeChecked(session, profile(), placedAt(home, other));
     expect(written.paths).toHaveLength(3);
     for (const path of written.paths) expect(path).toContain("/projects/-home-example-other/");
     const transcripts = written.paths.filter((path) => SESSION_FILE_SUFFIX.test(path));
     expect(transcripts).toHaveLength(2);
     for (const path of transcripts) {
-      const claimed = (await rowsOf<Row>(path)).filter(isChainRow).map((row) => row.cwd);
+      const rows = await rowsOf<Row>(path);
+      const claimed = rows.filter(isChainRow).map((row) => row.cwd);
       expect(claimed.length, path).toBeGreaterThan(0);
-      expect([...new Set(claimed)], path).toEqual(["/home/example/other"]);
+      expect(uniq(claimed), path).toEqual([other]);
+      const snapshots = rows.flatMap((row) => {
+        const attachment = isJsonObject(row.attachment) ? row.attachment : {};
+        const snapshot = isJsonObject(attachment.snapshot) ? attachment.snapshot : undefined;
+
+        return attachment.type === "environment" && snapshot !== undefined ? [snapshot] : [];
+      });
+      expect(
+        snapshots.map((snapshot) => snapshot.workingDirectory),
+        path,
+      ).toEqual([other]);
     }
+    const [transcript = ""] = transcripts;
+    const back = await readSession(transcript);
+    expect(back.trajectory.trajectories.map((record) => record.trajectory.environments)).toEqual(
+      read.trajectory.trajectories.map((record) =>
+        record.trajectory.environments?.map((environment) => ({ ...environment, cwd: other })),
+      ),
+    );
   });
+});
+
+// An environment attachment naming a directory other than the one the trajectory records is a session that moved
+// while it ran; nothing measures relocating one, so a named claim refuses it by name before any store judges it.
+test("a read session whose environment attachment names another working directory is refused by a named claim", async () => {
+  const read = await readSession(FULL_SESSION);
+  const steps = read.trajectory.trajectories[0]?.steps ?? [];
+  const [place] = steps.flatMap((step, at) =>
+    (recordAsListed("step", step)?.entries ?? []).flatMap((entry, index) => {
+      const attachment = isJsonObject(entry.row.attachment) ? entry.row.attachment : {};
+
+      return attachment.type === "environment" ? [[at, index] as const] : [];
+    }),
+  );
+  if (place === undefined) throw new Error("the full fixture carries no environment attachment");
+  const moved = withStep(read, place[0], (step) =>
+    withRecord(
+      step,
+      withRow(
+        recordOf(step),
+        (row) =>
+          setInUnsafe(row, ["attachment", "snapshot", "workingDirectory"], "/home/example/new"),
+        place[1],
+      ),
+    ),
+  );
+
+  expect(() => claimedSession(claudeCode, "/home/example/other", moved)).toThrow(
+    "the session moved between /home/example/project and /home/example/new while it ran: relocating a moved session is unmeasured, so --workspace cannot place it",
+  );
+});
+
+// A record of another shape under a step (a foreign harness's, which a conversion carries, or a malformed one) is the
+// walk's to refuse by path: the relocation reads only records held to the store's shape, so a named claim on such
+// a document throws nothing and leaves that record as given.
+test("a named claim leaves a step record of another shape to the walk: nothing thrown, the record as given", async () => {
+  const read = await readSession(FULL_SESSION);
+  const foreign = { id: "msg_example", text: "a row of another store", seq: 4 };
+  const planted = withStep(read, 0, (step) => withRecord(step, foreign));
+
+  const { session } = claimedSession(claudeCode, "/home/example/other", planted);
+
+  expect(
+    session.trajectory.trajectories[0]?.steps[0]?.extensions?.[VERBATIM_EXTENSION_NAMESPACE],
+  ).toEqual({
+    record: foreign,
+  });
+  expect(session.trajectory.trajectories[0]?.trajectory.environments?.[0]?.cwd).toBe(
+    "/home/example/other",
+  );
 });
 
 // Every file's rows are built before the first is written: a sidechain refusal used to fire after the session file

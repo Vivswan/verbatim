@@ -33,6 +33,7 @@ import { exemplars } from "../session/exemplars.ts";
 import { files, lay, mint, pick } from "../session/locate.ts";
 import { readById } from "../session/read.ts";
 import { admit, writeSession } from "../session/write.ts";
+import { relocatedRecords } from "../walk/rows.ts";
 import { walk } from "../walk/walk.ts";
 import { line } from "./lines.ts";
 import { HARNESS_NAME, homeUnder } from "./records.ts";
@@ -67,6 +68,7 @@ export const harness: Harness = {
     files,
     lay,
     walk,
+    relocate: relocatedRecords,
     admit,
     write: writeSession,
     exemplars,

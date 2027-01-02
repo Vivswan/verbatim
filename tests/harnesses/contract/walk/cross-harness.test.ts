@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { cartesianProduct, omit, pick } from "es-toolkit";
 import { ATIF_SPEC_CACHE } from "../../../../scripts/fetch_atif_conformance.ts";
 import { HARNESS_GROUPS } from "../../../../scripts/run_tests.ts";
-import { workspaceOf } from "../../../../src/api/session/to.ts";
+import { recordedCwd } from "../../../../src/api/session/to.ts";
 import { modelOf, UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import { AtifError } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
@@ -137,15 +137,17 @@ function pairKey(to: string, from: string): string {
   return `${to} from ${from}`;
 }
 
-// The workspace a written session claims, as `to` takes it with the fixture's stand-in given: the root trajectory's
-// recorded cwd, else WORKSPACE.
+// The workspace a conversion, a reduction or an admission case claims, as `to` claims it with no directory named:
+// the root trajectory's recorded cwd, else WORKSPACE standing in for the process's.
 function workspaceFor(document: SessionDocument): string {
-  return workspaceOf(WORKSPACE, document.trajectory).path;
+  return recordedCwd(document.trajectory) ?? WORKSPACE;
 }
 
-// The given, written by the receiving store less what its writer refuses and read back by that store's reader. The
-// reading goes through the file layer as `from` writes it before the law is applied. A document no drop makes
-// writable is the refusal; any other error is the writer's defect and propagates.
+// The given, written by the receiving store as `to` with no directory named hands it over (the recorded cwd claimed,
+// nothing relocated: a member whose subagent ran elsewhere records two cwds, which a named claim refuses by
+// design), less what its writer refuses, and read back by that store's reader. The reading goes through the file
+// layer as `from` writes it before the law is applied. A document no drop makes writable is the refusal; any other
+// error is the writer's defect and propagates.
 async function convert(given: SessionDocument, to: Store, home: string): Promise<Conversion> {
   const workspace = workspaceFor(given);
   let outcome: Awaited<ReturnType<typeof writeLessRefused>>;

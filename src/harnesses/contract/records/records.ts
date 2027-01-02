@@ -142,6 +142,11 @@ export function spelledUnder(base: string, path: string): string {
   return base.endsWith(sep) ? `${base}${path}` : `${base}${sep}${path}`;
 }
 
+/** The refusal `to` gives a named claim on a session that recorded more than one cwd: relocating one is unmeasured. */
+export function movedSession(cwds: readonly string[]): string {
+  return `the session moved between ${cwds.join(" and ")} while it ran: relocating a moved session is unmeasured, so --workspace cannot place it`;
+}
+
 /**
  * The path the harness names for the host path `path`: one under the laid tree is spelled under the claimed
  * workspace, except under a home that sits inside the tree, which is laid at its own path; any other path as given.

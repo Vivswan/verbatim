@@ -71,7 +71,7 @@ export function verifyOptions(command: Command) {
     )
     .option(
       "--workspace <dir>",
-      "the directory the workspace's files come from (default: a new temp directory); the session's cwd is the trajectory's recorded one, else this directory, else the process's for the written session",
+      "the directory the workspace's files come from (default: a new temp directory); the written session claims it as its cwd, else the trajectory's recorded one, else the process's; the derive and the check claim the recorded one, else this directory",
     )
     .optionsGroup("Slots:")
     .option("--model <id>", "the model string the request is for (default: the trajectory's)")

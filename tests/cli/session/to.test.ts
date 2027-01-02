@@ -6,11 +6,16 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempDisposableSync, realpathSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { omit } from "es-toolkit";
+import { omit, uniq } from "es-toolkit";
 import { deleteWhere } from "neotraverse";
 import { rootTrajectory } from "../../../src/atif/document/model.ts";
 import type { AtifTrajectory } from "../../../src/atif/document/records.ts";
 import { parseAtifV2, readAtifFile } from "../../../src/atif/v2/read.ts";
+import {
+  isChainRow,
+  type Row,
+  SESSION_FILE_SUFFIX,
+} from "../../../src/harnesses/claude-code/harness/records.ts";
 import { harness as codex } from "../../../src/harnesses/codex/harness/harness.ts";
 import { harnessNamed } from "../../../src/harnesses/contract/harness/registry.ts";
 import {
@@ -21,10 +26,21 @@ import { withoutFields } from "../../../src/harnesses/contract/walk/paths.ts";
 import { UNSPELLED_ID } from "../../../src/harnesses/contract/walk/walk.ts";
 import { unsupportedFields } from "../../../src/harnesses/example/walk/walk.ts";
 import { harness as opencode } from "../../../src/harnesses/opencode/harness/harness.ts";
+import { OWN_PROVIDER } from "../../../src/harnesses/opencode/harness/provider.ts";
 import { AFTER_COMPACTION } from "../../../src/profile/probe/suite/after-compaction.ts";
 import { FRESH } from "../../../src/profile/probe/suite/fresh.ts";
+import { underModel } from "../../../src/profile/probe/suite/util.ts";
+import { probeDigest } from "../../../src/profile/store/digest.ts";
 import { cacheRoot } from "../../../src/profile/store/records.ts";
 import { writeProfile } from "../../../src/profile/store/store.ts";
+import { fieldKeys, isJsonObject } from "../../../src/shared/json.ts";
+import {
+  FULL_HOME,
+  profile as fullProfile,
+  rowsOf,
+  SESSION_ID,
+  SESSION_MODEL,
+} from "../../harnesses/claude-code/harness/fixtures.ts";
 import { withRecordedCwd } from "../../harnesses/example/harness/fixtures.ts";
 import { droppedPaths, refusedPaths } from "../../helpers/atif/dropped.ts";
 import { atifText } from "../../helpers/atif/text.ts";
@@ -187,6 +203,148 @@ test(
     expect(unnamed.stdout).toContain(`workspace ${process.cwd()} (the process's)`);
   },
   STORE_CAP,
+);
+
+// A cwd of another machine, which no directory here stands at.
+const ELSEWHERE = "/home/example/elsewhere";
+
+// The directory the caller names is the cwd the written session claims, over a recording of another machine's
+// cwd, and the session is written as the harness would have recorded it there: no store refuses or drops the
+// claim (the fresh member's user step carries an end time some rows have no place for, which the drop takes), and
+// each store's own reader gives the directory back as the trajectory's environment. With no directory named the
+// recording stands. Each store writes the fresh member under its planted profile.
+test.each([CODEX, OPENCODE, CLAUDE_CODE, ANTIGRAVITY])(
+  "to --workspace beside a recorded cwd claims the directory named, which the store reads back; without it the recording stands: %s",
+  async (harness) => {
+    const { name } = parseHarnessRef(harness);
+    const profile = fixtureProfile(harnessNamed(name));
+    await writeProfile(cacheRoot(process.env), profile);
+    const tag = harness.replace(/[@.]/g, "-");
+    const provider = name === "opencode" ? OWN_PROVIDER : undefined;
+    const fresh = (await readAtifFile(fx.atif("fresh"))).document;
+    const path = join(fx.work, `elsewhere-${tag}.atif.jsonl`);
+    await writeFile(
+      path,
+      atifText(withRecordedCwd(underModel(fresh, profile.model, provider), ELSEWHERE)),
+    );
+    const workspace = join(fx.work, `claimed-${tag}`);
+    await mkdir(workspace, { recursive: true });
+    const claimOf = async (home: string, flags: readonly string[]) => {
+      const written = await verbatim(
+        "to",
+        harness,
+        "--atif",
+        path,
+        "--home",
+        home,
+        "--drop-unsupported",
+        ...flags,
+      );
+      expect([
+        written.code,
+        droppedPaths(written.stderr).filter((path) => fieldKeys(path).includes("environments")),
+      ]).toEqual([0, []]);
+      const [summary = ""] = written.stdout.split("\n");
+      const sessionId = summary.match(/ session (\S+) under /)?.[1] ?? "";
+      const back = await verbatim("from", harness, "--home", home, "--id", sessionId);
+      expect([back.code, back.stderr]).toEqual([0, ""]);
+      const { environments } = rootTrajectory(parseAtifV2(back.stdout).document).trajectory;
+
+      return { summary, cwd: environments?.[0]?.cwd };
+    };
+
+    const named = await claimOf(join(fx.work, `claimed-${tag}-home`), ["--workspace", workspace]);
+    const unnamed = await claimOf(join(fx.work, `recorded-${tag}-home`), []);
+
+    const claimed = realpathSync.native(workspace);
+    expect(named.summary).toContain(`workspace ${claimed} (given)`);
+    expect(named.cwd).toBe(claimed);
+    expect(unnamed.summary).toContain(`workspace ${ELSEWHERE} (the trajectory's)`);
+    expect(unnamed.cwd).toBe(ELSEWHERE);
+  },
+  scaled(60_000),
+);
+
+// The claude-code reader takes the session's cwd from its environment attachment's working directory before the
+// rows' cwd, so a session carrying that row (the full fixture does, in its sidechain too) reads the directory named
+// back only when the attachments move with the rows; the rendered text, tool arguments and file-history rows keep
+// the recorded path by design, so the rows are read by their fields. The profile is planted under the session's
+// own model string, so no build runs.
+test(
+  "to --workspace on a claude-code session carrying environment attachments moves their working directory with the rows, so from reads the directory named in every trajectory",
+  async () => {
+    const planted = fullProfile();
+    await writeProfile(cacheRoot(process.env), {
+      ...planted,
+      model: SESSION_MODEL,
+      probe_digest: probeDigest(harnessNamed("claude-code"), SESSION_MODEL),
+    });
+    const atif = join(fx.work, "full.atif.jsonl");
+    const read = await verbatim(
+      "from",
+      CLAUDE_CODE,
+      "--home",
+      FULL_HOME,
+      "--id",
+      SESSION_ID,
+      "--out",
+      atif,
+    );
+    expect([read.code, read.stderr]).toEqual([0, ""]);
+    const workspace = join(fx.work, "claimed-full");
+    await mkdir(workspace, { recursive: true });
+    const home = join(fx.work, "claimed-full-home");
+
+    const written = await verbatim(
+      "to",
+      CLAUDE_CODE,
+      "--atif",
+      atif,
+      "--home",
+      home,
+      "--workspace",
+      workspace,
+    );
+    const out = join(fx.work, "full-back.atif.jsonl");
+    const back = await verbatim(
+      "from",
+      CLAUDE_CODE,
+      "--home",
+      home,
+      "--id",
+      SESSION_ID,
+      "--out",
+      out,
+    );
+
+    expect([written.code, written.stderr]).toEqual([0, ""]);
+    expect([back.code, back.stderr]).toEqual([0, ""]);
+    const claimed = realpathSync.native(workspace);
+    const { trajectories } = (await readAtifFile(out)).document;
+    expect(trajectories.map((record) => record.trajectory.environments?.[0]?.cwd)).toEqual(
+      trajectories.map(() => claimed),
+    );
+    const transcripts = written.stdout
+      .split("\n")
+      .slice(1)
+      .filter((path) => SESSION_FILE_SUFFIX.test(path));
+    expect(transcripts).toHaveLength(2);
+    for (const path of transcripts) {
+      const rows = await rowsOf<Row>(path);
+      expect(uniq(rows.filter(isChainRow).map((row) => row.cwd)), path).toEqual([claimed]);
+      const snapshots = rows.flatMap((row) => {
+        const attachment = isJsonObject(row.attachment) ? row.attachment : {};
+        const snapshot = isJsonObject(attachment.snapshot) ? attachment.snapshot : undefined;
+
+        return attachment.type === "environment" && snapshot !== undefined ? [snapshot] : [];
+      });
+      expect(
+        snapshots.map((snapshot) => snapshot.workingDirectory),
+        path,
+      ).toEqual([claimed]);
+    }
+  },
+  scaled(60_000),
 );
 
 // Two faults at once: the line parses whole before the harness settles, and the harness before the profile is read.

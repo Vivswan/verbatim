@@ -1,13 +1,16 @@
 // `to`: a trajectory in, the harness's own session out, written into a home laid out so the harness's resume finds
-// it. The workspace the session claims is the trajectory's recorded cwd, else the one given, else the process's. A
+// it. The workspace the session claims is the directory given, else the trajectory's recorded cwd, else the process's;
+// a directory given has the session written as the harness would have recorded it there (claimedSession). A
 // field the harness's store cannot carry is refused by path, every one at once, before anything is written; `dropUnsupported`
 // drops exactly those fields through the drop every write shares and writes the session, each dropped path in the
 // result. The plug-in knows nothing of the flag: it refuses, and the contract's `writeSession` drops, the one rule
 // `request` writes by too.
+import { setIn } from "@thi.ng/paths";
+import { uniq } from "es-toolkit";
 import { rootTrajectory } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
-import { writeSession } from "../../harnesses/contract/harness/harness.ts";
-import type { SessionDocument } from "../../harnesses/contract/records/records.ts";
+import { type Harness, writeSession } from "../../harnesses/contract/harness/harness.ts";
+import { movedSession, type SessionDocument } from "../../harnesses/contract/records/records.ts";
 import type { UnsupportedField } from "../../harnesses/contract/walk/walk.ts";
 import { PROBE_MODEL } from "../../profile/store/records.ts";
 import type { HarnessId } from "../../request/records.ts";
@@ -32,9 +35,9 @@ import { sessionOf } from "./atif.ts";
 /**
  * What `to` runs with: the settled harness, the trajectory as an ATIF file's path or as the document
  * `await sessionDocumentOf(await from(options))` gives (read as a file written from it would be), the home the
- * session lands in (made as spelled, held as the kernel reaches it: madeDirectory), and the session's cwd when the
- * trajectory records none (the kernel's directory where one stands at the spelling, else the spelling:
- * claimedDirectory).
+ * session lands in (made as spelled, held as the kernel reaches it: madeDirectory), and the directory the session
+ * claims as its cwd (the kernel's directory where one stands at the spelling, else the spelling: claimedDirectory),
+ * the trajectory's recorded cwd when none is given.
  */
 export interface ToOptions {
   readonly harness: ResolvedHarness;
@@ -75,41 +78,111 @@ export function recordedCwd(document: AtifTrajectory): string | undefined {
 
 /**
  * The workspace the written session claims, and the one a store judges the document against under `to`: the
- * trajectory's first environment's cwd as recorded (an empty one records nothing), else the caller's, else the
- * process's (`request` claims an empty temp tree instead, its placement's). A recording names the cwd the session
- * had, so it is kept as spelled whatever directory the caller names; nothing is resolved here, and `to` resolves a
- * directory the caller names only when it is the one selected.
+ * caller's directory where one is named (an empty name is none), else the trajectory's first environment's cwd as
+ * recorded (an empty one records nothing), else the process's. The harness resumes the session on this machine, so
+ * the directory the caller names wins over a recording, which names the cwd of the machine the session ran on;
+ * `request` claims the recording first, since its fence shows the named directory's files there, and an empty
+ * temp tree with none. Nothing is resolved here.
  */
-export function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
+function workspaceOf(given: string | undefined, document: AtifTrajectory): Workspace {
+  if (given !== undefined && given !== "") return { path: given, source: "given" };
   const cwd = recordedCwd(document);
   if (cwd !== undefined) return { path: cwd, source: "trajectory" };
-  if (given !== undefined) return { path: given, source: "given" };
 
   return { path: process.cwd(), source: "process" };
+}
+
+// The cwd every trajectory of the document records, in order, an empty one recording none.
+function recordedCwds(document: AtifTrajectory): string[] {
+  return document.trajectories.flatMap((record) =>
+    (record.trajectory.environments ?? []).flatMap((environment) =>
+      environment.cwd === undefined || environment.cwd === "" ? [] : [environment.cwd],
+    ),
+  );
+}
+
+/**
+ * The document as the harness would have recorded it at `cwd`: every trajectory's recorded cwd moved there, then
+ * the rows the store keeps the session's cwd in beyond the environments (the plug-in's `relocate`, which runs
+ * whether or not the trajectories record one). A document whose trajectories record more than one cwd is a
+ * session that moved while it ran, which no measurement covers, so it is refused by name.
+ *
+ * @throws {Error} the trajectories record more than one cwd, or the plug-in's rows say the session moved
+ */
+function relocated(
+  plugin: Pick<Harness, "session">,
+  session: SessionDocument,
+  cwd: string,
+): SessionDocument {
+  const { trajectory } = session;
+  const distinct = uniq(recordedCwds(trajectory));
+  if (distinct.length > 1) throw new Error(movedSession(distinct));
+
+  const [recorded] = distinct;
+  const moved =
+    recorded === undefined
+      ? trajectory
+      : trajectory.trajectories.reduce(
+          (document, record, index) =>
+            (record.trajectory.environments ?? []).reduce(
+              (inner, environment, at) =>
+                environment.cwd === recorded
+                  ? setIn(
+                      inner,
+                      ["trajectories", index, "trajectory", "environments", at, "cwd"],
+                      cwd,
+                    )
+                  : inner,
+              document,
+            ),
+          trajectory,
+        );
+  const relocatedSession = { ...session, trajectory: moved };
+
+  return plugin.session.relocate?.(relocatedSession, recorded, cwd) ?? relocatedSession;
+}
+
+/** The session as `to` writes it, and the workspace it claims. */
+export interface ClaimedSession {
+  readonly workspace: Workspace;
+  readonly session: SessionDocument;
+}
+
+/**
+ * The session as `to` writes it under the directory `given`: the workspace claimed (workspaceOf; a directory the
+ * caller names held as the kernel reaches it, a recording's cwd and the process's claimed as spelled) and the
+ * document as the harness would have recorded it there (relocated), so no store holds the recording against a claim
+ * the caller named. `verify` reads the provider of its write through this too.
+ *
+ * @throws {Error} the directory named resolves to a name outside UTF-8, or the session moved while it ran (relocated)
+ */
+export function claimedSession(
+  plugin: Pick<Harness, "session">,
+  given: string | undefined,
+  session: SessionDocument,
+): ClaimedSession {
+  const chosen = workspaceOf(given, session.trajectory);
+  if (chosen.source !== "given") return { workspace: chosen, session };
+
+  const path = claimedDirectory(chosen.path, "name a workspace whose resolved path is UTF-8");
+
+  return { workspace: { ...chosen, path }, session: relocated(plugin, session, path) };
 }
 
 // The write proper, into the home made. The profile is the one under the model the document names, the probe name
 // when it names none, a label read under the first of its ids whose profile is stored, since the ids' profiles
 // record the label alike and a write runs nothing (`record`); the store reads one under each string its request
-// index records through `under`. The workspace the caller named is resolved only when it is the one selected, so a
-// recording's cwd is never blocked by a fallback the kernel refuses.
+// index records through `under`.
 async function written(
   options: ToOptions,
   harness: BoundHarness,
-  session: SessionDocument,
+  given: SessionDocument,
   home: string,
   notice: Notice,
 ): Promise<ToResult> {
   const fence = options.fence ?? "auto";
+  const { workspace, session } = claimedSession(harness.plugin, options.workspace, given);
   const model = requestModelOf(undefined, session.trajectory);
-  const chosen = workspaceOf(options.workspace, session.trajectory);
-  const workspace =
-    chosen.source === "given"
-      ? {
-          ...chosen,
-          path: claimedDirectory(chosen.path, "name a workspace whose resolved path is UTF-8"),
-        }
-      : chosen;
   // The user home as the kernel resolves it where the caller named one, as `request` holds its roots.
   const userHome =
     options.userHome === undefined

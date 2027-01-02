@@ -377,6 +377,17 @@ export interface SessionStore {
   walk: SessionWalk;
 
   /**
+   * The document as the harness would have recorded it at `to` in place of `from`, the cwd its trajectories
+   * record (which the caller has moved already; none where they record none): the rows the store keeps the
+   * session's cwd in beyond the trajectories' environments; absent where the store keeps it nowhere else. `to`
+   * runs it for a claim the caller names (claimedSession), on the document before the walk judges it, so a record
+   * the store cannot read is left for the walk to refuse by path.
+   *
+   * @throws {Error} the rows say the session moved while it ran, which no measurement covers
+   */
+  relocate?(document: SessionDocument, from: string | undefined, to: string): SessionDocument;
+
+  /**
    * The document with its root under the provider the session runs under, as the plug-in's launcher would launch
    * it, and that provider with its source (ResolvedSession): the launcher decides, the contract substitutes
    * nothing. Every trajectory the walk would write is resolved as the writer resolves it under `target`; a root
