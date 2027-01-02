@@ -48,7 +48,9 @@ const PLAN: RootPlan = {
   ],
   scratch: "/tmp/s/stage",
 };
-const PLACED = [
+
+// The rebinds as a plan renders them, before the bundle and the workspace.
+const REBOUND = [
   "--bind",
   "/tmp/s",
   "/tmp/s",
@@ -61,12 +63,14 @@ const PLACED = [
   "--ro-bind",
   "/home/example/other",
   "/home/example/other",
-  "--ro-bind",
-  "/opt/verbatim",
-  "/tmp/s/package",
-  "--bind",
-  "/tmp/s/workspace",
 ];
+
+const BUNDLED = ["--ro-bind", "/opt/verbatim", "/tmp/s/package"];
+const PLACED = [...REBOUND, ...BUNDLED, "--bind", "/tmp/s/workspace"];
+
+// The lower of every overlay plan here: a checkout outside the entry, bound read-only over its own path.
+const LOWER = "/srv/checkouts/project";
+
 const STARTED = ["--", process.execPath, "/tmp/s/package/src/sandbox/process/inside.ts", ...ARGS];
 
 test("bwrap binds the host's tree through, covers /tmp, drops every capability, and starts the program in its cwd", async () => {
@@ -174,23 +178,28 @@ test("with an overlay plan: the caller's directory is the overlay's source and t
     cwd: "/home/example/project",
     plan: {
       ...PLAN,
-      workspace: { kind: "overlay", lower: "/srv/checkouts/project", upper: "/tmp/s/overlay" },
+      workspace: { kind: "overlay", lower: LOWER, upper: "/tmp/s/overlay" },
+      rebind: [...PLAN.rebind, { from: LOWER, at: LOWER, readOnly: true }],
     },
     mounts: MOUNTS,
   });
 
-  expect(argv.slice(THROUGH.length + 2 + COVERED.length + PLAN.rebind.length * 3 + 3)).toEqual([
+  expect(argv).toEqual([
+    ...THROUGH,
+    "--tmpfs",
+    "/home",
+    ...COVERED,
+    ...REBOUND,
+    "--ro-bind",
+    LOWER,
+    LOWER,
+    ...BUNDLED,
     "--overlay-src",
-    "/srv/checkouts/project",
+    LOWER,
     "--tmp-overlay",
     "/home/example/project",
     "--chdir",
     "/home/example/project",
-    "--",
-    process.execPath,
-    "/tmp/s/package/src/sandbox/process/inside.ts",
-    ...ARGS,
+    ...STARTED,
   ]);
-  expect(argv).not.toContain("/tmp/s/overlay");
-  expect(argv.filter((arg) => arg === "--tmpfs")).toEqual(["--tmpfs", "--tmpfs"]);
 });
