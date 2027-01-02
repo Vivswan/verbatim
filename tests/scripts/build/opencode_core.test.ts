@@ -9,6 +9,7 @@ import { mkdtempDisposableSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { render as renderGuidance } from "@opencode/core/session/system-prompt";
+import permutations from "just-permutations";
 import { ADAPTERS, BUNDLE_TARGET, SRC } from "../../../scripts/bundle_entries.ts";
 import { pathsUnder } from "../../../src/shared/fs.ts";
 import type { JsonObject } from "../../../src/shared/json.ts";
@@ -23,6 +24,10 @@ const ENTRY = join(PLUGIN, "request", "opencode_core.probe.ts");
 const SUBAGENT = "ses_child000000000000000000000001";
 // biome-ignore lint/suspicious/noTemplateCurlyInString: the harness's own placeholder line, which its renderer fills
 const GUIDANCE_PLACEHOLDER = "${OPENCODE_TOOL_GUIDANCE}";
+// The order the guidance renderer emits the tools' lines in (system-prompt.ts render: shell, then write, then edit).
+const GUIDANCE_ORDER = ["shell", "write", "edit"];
+// Every order the three can be offered in, so the offered order is seen to decide nothing.
+const OFFERED_ORDERS = permutations(GUIDANCE_ORDER);
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 
 // The core modules a source imports, in any form the transpiler scans, a type-only import erased with the types
@@ -84,7 +89,7 @@ const EXERCISE = [
   '  window: Schema.decodeUnknownOption(NativeWindow)([{ role: "user", content: [{ type: "text", text: "w", providerMetadata: { a: { b: 1 } } }] }])._tag,',
   '  tokens: estimate("four words here now"),',
   "  recent: messageToText(rows[0]),",
-  `  guidance: render(${JSON.stringify(GUIDANCE_PLACEHOLDER)}, ["shell", "write", "edit"]),`,
+  `  guidance: ${JSON.stringify(OFFERED_ORDERS)}.map((tools) => render(${JSON.stringify(GUIDANCE_PLACEHOLDER)}, tools)),`,
   `  unknown: render(${JSON.stringify(GUIDANCE_PLACEHOLDER)}, ["bash"]),`,
   '  policy: PermissionPolicy.evaluate(PermissionPolicy.fromRules([], []), "read", "example.txt").effect,',
   "}));",
@@ -156,8 +161,8 @@ test("every core module a source under the plug-in imports starts through the bu
   // attachments inlined and the pdf refused by the media pass, the call and its result split as the harness splits
   // them under the call's id, the checkpoint with its lists and the closing tag escaped, the switch row's effort
   // note, each message's parts counted, the window decoded, the text counted, the recent text, each offered tool's
-  // own guidance lines in the offered order and none for a tool the renderer has no line for, and the verdict an
-  // empty rule set gives.
+  // own guidance lines in the renderer's own order under every order the three can be offered in, none for a tool
+  // the renderer has no line for, and the verdict an empty rule set gives.
   const output = node.output ?? {};
   expect(output.started).toEqual(CALLED.map(() => "object"));
   const messages = output.messages as JsonObject[];
@@ -196,11 +201,11 @@ test("every core module a source under the plug-in imports starts through the bu
   expect(output.window).toBe("Some");
   expect(output.tokens).toBe(5);
   expect(output.recent).toContain("[User]: hi");
-  const guidance = ["shell", "write", "edit"].map((tool) =>
+  const guidance = GUIDANCE_ORDER.map((tool) =>
     renderGuidance(GUIDANCE_PLACEHOLDER, [tool]).split("\n"),
   );
   expect(guidance.map((lines) => lines.length)).toEqual([2, 1, 1]);
-  expect(String(output.guidance).split("\n")).toEqual(guidance.flat());
+  expect(output.guidance).toEqual(OFFERED_ORDERS.map(() => guidance.flat().join("\n")));
   expect(output.unknown).toBe("");
   expect(output.policy).toBe("ask");
 });

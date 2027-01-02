@@ -3959,21 +3959,33 @@ function noticeRecord(seq: number, text: string): JsonObject {
   };
 }
 
-// The placement with a copy of the harness home whose store holds the fixture session with an instruction epoch
-// started at `epochStart`, as a build hands a turn the home as the harness held it before the turn (`store`); the
-// copy is the placement's own home here, so the same home read as a request's (no `store`) is the control.
+// The day of the live home's own epoch under withEpoch, one no case's turn or snapshot names.
+const LIVE_DATE = "Fri Jan 17 2025";
+
+// The start of that epoch, the sequence after the fixture's last row (51), where a written session's starts.
+const LIVE_EPOCH_START = 52;
+
+// The placement as a build hands a turn it: `store`, a copy of the harness home as the harness held it before the
+// turn, whose store holds the fixture session under an instruction epoch started at `epochStart` on EPOCH_DATE, in
+// a directory of its own beside the live home, whose store holds the same session under the live epoch. The same
+// live home read as a request's (no `store`) is the control.
 function withEpoch(
   place: Roots & { readonly document: SessionDocument },
   epochStart: number,
 ): Roots & { readonly store: string } {
   const root = place.document.trajectory.trajectories[0]?.trajectory_id ?? "";
+  const schema = fixture<SchemaFixture>("schema.json");
+  const session = fixture<RowsFixture>("session.json");
+  const snapshot = join(dirname(place.home), "snapshot");
+  rmSync(snapshot, { recursive: true, force: true });
+  buildStore(snapshot, schema, { ...session, ...instructionEpochRows(root, epochStart) });
   rmSync(dirname(databasePath(place.home)), { recursive: true, force: true });
-  buildStore(place.home, fixture<SchemaFixture>("schema.json"), {
-    ...fixture<RowsFixture>("session.json"),
-    ...instructionEpochRows(root, epochStart),
+  buildStore(place.home, schema, {
+    ...session,
+    ...instructionEpochRows(root, LIVE_EPOCH_START, LIVE_DATE),
   });
 
-  return { ...place, store: place.home };
+  return { ...place, store: snapshot };
 }
 
 // 2.7.0 replays a stored system row as a system message of its text (runner/to-llm-message.ts) from the epoch's
@@ -4037,10 +4049,10 @@ test("a stored notice row replays as a system message of its text where it stand
 // context before it promotes the prompt (runner/llm.ts advanceToStep), observes the day again and stores the date
 // source's `changed` text as a notice before the prompt where it differs; a manual compaction previews the observed
 // values and neither commits nor sends an update. The epoch is read from the store copy a build hands the turn
-// (`store`), the home as the harness held the session before the turn; a request names none, since its live side
-// writes a fresh session, which starts its epoch at the turn and prints the turn's own day: the same home read
-// without `store` prints the turn's day and no notice, as the written session does.
-test("the date line prints the instruction epoch's day from the placement's store copy; a user turn on a later day carries the date notice before its prompt as the model takes a text update, a compaction none; a request over the same home prints the turn's day", async () => {
+// (`store`), the home as the harness held the session before the turn, never from the live home: a request names
+// no copy, since its live side writes a fresh session, which starts its epoch at the turn and prints the turn's own
+// day, so over the live home, whose own epoch is LIVE_DATE's, it prints the turn's day and no notice.
+test("the date line prints the instruction epoch's day from the placement's store copy, never the live home's; a user turn on a later day carries the date notice before its prompt as the model takes a text update, a compaction none; a request over the live home prints the turn's day", async () => {
   using place = await scratch();
   const turn = { type: "user", text: "x" } as const;
   const notice = `Today's date is now: ${NEXT_DATE}`;

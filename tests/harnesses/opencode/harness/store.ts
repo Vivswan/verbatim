@@ -416,12 +416,16 @@ export function noticeRow(sessionId: string, seq: number): Record<string, unknow
 }
 
 /**
- * The instruction epoch rows of a session whose date source read EPOCH_DATE at `epochStart` (instruction-state.ts):
- * the state row with the date source alone, current through the same sequence, its values as JSON, and the blob
- * row its hash names, as JSON.
+ * The instruction epoch rows of a session whose date source read `date` (EPOCH_DATE) at `epochStart`
+ * (instruction-state.ts): the state row with the date source alone, current through the same sequence, its values
+ * as JSON, and the blob row its hash names, as JSON.
  */
-export function instructionEpochRows(sessionId: string, epochStart = 1): RowsFixture {
-  const hash = instructionHash(EPOCH_DATE);
+export function instructionEpochRows(
+  sessionId: string,
+  epochStart = 1,
+  date = EPOCH_DATE,
+): RowsFixture {
+  const hash = instructionHash(date);
 
   return {
     instruction_state: [
@@ -433,6 +437,6 @@ export function instructionEpochRows(sessionId: string, epochStart = 1): RowsFix
         current_values: { "core/date": hash },
       },
     ],
-    instruction_blob: [{ hash, value: JSON.stringify(EPOCH_DATE) }],
+    instruction_blob: [{ hash, value: JSON.stringify(date) }],
   };
 }

@@ -4,13 +4,13 @@
 // It is also what names a child still there as its case's cap nears, which only a case arranged to outlive a short
 // cap shows: the line stands before bun's report of the timeout, and a child that exited gets none.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { runCollectedSync } from "../../../src/sandbox/process/util.ts";
 import { isRunning } from "../../../src/shared/temp.ts";
 import { CHILD_LINE, PROCFS, procState, SHIPPED_RUNTIME } from "./child.ts";
-import { CAP_SCALE, CLI_CAP, SCALE_VARIABLE } from "./constants.ts";
+import { CAP_SCALE, CLI_CAP, SCALE_VARIABLE, scaled } from "./constants.ts";
 import { pathWith } from "./env.ts";
 
 setDefaultTimeout(CLI_CAP);
@@ -29,6 +29,10 @@ const PLANTED_SCRIPT = "#!/bin/sh\necho codex-cli 0.0.0\n";
 
 // The scale a held run's caps shrink under, a tenth of this run's, so its one case times out well inside this file's cap.
 const HELD_SCALE = String(CAP_SCALE / 10);
+
+// How long the TERM sent to the parent holder's shell has to reach its child through the trap: well under what is
+// left of the child's own timer, so a shell that forwarded nothing reads here as a child still running.
+const TRAP_CAP = scaled(2_000);
 
 // A node child that exits at once.
 const EXITING = "";
@@ -91,8 +95,8 @@ const HELD_LINE = new RegExp(
   ].join(""),
 );
 
-// The word the pause between two readings of an unreaped child waits on, which nothing notifies.
-const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
+// The parent holder's child as its line lists it where the kernel lists children: the pid, a live state, the runtime.
+const LISTED_CHILD = new RegExp(`^\\[(\\d+) [RSD](?: \\([\\w.]+\\))? ${SHIPPED_RUNTIME}\\]$`);
 
 // The pause between two readings of an unreaped child.
 const POLL_MS = 10;
@@ -234,6 +238,31 @@ function holderOf(line: string): Holder {
   return { pid, pipes: Number(pipes), children, word };
 }
 
+// The state of `pid` once it is no longer live, or its live state at `cap`: nothing here reaps it, so a child of
+// this process reads as its zombie until the caller awaits it.
+function stateOnceEnded(pid: number, cap: number): string {
+  const bound = Date.now() + cap;
+  let state = procState(pid);
+  while (/^[RSD]\b/.test(state) && Date.now() < bound) {
+    Bun.sleepSync(POLL_MS);
+    state = procState(pid);
+  }
+
+  return state;
+}
+
+// The parent of `pid`, proc(5)'s fourth field, read after the command's parenthesis; none once the entry is gone.
+function parentOf(pid: number): number | undefined {
+  let stat: string;
+  try {
+    stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch {
+    return undefined;
+  }
+
+  return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+}
+
 test.each(REFUSALS)("the preload refuses %s, says why, and runs no test", (_name, trip, says) => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-preload-test-"));
   const run = bareRun(root.path, trip(root.path));
@@ -255,29 +284,40 @@ test.skipIf(!PROCFS)(
     using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-preload-test-"));
     const run = bareRun(root.path, { [SCALE_VARIABLE]: HELD_SCALE }, () => HELD_TEST);
     const lines = run.stderr.split("\n").filter((line) => line.startsWith(CHILD_LINE));
+    const holders = lines.map(holderOf).toSorted((a, b) => a.word.localeCompare(b.word));
+    const holder = (word: string): Holder | undefined => holders.find((h) => h.word === word);
+    const shell = holder(PARENT_HOLDER);
+    const listed = LISTED_CHILD.exec(shell?.children ?? "")?.[1];
+    const child = listed === undefined ? undefined : Number(listed);
+    // The listed child as it stands before any signal, the control behind its end below: live, under the shell.
+    const before =
+      child === undefined ? "unlisted" : `${procState(child)} under ${parentOf(child)}`;
     // bun 1.5.0 kills a timed-out plain case's children at the file's end, a concurrent case's not (measured); the
-    // named holders are ended here by pid, the parent holder's child with it through its trap.
+    // named holders are ended here by pid, none of them the parent holder's child, which only its shell's trap ends.
     for (const line of lines) {
       const pid = Number(/ pid (\d+) /.exec(line)?.[1]);
       if (isRunning(pid)) process.kill(pid);
     }
+    const after = child === undefined ? "unlisted" : stateOnceEnded(child, TRAP_CAP);
 
     expect(run.code).toBe(1);
     expect(Bun.stripANSI(run.stderr)).toMatch(/\n 1 pass\n/);
     // One line per holder, each its own process.
-    const holders = lines.map(holderOf).toSorted((a, b) => a.word.localeCompare(b.word));
     expect(holders.map(({ word }) => word)).toEqual(HOLDERS);
     expect(new Set(holders.map(({ pid }) => pid)).size).toBe(HOLDERS.length);
-    const holder = (word: string): Holder | undefined => holders.find((h) => h.word === word);
     // The FIFO is the one pipe between the two node holders through node's spawn: node's own pipes are alike in
     // both, so a reader that called a FIFO a file would read them equal.
     expect(holder(FIFO_HOLDER)?.pipes).toBe((holder(DIRECT_ROUTE)?.pipes ?? 0) + 1);
     expect(holder(FIFO_HOLDER)?.children).toBe(PROC_CHILDREN ? "none" : "unread");
-    // The shell's child, listed with its state and command where the kernel lists children.
-    expect(holder(PARENT_HOLDER)?.children).toMatch(
-      PROC_CHILDREN
-        ? new RegExp(`^\\[\\d+ [RSD](?: \\([\\w.]+\\))? ${SHIPPED_RUNTIME}\\]$`)
-        : /^unread$/,
+    // The shell's child, listed with its state and command where the kernel lists children: live under the shell
+    // before the signal, and ended by the TERM its shell forwarded, within the cap, dead of that signal or already
+    // reaped. A shell that forwarded nothing leaves it running to its timer's end, past the cap.
+    expect(shell?.children).toMatch(PROC_CHILDREN ? LISTED_CHILD : /^unread$/);
+    expect(before).toMatch(
+      PROC_CHILDREN ? new RegExp(`^[RSD](?: \\([\\w.]+\\))? under ${shell?.pid}$`) : /^unlisted$/,
+    );
+    expect(after).toMatch(
+      PROC_CHILDREN ? /^(Z \(signal 15\)|gone from \/proc \(exited and reaped\))$/ : /^unlisted$/,
     );
     expect(run.stderr.lastIndexOf(CHILD_LINE)).toBeLessThan(run.stderr.indexOf("timed out after"));
   },
@@ -290,16 +330,8 @@ test.skipIf(!PROCFS)(
       stdout: "ignore",
       stderr: "ignore",
     });
-    // The loop is held between readings, so the runner reaps nothing: the first reading past a live state is the
-    // zombie's.
-    const bound = Date.now() + CLI_CAP;
-    let state = procState(child.pid);
-    while (/^[RSD]\b/.test(state) && Date.now() < bound) {
-      Atomics.wait(SLEEPER, 0, 0, POLL_MS);
-      state = procState(child.pid);
-    }
-
-    expect(state).toBe("Z (exit 3)");
+    // Nothing awaits the child before the reading, so the first state past a live one is the zombie's.
+    expect(stateOnceEnded(child.pid, CLI_CAP)).toBe("Z (exit 3)");
     await child.exited;
     expect(procState(child.pid)).toBe("gone from /proc (exited and reaped)");
   },
