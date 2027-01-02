@@ -38,10 +38,11 @@ test.each(LINUX_CASES)("on Linux the word is bash under %s", (_name, env) => {
   expect(shellWord({ ...INPUTS, env }, "linux")).toBe("bash");
 });
 
-test("off Linux the word is the login shell's name from SHELL, none where it is unset", () => {
+test("off Linux the word is the login shell's name from SHELL, none where it is unset or empty", () => {
   expect(shellWord({ ...INPUTS, env: { SHELL: "/bin/zsh" } }, "darwin")).toBe("zsh");
   expect(shellWord({ ...INPUTS, env: { SHELL: "/bin/bash" } }, "darwin")).toBe("bash");
   expect(shellWord({ ...INPUTS, env: {} }, "darwin")).toBeUndefined();
+  expect(shellWord({ ...INPUTS, env: { SHELL: "" } }, "darwin")).toBeUndefined();
   expect(shellWord({ ...INPUTS, env: { SHELL: "/bin/zsh" } }, "win32")).toBe("zsh");
 });
 
