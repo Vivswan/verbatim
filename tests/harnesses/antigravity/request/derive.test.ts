@@ -6,7 +6,7 @@ import { expect, type Mock, setDefaultTimeout, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
-import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
+import { setInManyUnsafe, setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { Array as Arr } from "effect";
 import { attempt, cloneDeepWith, omit } from "es-toolkit";
 import {
@@ -1024,37 +1024,54 @@ test("under the continuous history a later turn carries no restart notice, a res
 });
 
 // The continuous derive clones the later turn of the one process the build drove, the profile's process body,
-// never the resumed turn's (the store's contract, src/profile/store/records.ts): the head and a body value that
-// request alone carries reach the derived request under the continuous history and not under the resumed one,
-// and a profile missing the process request or the session it continued refuses by name under the continuous
-// history while the resumed one derives.
-test("under the continuous history the request clones the process head and body, and a profile missing the process request or its session refuses by name", async () => {
+// never the resumed turn's (the store's contract, src/profile/store/records.ts): the head, query and headers, and
+// a body value that request alone carries reach the derived request under the continuous history and not under
+// the resumed one, and a profile missing the process request, the session it continued, or both refuses by name
+// under the continuous history while the resumed one derives.
+test("under the continuous history the request clones the process head and body, and a profile missing the process request, its session, or both refuses by name", async () => {
   await withScratch(async (dir) => {
     const placement = placementIn(dir, true);
     const document = await readTrajectory(fixtureDb(dir));
     const { profile, values } = filledFor(profileFixture(), document, placement);
     const { process, turn } = profile.request;
     if (process === null) throw new Error("the fixture profile holds no process body");
-    // The two bodies told apart by a value the derive carries from the body into the request's params.
-    const distinct: Profile = setInUnsafe(
-      setInUnsafe(profile, ["request", "process", "body", "temperature"], 0.25),
-      ["request", "turn", "body", "temperature"],
-      0.75,
-    );
+    // The two routes told apart by a query, since the fixture's are both empty, and by a value the derive carries
+    // from the body into the request's params.
+    const told = (own: Profile, route: "process" | "turn", temperature: number): Profile =>
+      setInManyUnsafe(
+        own,
+        ["request", route, "query"],
+        `route=${route}`,
+        ["request", route, "body", "temperature"],
+        temperature,
+      );
+    const distinct = told(told(profile, "process", 0.25), "turn", 0.75);
     const under = (history: "resumed" | "continuous", own: Profile = distinct) =>
       deriveRequest(document, ownProfile(own), SAY_HELLO, placement, values, history);
 
-    // The control: the fixture's process head differs from its turn head, so the clone's source shows.
+    // The control: the fixture's process headers differ from its turn's, so the clone's source shows there too.
     expect(process.headers).not.toEqual(turn.headers);
     const continuous = under("continuous");
     const resumed = under("resumed");
-    expect([continuous.headers, continuous.params.temperature]).toEqual([process.headers, 0.25]);
-    expect([resumed.headers, resumed.params.temperature]).toEqual([turn.headers, 0.75]);
+    expect([continuous.query, continuous.headers, continuous.params.temperature]).toEqual([
+      "route=process",
+      process.headers,
+      0.25,
+    ]);
+    expect([resumed.query, resumed.headers, resumed.params.temperature]).toEqual([
+      "route=turn",
+      turn.headers,
+      0.75,
+    ]);
 
     const withoutRequest = { ...profile, request: { ...profile.request, process: null } };
     const withoutSession = { ...profile, sessions: { ...profile.sessions, process: null } };
-    for (const unbuilt of [withoutRequest, withoutSession]) {
-      expect(() => under("continuous", unbuilt)).toThrow("the profile holds no process body");
+    const withoutBoth = { ...withoutRequest, sessions: withoutSession.sessions };
+    for (const unbuilt of [withoutRequest, withoutSession, withoutBoth]) {
+      // The refusal's rule and its detail, the gaps clause and the remedy, never the prose between them.
+      expect(() => under("continuous", unbuilt)).toThrow(
+        /^the profile holds no process body: .*\(GAPS continuous-history\); rebuild it with profile build --rebuild$/,
+      );
       expect((under("resumed", unbuilt).messages ?? []).length).toBeGreaterThan(1);
     }
   });
