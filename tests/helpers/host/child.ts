@@ -4,17 +4,19 @@
 //
 // The line is a measurement beside bun's "killed N dangling process", which names nothing. It is one reading, taken
 // while the child's exit has not reached this process:
-//   R, S or D       live when read
+//   R, S or D       live when read; the line adds its thread count, its descriptors by kind (socket, pipe, file,
+//                   anon inode) and its children, each with its state and command
 //   Z (exit N)      exited, unreaped when read
 //   no /proc entry  exited and reaped
-// A live state says the child had not ended; the other two say it had, its exit not yet observed here. Off Linux
-// there is no /proc to read, and the line carries no state.
+// A live state says the child had not ended; the other two say it had, its exit not yet observed here. A listed
+// child's state reads the same way, of that child. Off Linux there is no /proc to read, and the line carries no
+// state.
 //
 // A synchronous spawn's child gets no line: the thread is blocked until it ends, so no timer runs.
 import type { TestTask } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { readdirSync, readFileSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { readdirSync, readFileSync, readlinkSync, statSync, writeSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { Subprocess } from "bun";
 import { CHILD_CAP } from "./constants.ts";
 
@@ -57,6 +59,12 @@ const EXIT_CODE_SHIFT = 8;
 // How many characters of the command the line carries, once its whitespace runs are folded to one space each.
 const COMMAND_CHARS = 120;
 
+// The descriptor kinds in the order the line counts them.
+const DESCRIPTOR_KINDS: readonly DescriptorKind[] = ["socket", "pipe", "file", "anon"];
+
+// How /proc links an anonymous inode, which stats with no type bit.
+const ANON_LINK = "anon_inode:";
+
 // The case under way in the current async context, so a spawn under a concurrent case reads its own case's cap.
 const CASE = new AsyncLocalStorage<RunningCase>();
 
@@ -88,6 +96,10 @@ interface RunningCase {
 // Bun.spawn's two call shapes, read for the command alone: the array first, or inside the options object.
 type SpawnCall =
   [cmd: readonly string[], options?: object] | [options: { readonly cmd: readonly string[] }];
+
+// What a descriptor's target is, by its kind in /proc: a socket; a pipe, anonymous or a FIFO; an anonymous inode
+// (an epoll set, an eventfd, a pidfd); else a file, a regular one, a directory or a device.
+type DescriptorKind = "socket" | "pipe" | "file" | "anon";
 
 // The child's ready line, read to its newline: a chunk may carry part of it.
 async function readyLine(stdout: ReadableStream<Uint8Array>): Promise<string> {
@@ -179,6 +191,118 @@ export function procState(pid: number): string {
   return channel === undefined ? state : `${state} (${channel})`;
 }
 
+// The readers below are the repository's own: the one procfs library kept up classifies a named FIFO as a file and
+// reads neither a thread's children nor a zombie's exit code, the readings this line exists to give.
+
+// The thread ids of `pid`, as /proc lists its tasks; none for a process gone.
+function threadIds(pid: number): string[] {
+  try {
+    return readdirSync(`/proc/${pid}/task`);
+  } catch {
+    return [];
+  }
+}
+
+// The kind of descriptor `fd` of `pid`: the link text names an anonymous inode, and the stat through the link tells
+// a socket and a pipe apart; nothing for a descriptor closed between the listing and this read.
+function descriptorKind(pid: number, fd: string): DescriptorKind | undefined {
+  const entry = `/proc/${pid}/fd/${fd}`;
+  try {
+    if (readlinkSync(entry).startsWith(ANON_LINK)) return "anon";
+
+    const stat = statSync(entry);
+    if (stat.isSocket()) return "socket";
+
+    return stat.isFIFO() ? "pipe" : "file";
+  } catch {
+    return undefined;
+  }
+}
+
+// The descriptors of `pid` counted by kind, `fds 10 (socket 6, pipe 0, file 1, anon 3)`: zeros for an empty
+// listing, unread for one /proc will not give.
+function descriptorCounts(pid: number): string {
+  let names: string[];
+  try {
+    names = readdirSync(`/proc/${pid}/fd`);
+  } catch {
+    return "fds unread";
+  }
+
+  const counts: Record<DescriptorKind, number> = { socket: 0, pipe: 0, file: 0, anon: 0 };
+  let counted = 0;
+  for (const fd of names) {
+    const kind = descriptorKind(pid, fd);
+    if (kind === undefined) continue;
+
+    counts[kind] += 1;
+    counted += 1;
+  }
+
+  return `fds ${counted} (${DESCRIPTOR_KINDS.map((kind) => `${kind} ${counts[kind]}`).join(", ")})`;
+}
+
+// The children of `pid` across `threads`, as the kernel lists them; nothing where it lists none for any thread
+// (a kernel without CONFIG_PROC_CHILDREN), which is not the same as no child.
+function childPids(pid: number, threads: readonly string[]): number[] | undefined {
+  const listings = threads.map((task) => {
+    try {
+      return readFileSync(`/proc/${pid}/task/${task}/children`, "utf8");
+    } catch {
+      return undefined;
+    }
+  });
+  if (listings.every((listing) => listing === undefined)) return undefined;
+
+  return listings.flatMap((listing) =>
+    (listing ?? "")
+      .trim()
+      .split(/\s+/)
+      .filter((word) => word !== "")
+      .map(Number),
+  );
+}
+
+// The name of the command `pid` runs: the last part of its cmdline's first word, else the kernel's comm (a thread's
+// name where the program set one), which a zombie keeps once its cmdline reads empty; "?" where /proc has neither.
+function commandName(pid: number): string {
+  try {
+    const [first = ""] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+    if (first !== "") return basename(first);
+
+    const comm = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
+
+    return comm === "" ? "?" : comm;
+  } catch {
+    return "?";
+  }
+}
+
+// The children of `pid` across `threads` as the line lists them: none, unread, or each with its state and command.
+function childrenListing(pid: number, threads: readonly string[]): string {
+  const pids = childPids(pid, threads);
+  if (pids === undefined) return "children unread";
+  if (pids.length === 0) return "children none";
+
+  return `children [${pids.map((child) => `${child} ${procState(child)} ${commandName(child)}`).join(", ")}]`;
+}
+
+// What the line reads of `pid`: its state (procState) and, while it is live, its thread count, its descriptors by
+// kind and its children; a process exited or reaped, or a platform without /proc, gives the state alone.
+function procReading(pid: number): string {
+  const state = procState(pid);
+  if (!/^[RSD]\b/.test(state)) return state;
+
+  const threads = threadIds(pid);
+
+  return [
+    state,
+    `threads ${threads.length}`,
+    descriptorCounts(pid),
+    childrenListing(pid, threads),
+  ].join(", ");
+}
+
 // When the line for a child spawned at `spawnedAt` is due, and what the child is under: the case in this async
 // context, or the helper's own cap from the spawn for a spawn outside any case.
 function lineDue(spawnedAt: number): { readonly at: number; readonly under: string } {
@@ -203,10 +327,10 @@ function hold(child: Subprocess, command: readonly string[]): void {
   const timer = setTimeout(
     () => {
       const seconds = ((Date.now() - spawnedAt) / 1000).toFixed(1);
-      const state = procState(child.pid);
+      const reading = procReading(child.pid);
       writeSync(
         STDERR,
-        `${CHILD_LINE} pid ${child.pid} ${state} after ${seconds} s, under ${under}, command ${words}\n`,
+        `${CHILD_LINE} pid ${child.pid} ${reading} after ${seconds} s, under ${under}, command ${words}\n`,
       );
     },
     Math.max(0, at - spawnedAt),

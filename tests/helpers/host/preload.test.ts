@@ -39,19 +39,55 @@ const HELD_CASE = "held past the cap";
 // The case of a held run beside the held one, under a longer cap, whose child it ends in time.
 const LONGER_CASE = "under a longer cap beside it";
 
-// The word a holder spawned through node's child_process ends its command with.
+// The word the bare holder spawned through node's child_process ends its command with.
 const DIRECT_ROUTE = "node:child_process";
 
-// The word a holder spawned through Bun.spawn ends its command with.
+// The word the bare holder spawned through Bun.spawn ends its command with.
 const BUN_ROUTE = "Bun.spawn";
 
-// A holder's line whole: its pid, a live state with the kernel function it waits in where /proc names one, the held
-// case, and its command ending in its route's word.
+// The word the holder that opened the FIFO before becoming node, through node's child_process, ends its command with.
+const FIFO_HOLDER = "node:child_process+fifo";
+
+// The word the shell whose child holds, through Bun.spawn, ends its command with.
+const PARENT_HOLDER = "Bun.spawn+child";
+
+// Every holder's word, in the order the lines sort to.
+const HOLDERS = [BUN_ROUTE, PARENT_HOLDER, DIRECT_ROUTE, FIFO_HOLDER].toSorted();
+
+// The FIFO the held run makes in its own directory, a name short enough to keep its holder's command whole under the
+// line's cut, its word last.
+const HELD_FIFO = "held.fifo";
+
+// The FIFO holder's shell: the FIFO open read-write on a descriptor, then the runtime in the shell's place; every
+// value comes in as an argument, none spliced into the script.
+const FIFO_SCRIPT = 'exec 3<>"$1"; exec "$2" -e "$3" "$4"';
+
+// The parent holder's shell: the runtime as its child, TERM forwarded so the child ends with the shell, and a wait,
+// so no shell runs the child in its own place.
+const PARENT_SCRIPT = 'trap \'kill $!\' TERM; "$1" -e "$2" "$3" & wait';
+
+// Whether this kernel lists a thread's children under /proc (CONFIG_PROC_CHILDREN); without it the line reads unread.
+const PROC_CHILDREN = existsSync(`/proc/self/task/${process.pid}/children`);
+
+// The holding script as the line shows it, its timer's length the held run's own.
+const HOLDING_PATTERN = "setTimeout\\(\\(\\) => \\{\\}, \\d+\\)";
+
+// Each holder's command whole, as the line shows it, built from what the held run spawns with and ending in the
+// holder's word; a command that lost its executable or its script matches none.
+const COMMANDS: readonly string[] = [
+  `${SHIPPED_RUNTIME} -e ${HOLDING_PATTERN} ${RegExp.escape(DIRECT_ROUTE)}`,
+  `${SHIPPED_RUNTIME} -e ${HOLDING_PATTERN} ${RegExp.escape(BUN_ROUTE)}`,
+  `sh -c ${RegExp.escape(FIFO_SCRIPT)} sh ${RegExp.escape(HELD_FIFO)} ${SHIPPED_RUNTIME} ${HOLDING_PATTERN} ${RegExp.escape(FIFO_HOLDER)}`,
+  `sh -c ${RegExp.escape(PARENT_SCRIPT)} sh ${SHIPPED_RUNTIME} ${HOLDING_PATTERN} ${RegExp.escape(PARENT_HOLDER)}`,
+];
+
+// A holder's line whole: its pid, a live state with the kernel function it waits in where /proc names one, its
+// threads, its descriptors with the pipe count, its children, the held case, and its command, read whole.
 const HELD_LINE = new RegExp(
   [
-    `^${CHILD_LINE} pid (\\d+) [RSD](?: \\([\\w.]+\\))? after \\d+\\.\\d s, under `,
-    `"tests/planted[.]test[.]ts > ${HELD_CASE}", command ${SHIPPED_RUNTIME} -e setTimeout\\(\\(\\) => \\{\\}, \\d+\\) `,
-    `(${RegExp.escape(DIRECT_ROUTE)}|${RegExp.escape(BUN_ROUTE)})$`,
+    `^${CHILD_LINE} pid (\\d+) [RSD](?: \\([\\w.]+\\))?, threads \\d+, `,
+    "fds \\d+ \\(socket \\d+, pipe (\\d+), file \\d+, anon \\d+\\), children (none|unread|\\[[^\\]]+\\]) ",
+    `after \\d+\\.\\d s, under "tests/planted[.]test[.]ts > ${HELD_CASE}", command (.+)$`,
   ].join(""),
 );
 
@@ -61,7 +97,9 @@ const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
 // The pause between two readings of an unreaped child.
 const POLL_MS = 10;
 
-// The file of a held run: a case holding two children past its cap beside two that exit, and a longer-capped case.
+// The file of a held run: a case holding four children past its cap beside two that exit, and a longer-capped
+// case. Each holder's command ends in its word: the bare holder through each spawn route, the holder that opened
+// the FIFO before becoming node, and the shell whose child holds.
 const HELD_TEST = `import { setDefaultTimeout, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -72,11 +110,15 @@ setDefaultTimeout(CHILD_CAP);
 // A holder's timer runs twice the cap, so it ends on its own at any scale.
 const HOLDING = \`setTimeout(() => {}, \${2 * CHILD_CAP})\`;
 
-// One holder per spawn route, its route's word last on its command; a direct holder inherits no stderr, so the
-// run's end never waits on it.
+// The FIFO one holder opens, made in this run's own directory.
+Bun.spawnSync(["mkfifo", ${JSON.stringify(HELD_FIFO)}]);
+
+// A direct holder inherits no stderr, so the run's end never waits on it.
 test.concurrent(${JSON.stringify(HELD_CASE)}, async () => {
   spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", HOLDING, ${JSON.stringify(DIRECT_ROUTE)}]);
   Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", HOLDING, ${JSON.stringify(BUN_ROUTE)}], { stderr: "ignore" });
+  spawn("sh", ["-c", ${JSON.stringify(FIFO_SCRIPT)}, "sh", ${JSON.stringify(HELD_FIFO)}, ${JSON.stringify(SHIPPED_RUNTIME)}, HOLDING, ${JSON.stringify(FIFO_HOLDER)}]);
+  Bun.spawn(["sh", "-c", ${JSON.stringify(PARENT_SCRIPT)}, "sh", ${JSON.stringify(SHIPPED_RUNTIME)}, HOLDING, ${JSON.stringify(PARENT_HOLDER)}], { stderr: "ignore" });
   await once(spawn(${JSON.stringify(SHIPPED_RUNTIME)}, ["-e", ${JSON.stringify(EXITING)}]), "exit");
   await Bun.spawn([${JSON.stringify(SHIPPED_RUNTIME)}, "-e", ${JSON.stringify(EXITING)}]).exited;
   await new Promise(() => {});
@@ -97,6 +139,15 @@ interface BareRun {
   readonly code: number;
   readonly stderr: string;
   readonly ran: boolean;
+}
+
+// A holder as its line reads: its pid, its pipe count, its children field and its word; a line off the shape
+// stands as itself in every text field, so the failure shows the line.
+interface Holder {
+  readonly pid: string;
+  readonly pipes: number;
+  readonly children: string;
+  readonly word: string;
 }
 
 // After Env, whose shape its type names: each refusal as the variables that trip it, laid over a sound
@@ -172,6 +223,17 @@ function bareRun(root: string, overrides: Env, source = markingTest): BareRun {
   return { code: run.code, stderr: run.stderr, ran: existsSync(marker) };
 }
 
+// The holder `line` names, read through HELD_LINE: its word is the last word of a command that matches one holder's
+// whole (COMMANDS); a line off the shape, or a command off every pattern, leaves the line as the word.
+function holderOf(line: string): Holder {
+  const [pid = line, pipes = "", children = line, command = line] =
+    HELD_LINE.exec(line)?.slice(1) ?? [];
+  const matched = COMMANDS.some((pattern) => new RegExp(`^${pattern}$`).test(command));
+  const word = matched ? command.slice(command.lastIndexOf(" ") + 1) : line;
+
+  return { pid, pipes: Number(pipes), children, word };
+}
+
 test.each(REFUSALS)("the preload refuses %s, says why, and runs no test", (_name, trip, says) => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-preload-test-"));
   const run = bareRun(root.path, trip(root.path));
@@ -188,13 +250,13 @@ test("a run shaped as the launcher shapes it passes the preload and runs its tes
 });
 
 test.skipIf(!PROCFS)(
-  "a child still there as its case's cap nears is named on stderr with its state before the timeout, one line per spawn route; one that exited, or one under a concurrent case with a longer cap, is not",
+  "a child still there as its case's cap nears is named on stderr before the timeout with its state, threads, descriptors and children, one line per holder; one that exited, or one under a concurrent case with a longer cap, is not",
   () => {
     using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-preload-test-"));
     const run = bareRun(root.path, { [SCALE_VARIABLE]: HELD_SCALE }, () => HELD_TEST);
     const lines = run.stderr.split("\n").filter((line) => line.startsWith(CHILD_LINE));
     // bun 1.5.0 kills a timed-out plain case's children at the file's end, a concurrent case's not (measured); the
-    // named holders are ended here by pid.
+    // named holders are ended here by pid, the parent holder's child with it through its trap.
     for (const line of lines) {
       const pid = Number(/ pid (\d+) /.exec(line)?.[1]);
       if (isRunning(pid)) process.kill(pid);
@@ -202,16 +264,21 @@ test.skipIf(!PROCFS)(
 
     expect(run.code).toBe(1);
     expect(Bun.stripANSI(run.stderr)).toMatch(/\n 1 pass\n/);
-    // One line per route, each its own holder; a line off the shape stands as itself in both places.
-    const holders = lines
-      .map((line) => {
-        const [pid = line, route = line] = HELD_LINE.exec(line)?.slice(1) ?? [];
-
-        return { pid, route };
-      })
-      .toSorted((a, b) => a.route.localeCompare(b.route));
-    expect(holders.map(({ route }) => route)).toEqual([BUN_ROUTE, DIRECT_ROUTE]);
-    expect(holders[0]?.pid).not.toBe(holders[1]?.pid);
+    // One line per holder, each its own process.
+    const holders = lines.map(holderOf).toSorted((a, b) => a.word.localeCompare(b.word));
+    expect(holders.map(({ word }) => word)).toEqual(HOLDERS);
+    expect(new Set(holders.map(({ pid }) => pid)).size).toBe(HOLDERS.length);
+    const holder = (word: string): Holder | undefined => holders.find((h) => h.word === word);
+    // The FIFO is the one pipe between the two node holders through node's spawn: node's own pipes are alike in
+    // both, so a reader that called a FIFO a file would read them equal.
+    expect(holder(FIFO_HOLDER)?.pipes).toBe((holder(DIRECT_ROUTE)?.pipes ?? 0) + 1);
+    expect(holder(FIFO_HOLDER)?.children).toBe(PROC_CHILDREN ? "none" : "unread");
+    // The shell's child, listed with its state and command where the kernel lists children.
+    expect(holder(PARENT_HOLDER)?.children).toMatch(
+      PROC_CHILDREN
+        ? new RegExp(`^\\[\\d+ [RSD](?: \\([\\w.]+\\))? ${SHIPPED_RUNTIME}\\]$`)
+        : /^unread$/,
+    );
     expect(run.stderr.lastIndexOf(CHILD_LINE)).toBeLessThan(run.stderr.indexOf("timed out after"));
   },
 );
