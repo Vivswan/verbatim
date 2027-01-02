@@ -127,20 +127,25 @@ test.each([
   [
     "events.atif-e.jsonl",
     "invalid-record-type",
-    /events document \(meta\.document_type "events"\)/,
+    'an ATIF events document (meta.document_type "events"); verbatim reads trajectories documents, so consolidate it first',
   ],
-  ["headerless-events.atif-e.jsonl", "invalid-meta-header", /headerless ATIF events stream/],
+  [
+    "headerless-events.atif-e.jsonl",
+    "invalid-meta-header",
+    "line 1 is an event record, a headerless ATIF events stream; verbatim reads trajectories documents",
+  ],
 ])("%s is refused as %s, naming what it is", async (name, rule, detail) => {
   await expect(readAtifFile(join(FIXTURES, name))).rejects.toMatchObject({
     name: "AtifError",
     rule,
-    detail: expect.stringMatching(detail),
+    detail,
   });
 });
 
-// JSON.parse rounds the integer literal 9007199254740993 to ...992 and 2^63 to a float, so an integer literal
-// past 2^53 - 1 is refused with its spelling; a float spelling of such a value is a float, which an integer
-// field refuses through the record check's integer keyword. The int64 boundary literals are inside int64 and still unrepresentable.
+// JSON.parse rounds the integer literal 9007199254740993 to ...992 and 9223372036854775807 to 2^63, so an
+// integer literal past 2^53 - 1 is refused; a float spelling of such a value is a float, which an integer field
+// refuses through the record check's integer keyword. Both int64 endpoints lie outside the safe integer range (the
+// minimum a double holds exactly, the maximum not), so both are refused, never rounded.
 test.each([
   [
     "9007199254740993",
@@ -185,34 +190,44 @@ test.each([
 });
 
 // JSON.parse makes 1.00000000000000001 into 1 before anything can see the fraction, so the spelling is what an
-// integer field is held to; a float field, and an opaque payload, take any finite float at any magnitude.
+// integer field is held to; a float field, and an opaque payload, take any finite float at any magnitude, an
+// integral spelling (2000.0) among them, read as its number and written back in digits.
 test("an integer field refuses a fractional spelling; float fields and opaque payloads take any float", () => {
   const original = fixture("text-turn.atif.jsonl");
   const fractionalStep = original.replace('"step_id":1,', '"step_id":1.00000000000000001,');
-  const fractionalDuration = original.replaceAll(
-    '"total_duration_ms":2000',
-    '"total_duration_ms":2000.25',
-  );
+  const durationSpelled = (literal: string): string =>
+    original.replaceAll('"total_duration_ms":2000', `"total_duration_ms":${literal}`);
   const avogadro = original.replace(
     '"message_was_string":true}}}}\n{"type":"step"',
     '"message_was_string":true,"count":6.02214076e23}}}}\n{"type":"step"',
   );
+  // A read of the duration spelled otherwise: its warnings, the field at both records, and the text written back.
+  // The writer's hydrate rolls a dropped final_metrics up again from the steps and the timestamps, and 2000.25 is
+  // off the 2000 that rollup gives, so the text round trip tells a read from it.
+  const durationRead = (text: string): unknown[] => {
+    const read = parseAtifV2(text);
+
+    return [
+      read.warnings,
+      read.document.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
+      read.document.sessions[0]?.session.final_metrics?.total_duration_ms,
+      atifText(read.document),
+    ];
+  };
   const refused = refusal(() => parseAtifV2(fractionalStep));
-  const read = parseAtifV2(fractionalDuration);
 
   expect([refused.rule, refused.line, refused.detail]).toEqual([
     "schema-violation",
     4,
     "step_id is written as 1.00000000000000001, not an integer",
   ]);
-  // The writer's hydrate rolls a dropped final_metrics up again from the steps and the timestamps.
-  // 2000.25 is off the 2000 that rollup gives, so the text round trip tells a read from it.
-  expect(read.warnings).toEqual([]);
-  expect([
-    read.document.trajectories[0]?.trajectory.final_metrics?.total_duration_ms,
-    read.document.sessions[0]?.session.final_metrics?.total_duration_ms,
-  ]).toEqual([2000.25, 2000.25]);
-  expect(atifText(read.document)).toBe(fractionalDuration);
+  expect(durationRead(durationSpelled("2000.25"))).toEqual([
+    [],
+    2000.25,
+    2000.25,
+    durationSpelled("2000.25"),
+  ]);
+  expect(durationRead(durationSpelled("2000.0"))).toEqual([[], 2000, 2000, original]);
   expect(
     parseAtifV2(avogadro).document.trajectories[0]?.steps[0]?.extensions?.["com.harborframework.v1"]
       ?.count,
