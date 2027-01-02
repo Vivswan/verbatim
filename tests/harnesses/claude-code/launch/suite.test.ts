@@ -84,7 +84,7 @@ test("the result-reminders member's rows pass the walk whole and compose as a bu
   expect(turn?.content).toEqual([{ type: "text", text: budget }]);
 });
 
-test("the long-output member's one Bash result passes the walk whole and is past the harness's 30,000-byte limit, so a build writes it persisted and pins the cut", () => {
+test("the long-output member's one Bash result passes the walk whole, succeeded, and is past the harness's 30,000-byte limit, so a build writes it persisted and pins the cut", () => {
   expect(walkRefusals(LONG_OUTPUT)).toEqual([]);
 
   const [step] =
@@ -94,5 +94,8 @@ test("the long-output member's one Bash result passes the walk whole and is past
   const [action] = step?.actions ?? [];
   const text = (action?.output ?? []).flatMap((part) => (part.type === "text" ? [part.text] : []));
   expect(action?.name).toBe("Bash");
+  // The persisted form is a successful result's alone: an errored one past the limit is middle-cut and writes no
+  // file, and passes the walk and the byte check just the same.
+  expect(action?.errored).toBeUndefined();
   expect(Buffer.byteLength(text.join(""))).toBeGreaterThan(PERSISTED_OVER_BYTES);
 });

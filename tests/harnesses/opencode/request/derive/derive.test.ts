@@ -1228,14 +1228,15 @@ test("a user turn whose prompt reached the ceiling opens with the harness's own 
 });
 
 // The continuous history clones the process body the build kept of one `serve` fed every turn (`requestsUnder`),
-// the resumed history the turn's, so a process head that differs shows in the derived head alone (the trace
-// context aside, which the derive mints per call); a profile holding no process body refuses the continuous
-// history by name.
+// the resumed history the turn's, so a process head and body that differ show in the derived head and body alone
+// (the trace context aside, which the derive mints per call): the process's own tool description rides out under
+// the continuous history, the turn's under the resumed one; a profile holding no process body refuses the
+// continuous history by name.
 //
 // A compaction under that history refuses by name: asked as the turn or standing in the trajectory (the fixture
 // session holds one) before any body is cloned, and reached past the ceiling at the turn's plan, since the process
 // the history is measured on was fed plain turns before any compaction (gaps/opencode.md's continuous-history row).
-test("the continuous history clones the process body and refuses a compaction by name, where the resumed history clones the turn body", async () => {
+test("the continuous history clones the process head and body and refuses a compaction by name, where the resumed history clones the turn's", async () => {
   using place = await scratch();
   const [root] = place.document.trajectory.trajectories;
   if (root === undefined) throw new Error("the fixture has no trajectory");
@@ -1247,6 +1248,9 @@ test("the continuous history clones the process body and refuses a compaction by
       root.steps.findIndex((step) => step.compaction !== undefined),
     ),
   );
+  const [read, ...otherTools] = PROFILE.request.turn.body.tools as JsonObject[];
+  const processDescription = "Reads a file, as one process describes it.";
+  const processRead = { ...read, description: processDescription };
   const profile: Profile = {
     ...PROFILE,
     request: {
@@ -1254,17 +1258,35 @@ test("the continuous history clones the process body and refuses a compaction by
       process: {
         ...PROFILE.request.turn,
         headers: { ...PROFILE.request.turn.headers, "x-example-process": "one process" },
+        body: { ...PROFILE.request.turn.body, tools: [processRead, ...otherTools] },
       },
     },
   };
   const continuous = derive(plain, turn, place, {}, profile, { history: "continuous" });
   const resumed = derive(plain, turn, place, {}, profile);
   const minted = ["b3", "traceparent"];
+  const descriptionOf = (request: typeof resumed): string | undefined => {
+    const found = request.tools?.find(
+      (tool) => tool.type === "function" && tool.name === read?.name,
+    );
+
+    return found?.type === "function" ? found.description : undefined;
+  };
+
+  // The process's read description put back to the turn's, every other tool field compares as it went out.
+  const withTurnRead = continuous.tools?.map((tool) =>
+    tool.type === "function" && tool.name === read?.name
+      ? { ...tool, description: String(read?.description) }
+      : tool,
+  );
 
   expect(continuous.headers["x-example-process"]).toBe("one process");
+  expect(descriptionOf(continuous)).toBe(processDescription);
+  expect(descriptionOf(resumed)).toBe(String(read?.description));
   expect({
     ...continuous,
     headers: omit(continuous.headers, ["x-example-process", ...minted]),
+    ...(withTurnRead === undefined ? {} : { tools: withTurnRead }),
   }).toEqual({ ...resumed, headers: omit(resumed.headers, minted) });
 
   const processless: Profile = { ...PROFILE, request: { ...PROFILE.request, process: null } };

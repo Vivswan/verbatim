@@ -7,7 +7,7 @@
 // laid beside the session (store/tasks.ts), so a live turn shows the list the derive shows.
 
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -18,6 +18,7 @@ import type { Action, Step, TrajectoryWithSteps } from "../../../atif/document/r
 import type { Profile } from "../../../profile/store/records.ts";
 import { anthropic } from "../../../request/anthropic.ts";
 import type { Metrics } from "../../../request/records.ts";
+import { isDirectorySync, pathsUnder } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { framed, writeStaged } from "../../../shared/lines.ts";
 import type { ProfilesUnder, RecordedProfiles } from "../../contract/harness/harness.ts";
@@ -574,17 +575,15 @@ function toolUseResultOf(action: Action, written: AdmittedContent): string {
 
 // The content a result writes: a Bash output past the harness's limit in the store's own cut (output-cut.ts), the
 // persisted file noted for writeSession under the session's own folder, a sidechain's too (GAPS `persisted-output`).
-// A row's copy names one file, the first result's, so that result keeps the recorded name and every other takes
-// the writer's own; the note names the path as recorded, which a resume sends as stored, and the file is laid under
-// the target home either way.
+// A recorded result keeps the file's name its block recorded (`recorded`), a fresh one takes the writer's own; the
+// note names the path as recorded, which a resume sends as stored, and the file is laid under the target home
+// either way. The walk measured this content (walk/steps.ts measuredCut), so an unmeasured cut is its invariant.
 function cutContent(
   action: Action,
   content: AdmittedContent,
-  row: StoreRow | undefined,
-  first: boolean,
+  recorded: string | undefined,
   context: Context,
 ): AdmittedContent {
-  const recorded = recordedPersistedPath(row);
   const cut = outputCutOf(action.name, action.errored === true, content);
   if (cut.kind === "unmeasured")
     throw new Error(`the walk admitted ${action.action_id}'s output: ${cut.why}`);
@@ -596,28 +595,29 @@ function cutContent(
     context.sessionId,
   );
   const own = join(dir, `${persistedName(action.action_id, context.agentId)}${PERSISTED_SUFFIX}`);
-  const named = first && recorded !== undefined ? recorded : own;
+  const named = recorded ?? own;
   context.persisted.push({ path: join(dir, basename(named)), text: cut.text });
 
   return persistedText(cut.note, named, cut.preview);
 }
 
 // The content each call a recorded row holds, by call id: as the walk admitted it (`cut` false), which the
-// record's digest is held against, or as the store cuts it (cutContent), which the row writes.
+// record's digest is held against, or as the store cuts it (cutContent) over the file the record's block names,
+// which the row writes.
 function heldContents(
   response: AdmittedResponse,
   holds: readonly string[],
-  row: StoreRow,
   context: Context,
   cut: boolean,
 ): ReadonlyMap<string, AdmittedContent> {
   return new Map(
-    holds.flatMap((id, index) => {
+    holds.flatMap((id) => {
       const result = response.plan.results.find(({ action }) => action.action_id === id);
       if (result === undefined) return [];
 
+      const recorded = recordedPersistedPath(response.plan.places.get(id)?.template);
       const content = cut
-        ? cutContent(result.action, result.content, row, index === 0, context)
+        ? cutContent(result.action, result.content, recorded, context)
         : result.content;
 
       return [[id, content] as const];
@@ -660,11 +660,11 @@ function resultRow(
   if (entry !== undefined) {
     const row = restored(entry, context);
     const message = isJsonObject(row.message) ? row.message : {};
-    const contents = heldContents(response, holds, row, context, true);
+    const contents = heldContents(response, holds, context, true);
     const results = recordedResults(response, holds, response.plan.places, contents);
     // The record's digest is over the results as the reader gave them, a persisted output restored whole, so an
     // edit past the preview, which leaves the block as it was, still replaces the harness's copy.
-    const given = heldContents(response, holds, row, context, false);
+    const given = heldContents(response, holds, context, false);
     const unchanged =
       entry.digest !== undefined &&
       entry.digest === resultDigest(recordedResults(response, holds, response.plan.places, given));
@@ -681,7 +681,7 @@ function resultRow(
 
   const exemplar = exemplarOf(context, "tool_result");
   const message = isJsonObject(exemplar.message) ? exemplar.message : {};
-  const written = cutContent(action, content, undefined, true, context);
+  const written = cutContent(action, content, undefined, context);
 
   return {
     ...identified(exemplar, context, chain, at),
@@ -1516,9 +1516,10 @@ function sidechainMeta(
   return { ...base, toolUseId };
 }
 
-/** One file to write: a session or sidechain transcript's rows, or a sidechain's meta. */
+/** One file to write: a session or sidechain transcript with its rows, or a sidechain's meta, which has none. */
 interface Pending {
   readonly path: string;
+  readonly rows?: readonly StoreRow[];
   readonly write: () => Promise<void>;
 }
 
@@ -1533,7 +1534,7 @@ function sidechainFiles(
 ): Pending[] {
   const file = resolve(dir, sidechain.destination);
   const rows = prunedIndex(trajectoryRows(sidechain, context), sidechain, recorded);
-  const pending: Pending[] = [{ path: file, write: () => writeRows(file, rows) }];
+  const pending: Pending[] = [{ path: file, rows, write: () => writeRows(file, rows) }];
   const meta = sidechainMeta(sidechain.entry, context);
   if (meta === undefined) return pending;
 
@@ -1607,6 +1608,35 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
   admitted(document, target.workspace);
 }
 
+// The persisted files the written rows name, by file name: the ones this write lays (cutContent) and the ones the
+// rows carried off the chain name (GAPS forked-chain), whose text no row holds.
+function persistedNamesOf(rows: readonly StoreRow[]): Set<string> {
+  return new Set(
+    rows.flatMap(resultBlocksOf).flatMap((block) => {
+      const named = recordedPersistedPath(block);
+
+      return named === undefined ? [] : [basename(named)];
+    }),
+  );
+}
+
+// The persisted outputs go beside the transcripts, each the raw text the harness would have saved, and the folder
+// then holds the files the written rows name and nothing else: a file an earlier write of this session laid for an
+// output since shortened goes, one a carried row names stays.
+function layPersisted(
+  dir: string,
+  named: ReadonlySet<string>,
+  files: readonly PersistedFile[],
+): void {
+  if (isDirectorySync(dir)) {
+    for (const name of pathsUnder(dir, (entry) => entry.isFile())) {
+      if (!named.has(name)) rmSync(join(dir, name));
+    }
+    if (readdirSync(dir).length === 0) rmSync(dir, { recursive: true });
+  }
+  for (const file of files) outputFileSync(file.path, file.text);
+}
+
 /**
  * Writes `document` as a session under `target.home` for `target.workspace`: the whole document is validated and
  * every file's rows are built before the first file is written. Each request row of the index is kept where the
@@ -1631,7 +1661,7 @@ export async function writeSession(
   const { sessionId } = context;
   const path = sessionPath(target.home, target.workspace, sessionId);
   const rows = prunedIndex(trajectoryRows(main, context), main, recorded);
-  const pending: Pending[] = [{ path, write: () => writeRows(path, rows) }];
+  const pending: Pending[] = [{ path, rows, write: () => writeRows(path, rows) }];
   const sidechainDir = join(dirname(path), sessionId);
   for (const sidechain of sidechains) {
     pending.push(
@@ -1647,10 +1677,11 @@ export async function writeSession(
   const tasks = taskFiles(target.home, sessionId, replayTasks(main.entry));
 
   for (const file of pending) await file.write();
-  // The persisted outputs the rows name go beside the transcripts, each the raw text the harness would have saved;
-  // the folder an earlier write of this session laid goes first, as the task store's does.
-  rmSync(toolResultsDir(path, sessionId), { recursive: true, force: true });
-  for (const file of context.persisted) outputFileSync(file.path, file.text);
+  layPersisted(
+    toolResultsDir(path, sessionId),
+    persistedNamesOf(pending.flatMap((file) => file.rows ?? [])),
+    context.persisted,
+  );
 
   // The task store is the replay's alone: the folder an earlier write of this session laid goes once the
   // transcripts are written, then the replay's files are laid.

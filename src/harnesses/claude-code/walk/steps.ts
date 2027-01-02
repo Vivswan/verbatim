@@ -27,7 +27,8 @@ import {
   SYNTHETIC_KIND,
   SYNTHETIC_MODEL,
 } from "../harness/records.ts";
-import { outputCutOf } from "../session/output-cut.ts";
+import { CUT_TOOL, outputCutOf } from "../session/output-cut.ts";
+import { blockOfPart } from "../store/parts.ts";
 import {
   type AnsweredCall,
   isNoticeStep,
@@ -162,10 +163,12 @@ function unansweredCall(out: Out, action: Action, at: readonly FieldKey[]): Answ
   return { action: unanswered, entries: [] };
 }
 
-// A Bash output past the harness's limit is cut as measured (session/output-cut.ts) over the parts that stand, a
-// text part whose extras this pass took counting as bare; one whose stored form is unmeasured loses every standing
-// part whole by its path, which folds the call away as an output with no part left is. The cut reads the result
-// alone, never its record, so the verdict stands whatever the record rules after it decide.
+// A Bash output past the harness's limit is cut as measured (session/output-cut.ts) over the content the standing
+// parts write as, the one the writer cuts (contentOfParts): a text part whose extras this pass took counting as
+// bare, any other standing parts as their blocks, built for the cut tool's results alone. One whose stored form is
+// unmeasured loses every standing part whole by its path, which folds the call away as an output with no part left
+// is. The cut reads the result alone, never its record, so the verdict stands whatever the record rules after it
+// decide.
 function measuredCut(
   out: Out,
   action: Action,
@@ -173,6 +176,8 @@ function measuredCut(
   walk: Walk,
   standing: readonly number[],
 ): boolean {
+  if (action.name !== CUT_TOOL) return true;
+
   const output = action.output ?? [];
   const parts = standing.flatMap((index) => {
     const part = output[index];
@@ -188,7 +193,8 @@ function measuredCut(
     !extrasStand(first, [...at, "output", firstIndex], goneOf(out, walk))
       ? first.text
       : undefined;
-  const cut = outputCutOf(action.name, action.errored === true, bare ?? parts);
+  const content = bare ?? parts.map((part) => blockOfPart(part, [], walk.blobs));
+  const cut = outputCutOf(action.name, action.errored === true, content);
   if (cut.kind !== "unmeasured") return true;
 
   for (const index of standing) refuseWhole(out, [...at, "output", index], cut.why);

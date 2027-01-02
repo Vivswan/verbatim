@@ -417,9 +417,10 @@ export function insertAfter(
 }
 
 /**
- * The tool_result block of `action`: the harness's own block minus its content as `template` where a record kept
- * one, `is_error` saying what the action says, present where the harness wrote it or where the action errored;
- * `content` is the output's content as the walk admitted it (session/admitted.ts).
+ * The tool_result block of `action`: the harness's own block as `template` where a record kept one (its content
+ * gone, or a persisted block's text, which `content` replaces), `is_error` saying what the action says, present
+ * where the harness wrote it or where the action errored; `content` is the output's content as the walk admitted
+ * it (session/admitted.ts).
  *
  * An empty output is spelled as the template did, an empty list where the block had one and no content where it
  * had none (GAPS several-block-result-row). A fresh result, with no template, spells it as an empty list.

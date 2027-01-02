@@ -190,13 +190,16 @@ function withoutFragments(row: AttachmentRow): StoreRow {
 // A result row keeps its results less their content and its other blocks as their identities, and the row writes
 // back whole (GAPS several-block-result-row). An empty list stays as a result's content, since the writer and the
 // composer spell an empty output as the file did: the list where the block had one, no content where it had none.
+// A persisted block's text stays too (`kept`): the file's name in it is the harness's own draw, which the writer
+// keeps for each result of the row (GAPS persisted-name) and could take from nowhere else.
 function withoutResultContent(
   row: UserRow,
   results: readonly Block[],
+  kept: ReadonlySet<Block>,
   rest: readonly Block[],
 ): StoreRow {
   const emptied = (block: Block): Block =>
-    Array.isArray(block.content) && block.content.length === 0
+    kept.has(block) || (Array.isArray(block.content) && block.content.length === 0)
       ? block
       : (omit(block, ["content"]) as Block);
   const content = [...results.map(emptied), ...rest.map(identityOf)];
@@ -507,13 +510,24 @@ class Builder {
     // stands, so the writer tells an edit past the block's preview from the output as recorded.
     const restored = results.map((block) => {
       const content = block.content as string | readonly Block[] | undefined;
-      const cut = typeof content === "string" && this.#callName(block.tool_use_id) === CUT_TOOL;
-      const text = cut ? this.#persistedOutput(content) : undefined;
+      const named =
+        typeof content === "string" && this.#callName(block.tool_use_id) === CUT_TOOL
+          ? persistedPathOf(content)
+          : undefined;
+      const text = named === undefined ? undefined : this.#persistedOutput(named);
 
-      return { block: text === undefined ? block : { ...block, content: text }, content, text };
+      return {
+        block: text === undefined ? block : { ...block, content: text },
+        content,
+        text,
+        named,
+      };
     });
+    const persisted = new Set(
+      results.filter((_block, index) => restored[index]?.named !== undefined),
+    );
     const entry = {
-      ...this.#entry(withoutResultContent(row, results, rest), line),
+      ...this.#entry(withoutResultContent(row, results, persisted, rest), line),
       digest: resultDigest(restored.map(({ block }) => block)),
     };
     let response: AgentDraft | undefined;
@@ -556,12 +570,9 @@ class Builder {
     return undefined;
   }
 
-  // The output a persisted block stands for (GAPS `persisted-output`): the file's text where the file stands beside
-  // the session, else nothing, the block's own text being all the session holds once the file is gone.
-  #persistedOutput(content: string): string | undefined {
-    const named = persistedPathOf(content);
-    if (named === undefined) return undefined;
-
+  // The output a persisted block naming `named` stands for (GAPS `persisted-output`): the file's text where the file
+  // stands beside the session, else nothing, the block's own text being all the session holds once the file is gone.
+  #persistedOutput(named: string): string | undefined {
     const file = join(this.#persisted, basename(named));
 
     return isFileSync(file) ? readFileSync(file, "utf8") : undefined;

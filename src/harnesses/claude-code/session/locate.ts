@@ -126,7 +126,8 @@ function filesUnder(dir: string): string[] {
 
 /**
  * The files that hold the session: its file, every file under the folder of its name beside it, where the harness
- * keeps its subagents, and every file of its task store under tasks/; none when the harness has not written it yet.
+ * keeps its subagents and the persisted outputs of its Bash results (GAPS `persisted-output`), and every file of
+ * its task store under tasks/; none when the harness has not written it yet.
  *
  * @throws {Error} the id is not a UUID
  * @throws {Error} the projects directory, a project folder, the folder of the session's name, or its task store
@@ -178,8 +179,8 @@ async function identityOf(
 
 /**
  * Lay a session file the harness wrote where `locate` finds it: under the projects folder of the cwd its first
- * chain row records, named by that row's session id, with the folder of its subagents beside the file when there
- * is one; nothing under `home` is overwritten.
+ * chain row records, named by that row's session id, with the folder of its name beside the file, its subagents
+ * and persisted outputs, when there is one; nothing under `home` is overwritten.
  *
  * @throws {Error} no chain row names a session id and a cwd, the id is not a UUID, or the place is taken
  */

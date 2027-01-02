@@ -1790,7 +1790,11 @@ export interface ComposeOptions {
   /** Builds the turn added from what the history shows, as the harness adds a turn. */
   readonly turnOf?: (history: HistoryFacts) => TurnItems;
 
-  /** By call id, the block the harness answers a call with on resume, the first result row in the written file for it (GAPS forked-chain); the derive alone has any, and the writer composes each step's own. */
+  /**
+   * By call id, the block the harness answers a call with on resume, the first result row in the written file for
+   * it (GAPS forked-chain), which the derive and the writer's request index read off the written rows
+   * (session/write.ts firstAnswers); absent, each step composes its own result.
+   */
   readonly answers?: ReadonlyMap<string, Block>;
 
   /** The result rows a background launch left its status on, by uuid, read off the written rows (GAPS `compaction-tail`); the derive alone has any. */

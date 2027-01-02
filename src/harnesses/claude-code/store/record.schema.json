@@ -836,8 +836,17 @@
           "type": "boolean"
         },
         "content": {
-          "type": "array",
-          "maxItems": 0
+          "if": {
+            "type": "array"
+          },
+          "then": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "else": {
+            "type": "string",
+            "pattern": "^<persisted-output>\\n"
+          }
         }
       }
     },
