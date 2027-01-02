@@ -20,6 +20,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import type { Subprocess } from "bun";
+import { parseSync, Visitor } from "rolldown/utils";
 import { isPresent, pathsUnder } from "../../src/shared/fs.ts";
 import {
   isRunning,
@@ -145,6 +146,28 @@ function rootPathUnder(directory: string): Promise<string> {
 
     return made.path;
   });
+}
+
+// Every identifier node and every whole string literal a module's code spells, comments excluded: an import's name
+// under any alias, a member, a destructuring key, a callee, a computed member's string. A module that does not parse
+// is refused by name.
+function namesSpelled(file: string): string[] {
+  const { program, errors } = parseSync(file, readFileSync(file, "utf8"));
+  if (errors.length > 0) {
+    throw new Error(`${file} does not parse: ${errors.map((error) => error.message).join("; ")}`);
+  }
+
+  const names: string[] = [];
+  new Visitor({
+    Identifier(node) {
+      names.push(node.name);
+    },
+    Literal(node) {
+      if (typeof node.value === "string") names.push(node.value);
+    },
+  }).visit(program);
+
+  return names;
 }
 
 for (const runtime of RUNTIMES) {
@@ -451,13 +474,21 @@ test("dispose, sync or async, removes the root, a throw inside its scope too, an
 
 // A root made anywhere else would be removed by dispose alone, the leak this module closes: the OS temp directory is
 // read here alone, and the one other maker of a temp directory, the binary store's staging sibling, registers it
-// through stagedPath (its own test holds the sibling gone after a failed fetch). Every mkdtemp form is a maker, the
-// disposable ones included: their root goes on dispose alone, not on a signal.
-test("src reads the OS temp directory in src/shared/temp.ts alone, and makes a temp directory there and in the binary store alone", () => {
+// through stagedPath (its own test holds the sibling gone after a failed fetch).
+//
+// Every mkdtemp form is a maker, the disposable ones included: their root goes on dispose alone, not on a signal.
+test("src reads the OS temp directory in src/shared/temp.ts alone, and makes a temp directory there and in the binary store alone, wherever the code spells a maker's name", () => {
   const sources = pathsUnder(SRC, (entry) => entry.isFile() && entry.name.endsWith(".ts"));
-  const matching = (pattern: RegExp): string[] =>
-    sources.filter((file) => pattern.test(readFileSync(join(SRC, file), "utf8"))).toSorted();
+  const spelled = sources.map((file) => ({ file, names: namesSpelled(join(SRC, file)) }));
+  const spelling = (named: (name: string) => boolean): string[] =>
+    spelled
+      .filter((module) => module.names.some(named))
+      .map((module) => module.file)
+      .toSorted();
 
-  expect(matching(/\btmpdir\b/)).toEqual([TEMP_MODULE]);
-  expect(matching(/\bmkdtemp\w*\(/)).toEqual(["profile/store/binaries.ts", TEMP_MODULE]);
+  expect(spelling((name) => name === "tmpdir")).toEqual([TEMP_MODULE]);
+  expect(spelling((name) => name.startsWith("mkdtemp"))).toEqual([
+    "profile/store/binaries.ts",
+    TEMP_MODULE,
+  ]);
 });
