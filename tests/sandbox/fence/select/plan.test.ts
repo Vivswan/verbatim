@@ -1004,11 +1004,10 @@ test("a searched path inside the claim, or holding it, is left out rather than r
   });
 });
 
-// A settings file names a directory outside the workspace, which the derive reads on this host and the harness
-// lists in its environment block; under the fresh entry it would vanish for the live run. The fence shows it from
-// its real place at its configured spelling, read-only, so the harness lists what the derive lists and writes
-// nothing into a caller's directory. One outside the entry the host's tree shows as it is; one the claim holds, or
-// that holds the claim, is left out, since the laid tree stands at the claim.
+// A configured path is a file or directory outside the workspace that a launch's settings name, which the fresh
+// entry would hide from the run. The plan shows it from its real place at its configured spelling, read-only. One
+// outside the entry the host's tree shows as it is; one the claim holds, or that holds the claim, is left out, since
+// the laid tree stands at the claim.
 test("a configured path under the entry is a read-only mount from its real place at its spelling; one outside the entry, one the claim holds, and one holding the claim are left out", () => {
   const at = "/home/example/project";
   const configured: Rebind[] = [
