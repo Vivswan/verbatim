@@ -29,13 +29,10 @@ import { update } from "@opencode/core/session/message-updater";
 import { Slug } from "@opencode/core/util/slug";
 import { Identifier } from "@opencode/schema/identifier";
 import { Session } from "@opencode/schema/session";
+import { setIn } from "@thi.ng/paths";
 import { Effect } from "effect";
-import { attempt, omit } from "es-toolkit";
-import {
-  modelOf,
-  rootModelProvider,
-  UnwritableDocumentError,
-} from "../../../atif/document/model.ts";
+import { omit } from "es-toolkit";
+import { rootModelProvider } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -52,7 +49,12 @@ import type { Profile } from "../../../profile/store/records.ts";
 import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { osTempDir } from "../../../shared/temp.ts";
-import type { RequestModel } from "../../contract/harness/harness.ts";
+import {
+  type RequestModel,
+  type ResolvedSession,
+  recordedRoot,
+  refusedProvider,
+} from "../../contract/harness/harness.ts";
 import type {
   Placement,
   SessionDocument,
@@ -72,10 +74,8 @@ import {
   type Configuration,
   configurationOf,
   launchable,
-  OWN_PROVIDER,
-  providerFor,
   refuseProjectOverrides,
-  selectionOf,
+  resolveProvider,
   withProvider,
 } from "../harness/provider.ts";
 import {
@@ -96,7 +96,6 @@ import {
   type ProjectRow,
   recordedIdOf,
   recordedUsageOf,
-  refusal,
   SESSION_TITLE,
   SESSION_USAGE_COLUMNS,
   type SessionRow,
@@ -111,7 +110,7 @@ import {
 import { runEnvironmentOf } from "../launch/launch.ts";
 import { hostProjectId } from "../launch/project.ts";
 import { isMessageModel } from "../store/record-schema.ts";
-import { admission, reachable } from "../walk/walk.ts";
+import { admission, EMPTY_PROVIDER, reachable } from "../walk/walk.ts";
 import type {
   AdmittedAgentStep,
   AdmittedAttachment,
@@ -1431,48 +1430,41 @@ export function admit(document: SessionDocument, _profile: Profile, target: Sess
 }
 
 /**
- * The provider the request's settled model runs under where the document names none (providerFor), refused where
- * the request settled the model: the caller's argument at the agent's record it goes on, the document's own at the
- * record that spelled it, in the document's own coordinates (`original`), which a reduction's remapping leaves as is.
+ * The provider the request's settled model runs under where the document lends its root none (resolveProvider),
+ * its failing outcomes refused as the request settled the model (the contract's refusedRequested and
+ * refusedProvider).
  *
- * @throws {UnwritableDocumentError} as `providerFor`
+ * @throws as `refusedRequested`: `noReference`
+ * @throws as `refusedProvider` with the model as the source: `unresolved`, in the resolution's words
  */
 function settledProvider(model: RequestModel, configuration: Configuration | undefined): string {
-  if (model.source === "given") {
-    return providerFor(model.name, fieldPath("agent", "model"), configuration);
+  const resolution = resolveProvider(model.name, configuration);
+  if (resolution.kind === "noReference") throw notReferenceRequested(model);
+  if (resolution.kind === "unresolved") {
+    throw refusedProvider(HARNESS_NAME, { kind: "model", model }, resolution.why);
   }
 
-  try {
-    return providerFor(model.name, model.holder, configuration);
-  } catch (error) {
-    if (!(error instanceof UnwritableDocumentError)) throw error;
-
-    throw new UnwritableDocumentError(error.why, {
-      harness: error.harness,
-      path: error.path,
-      original: true,
-    });
-  }
+  return resolution.provider;
 }
 
 /**
- * The document with its trajectories under the providers the store writes them under, read as the launcher would
- * launch it: each walked trajectory's agent model, else each of its agent steps' models, resolved where one names no
- * provider as the writer resolves them (withProvider), and a root with no agent model and no step naming one given
- * the request's `model` under the provider it resolves to. A model naming no provider that no entry lists is refused by its own path, as
- * the walk refuses it; the request's model resolving to none is refused where the request settled it, the one
- * source of a provider the document has. A workspace whose project file sets any key but `$schema` is refused before any of it.
+ * The document with its trajectories under the providers the store writes them under, as the launcher would
+ * launch it, and the root's provider with its source: every walked trajectory resolved as the writer resolves it
+ * (withProvider), and a root lending no provider given the request's `model` on its agent under the provider it
+ * resolves to (settledProvider), the one source of a provider such a document has.
  *
- * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, or the root's provider is one
- *   the launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no package
- *   picks its wire)
+ * A workspace whose project file sets any key but `$schema` is refused before any of it.
+ *
+ * @throws as `withProvider` and `settledProvider`; as `refusedProvider` from the root's source: the root lends the
+ *   empty provider (the walk's field, which the drop removes), or a provider the launcher cannot launch under (an
+ *   entry neither the catalog nor the configuration carries, so no package picks its wire)
  * @throws {Error} as `refuseProjectOverrides`
  */
 export function underProviders(
   document: SessionDocument,
   target: SessionTarget & { readonly tree?: string },
   model?: RequestModel,
-): SessionDocument {
+): ResolvedSession {
   // The project files the harness would load are its discovery's over the view the caller's roots give: the tree
   // bound at the workspace the session records, and the directories above that workspace on this host; none is
   // read where no tree is named.
@@ -1480,53 +1472,50 @@ export function underProviders(
   if (target.tree !== undefined) {
     refuseProjectOverrides(projectConfigurationsOf({ ...target, tree: target.tree }, environment));
   }
-  const root = rootIndex(document.trajectory);
+  const rootAt = rootIndex(document.trajectory);
   const configuration = configurationOf(target.userHome, environment);
   // Every trajectory the walk would write is resolved, as the walk resolves them, so a derive beside a live run
   // reads the caller's resolution for a child too, not the pin's; a model naming no provider that no entry lists
   // is that model's own refusal, here and in the walk alike, and no provider is read off another response for it.
   const { walked } = reachable(document.trajectory);
   let resolved = withProvider(document, configuration, (index) => walked.has(index));
-  const entry = resolved.trajectory.trajectories[root];
-  // A root with no agent model at all, and no step naming one, runs under the request's model, so that model and
-  // its provider go on its agent; an agent model lacking its name is left to the walk's refusal.
+  let root = recordedRoot(rootModelProvider(resolved.trajectory));
+  // The walk names an empty provider as a field its drop removes, the resolution then filling it; where nothing
+  // drops it, the root lends no provider to validate under, so it is refused by the walk's words before any
+  // profile is read, at the field the walk names.
+  if (root !== undefined && root.provider === "") {
+    throw refusedProvider(HARNESS_NAME, root.source, EMPTY_PROVIDER);
+  }
+
+  const entry = resolved.trajectory.trajectories[rootAt];
+  // A root with no agent model and no agent step lending a provider runs under the request's model: a step of
+  // another source naming a model lends none, so its name is settled and validated like the argument's. An agent
+  // model lacking its name is left to the walk's refusal.
   if (
     entry !== undefined &&
     entry.trajectory.agent.model === undefined &&
-    modelOf(resolved.trajectory) === undefined &&
+    root === undefined &&
     model !== undefined
   ) {
-    // A settled model that is no reference tail is refused as the request settled it: as given, or at its record.
-    if (attempt(() => selectionOf(OWN_PROVIDER, model.name))[1] === null) {
-      throw notReferenceRequested(model);
-    }
-
-    const agent = {
-      ...entry.trajectory.agent,
-      model: { name: model.name, provider: settledProvider(model, configuration) },
-    };
-    resolved = {
-      ...resolved,
-      trajectory: {
-        ...resolved.trajectory,
-        trajectories: resolved.trajectory.trajectories.with(root, {
-          ...entry,
-          trajectory: { ...entry.trajectory, agent },
-        }),
-      },
-    };
+    const provider = settledProvider(model, configuration);
+    resolved = setIn(
+      resolved,
+      ["trajectory", "trajectories", rootAt, "trajectory", "agent", "model"],
+      { name: model.name, provider },
+    );
+    root = { provider, source: { kind: "model", model } };
   }
-  const named = rootModelProvider(resolved.trajectory);
-  if (named !== undefined && named.provider !== "" && !launchable(named.provider, configuration)) {
+  if (root !== undefined && !launchable(root.provider, configuration)) {
     const where = configuration?.path ?? "the configuration under the user home";
-    throw refusal(
-      named.path,
-      `opencode cannot launch under ${named.provider}: neither the catalog OpenCode ${OPENCODE_VERSION} carries nor ${where} names such an entry,` +
+    throw refusedProvider(
+      HARNESS_NAME,
+      root.source,
+      `opencode cannot launch under ${root.provider}: neither the catalog OpenCode ${OPENCODE_VERSION} carries nor ${where} names such an entry,` +
         " so no package picks its wire; name one the launcher can launch under on the agent's model, or lay a configuration naming it under the user home",
     );
   }
 
-  return resolved;
+  return { document: resolved, root };
 }
 
 /**

@@ -3,7 +3,11 @@
 // the request it would send. The nouns it is spelled in are records.ts's, which names no plug-in back.
 
 import { uniqBy } from "es-toolkit";
-import { type RootModel, UnwritableDocumentError } from "../../../atif/document/model.ts";
+import {
+  type RootModel,
+  type RootProvider,
+  UnwritableDocumentError,
+} from "../../../atif/document/model.ts";
 import type { ProbeSuite } from "../../../profile/probe/runner/records.ts";
 import type { SuiteMembers } from "../../../profile/probe/suite/records.ts";
 import type {
@@ -371,25 +375,23 @@ export interface SessionStore {
   walk: SessionWalk;
 
   /**
-   * The document with its root under the provider the session runs under, read the way the plug-in's launcher would
-   * launch the session: the launcher decides. A name the launcher can launch with a measured shape derives under
-   * that shape; a name it cannot is refused by name; the contract substitutes nothing, each plug-in answers here.
-   * The store resolves every trajectory its walk would write as its writer resolves it under `target` (the agent's
-   * model, else each agent step's, where one names no provider), and where the root names no model at all gives it
-   * the request's `model` under the provider that model resolves to, so the write, the launch and the derive read
-   * one resolution; a model naming no provider that no entry lists is refused by its own path, as the write refuses
-   * it. `target.tree`, where the caller knows it, is the directory its workspace is laid in, so a project file the
-   * harness would load over the launch's pin is refused there. The api reads the provider off the root (the agent's
-   * model's, else the newest agent step's) and normalizes it for the profile key.
+   * The document with its root under the provider the session runs under, as the plug-in's launcher would launch
+   * it, and that provider with its source (ResolvedSession): the launcher decides, the contract substitutes
+   * nothing. Every trajectory the walk would write is resolved as the writer resolves it under `target`; a root
+   * lending no provider takes the request's `model` on its agent, under the provider it resolves to.
    *
-   * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, or the root's provider is one
-   *   the launcher cannot launch under
+   * `target.tree`, where the caller knows it, is the directory its workspace is laid in, so a project file the
+   * harness would load over the launch's pin is refused there.
+   *
+   * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, an empty provider, or the
+   *   root's provider is one the launcher cannot launch under; the document's own model as `refusedProvider` says
+   * @throws {Error} the caller's `model` as `refusedProvider` says
    */
   underProviders?(
     document: SessionDocument,
     target: SessionTarget & { readonly tree?: string },
     model?: RequestModel,
-  ): SessionDocument;
+  ): ResolvedSession;
 
   /**
    * The slot values the session's store under `home` fixes for the next turn of `id`, which the harness prints
@@ -446,6 +448,78 @@ export type RequestModel =
   | { readonly source: "given"; readonly name: string }
   | ({ readonly source: "document" } & RootModel);
 
+/**
+ * Where the root's provider came from, which every refusal of it takes its class and its coordinates from
+ * (`refusedProvider`): the document's own record naming it (`record`, at its path on this document, which a
+ * reduction's remapping reads back), or the request's settled model put on a root that lent none (`model`, refused
+ * as the request settled it).
+ */
+export type RootSource =
+  | { readonly kind: "record"; readonly record: RootProvider }
+  | { readonly kind: "model"; readonly model: RequestModel };
+
+/** The root's provider as `underProviders` settled it, with its source. */
+export interface SettledRoot {
+  readonly provider: string;
+  readonly source: RootSource;
+}
+
+/**
+ * A document resolved under its providers (`underProviders`): the provider-resolved view the derive reads (the
+ * store writes the document as given and resolves its records itself), and the root's provider with its source,
+ * none where the root names none.
+ */
+export interface ResolvedSession {
+  readonly document: SessionDocument;
+  readonly root: SettledRoot | undefined;
+}
+
+/** The root's provider as the document's own record names it (rootModelProvider), none where none does. */
+export function recordedRoot(record: RootProvider | undefined): SettledRoot | undefined {
+  return record === undefined
+    ? undefined
+    : { provider: record.provider, source: { kind: "record", record } };
+}
+
+/**
+ * The refusal of the request's settled model, `fault` what is wrong with its spelling: a usage error naming the
+ * argument where the caller gave it, else the document's own at the field that spelled it, in the document's own
+ * coordinates (`original`), which a reduction's remapping leaves as is.
+ */
+export function refusedRequested(harness: string, model: RequestModel, fault: string): Error {
+  const spelled = JSON.stringify(model.name);
+  if (model.source === "given")
+    return new Error(`the model ${spelled} given for the request ${fault}`);
+
+  return new UnwritableDocumentError(`${spelled} ${fault}`, {
+    harness,
+    path: model.path,
+    original: true,
+  });
+}
+
+/**
+ * The refusal of the root's provider or its entry, `why` the fault in its own words, from the root's source: at the
+ * document's own record on this document; the request's model as `refusedRequested` refuses it, the argument a
+ * usage error, the document's own at its record's provider in the document's own coordinates.
+ */
+export function refusedProvider(harness: string, source: RootSource, why: string): Error {
+  if (source.kind === "record") {
+    return new UnwritableDocumentError(why, { harness, path: source.record.path });
+  }
+
+  const { model } = source;
+  if (model.source === "given") {
+    return refusedRequested(harness, model, `resolves to no entry a request derives under: ${why}`);
+  }
+
+  return new UnwritableDocumentError(why, {
+    harness,
+    path: `${model.holder}.provider`,
+    original: true,
+  });
+}
+
 export interface Harness {
   readonly name: string;
 
@@ -495,16 +569,17 @@ export interface Harness {
   readonly ownProvider?: string;
 
   /**
-   * The identity whose profile serves the document's root provider, as `underProviders` resolved it: the launcher's
-   * own or a declared one, for a harness where a session may run under an entry the caller configured, which no
-   * profile is built under but whose wire a catalog identity's profile stands for. `model` is the request's settled
-   * model (RequestModel), none where the document names none. A settled name that is no reference, or a selection
-   * its entry serves no request from, is refused as the caller's argument, or at the record that spelled it. Absent
-   * where every provider a session names is an identity of the plug-in's own.
+   * The identity whose profile serves the document's root provider, as `underProviders` settled it (`root`, with
+   * its source): the launcher's own or a declared one, for a harness where a session may run under an entry the
+   * caller configured, which no profile is built under but whose wire a catalog identity's profile stands for.
    *
-   * @throws {UnwritableDocumentError} no identity's profile serves the root's entry, by the root provider's path
+   * `model` is the request's settled model (RequestModel), none where the document names none. A settled name
+   * that is no reference, or a selection its entry serves no request from, is refused as the caller's argument, or
+   * at the record that spelled it. Absent where every provider a session names is an identity of the plug-in's own.
+   *
+   * @throws as `refusedProvider`, from the root's source: no identity's profile serves the root's entry
    */
-  profileProvider?(document: SessionDocument, target: SessionTarget, model?: RequestModel): string;
+  profileProvider?(root: SettledRoot, target: SessionTarget, model?: RequestModel): string;
 
   /**
    * What the plug-in says about `placement` before a request runs under it, one line each: what the harness reads

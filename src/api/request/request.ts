@@ -920,8 +920,10 @@ function resolvedReduced(run: Prepared, reduced: Reduced): Reduced {
   const hook = run.harness.plugin.session.underProviders;
   if (hook === undefined) return reduced;
 
-  const document = underCaller(run.settings.session, reduced, () =>
-    hook(reduced.document, run.target, run.settings.model),
+  const document = underCaller(
+    run.settings.session,
+    reduced,
+    () => hook(reduced.document, run.target, run.settings.model).document,
   );
 
   return { ...reduced, document };

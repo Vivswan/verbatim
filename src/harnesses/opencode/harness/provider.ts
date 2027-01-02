@@ -24,6 +24,7 @@ import { Info as ConfiguredProvider } from "@opencode/schema/config/provider";
 import { ID as ModelID, Info as ModelInfo, VariantID } from "@opencode/schema/model";
 import { ID as ProviderID, Info as ProviderInfo } from "@opencode/schema/provider";
 import { FSUtil } from "@opencode/util/fs-util";
+import { setIn } from "@thi.ng/paths";
 import { Effect, Schema, Stream } from "effect";
 import { attempt, isEqual, mapValues, omit } from "es-toolkit";
 // jsonc-parser by its bare name, for the checkout run under node (src/request/translate.ts says why).
@@ -39,8 +40,10 @@ import { trajectoryKeys } from "../../contract/walk/paths.ts";
 import { type ProjectConfiguration, substitutedConfiguration } from "../discovery/discovery.ts";
 import {
   CONTEXT_LIMIT,
+  isProviderId,
   type MessageModel,
   modelReference,
+  NO_PROVIDER_ID,
   notReference,
   OPENCODE_VERSION,
   OUTPUT_LIMIT,
@@ -1181,19 +1184,26 @@ export function configurationReferences(
 }
 
 /**
- * The provider a model runs under where a document names none: the configuration's default selection where it
- * names the id and serves it, else the one configured entry serving it as a chat model (configured on the entry
- * and not disabled, its type the configured one's, else its listing's), else the one catalog row serving it as one;
- * `holder` is the path of the model naming none.
- *
- * @throws {UnwritableDocumentError} the model is no reference tail, at the model's `name`; no entry lists the id, or
- *   several do, each named, at its `provider`
+ * What the entries make of a model string naming no provider (resolveProvider): the one entry serving it; why no
+ * one does, in the resolution's own words (no entry lists the id, several do, each named, or the one entry is
+ * keyed by a string that is no provider id); or a string that is no reference tail, which names no id to search by.
  */
-export function providerFor(model: string, holder: string, configuration?: Configuration): string {
-  // The row a selection keys is the bare id's under any entry (selectionOf), the one the candidates are searched by;
-  // a string that is no reference tail is the field's own refusal, named as given.
+export type ProviderResolution =
+  | { readonly kind: "resolved"; readonly provider: string }
+  | { readonly kind: "unresolved"; readonly why: string }
+  | { readonly kind: "noReference" };
+
+/**
+ * The provider a model string runs under where a document names none (ProviderResolution): the configuration's
+ * default selection where it names the id and serves it, else the one configured entry serving it as a chat model
+ * (configured on the entry and not disabled, its type the configured one's, else its listing's), else the one
+ * catalog row serving it as one.
+ */
+export function resolveProvider(model: string, configuration?: Configuration): ProviderResolution {
+  // The row a selection keys is the bare id's under any entry (selectionOf), the one the candidates are searched by.
   const [, selection] = attempt(() => selectionOf(OWN_PROVIDER, model));
-  if (selection === null) throw notReference(holder, model);
+  if (selection === null) return { kind: "noReference" };
+
   const { id } = selection;
   // What a provider gives the model is the configured model's, else its listing's (providerEntryOf), in either
   // branch, so an entry the configuration types outside chat, or disables, is no candidate through the catalog
@@ -1205,7 +1215,7 @@ export function providerFor(model: string, holder: string, configuration?: Confi
   const serves = (provider: string): boolean => servesChat(rows.get(provider)?.models.get(id));
   const selected = configuration?.model;
   if (selected !== undefined && selected.id === id && serves(selected.providerID)) {
-    return selected.providerID;
+    return { kind: "resolved", provider: selected.providerID };
   }
 
   const configured = Object.keys(entries).filter(
@@ -1217,14 +1227,36 @@ export function providerFor(model: string, holder: string, configuration?: Confi
       : [...registeredRows().values()]
           .filter((row) => row.models.has(id) && serves(row.provider.id))
           .map((row) => row.provider.id);
-  if (candidates.length === 1 && candidates[0] !== undefined) return candidates[0];
+  if (candidates.length === 1 && candidates[0] !== undefined) {
+    // An entry the configuration keys by a string that is no provider id serves nothing: the selection schema
+    // refuses it before any request, so it never enters the resolved document.
+    return isProviderId(candidates[0])
+      ? { kind: "resolved", provider: candidates[0] }
+      : { kind: "unresolved", why: `${JSON.stringify(candidates[0])} ${NO_PROVIDER_ID}` };
+  }
 
-  throw refusal(
-    `${holder}.provider`,
-    candidates.length === 0
-      ? `no provider entry lists ${JSON.stringify(model)}; name the provider the session runs under`
-      : `${candidates.length} provider entries list ${JSON.stringify(model)} (${candidates.join(", ")}); name the one the session runs under`,
-  );
+  return {
+    kind: "unresolved",
+    why:
+      candidates.length === 0
+        ? `no provider entry lists ${JSON.stringify(model)}; name the provider the session runs under`
+        : `${candidates.length} provider entries list ${JSON.stringify(model)} (${candidates.join(", ")}); name the one the session runs under`,
+  };
+}
+
+/**
+ * The provider a model record naming none runs under (resolveProvider), its failing outcomes refused at the record
+ * `holder`'s fields on this document.
+ *
+ * @throws {UnwritableDocumentError} `noReference` at the record's `name`; `unresolved`, in the resolution's words,
+ *   at its `provider`
+ */
+export function providerFor(model: string, holder: string, configuration?: Configuration): string {
+  const resolution = resolveProvider(model, configuration);
+  if (resolution.kind === "noReference") throw notReference(holder, model);
+  if (resolution.kind === "unresolved") throw refusal(`${holder}.provider`, resolution.why);
+
+  return resolution.provider;
 }
 
 /**
@@ -1244,10 +1276,6 @@ export function withProvider(
   let resolved = false;
   const needs = (model: ModelMetadata | undefined): model is ModelMetadata & { name: string } =>
     model?.name !== undefined && model.name !== "" && model.provider === undefined;
-  const under = (model: ModelMetadata & { name: string }, holder: string) => ({
-    ...model,
-    provider: providerFor(model.name, holder, configuration),
-  });
   const trajectories = trajectory.trajectories.map((entry, index) => {
     if (!reachable(index)) return entry;
 
@@ -1255,14 +1283,11 @@ export function withProvider(
     const { agent } = entry.trajectory;
     if (needs(agent.model)) {
       resolved = true;
+      const holder = fieldPath(...keys, "agent", "model");
+      const provider = providerFor(agent.model.name, holder, configuration);
+      const filled = setIn(entry, ["trajectory", "agent", "model", "provider"], provider);
 
-      return {
-        ...entry,
-        trajectory: {
-          ...entry.trajectory,
-          agent: { ...agent, model: under(agent.model, fieldPath(...keys, "agent", "model")) },
-        },
-      };
+      return filled;
     }
     if (agent.model !== undefined) return entry;
 
@@ -1270,14 +1295,20 @@ export function withProvider(
       if (step.source !== "agent" || !needs(step.model)) return step;
 
       resolved = true;
+      const holder = fieldPath(...keys, "steps", at, "model");
+      const filled = setIn(
+        step,
+        ["model", "provider"],
+        providerFor(step.model.name, holder, configuration),
+      );
 
-      return { ...step, model: under(step.model, fieldPath(...keys, "steps", at, "model")) };
+      return filled;
     });
 
     return { ...entry, steps };
   });
 
-  return resolved ? { ...document, trajectory: { ...trajectory, trajectories } } : document;
+  return resolved ? setIn(document, ["trajectory", "trajectories"], trajectories) : document;
 }
 
 /** The entry a request or a run goes under, the identity whose profile serves it (servedUnder), and that identity's own resolution of the model (`built`), the one the profile was measured under. */

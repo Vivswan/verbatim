@@ -1,11 +1,10 @@
 // The OpenCode plug-in as the registry lists it: the five names assembled under the one name the CLI uses.
 
 import { attempt } from "es-toolkit";
-import { rootModelProvider } from "../../../atif/document/model.ts";
 import { RECORDER_KEY } from "../../../sandbox/process/environment.ts";
 import { messageOf } from "../../../shared/error.ts";
 import { osTempDir } from "../../../shared/temp.ts";
-import type { Harness } from "../../contract/harness/harness.ts";
+import { type Harness, refusedProvider } from "../../contract/harness/harness.ts";
 import { streamingRead } from "../../contract/records/stream.ts";
 import { projectConfigurationsOf, REPOSITORY_MARKERS } from "../discovery/discovery.ts";
 import { launch, launchVariables, runEnvironmentOf, startEnvironment } from "../launch/launch.ts";
@@ -32,9 +31,8 @@ import {
 import {
   HARNESS_NAME,
   isProviderId,
-  notProviderId,
+  NO_PROVIDER_ID,
   notReferenceRequested,
-  refusal,
   unservedRequested,
 } from "./records.ts";
 
@@ -90,34 +88,37 @@ export const harness: Harness = {
   ],
   ownProvider: OWN_PROVIDER,
   // A configured entry is served by the catalog identity speaking its package (provider.ts servedUnder); a catalog
-  // row is its own. The model is the request's as settled, none where the document names none, which the walk
-  // refuses by its own path.
-  profileProvider(document, target, model) {
-    const named = rootModelProvider(document.trajectory);
-    if (named === undefined || named.provider === "") return OWN_PROVIDER;
+  // row is its own. Every refusal of the provider or its entry is built from the root's source (the contract's
+  // refusedProvider); the model is the request's as settled, none where the document names none.
+  profileProvider(root, target, model) {
+    if (!isProviderId(root.provider)) {
+      throw refusedProvider(
+        HARNESS_NAME,
+        root.source,
+        `${JSON.stringify(root.provider)} ${NO_PROVIDER_ID}`,
+      );
+    }
 
-    if (!isProviderId(named.provider)) throw notProviderId(named.path, named.provider);
-
-    if (model === undefined) return named.provider;
+    if (model === undefined) return root.provider;
     // A settled name that is no reference tail is its own refusal, before the entry's resolution names the provider.
-    const [, selection] = attempt(() => selectionOf(named.provider, model.name));
+    const [, selection] = attempt(() => selectionOf(root.provider, model.name));
     if (selection === null) throw notReferenceRequested(model);
 
     const configuration = configurationOf(target.userHome, runEnvironmentOf(target, osTempDir()));
     // The entry resolves the selection once: one it serves no request from is the settled model's own spelling,
-    // refused as the request settled it; no such entry, or no identity speaking for it, is the entry's, at the
-    // provider that names it.
-    const resolution = resolveSelection(named.provider, selection, configuration);
+    // refused as the request settled it; no such entry, or no identity speaking for it, is the entry's.
+    const resolution = resolveSelection(root.provider, selection, configuration);
     if (resolution.kind === "unserved") {
-      throw unservedRequested(model, named.provider, resolution.why);
+      throw unservedRequested(model, root.provider, resolution.why);
     }
 
-    if (resolution.kind === "missing") throw refusal(named.path, resolution.why);
+    if (resolution.kind === "missing")
+      throw refusedProvider(HARNESS_NAME, root.source, resolution.why);
 
     try {
-      return servedUnder(named.provider, model.name, resolution.selected, configuration);
+      return servedUnder(root.provider, model.name, resolution.selected, configuration);
     } catch (error) {
-      throw refusal(named.path, messageOf(error));
+      throw refusedProvider(HARNESS_NAME, root.source, messageOf(error));
     }
   },
   // A project configuration the harness drops as malformed is said as the harness's warning says it, with the

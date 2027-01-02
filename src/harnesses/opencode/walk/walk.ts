@@ -209,7 +209,8 @@ const NO_BLOB =
   "the store holds an attachment by its bytes, and the document carries no blob under its digest";
 const NO_MODEL_NAME =
   "the store spells a model by its name and provider; this one would have no name";
-const EMPTY_PROVIDER =
+/** Why the walk names an empty provider's field, which the drop removes and the resolution fills; the request path refuses it by the same words where nothing drops it (underProviders). */
+export const EMPTY_PROVIDER =
   "the store spells a provider by a word; an empty one is none, so the agent's stands";
 const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
 const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;

@@ -16,6 +16,8 @@ import {
   type ProfilesUnder,
   type Reduced,
   type RequestModel,
+  recordedRoot,
+  refusedProvider,
   settleVersion,
   withDropped,
 } from "../../harnesses/contract/harness/harness.ts";
@@ -275,19 +277,20 @@ export function requestModelOf(
 }
 
 /**
- * The provider a session runs under, read once for the write, the launch and the derive: the plug-in's
- * `underProviders` resolves the root as its launcher would launch it (a plug-in without it leaves the document as
- * given), the root's provider is read off the result (rootModelProvider), the identity whose profile serves it is
- * the plug-in's `profileProvider` where it has one (an entry the caller configured, served through a catalog
- * identity's profile), else the provider itself, and the profile key normalizes that identity (namedProvider). An
- * empty provider is none here, the walk's refusal by path. `model` is the request's model as requestModelOf settled
- * it on the document as given, before any drop. The caller's argument is refused as given. The document's own name
- * is refused at the record that spelled it, in the document's own coordinates, which the reduction's remapping
- * leaves as is. None means the document names no model. A plug-in that answers the hook and resolves an identity it
- * builds no profile under refuses here, before any run, since no request of this plug-in derives under the
- * launcher's own for it.
+ * The provider a session runs under, as the write, the launch and the derive read it: the root's provider with its
+ * source as the plug-in's `underProviders` settles it (a plug-in without the hook names its root's own record,
+ * rootModelProvider), the identity whose profile serves it as `profileProvider` says, else the provider itself,
+ * and the profile key's normalization of that identity (namedProvider).
  *
- * @throws {UnwritableDocumentError} as the plug-in's `underProviders` and `profileProvider`, and a resolved identity
+ * `model` is the request's model as requestModelOf settled it on the document as given, before any drop; none
+ * means the document names none.
+ *
+ * A refusal of the provider or its entry is built from the root's source (the contract's refusedProvider), one of
+ * the settled model's selection from the model itself (refusedRequested): the caller's argument a usage error,
+ * the document's own at the record that spelled it, in the document's own coordinates. A plug-in that answers the
+ * hook and resolves an identity it builds no profile under refuses here.
+ *
+ * @throws as the plug-in's `underProviders` and `profileProvider`, and as `refusedProvider` for a resolved identity
  *   the plug-in builds no profile under
  */
 export function sessionProvider(
@@ -296,28 +299,34 @@ export function sessionProvider(
   target: SessionTarget & { readonly tree?: string },
   model: RequestModel | undefined,
 ): SessionProvider {
-  const resolvedSession = plugin.session.underProviders?.(session, target, model) ?? session;
-  const named = rootModelProvider(resolvedSession.trajectory);
-  const resolved = named === undefined || named.provider === "" ? undefined : named.provider;
+  const root =
+    plugin.session.underProviders === undefined
+      ? recordedRoot(rootModelProvider(session.trajectory))
+      : plugin.session.underProviders(session, target, model).root;
   const served =
-    resolved === undefined
+    root === undefined
       ? undefined
-      : (plugin.profileProvider?.(resolvedSession, target, model) ?? resolved);
+      : (plugin.profileProvider?.(root, target, model) ?? root.provider);
   const provider = namedProvider(plugin, served);
   if (
     plugin.session.underProviders !== undefined &&
-    named !== undefined &&
+    root !== undefined &&
     served !== undefined &&
     provider === undefined &&
     served !== plugin.ownProvider
   ) {
-    throw new UnwritableDocumentError(
+    throw refusedProvider(
+      plugin.name,
+      root.source,
       `the session runs under ${served}, which ${plugin.name} builds no profile under; the request has no shape to derive`,
-      { harness: plugin.name, path: named.path },
     );
   }
 
-  return { resolved, provider };
+  // An empty provider a plug-in without the hook reads off its root is none, the walk's refusal by path.
+  return {
+    resolved: root === undefined || root.provider === "" ? undefined : root.provider,
+    provider,
+  };
 }
 
 /**

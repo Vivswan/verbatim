@@ -12,6 +12,8 @@ import { decodeCompiledSnapshot } from "@opencode/core/models-dev";
 import { bundled } from "@opencode/core/models-dev/bundled";
 import { get as packageEntry } from "@opencode/core/provider-packages";
 import { Effect } from "effect";
+import { attempt } from "es-toolkit";
+import { outputFileSync, outputJsonSync } from "fs-extra/esm";
 import {
   reducedForProvider,
   requestModelOf,
@@ -25,7 +27,13 @@ import {
   type ModelMetadata,
   type Step,
 } from "../../../../src/atif/document/records.ts";
-import type { RequestModel, RunStart } from "../../../../src/harnesses/contract/harness/harness.ts";
+import {
+  type RequestModel,
+  type ResolvedSession,
+  type RunStart,
+  recordedRoot,
+  type SettledRoot,
+} from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { projectConfigurationsOf } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
@@ -91,11 +99,8 @@ function runStartUnder(root: string): RunStart {
 // A user home holding the configuration given, as the placement lays it.
 function configured(root: string, configuration: unknown): Configuration | undefined {
   const path = join(root, CONFIG_PATH);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(
-    path,
-    typeof configuration === "string" ? configuration : JSON.stringify(configuration),
-  );
+  if (typeof configuration === "string") outputFileSync(path, configuration);
+  else outputJsonSync(path, configuration);
 
   return configurationOf(root, environmentUnder(root));
 }
@@ -141,9 +146,25 @@ function documentOf(
   return { trajectory, blobs: new Map() };
 }
 
-// The root's agent model as a document names it.
-function rootModel(document: SessionDocument): ModelMetadata | undefined {
-  return document.trajectory.trajectories[0]?.trajectory.agent.model;
+// The root's agent model as the plug-in resolves a document (underProviders).
+function rootModel(resolved: ResolvedSession): ModelMetadata | undefined {
+  return resolved.document.trajectory.trajectories[0]?.trajectory.agent.model;
+}
+
+// The root's provider as a document's own record names it: what the identity hook is handed where no resolution ran before it.
+function rootOf(document: SessionDocument): SettledRoot {
+  const root = recordedRoot(rootModelProvider(document.trajectory));
+  if (root === undefined) throw new Error("the document lends its root no provider");
+
+  return root;
+}
+
+// What a call throws, read by its class and its words: a caller's argument is refused as a usage error, no refusal by path.
+function thrown(run: () => unknown): Error {
+  const [error] = attempt(run);
+  if (!(error instanceof Error)) throw new Error("the call threw nothing");
+
+  return error;
 }
 
 // A model the caller gave for the request, as the api settles it.
@@ -214,9 +235,10 @@ test("the catalog projection gives the vendor's decoder's rows, model for model"
 
 // The store's provider hook resolves the document as the launcher would launch it (the contract's rule): the root's
 // named provider where the catalog or the configuration carries the entry, the request's model under its provider
-// where the root names no model at all, every walked trajectory's models resolved as the walk resolves them, the
-// document as given for an empty provider (the admit refuses it by path), a model no entry lists refused by its own
-// path, and a refusal by name for a provider the launcher cannot launch under.
+// where the root names no model at all, every walked trajectory's models resolved as the walk resolves them.
+//
+// Refused: an empty provider at its field in the walk's words before any profile is read, a model no entry lists
+// by its own path, and a provider the launcher cannot launch under by name.
 test("underProviders resolves the document as the launcher would launch it, refuses a model no entry lists by its path, and refuses by name a provider in neither the catalog nor the configuration", () => {
   using root = tempRoot("verbatim-opencode-provider-");
   const target = { home: root.path, userHome: root.path, workspace: root.path };
@@ -248,7 +270,7 @@ test("underProviders resolves the document as the launcher would launch it, refu
     ...target,
     userHome: join(root.path, "gateway"),
   });
-  expect(withChild.trajectory.trajectories[1]?.trajectory.agent.model).toEqual({
+  expect(withChild.document.trajectory.trajectories[1]?.trajectory.agent.model).toEqual({
     name: "example-child",
     provider: "example-gateway",
   });
@@ -257,6 +279,39 @@ test("underProviders resolves the document as the launcher would launch it, refu
     provider: COPILOT_PROVIDER,
   });
   expect(rootModel(underProviders(documentOf(undefined), target))).toBeUndefined();
+  // The root's provider goes back with its source: the document's own record naming it, or the request's settled
+  // model where the root lent none, whole, so a refusal takes its class and coordinates from it. A step of another
+  // source naming a model lends no provider, so its name is settled like the argument (it once blocked the
+  // settlement instead, and the agent took no provider).
+  const spoken = documentOf(undefined, undefined, [
+    { source: "user", model: { name: "mai-code-2" }, content: [{ type: "text", text: "Hi." }] },
+  ]);
+  const settledOnStep = underProviders(spoken, target, own(spoken));
+  expect(rootModel(settledOnStep)).toEqual({ name: "mai-code-2", provider: COPILOT_PROVIDER });
+  expect(settledOnStep.root).toEqual({
+    provider: COPILOT_PROVIDER,
+    source: {
+      kind: "model",
+      model: {
+        source: "document",
+        name: "mai-code-2",
+        holder: "steps[0].model",
+        path: "steps[0].model.name",
+      },
+    },
+  });
+  expect(underProviders(spoken, target, given("mai-code-2#bogus")).root).toEqual({
+    provider: COPILOT_PROVIDER,
+    source: { kind: "model", model: { source: "given", name: "mai-code-2#bogus" } },
+  });
+  expect(underProviders(documentOf({ name: "mai-code-2" }), target).root).toEqual({
+    provider: COPILOT_PROVIDER,
+    source: {
+      kind: "record",
+      record: { provider: COPILOT_PROVIDER, holder: "agent.model", path: "agent.model.provider" },
+    },
+  });
+  expect(underProviders(documentOf(undefined), target).root).toBeUndefined();
   // Nor is a provider read off a later response for it.
   expect(() =>
     underProviders(
@@ -272,9 +327,13 @@ test("underProviders resolves the document as the launcher would launch it, refu
     ),
   ).toThrow('agent.model.provider: no provider entry lists "probe-model"');
   // The request's model is the root's one source of a provider where it has no agent model at all, so its failed
-  // resolution is refused here; an agent model lacking its name is left as given, the walk's to refuse.
-  expect(() => underProviders(documentOf(undefined), target, given("probe-model"))).toThrow(
-    'agent.model.provider: no provider entry lists "probe-model"',
+  // resolution is refused here, the caller's argument as a usage error naming it (it once was the document's fault
+  // at agent.model.provider, a field the document never had); an agent model lacking its name is left as given,
+  // the walk's to refuse.
+  const argued = thrown(() => underProviders(documentOf(undefined), target, given("probe-model")));
+  expect(argued).not.toBeInstanceOf(UnwritableDocumentError);
+  expect(argued.message).toBe(
+    'the model "probe-model" given for the request resolves to no entry a request derives under: no provider entry lists "probe-model"; name the provider the session runs under',
   );
   expect(
     rootModel(underProviders(documentOf({ provider: "openai" }), target, given("example-model"))),
@@ -283,12 +342,11 @@ test("underProviders resolves the document as the launcher would launch it, refu
   expect(() => underProviders(documentOf({ name: "probe-model" }), target)).toThrow(
     'agent.model.provider: no provider entry lists "probe-model"',
   );
-  expect(
-    rootModel(underProviders(documentOf({ name: "probe-model", provider: "" }), target)),
-  ).toEqual({
-    name: "probe-model",
-    provider: "",
-  });
+  // A root lending the empty provider is refused at that field, in the walk's words, before any profile is read
+  // (the walk's drop removes the field and the resolution fills it; nothing drops it here).
+  expect(() => underProviders(documentOf({ name: "probe-model", provider: "" }), target)).toThrow(
+    "agent.model.provider: the store spells a provider by a word; an empty one is none, so the agent's stands",
+  );
   expect(() =>
     underProviders(documentOf({ name: "example-model", provider: "example-other" }), target),
   ).toThrow(
@@ -1719,9 +1777,11 @@ test("profileProvider names the identity serving the root's entry: a catalog row
     asked?: string,
   ) => {
     const document = documentOf(model);
+    const { root } = underProviders(document, target);
+    if (root === undefined) throw new Error("the document lends its root no provider");
 
     return harness.profileProvider?.(
-      underProviders(document, target),
+      root,
       target,
       asked === undefined ? own(document) : given(asked),
     );
@@ -1732,7 +1792,6 @@ test("profileProvider names the identity serving the root's entry: a catalog row
   expect(under({ name: "example-responses-model", provider: "openai" })).toBe("openai");
   expect(under({ provider: "example-gateway" }, "example-model")).toBe(OWN_PROVIDER);
   expect(under({ provider: "example-chat" })).toBe("example-chat");
-  expect(under(undefined)).toBe(OWN_PROVIDER);
   expect(() => under({ name: "example-model", provider: "example-chat" })).toThrow(
     UnwritableDocumentError,
   );
@@ -1746,7 +1805,7 @@ test("profileProvider names the identity serving the root's entry: a catalog row
     'agent.model.name: "gpt-5.6#none#extra" is no model reference the harness reads: an id, then at most one #variant',
   );
   const slashed = documentOf({ name: "example-model", provider: "a#b" });
-  expect(() => harness.profileProvider?.(slashed, target, own(slashed))).toThrow(
+  expect(() => harness.profileProvider?.(rootOf(slashed), target, own(slashed))).toThrow(
     'agent.model.provider: "a#b" is no provider id the harness reads: one without / or #',
   );
   expect(() =>
@@ -1808,14 +1867,14 @@ test("profileProvider names the identity serving the root's entry: a catalog row
     hello,
     reply({ name: "claude-opus-5#bad#extra" }),
   ]);
-  expect(() => harness.profileProvider?.(stepNamed, target, own(stepNamed))).toThrow(
+  expect(() => harness.profileProvider?.(rootOf(stepNamed), target, own(stepNamed))).toThrow(
     'steps[1].model.name: "claude-opus-5#bad#extra" is no model reference the harness reads',
   );
   const agentNamed = documentOf({ name: "claude-opus-5#bad#extra" }, undefined, [
     hello,
     reply({ name: "example-model", provider: OWN_PROVIDER }),
   ]);
-  expect(() => harness.profileProvider?.(agentNamed, target, own(agentNamed))).toThrow(
+  expect(() => harness.profileProvider?.(rootOf(agentNamed), target, own(agentNamed))).toThrow(
     'agent.model.name: "claude-opus-5#bad#extra" is no model reference the harness reads',
   );
 });
@@ -1854,89 +1913,174 @@ test("the provider resolution takes the request's settled model over the reduced
 // is wrong with it (no reference, a variant the row lacks, no entry listing it): the reduction that dropped its
 // field neither turns it into the caller's argument nor moves its path, while a refusal raised on the reduced
 // document is still read back through the removals.
-test(
-  "a settled document model is refused at its own record through the reduction: a dropped user step's model that is no reference at steps[0].model.name, " +
-    "one behind a dropped system step at steps[3].model.name, a variant the row lacks or a model the configuration disables at steps[3].model.name, a name no entry lists at its record's provider; " +
-    "a refusal raised on the reduced document is read back through the removals",
-  () => {
-    using root = tempRoot("verbatim-opencode-settled-refusal-");
-    const target = { home: root.path, userHome: root.path, workspace: root.path };
-    configured(root.path, {
-      providers: { [COPILOT_PROVIDER]: { models: { "gpt-6.2-astra": { disabled: true } } } },
-    });
-    const said = (model?: ModelMetadata): Step => ({
-      source: "user",
-      ...(model === undefined ? {} : { model }),
-      content: [{ type: "text", text: "Hi." }],
-    });
-    const rules: Step = { source: "system", content: [{ type: "text", text: "Rules." }] };
-    const replied = (model: ModelMetadata): Step => ({
-      source: "agent",
-      model,
-      content: [{ type: "text", text: "Hello." }],
-    });
-    const resolution = (document: SessionDocument) => {
-      const reduced = reducedForProvider(harness, document, target, true);
-      return () =>
-        underCaller(document, reduced, () =>
-          sessionProvider(harness, reduced.document, target, own(document)),
-        );
+test("a settled model is refused at the record that spelled it through the reduction, a caller's as the argument, before any profile is read; the cases in their comments", () => {
+  using root = tempRoot("verbatim-opencode-settled-refusal-");
+  const target = { home: root.path, userHome: root.path, workspace: root.path };
+  configured(root.path, {
+    providers: {
+      [COPILOT_PROVIDER]: { models: { "gpt-6.2-astra": { disabled: true } } },
+      "a/b": { models: { "only-here": {} } },
+    },
+  });
+  const said = (model?: ModelMetadata): Step => ({
+    source: "user",
+    ...(model === undefined ? {} : { model }),
+    content: [{ type: "text", text: "Hi." }],
+  });
+  const rules: Step = { source: "system", content: [{ type: "text", text: "Rules." }] };
+  const replied = (model: ModelMetadata): Step => ({
+    source: "agent",
+    model,
+    content: [{ type: "text", text: "Hello." }],
+  });
+  const resolution =
+    (document: SessionDocument, drop = true, model = own(document)) =>
+    () => {
+      const reduced = reducedForProvider(harness, document, target, drop);
+
+      return underCaller(document, reduced, () =>
+        sessionProvider(harness, reduced.document, target, model),
+      );
     };
 
-    const dropped = documentOf(undefined, undefined, [said({ name: "a#b#c" })]);
-    expect(resolution(dropped)).toThrow(UnwritableDocumentError);
-    expect(resolution(dropped)).toThrow(
-      'steps[0].model.name: "a#b#c" is no model reference the harness reads',
-    );
+  const dropped = documentOf(undefined, undefined, [said({ name: "a#b#c" })]);
+  expect(resolution(dropped)).toThrow(UnwritableDocumentError);
+  expect(resolution(dropped)).toThrow(
+    'steps[0].model.name: "a#b#c" is no model reference the harness reads',
+  );
 
-    // The same document, its last user step naming the model behind a dropped system step, refused at that step's
-    // name for whatever is wrong with the spelling (no reference, a variant the row lacks, a model the configuration
-    // disables), never at the response that lent the provider (it once was, read back as steps[2].model.provider).
-    const spelled = (name: string) =>
-      documentOf(undefined, undefined, [
-        rules,
-        said(),
-        replied({ name: "mai-code-2", provider: COPILOT_PROVIDER }),
-        said({ name }),
-      ]);
-    const spellings = [
-      ["a#b#c", '"a#b#c" is no model reference the harness reads'],
-      [
-        "mai-code-2#bogus",
-        '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
-      ],
-      [
-        "gpt-6.2-astra",
-        '"gpt-6.2-astra" is no selection the github-copilot entry serves: github-copilot/gpt-6.2-astra is disabled there, which no session\'s request takes',
-      ],
-    ] as const;
-    for (const [name, why] of spellings) {
-      expect(resolution(spelled(name))).toThrow(`steps[3].model.name: ${why}`);
-    }
-
-    // A settled name no entry lists is refused at its own record's provider, in the document's own coordinates: the
-    // record the drop took the field off, not the agent the resolution puts the model on, and not moved by a
-    // dropped step before it.
-    const unserved = documentOf(undefined, undefined, [said({ name: "unknown-model-xyz" })]);
-    expect(resolution(unserved)).toThrow(
-      'steps[0].model.provider: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
-    );
-    const unservedShifted = documentOf(undefined, undefined, [
-      rules,
-      said({ name: "unknown-model-xyz" }),
-    ]);
-    expect(resolution(unservedShifted)).toThrow(
-      'steps[1].model.provider: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
-    );
-
-    // Control: a provider the launcher cannot launch under is refused on the reduced document, at steps[1] there,
-    // and read back to steps[2] (a provider that is no id is the walk's refusal, whole, before any reduction).
-    const lent = documentOf(undefined, undefined, [
+  // The same document, its last user step naming the model behind a dropped system step, refused at that step's
+  // name for whatever is wrong with the spelling (no reference, a variant the row lacks, a model the configuration
+  // disables), never at the response that lent the provider (it once was, read back as steps[2].model.provider).
+  const spelled = (name: string) =>
+    documentOf(undefined, undefined, [
       rules,
       said(),
-      replied({ name: "example-model", provider: "nope" }),
-      said(),
+      replied({ name: "mai-code-2", provider: COPILOT_PROVIDER }),
+      said({ name }),
     ]);
-    expect(resolution(lent)).toThrow("steps[2].model.provider: opencode cannot launch under nope");
-  },
-);
+  const spellings = [
+    ["a#b#c", '"a#b#c" is no model reference the harness reads'],
+    [
+      "mai-code-2#bogus",
+      '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    ],
+    [
+      "gpt-6.2-astra",
+      '"gpt-6.2-astra" is no selection the github-copilot entry serves: github-copilot/gpt-6.2-astra is disabled there, which no session\'s request takes',
+    ],
+  ] as const;
+  for (const [name, why] of spellings) {
+    expect(resolution(spelled(name))).toThrow(`steps[3].model.name: ${why}`);
+  }
+
+  // A settled name no entry lists is refused at its own record's provider, in the document's own coordinates: the
+  // record the drop took the field off, not the agent the resolution puts the model on, and not moved by a
+  // dropped step before it.
+  const unserved = documentOf(undefined, undefined, [said({ name: "unknown-model-xyz" })]);
+  expect(resolution(unserved)).toThrow(
+    'steps[0].model.provider: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+  );
+  const unservedShifted = documentOf(undefined, undefined, [
+    rules,
+    said({ name: "unknown-model-xyz" }),
+  ]);
+  expect(resolution(unservedShifted)).toThrow(
+    'steps[1].model.provider: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+  );
+  // The entries are searched by the bare id; the refusal spells the model as given, variant included.
+  expect(
+    resolution(documentOf(undefined, undefined, [said({ name: "unknown-model-xyz#high" })])),
+  ).toThrow(
+    'steps[0].model.provider: no provider entry lists "unknown-model-xyz#high"; name the provider the session runs under',
+  );
+
+  // Control: a provider the launcher cannot launch under is refused on the reduced document, at steps[1] there,
+  // and read back to steps[2] (a provider that is no id is the walk's refusal, whole, before any reduction).
+  const lent = documentOf(undefined, undefined, [
+    rules,
+    said(),
+    replied({ name: "example-model", provider: "nope" }),
+    said(),
+  ]);
+  expect(resolution(lent)).toThrow("steps[2].model.provider: opencode cannot launch under nope");
+
+  // A root whose only model is a user step's, no agent model and no response lending a provider: the provider is
+  // settled from that step's name and the selection validated under it, the field kept as dropped (it once
+  // validated nothing with the field kept, and an unavailable variant went on to the profile read); the argument
+  // beside such a step the same, as the argument.
+  const stepVariant = documentOf(undefined, undefined, [said({ name: "mai-code-2#bogus" })]);
+  for (const drop of [false, true]) {
+    expect(resolution(stepVariant, drop)).toThrow(UnwritableDocumentError);
+    expect(resolution(stepVariant, drop)).toThrow(
+      'steps[0].model.name: "mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    );
+  }
+  const stepNamed = documentOf(undefined, undefined, [said({ name: "mai-code-2" })]);
+  const argued = thrown(resolution(stepNamed, false, given("mai-code-2#bogus")));
+  expect(argued).not.toBeInstanceOf(UnwritableDocumentError);
+  expect(argued.message).toBe(
+    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  );
+
+  // An identity the settled provider resolves to with no profile of its own is refused at that step's provider,
+  // the record the input has, not moved by a dropped step before it (it once named agent.model.provider, the
+  // record the resolution put the model on, which the input never had); the argument's is the argument's usage
+  // error (it once was that document fault too).
+  const identity = "google/gemma-4-12b-it";
+  const noProfile =
+    "the session runs under kitani, which opencode builds no profile under; the request has no shape to derive";
+  for (const drop of [false, true]) {
+    expect(resolution(documentOf(undefined, undefined, [said({ name: identity })]), drop)).toThrow(
+      `steps[0].model.provider: ${noProfile}`,
+    );
+  }
+  expect(resolution(documentOf(undefined, undefined, [rules, said({ name: identity })]))).toThrow(
+    `steps[1].model.provider: ${noProfile}`,
+  );
+  const claimed = thrown(
+    resolution(documentOf(undefined, undefined, [said()]), true, given(identity)),
+  );
+  expect(claimed).not.toBeInstanceOf(UnwritableDocumentError);
+  expect(claimed.message).toBe(
+    `the model "google/gemma-4-12b-it" given for the request resolves to no entry a request derives under: ${noProfile}`,
+  );
+
+  // A settled provider that is no provider id (an entry the configuration keys so) is refused at the step that
+  // spelled the model, in the document's own coordinates, not read back through the dropped step before it (the
+  // refusal once lost those coordinates and was read back to steps[2] on a two-step document).
+  expect(
+    resolution(documentOf(undefined, undefined, [rules, said({ name: "only-here" })])),
+  ).toThrow(
+    'steps[1].model.provider: "a/b" is no provider id the harness reads: one without / or #',
+  );
+
+  // A named model under the empty provider, the agent's own or an agent step's lending the root its provider:
+  // without the drop, refused at that field in the walk's words before any profile is read (it once left the root
+  // providerless and the settled model unvalidated); with the drop, the walk removes the field, the resolution
+  // fills it, and the settled variant is refused at its name.
+  const emptied = documentOf({ name: "mai-code-2#bogus", provider: "" }, undefined, [said()]);
+  const lending = documentOf(undefined, undefined, [
+    said(),
+    replied({ name: "mai-code-2", provider: "" }),
+    said({ name: "mai-code-2#bogus" }),
+  ]);
+  const emptyField =
+    "the store spells a provider by a word; an empty one is none, so the agent's stands";
+  const bogus =
+    '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus';
+  expect(resolution(emptied, false)).toThrow(`agent.model.provider: ${emptyField}`);
+  expect(resolution(emptied, true)).toThrow(`agent.model.name: ${bogus}`);
+  expect(resolution(lending, false)).toThrow(`steps[1].model.provider: ${emptyField}`);
+  expect(resolution(lending, true)).toThrow(`steps[2].model.name: ${bogus}`);
+
+  // A caller's model no entry lists is the argument's usage error, never the document's fault at a field it
+  // never had; the unknown-model-xyz refusals above are the document's own, at their records.
+  const unlisted = thrown(
+    resolution(documentOf(undefined, undefined, [said()]), true, given("unknown-model-xyz")),
+  );
+  expect(unlisted).not.toBeInstanceOf(UnwritableDocumentError);
+  expect(unlisted.message).toBe(
+    'the model "unknown-model-xyz" given for the request resolves to no entry a request derives under: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+  );
+});

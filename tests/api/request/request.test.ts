@@ -25,7 +25,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { setIn, setInUnsafe, updateIn } from "@thi.ng/paths";
 import { escapeRegExp, omit } from "es-toolkit";
-import { readJson, writeJson } from "fs-extra/esm";
+import { outputJson, readJson, writeJson } from "fs-extra/esm";
 import { split } from "shlex";
 import {
   CalendarDayError,
@@ -78,6 +78,7 @@ import {
   HOOKS_FILE,
   MODEL_VAR,
 } from "../../../src/harnesses/example/harness/records.ts";
+import { CONFIG_PATH } from "../../../src/harnesses/opencode/harness/provider.ts";
 import { buildProfile } from "../../../src/profile/build/build.ts";
 import { localDate } from "../../../src/profile/measure/slots.ts";
 import {
@@ -105,6 +106,7 @@ import {
 } from "../../../src/request/records.ts";
 import { messageOf } from "../../../src/shared/error.ts";
 import { isPresent, pathsUnder } from "../../../src/shared/fs.ts";
+import { NPM_REGISTRY_VARIABLE } from "../../../src/shared/npm.ts";
 import * as temp from "../../../src/shared/temp.ts";
 import {
   beforeCompaction,
@@ -141,8 +143,9 @@ import {
 } from "../../harnesses/opencode/harness/store.ts";
 import { atifText } from "../../helpers/atif/text.ts";
 import { STORE_CAP, scaled } from "../../helpers/host/constants.ts";
-import { tmpdirScope } from "../../helpers/host/env.ts";
+import { tmpdirScope, withVariable } from "../../helpers/host/env.ts";
 import { listed, spelledDirectory } from "../../helpers/host/fs.ts";
+import { unreachableRegistry } from "../../helpers/host/npm.ts";
 import { cacheScope } from "../../helpers/profile/cache.ts";
 import { BUILD_CAP } from "../../helpers/profile/constants.ts";
 import {
@@ -1446,6 +1449,118 @@ test("a variant the row lacks is refused at the field that spelled it, with the 
   await expect(argued).rejects.toThrow(
     'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
   );
+});
+
+// A root whose only model is a user step's lent no provider, so nothing validated the settled model and the request
+// went on to fetch the binary. The controls: each refusal comes before the profile is read, in the test's own empty
+// cache against a closed registry (a read that went ahead fails on the fetch); each names the record that spelled
+// the model, a caller's model the argument.
+//
+// An empty provider is the walk's field: refused there without the drop; dropped, filled by the resolution, and
+// the variant refused at the name with it.
+test("a root whose only model is a user step's is validated under the provider that step's name resolves to before the profile is read, with the drop and without; the refusals name that step, a caller's model the argument", async () => {
+  using cache = cacheScope();
+  const registry = await unreachableRegistry();
+  const notices: string[] = [];
+  const naming = (model: string) => ({ ...userStep("Hi."), model: { name: model } });
+  const spelled = async (
+    name: string,
+    steps: Parameters<typeof document>[1],
+    model?: { readonly name: string; readonly provider: string },
+  ) => {
+    const atif = join(fx.work, `${name}.atif.jsonl`);
+    const agent = {
+      name: "verbatim-probe",
+      version: "0",
+      ...(model === undefined ? {} : { model }),
+    };
+    const trajectory = setInUnsafe(
+      document(name, steps),
+      ["trajectories", 0, "trajectory", "agent"],
+      agent,
+    );
+    await writeFile(atif, atifText(trajectory));
+
+    return atif;
+  };
+  // A user home whose configuration keys an entry by a string that is no provider id, the one entry listing only-here.
+  const home = join(fx.work, "step-home");
+  await outputJson(join(home, CONFIG_PATH), {
+    providers: { "a/b": { models: { "only-here": {} } } },
+  });
+  const refused = (
+    atif: string,
+    options: { dropUnsupported: boolean; model?: string; userHome?: string },
+  ) =>
+    withVariable(NPM_REGISTRY_VARIABLE, registry, () =>
+      request({
+        harness: OPENCODE,
+        atif,
+        turn: TURN,
+        notice: (line) => notices.push(line),
+        ...options,
+      }),
+    );
+  const rejected = async (refusal: Promise<unknown>, expected: { path: string; why: string }) => {
+    await expect(refusal).rejects.toBeInstanceOf(UnwritableDocumentError);
+    await expect(refusal).rejects.toMatchObject(expected);
+  };
+  const noProfile =
+    "the session runs under kitani, which opencode builds no profile under; the request has no shape to derive";
+
+  const variant = await spelled("step-variant", [naming("mai-code-2#bogus")]);
+  const identity = await spelled("step-identity", [naming("google/gemma-4-12b-it")]);
+  const emptied = await spelled("step-empty-provider", [userStep("Hi.")], {
+    name: "mai-code-2#bogus",
+    provider: "",
+  });
+  const shifted = await spelled("step-shifted", [
+    { source: "system", content: [{ type: "text", text: "Rules." }] },
+    naming("only-here"),
+  ]);
+  for (const dropUnsupported of [false, true]) {
+    await rejected(refused(variant, { dropUnsupported }), {
+      path: "steps[0].model.name",
+      why: '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    });
+    await rejected(refused(identity, { dropUnsupported }), {
+      path: "steps[0].model.provider",
+      why: noProfile,
+    });
+    await rejected(refused(shifted, { dropUnsupported, userHome: home }), {
+      path: "steps[1].model.provider",
+      why: '"a/b" is no provider id the harness reads: one without / or #',
+    });
+  }
+
+  await rejected(refused(emptied, { dropUnsupported: false }), {
+    path: "agent.model.provider",
+    why: "the store spells a provider by a word; an empty one is none, so the agent's stands",
+  });
+  await rejected(refused(emptied, { dropUnsupported: true }), {
+    path: "agent.model.name",
+    why: '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  });
+
+  const named = await spelled("step-named", [naming("mai-code-2")]);
+  const argued = refused(named, { dropUnsupported: false, model: "mai-code-2#bogus" });
+  await expect(argued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+  await expect(argued).rejects.toThrow(
+    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+  );
+  const bare = await spelled("step-bare", [userStep("Hi.")]);
+  const unlisted = refused(bare, { dropUnsupported: true, model: "unknown-model-xyz" });
+  await expect(unlisted).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+  await expect(unlisted).rejects.toThrow(
+    'the model "unknown-model-xyz" given for the request resolves to no entry a request derives under: no provider entry lists "unknown-model-xyz"; name the provider the session runs under',
+  );
+  const unserved = refused(bare, { dropUnsupported: true, model: "google/gemma-4-12b-it" });
+  await expect(unserved).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+  await expect(unserved).rejects.toThrow(
+    `the model "google/gemma-4-12b-it" given for the request resolves to no entry a request derives under: ${noProfile}`,
+  );
+  expect(existsSync(cache.root)).toBe(false);
+  expect(notices.filter((line) => line.startsWith("building the profile"))).toEqual([]);
 });
 
 // The example script refuses an empty turn text and exits 1, so an empty text is the planted failing turn. After a
