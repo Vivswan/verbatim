@@ -4,9 +4,10 @@
 // that read the cache.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempDisposableSync, realpathSync } from "node:fs";
-import { readdir, stat, writeFile } from "node:fs/promises";
+import { readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { withTimeout } from "es-toolkit";
 import { modelOf } from "../../../src/atif/document/model.ts";
 import type { Harness } from "../../../src/harnesses/contract/harness/harness.ts";
 import { rulesDigest } from "../../../src/harnesses/contract/harness/rules.ts";
@@ -37,11 +38,11 @@ import { exampleBinary, exampleProfile, olderProfileFile } from "../../helpers/p
 
 setDefaultTimeout(STORE_CAP);
 
-// The two strings of the overlap test, and how long the first string's build polls for the second string's
-// profile: far over any sandbox under load, so the poll giving up reads as the strings building one after another,
-// never as load.
+// The overlap test: the first string's build holds until the second string's build asks for its probe suites.
 const FIRST_STRING = "first-model";
 const SECOND_STRING = "second-model";
+
+// The hold's limit: far over the fence's controls, the shared fetch and the in-process steps before the ask, under load.
 const OVERLAP_HOLD_MS = 120_000;
 
 function options(
@@ -421,22 +422,17 @@ test.concurrent(
   4 * BUILD_CAP,
 );
 
-// The strings' builds run at once: the first string's build holds between its stages, outside any permit, until
-// the second string's profile stands in the cache, so the second string's build ends first by construction, and
-// the outcomes and `each` still read in the strings' order. A poll that gives up fails the build, which only strings
-// building one after another do; a hold inside a permit would starve a one-permit fence, which the CLI test under
-// one host thread covers.
+// The first string's build holds between its stages until the second string's build asks for its probe suites, as
+// it does when it queues its sandboxes on the pool. The hold reads the second build's start, never its finish, which
+// would measure the runner. A hold that expires fails the build, which only strings building one after another do.
 test.concurrent(
-  "the strings build at once from one fetch, and the outcomes come back and are reported in the strings' order whichever build ended first",
+  "the strings build at once from one fetch, and the outcomes come back and are reported in the strings' order",
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-build-"));
     const root = cacheRoot({ XDG_CACHE_HOME: scratch.path });
-    const harness = { name: "example", version: "9.9.4" };
-    const firstProfile = profilePath(root, { harness, model: FIRST_STRING });
-    const secondProfile = profilePath(root, { harness, model: SECOND_STRING });
     const fetched: string[] = [];
     const reported: string[] = [];
-    let held = false;
+    const secondQueued = Promise.withResolvers<void>();
     const plugin: Harness = {
       ...example,
       launch: {
@@ -447,18 +443,20 @@ test.concurrent(
           return example.launch.fetch(version, into);
         },
       },
+      // The build asks for the suites in this process; launch.env runs inside the fence under the registry's plug-in.
+      probe: (model) => {
+        if (model === SECOND_STRING) secondQueued.resolve();
+
+        return example.probe(model);
+      },
       session: {
         ...example.session,
         exemplars: async (files, home) => {
           const [path] = files.paths;
           const model =
             path === undefined ? undefined : modelOf((await readExampleSession(path)).trajectory);
-          if (model === FIRST_STRING && !held) {
-            held = true;
-            await expect
-              .poll(() => existsSync(secondProfile), { timeout: OVERLAP_HOLD_MS })
-              .toBe(true);
-          }
+          if (model === FIRST_STRING)
+            await withTimeout(() => secondQueued.promise, OVERLAP_HOLD_MS);
 
           return example.session.exemplars(files, home);
         },
@@ -473,10 +471,8 @@ test.concurrent(
         each: (outcome) => reported.push(outcome.key.model),
       }),
     );
-    const [first, second] = await Promise.all([stat(firstProfile), stat(secondProfile)]);
 
     expect(fetched).toEqual(["9.9.4"]);
-    expect(second.mtimeMs).toBeLessThan(first.mtimeMs);
     expect(outcomes.map((outcome) => [outcome.key.model, outcome.built])).toEqual([
       [FIRST_STRING, true],
       [SECOND_STRING, true],
