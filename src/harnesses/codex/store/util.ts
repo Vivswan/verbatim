@@ -18,7 +18,7 @@ import {
 } from "../../../atif/document/records.ts";
 import { instantOf, parseTimestamp } from "../../../atif/document/util.ts";
 import { dataUrlOf, isMediaType } from "../../../shared/data-url.ts";
-import { isMissing, within } from "../../../shared/fs.ts";
+import { ancestorDirectories, isMissing, within } from "../../../shared/fs.ts";
 import { isJsonObject, type JsonObject, type JsonValue } from "../../../shared/json.ts";
 import type { SessionDocument } from "../../contract/records/records.ts";
 import { encodable } from "../../contract/walk/walk.ts";
@@ -64,6 +64,9 @@ const ZST_SUFFIX = ".zst";
 
 // A UUID's hex digits without its hyphens.
 const UUID_HEX_LENGTH = 32;
+
+// A UUID's width, which a successor's count wraps at.
+const UUID_BITS = 128;
 
 // Codex's parser (uuid-rs `parse_str`) takes a thread id in four spellings, hyphenated, 32 hex digits, `urn:uuid:`
 // and braced, the hex in either case, and matches the URN prefix's lower-case bytes alone; uuidv7's parser takes
@@ -463,16 +466,14 @@ export function rolloutsUnder(roots: readonly string[], depth: RootDepth): Rollo
  */
 export function lineageRootsOf(path: string): LineageRoots {
   const file = resolve(path);
-  for (let dir = dirname(file); dir !== dirname(dir); dir = dirname(dir)) {
-    const name = basename(dir);
-    if (name !== SESSIONS_DIR && name !== ARCHIVED_SESSIONS_DIR) continue;
+  const store = ancestorDirectories(dirname(file)).find((dir) =>
+    [SESSIONS_DIR, ARCHIVED_SESSIONS_DIR].includes(basename(dir)),
+  );
+  if (store === undefined) return { roots: [dirname(file)], depth: "directory" };
 
-    const home = dirname(dir);
+  const home = dirname(store);
 
-    return { roots: [join(home, SESSIONS_DIR), join(home, ARCHIVED_SESSIONS_DIR)], depth: "tree" };
-  }
-
-  return { roots: [dirname(file)], depth: "directory" };
+  return { roots: [join(home, SESSIONS_DIR), join(home, ARCHIVED_SESSIONS_DIR)], depth: "tree" };
 }
 
 // What the home holds that this write cannot stand beside, refused by the file's name before anything is written
@@ -680,10 +681,8 @@ function rolloutIdUnder(
  * file's name.
  */
 function successorRolloutId(threadId: string, position: number): string {
-  const hex = (BigInt(`0x${threadId.replaceAll("-", "")}`) + BigInt(position))
-    .toString(16)
-    .padStart(UUID_HEX_LENGTH, "0")
-    .slice(-UUID_HEX_LENGTH);
+  const counted = BigInt(`0x${UUID.parse(threadId).toHex()}`) + BigInt(position);
+  const hex = BigInt.asUintN(UUID_BITS, counted).toString(16).padStart(UUID_HEX_LENGTH, "0");
 
   return UUID.parse(hex).toString();
 }
