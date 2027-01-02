@@ -30,6 +30,7 @@ import type { SchemaKind } from "../../../atif/schema/position.ts";
 import { hydrate } from "../../../atif/v2/hydrate.ts";
 import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import {
+  AGENT,
   atOrUnder,
   documentKeys,
   EXTENSIONS,
@@ -1289,9 +1290,11 @@ function insidePayload(keys: readonly FieldKey[]): boolean {
 }
 
 // A container the pass's drops would leave empty: a list or record under a step or a header (never the step, the
-// header, or a record list itself) whose every element or own key the pass names. One inside a namespace payload
-// is never such a container: the payload is its reader's own data, and that reader's rule says what an emptied
-// list or record there means, so the drops leave it as it is.
+// header, or a record list itself) whose every element or own key the pass names.
+//
+// Two records are never such a container. One inside a namespace payload: the payload is its reader's own data,
+// and that reader's rule says what an emptied list or record there means. The header's agent record: the schema
+// requires it of every header, every field of it refused or not, so the record stands, emptied, for the next pass.
 function emptiedBy(
   document: AtifTrajectory,
   parent: readonly FieldKey[],
@@ -1299,6 +1302,7 @@ function emptiedBy(
 ): boolean {
   const record = parent[2] === STEPS ? 4 : 3;
   if (parent[0] !== TRAJECTORIES || parent.length <= record || insidePayload(parent)) return false;
+  if (parent.length === 4 && parent[2] === HEADER && parent[3] === AGENT) return false;
 
   const holder = valueAt(document, parent);
   const children: FieldKey[] = [];

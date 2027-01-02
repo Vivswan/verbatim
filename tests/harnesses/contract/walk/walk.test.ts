@@ -762,6 +762,13 @@ test("foldEmptied names the only part, the one argument key, and the last call a
     { path: "agent.version", why: "no field" },
   ];
   expect(foldEmptied(given, whole)).toEqual(whole);
+  // The header's agent record never folds, every field of it named or not: the schema requires it of the header.
+  const agentless: UnsupportedField[] = [
+    { path: "agent.name", why: "a lone surrogate" },
+    { path: "agent.version", why: "no field" },
+    { path: "agent.model", why: "no name" },
+  ];
+  expect(foldEmptied(given, agentless)).toEqual(agentless);
   // The walk's refusal carries the fold: the reduced document holds no empty container.
   const walk = (current: AtifTrajectory): UnsupportedField[] =>
     (current.trajectories[1]?.steps[0]?.content ?? []).flatMap((part, index) =>

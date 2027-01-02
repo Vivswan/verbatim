@@ -12,7 +12,7 @@ import { diffArrays } from "diff";
 import { intersection } from "es-toolkit";
 import { visit } from "tree-visit";
 import { type Blobs, sha256Urn } from "../../../atif/document/blobs.ts";
-import { rootTrajectory } from "../../../atif/document/model.ts";
+import { modelNamed, rootTrajectory } from "../../../atif/document/model.ts";
 import {
   type Action,
   type AtifTrajectory,
@@ -209,8 +209,7 @@ const NO_BLOB =
   "the store holds an attachment by its bytes, and the document carries no blob under its digest";
 const NO_MODEL_NAME =
   "the store spells a model by its name and provider; this one would have no name";
-/** Why the walk names an empty provider's field, which the drop removes and the resolution fills; the request path refuses it by the same words where nothing drops it (underProviders). */
-export const EMPTY_PROVIDER =
+const EMPTY_PROVIDER =
   "the store spells a provider by a word; an empty one is none, so the agent's stands";
 const ZERO_COUNT = "the store's zero is ATIF's absence here; name no count or a positive one";
 const STORE_REASONS = `the store holds a compaction reason of ${COMPACTION_REASONS.join(", ")}; another word would read back changed`;
@@ -710,7 +709,7 @@ function knownMarkers(
 function knownModel(out: Out, model: ModelMetadata | undefined, at: FieldKey[]): void {
   if (model === undefined) return;
 
-  const nameless = model.name === undefined || model.name === "";
+  const nameless = modelNamed(model.name) === undefined;
   const stale = uncarriedValue(model.name) ?? uncarriedValue(model.provider);
   if (nameless || stale !== undefined || allRefused(model, KNOWN.model)) {
     refuseField(out, at, nameless ? NO_MODEL_NAME : (stale ?? ALL_REFUSED));
@@ -775,8 +774,7 @@ function requireModel(step: Step, agent: ModelMetadata | undefined, at: FieldKey
   // A model the walk refuses whole (a name the store would give back changed) is as absent as none.
   const standing = (model: ModelMetadata | undefined): ModelMetadata | undefined =>
     (uncarriedValue(model?.name) ?? uncarriedValue(model?.provider)) ? undefined : model;
-  const spelled = (model: ModelMetadata | undefined): string | undefined =>
-    model?.name === undefined || model.name === "" ? undefined : model.name;
+  const spelled = (model: ModelMetadata | undefined): string | undefined => modelNamed(model?.name);
   const own = standing(step.model);
   const fallback = standing(agent);
   const name = spelled(own) ?? spelled(fallback);

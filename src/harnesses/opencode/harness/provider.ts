@@ -29,6 +29,7 @@ import { Effect, Schema, Stream } from "effect";
 import { attempt, isEqual, mapValues, omit } from "es-toolkit";
 // jsonc-parser by its bare name, for the checkout run under node (src/request/translate.ts says why).
 import { type ParseError, parse as parseJsonc, printParseErrorCode } from "jsonc-parser";
+import { modelNamed } from "../../../atif/document/model.ts";
 import type { ModelMetadata } from "../../../atif/document/records.ts";
 import { CONNECTION_HEADERS } from "../../../recorder/records.ts";
 import { KEY_HEADERS } from "../../../request/records.ts";
@@ -1275,7 +1276,7 @@ export function withProvider(
   const { trajectory } = document;
   let resolved = false;
   const needs = (model: ModelMetadata | undefined): model is ModelMetadata & { name: string } =>
-    model?.name !== undefined && model.name !== "" && model.provider === undefined;
+    model !== undefined && modelNamed(model.name) !== undefined && model.provider === undefined;
   const trajectories = trajectory.trajectories.map((entry, index) => {
     if (!reachable(index)) return entry;
 

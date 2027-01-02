@@ -23,6 +23,8 @@ export const SESSION = "session";
 export const TRAJECTORIES = "trajectories";
 /** A trajectory record's key for its header. */
 export const HEADER = "trajectory";
+/** A trajectory header's key for its agent record, which the schema requires of every header. */
+export const AGENT = "agent";
 /** A trajectory record's key for its steps. */
 export const STEPS = "steps";
 /** A trajectory record's key for its own id. */

@@ -35,6 +35,7 @@ import {
   type SettledRoot,
 } from "../../../../src/harnesses/contract/harness/harness.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
+import { UnsupportedFieldsError } from "../../../../src/harnesses/contract/walk/walk.ts";
 import { projectConfigurationsOf } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import {
@@ -113,11 +114,13 @@ function served(provider: string, model: string, configuration?: Configuration):
   return servedUnder(provider, model, resolution.selected, configuration);
 }
 
-// A document of one root trajectory, and a child, each agent naming `model` as given, with the steps given.
+// A document of one root trajectory, and a child, each agent naming `model` as given, with the steps given; the
+// root's agent named `agentName`.
 function documentOf(
-  root: { readonly name?: string; readonly provider?: string } | undefined,
+  root: ModelMetadata | undefined,
   child?: { readonly name: string; readonly provider?: string },
   steps: readonly Step[] = [],
+  agentName = "example",
 ): SessionDocument {
   const entry = (
     id: string,
@@ -128,7 +131,10 @@ function documentOf(
     trajectory_id: id,
     trajectory: {
       status: "running",
-      agent: { name: "example", ...(model === undefined ? {} : { model }) },
+      agent: {
+        name: parent === undefined ? agentName : "example",
+        ...(model === undefined ? {} : { model }),
+      },
       ...(parent === undefined ? {} : { parent_trajectory_id: parent }),
     },
     steps: parent === undefined ? [...steps] : [],
@@ -326,26 +332,111 @@ test("underProviders resolves the document as the launcher would launch it, refu
       target,
     ),
   ).toThrow('agent.model.provider: no provider entry lists "probe-model"');
-  // The request's model is the root's one source of a provider where it has no agent model at all, so its failed
-  // resolution is refused here, the caller's argument as a usage error naming it (it once was the document's fault
-  // at agent.model.provider, a field the document never had); an agent model lacking its name is left as given,
-  // the walk's to refuse.
+  // The request's model is the root's one source of a provider where it has no agent model and no agent step
+  // lends one (a reply naming its provider lends it), so its failed resolution is refused here, the caller's
+  // argument as a usage error naming it.
   const argued = thrown(() => underProviders(documentOf(undefined), target, given("probe-model")));
   expect(argued).not.toBeInstanceOf(UnwritableDocumentError);
   expect(argued.message).toBe(
     'the model "probe-model" given for the request resolves to no entry a request derives under: no provider entry lists "probe-model"; name the provider the session runs under',
   );
-  expect(
-    rootModel(underProviders(documentOf({ provider: "openai" }), target, given("example-model"))),
-  ).toEqual({ provider: "openai" });
+  // A root agent model the walk refuses whole lends no provider and is settled beside none, whatever else it
+  // carries and however the request's model is spelled: the store's refusal stands, whole, before the settlement.
+  const nameless = "the store spells a model by its name and provider; this one would have no name";
+  const unnamed: ModelMetadata[] = [
+    {},
+    { name: "" },
+    { version: "1" },
+    { provider: "openai" },
+    { name: "", provider: "" },
+    { name: "\ud800", provider: COPILOT_PROVIDER },
+    { name: "\ud800", provider: "" },
+  ];
+  const refusals = unnamed.flatMap((record) => {
+    const saying = documentOf(record, undefined, [
+      {
+        source: "user",
+        model: { name: "mai-code-2#bogus" },
+        content: [{ type: "text", text: "Hi." }],
+      },
+    ]);
+
+    return [own(saying), given("mai-code-2#bogus")].map((model) => {
+      const refused = thrown(() => underProviders(saying, target, model));
+
+      return {
+        record,
+        source: model?.source,
+        class: refused.constructor.name,
+        paths: refused instanceof UnsupportedFieldsError ? refused.paths : undefined,
+      };
+    });
+  });
+  expect(refusals).toEqual(
+    unnamed.flatMap((record) =>
+      (["document", "given"] as const).map((source) => ({
+        record,
+        source,
+        class: "UnsupportedFieldsError",
+        paths: ["agent.model", "steps[0].model"],
+      })),
+    ),
+  );
+  expect(() => underProviders(documentOf({}), target, given("mai-code-2"))).toThrow(
+    `agent.model: ${nameless}`,
+  );
+  // An agent whose every field the walk names (a lone-surrogate name beside a nameless model) keeps its record
+  // through the drops: the refusal is the document's, never a read of a field of nothing.
+  const agentless = thrown(() =>
+    underProviders(
+      documentOf({ provider: "" }, undefined, [], "\ud800"),
+      target,
+      given("mai-code-2"),
+    ),
+  );
+  expect(agentless).toBeInstanceOf(UnsupportedFieldsError);
+  expect(agentless).toMatchObject({ paths: ["agent.model", "agent.name"] });
+  // The refusal is the store's whole, every field at once, as `to` gives it.
+  const compacted = thrown(() =>
+    underProviders(
+      documentOf({ version: "1" }, undefined, [
+        { source: "user", content: [{ type: "text", text: "Hi." }] },
+        {
+          source: "agent",
+          model: { name: "mai-code-2", provider: COPILOT_PROVIDER },
+          content: [{ type: "text", text: "Hello." }],
+          compaction: { trigger: "auto", summary: "Earlier work" },
+        },
+      ]),
+      target,
+    ),
+  );
+  expect(compacted).toBeInstanceOf(UnsupportedFieldsError);
+  expect(compacted).toMatchObject({ paths: ["agent.model", "steps[1].compaction"] });
   // A model naming no provider that no entry lists is its own refusal, here as in the walk.
   expect(() => underProviders(documentOf({ name: "probe-model" }), target)).toThrow(
     'agent.model.provider: no provider entry lists "probe-model"',
   );
-  // A root lending the empty provider is refused at that field, in the walk's words, before any profile is read
-  // (the walk's drop removes the field and the resolution fills it; nothing drops it here).
+  // A root lending the empty provider is refused at that field as the walk's own, class and words, before any
+  // profile is read. The walk runs to its fixed point, as `to` runs it: a name no entry lists under the empty
+  // provider is the document no drop makes writable, the writer's own refusal at the field the drop left.
+  const emptied = thrown(() =>
+    underProviders(documentOf({ name: "mai-code-2", provider: "" }), target),
+  );
+  expect(emptied).toBeInstanceOf(UnsupportedFieldsError);
+  expect(emptied).toMatchObject({
+    fields: [
+      {
+        path: "agent.model.provider",
+        why: "the store spells a provider by a word; an empty one is none, so the agent's stands",
+      },
+    ],
+  });
   expect(() => underProviders(documentOf({ name: "probe-model", provider: "" }), target)).toThrow(
-    "agent.model.provider: the store spells a provider by a word; an empty one is none, so the agent's stands",
+    UnwritableDocumentError,
+  );
+  expect(() => underProviders(documentOf({ name: "probe-model", provider: "" }), target)).toThrow(
+    'agent.model.provider: no provider entry lists "probe-model"',
   );
   expect(() =>
     underProviders(documentOf({ name: "example-model", provider: "example-other" }), target),
@@ -1790,8 +1881,9 @@ test("profileProvider names the identity serving the root's entry: a catalog row
   expect(under({ name: "example-model", provider: "example-gateway" })).toBe(OWN_PROVIDER);
   expect(under({ name: "example-model", provider: OWN_PROVIDER })).toBe(OWN_PROVIDER);
   expect(under({ name: "example-responses-model", provider: "openai" })).toBe("openai");
-  expect(under({ provider: "example-gateway" }, "example-model")).toBe(OWN_PROVIDER);
-  expect(under({ provider: "example-chat" })).toBe("example-chat");
+  expect(under({ name: "claude-opus-5", provider: "example-gateway" }, "example-model")).toBe(
+    OWN_PROVIDER,
+  );
   expect(() => under({ name: "example-model", provider: "example-chat" })).toThrow(
     UnwritableDocumentError,
   );
@@ -2056,9 +2148,8 @@ test("a settled model is refused at the record that spelled it through the reduc
   );
 
   // A named model under the empty provider, the agent's own or an agent step's lending the root its provider:
-  // without the drop, refused at that field in the walk's words before any profile is read (it once left the root
-  // providerless and the settled model unvalidated); with the drop, the walk removes the field, the resolution
-  // fills it, and the settled variant is refused at its name.
+  // without the drop, the store's refusal at that field, class and words, before any profile is read; with the
+  // drop, the walk removes the field, the resolution fills it, and the settled variant is refused at its name.
   const emptied = documentOf({ name: "mai-code-2#bogus", provider: "" }, undefined, [said()]);
   const lending = documentOf(undefined, undefined, [
     said(),
@@ -2067,12 +2158,36 @@ test("a settled model is refused at the record that spelled it through the reduc
   ]);
   const emptyField =
     "the store spells a provider by a word; an empty one is none, so the agent's stands";
-  const bogus =
-    '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus';
+  const variantUnserved =
+    "is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus";
+  const bogus = `"mai-code-2#bogus" ${variantUnserved}`;
+  expect(resolution(emptied, false)).toThrow(UnsupportedFieldsError);
   expect(resolution(emptied, false)).toThrow(`agent.model.provider: ${emptyField}`);
   expect(resolution(emptied, true)).toThrow(`agent.model.name: ${bogus}`);
+  expect(resolution(lending, false)).toThrow(UnsupportedFieldsError);
   expect(resolution(lending, false)).toThrow(`steps[1].model.provider: ${emptyField}`);
   expect(resolution(lending, true)).toThrow(`steps[2].model.name: ${bogus}`);
+
+  // An agent model lacking its name, whatever else it carries: without the drop, the store's refusal at its record
+  // before the settlement; with the drop, the record goes and the settled model is refused at the step that
+  // spelled it, a caller's as the argument.
+  const nameless = "the store spells a model by its name and provider; this one would have no name";
+  for (const record of [{}, { name: "" }, { version: "1" }]) {
+    const unnamed = documentOf(record, undefined, [said({ name: "mai-code-2#bogus" })]);
+    expect(resolution(unnamed, false)).toThrow(UnsupportedFieldsError);
+    expect(resolution(unnamed, false)).toThrow(`agent.model: ${nameless}`);
+    expect(resolution(unnamed, true)).toThrow(UnwritableDocumentError);
+    expect(resolution(unnamed, true)).toThrow(`steps[0].model.name: ${bogus}`);
+
+    const bare = documentOf(record, undefined, [said()]);
+    expect(resolution(bare, false, given("mai-code-2#bogus"))).toThrow(UnsupportedFieldsError);
+    expect(resolution(bare, false, given("mai-code-2#bogus"))).toThrow(`agent.model: ${nameless}`);
+    const dropped = thrown(resolution(bare, true, given("mai-code-2#bogus")));
+    expect(dropped).not.toBeInstanceOf(UnwritableDocumentError);
+    expect(dropped.message).toBe(
+      `the model "mai-code-2#bogus" given for the request ${variantUnserved}`,
+    );
+  }
 
   // A caller's model no entry lists is the argument's usage error, never the document's fault at a field it
   // never had; the unknown-model-xyz refusals above are the document's own, at their records.

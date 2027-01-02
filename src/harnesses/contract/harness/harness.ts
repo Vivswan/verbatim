@@ -396,8 +396,11 @@ export interface SessionStore {
    * `target.tree`, where the caller knows it, is the directory its workspace is laid in, so a project file the
    * harness would load over the launch's pin is refused there.
    *
-   * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, an empty provider, or the
-   *   root's provider is one the launcher cannot launch under; the document's own model as `refusedProvider` says
+   * @throws {UnsupportedFieldsError} the store's refusal, whole, where its walk names the root's agent model or the
+   *   record lending the root its provider and nothing dropped it: no provider is read off such a record
+   * @throws {UnwritableDocumentError} a model naming no provider that no entry lists, or the root's provider is
+   *   one the launcher cannot launch under; the document's own model as `refusedProvider` says; the walk's own
+   *   on the document as given
    * @throws {Error} the caller's `model` as `refusedProvider` says
    */
   underProviders?(

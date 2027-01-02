@@ -56,7 +56,12 @@ import {
   callerText,
 } from "../../../src/api/request/request.ts";
 import { modelOf, rootTrajectory, stepIdAt } from "../../../src/atif/document/model.ts";
-import type { AtifTrajectory, ContentPart, Step } from "../../../src/atif/document/records.ts";
+import type {
+  AtifTrajectory,
+  ContentPart,
+  ModelMetadata,
+  Step,
+} from "../../../src/atif/document/records.ts";
 import { readAtifFile } from "../../../src/atif/v2/read.ts";
 import { writeAtifFile } from "../../../src/atif/v2/write.ts";
 import { harness as claudeCodeHarness } from "../../../src/harnesses/claude-code/harness/harness.ts";
@@ -1451,13 +1456,14 @@ test("a variant the row lacks is refused at the field that spelled it, with the 
   );
 });
 
-// A root whose only model is a user step's lent no provider, so nothing validated the settled model and the request
-// went on to fetch the binary. The controls: each refusal comes before the profile is read, in the test's own empty
-// cache against a closed registry (a read that went ahead fails on the fetch); each names the record that spelled
-// the model, a caller's model the argument.
+// The settled model is validated before the profile is read, whatever record spelled it: a user step's name, the
+// argument, or none beside an agent model the walk refuses. The controls: the test's own empty cache against a
+// closed registry (a read that went ahead fails on the fetch), and each refusal at the record that spelled the
+// model, a caller's model the argument.
 //
-// An empty provider is the walk's field: refused there without the drop; dropped, filled by the resolution, and
-// the variant refused at the name with it.
+// An empty provider and a nameless agent model are the walk's fields: refused as such without the drop, the drop's
+// hint with them; dropped, the resolution fills the provider or settles the request's model, and the variant is
+// refused at the name that spelled it.
 test("a root whose only model is a user step's is validated under the provider that step's name resolves to before the profile is read, with the drop and without; the refusals name that step, a caller's model the argument", async () => {
   using cache = cacheScope();
   const registry = await unreachableRegistry();
@@ -1466,19 +1472,23 @@ test("a root whose only model is a user step's is validated under the provider t
   const spelled = async (
     name: string,
     steps: Parameters<typeof document>[1],
-    model?: { readonly name: string; readonly provider: string },
-  ) => {
-    const atif = join(fx.work, `${name}.atif.jsonl`);
-    const agent = {
+    model?: ModelMetadata,
+    header: { readonly name: string; readonly version?: string } = {
       name: "verbatim-probe",
       version: "0",
-      ...(model === undefined ? {} : { model }),
-    };
-    const trajectory = setInUnsafe(
-      document(name, steps),
-      ["trajectories", 0, "trajectory", "agent"],
-      agent,
+    },
+  ) => {
+    const atif = join(fx.work, `${name}.atif.jsonl`);
+    const agent = { ...header, ...(model === undefined ? {} : { model }) };
+    // The store has no field for a user step's end time, and the refusals pinned here name the document's own
+    // fields, so the helper's stamp goes.
+    const built = document(name, steps);
+    const untimed = setInUnsafe(
+      built,
+      ["trajectories", 0, "steps"],
+      (built.trajectories[0]?.steps ?? []).map((step) => omit(step, ["end_time"])),
     );
+    const trajectory = setInUnsafe(untimed, ["trajectories", 0, "trajectory", "agent"], agent);
     await writeFile(atif, atifText(trajectory));
 
     return atif;
@@ -1505,8 +1515,18 @@ test("a root whose only model is a user step's is validated under the provider t
     await expect(refusal).rejects.toBeInstanceOf(UnwritableDocumentError);
     await expect(refusal).rejects.toMatchObject(expected);
   };
+  const unsupported = async (
+    refusal: Promise<unknown>,
+    fields: readonly { path: string; why?: string }[],
+  ) => {
+    await expect(refusal).rejects.toBeInstanceOf(UnsupportedFieldsError);
+    await expect(refusal).rejects.toMatchObject({ fields });
+  };
   const noProfile =
     "the session runs under kitani, which opencode builds no profile under; the request has no shape to derive";
+  const variantUnserved =
+    "is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus";
+  const bogus = `"mai-code-2#bogus" ${variantUnserved}`;
 
   const variant = await spelled("step-variant", [naming("mai-code-2#bogus")]);
   const identity = await spelled("step-identity", [naming("google/gemma-4-12b-it")]);
@@ -1521,7 +1541,7 @@ test("a root whose only model is a user step's is validated under the provider t
   for (const dropUnsupported of [false, true]) {
     await rejected(refused(variant, { dropUnsupported }), {
       path: "steps[0].model.name",
-      why: '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+      why: bogus,
     });
     await rejected(refused(identity, { dropUnsupported }), {
       path: "steps[0].model.provider",
@@ -1533,20 +1553,92 @@ test("a root whose only model is a user step's is validated under the provider t
     });
   }
 
-  await rejected(refused(emptied, { dropUnsupported: false }), {
-    path: "agent.model.provider",
-    why: "the store spells a provider by a word; an empty one is none, so the agent's stands",
+  const nameless = {
+    path: "agent.model",
+    why: "the store spells a model by its name and provider; this one would have no name",
+  };
+  const unnamed = await spelled("agent-unnamed", [naming("mai-code-2#bogus")], { version: "1" });
+  await unsupported(refused(unnamed, { dropUnsupported: false }), [
+    nameless,
+    { path: "steps[0].model" },
+  ]);
+  await rejected(refused(unnamed, { dropUnsupported: true }), {
+    path: "steps[0].model.name",
+    why: bogus,
   });
+  const unnamedBare = await spelled("agent-unnamed-bare", [userStep("Hi.")], { version: "1" });
+  await unsupported(refused(unnamedBare, { dropUnsupported: false, model: "mai-code-2#bogus" }), [
+    nameless,
+  ]);
+  const unnamedArgued = refused(unnamedBare, { dropUnsupported: true, model: "mai-code-2#bogus" });
+  await expect(unnamedArgued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
+  await expect(unnamedArgued).rejects.toThrow(
+    `the model "mai-code-2#bogus" given for the request ${variantUnserved}`,
+  );
+  // The refusal is the store's whole, every field at once; dropped, the reply lends the root its provider and the
+  // settled variant is refused at the step that spelled it.
+  const compacted = await spelled(
+    "agent-unnamed-compacted",
+    [
+      {
+        source: "agent",
+        model: { name: "mai-code-2", provider: "github-copilot" },
+        content: [{ type: "text", text: "Hello." }],
+        compaction: { trigger: "auto", summary: "Earlier work" },
+      },
+      naming("mai-code-2#bogus"),
+    ],
+    { version: "1" },
+  );
+  await unsupported(refused(compacted, { dropUnsupported: false }), [
+    { path: "agent.model" },
+    { path: "steps[0].compaction" },
+    { path: "steps[1].model" },
+  ]);
+  await rejected(refused(compacted, { dropUnsupported: true }), {
+    path: "steps[1].model.name",
+    why: bogus,
+  });
+  // A root agent model the walk refuses whole for another reason lends no provider either: a name no encoding
+  // gives back as given, under a provider the catalog carries, with a served model as the argument.
+  const surrogate = await spelled("agent-surrogate", [userStep("Hi.")], {
+    name: "\ud800",
+    provider: "openai",
+  });
+  await unsupported(refused(surrogate, { dropUnsupported: false, model: "mai-code-2" }), [
+    { path: "agent.model" },
+  ]);
+  // An agent whose every field the walk names keeps its record through the drops, so the refusal is the
+  // document's, never a read of a field of nothing.
+  const agentless = await spelled(
+    "agent-agentless",
+    [userStep("Hi.")],
+    { provider: "" },
+    {
+      name: "\ud800",
+    },
+  );
+  await unsupported(refused(agentless, { dropUnsupported: false, model: "mai-code-2" }), [
+    { path: "agent.model" },
+    { path: "agent.name" },
+  ]);
+
+  await unsupported(refused(emptied, { dropUnsupported: false }), [
+    {
+      path: "agent.model.provider",
+      why: "the store spells a provider by a word; an empty one is none, so the agent's stands",
+    },
+  ]);
   await rejected(refused(emptied, { dropUnsupported: true }), {
     path: "agent.model.name",
-    why: '"mai-code-2#bogus" is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    why: bogus,
   });
 
   const named = await spelled("step-named", [naming("mai-code-2")]);
   const argued = refused(named, { dropUnsupported: false, model: "mai-code-2#bogus" });
   await expect(argued).rejects.not.toBeInstanceOf(UnwritableDocumentError);
   await expect(argued).rejects.toThrow(
-    'the model "mai-code-2#bogus" given for the request is no selection the github-copilot entry serves: Variant unavailable for github-copilot/mai-code-2: bogus',
+    `the model "mai-code-2#bogus" given for the request ${variantUnserved}`,
   );
   const bare = await spelled("step-bare", [userStep("Hi.")]);
   const unlisted = refused(bare, { dropUnsupported: true, model: "unknown-model-xyz" });

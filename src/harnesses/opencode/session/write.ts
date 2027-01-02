@@ -32,7 +32,7 @@ import { Session } from "@opencode/schema/session";
 import { setIn } from "@thi.ng/paths";
 import { Effect } from "effect";
 import { omit } from "es-toolkit";
-import { rootModelProvider } from "../../../atif/document/model.ts";
+import { type RootProvider, rootModelProvider } from "../../../atif/document/model.ts";
 import type {
   Action,
   AtifTrajectory,
@@ -61,8 +61,14 @@ import type {
   SessionFiles,
   SessionTarget,
 } from "../../contract/records/records.ts";
-import { rootIndex, trajectoryKeys } from "../../contract/walk/paths.ts";
-import { admit as admitWalk, RECORD_KEYS, storeSession } from "../../contract/walk/walk.ts";
+import { pathUnder, rootIndex, trajectoryKeys } from "../../contract/walk/paths.ts";
+import {
+  admit as admitWalk,
+  RECORD_KEYS,
+  refusalOf,
+  storeSession,
+  type UnsupportedFieldsError,
+} from "../../contract/walk/walk.ts";
 import {
   GitUnmodelled,
   type ProjectRoot,
@@ -110,7 +116,7 @@ import {
 import { runEnvironmentOf } from "../launch/launch.ts";
 import { hostProjectId } from "../launch/project.ts";
 import { isMessageModel } from "../store/record-schema.ts";
-import { admission, EMPTY_PROVIDER, reachable } from "../walk/walk.ts";
+import { admission, reachable, unsupportedFields } from "../walk/walk.ts";
 import type {
   AdmittedAgentStep,
   AdmittedAttachment,
@@ -130,6 +136,8 @@ const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvw
 const ID_TAIL_LENGTH = 14;
 const ID_TIME_BYTES = 6;
 const SESSION_ID_PREFIX = "ses_";
+// The root's agent model record as the walk and rootModelProvider spell it, bare for the root.
+const ROOT_AGENT_MODEL = fieldPath("agent", "model");
 // The raw finish the harness records beside each of its finish words, where it differs.
 const RAW_FINISH: ReadonlyMap<string, string> = new Map([
   ["stop", "end_turn"],
@@ -1447,6 +1455,17 @@ function settledProvider(model: RequestModel, configuration: Configuration | und
   return resolution.provider;
 }
 
+// Whether the walk's refusal names the root's agent model, or the record lending the root its provider, whole or
+// by a field: no provider is read off such a record, and the request's model is settled beside none.
+function namesRootModel(
+  refusal: UnsupportedFieldsError,
+  recorded: RootProvider | undefined,
+): boolean {
+  const holders = recorded === undefined ? [ROOT_AGENT_MODEL] : [ROOT_AGENT_MODEL, recorded.holder];
+
+  return refusal.paths.some((path) => holders.some((holder) => pathUnder(path, holder)));
+}
+
 /**
  * The document with its trajectories under the providers the store writes them under, as the launcher would
  * launch it, and the root's provider with its source: every walked trajectory resolved as the writer resolves it
@@ -1455,9 +1474,12 @@ function settledProvider(model: RequestModel, configuration: Configuration | und
  *
  * A workspace whose project file sets any key but `$schema` is refused before any of it.
  *
- * @throws as `withProvider` and `settledProvider`; as `refusedProvider` from the root's source: the root lends the
- *   empty provider (the walk's field, which the drop removes), or a provider the launcher cannot launch under (an
- *   entry neither the catalog nor the configuration carries, so no package picks its wire)
+ * @throws {UnsupportedFieldsError} the store's refusal, whole (refusalOf), where the walk names the root's agent
+ *   model or the record lending the root its provider and nothing dropped it
+ * @throws {UnwritableDocumentError} as the walk throws it on the document as given
+ * @throws as `withProvider` and `settledProvider`; as `refusedProvider` from the root's source: a provider the
+ *   launcher cannot launch under (an entry neither the catalog nor the configuration carries, so no package picks
+ *   its wire)
  * @throws {Error} as `refuseProjectOverrides`
  */
 export function underProviders(
@@ -1479,24 +1501,19 @@ export function underProviders(
   // is that model's own refusal, here and in the walk alike, and no provider is read off another response for it.
   const { walked } = reachable(document.trajectory);
   let resolved = withProvider(document, configuration, (index) => walked.has(index));
-  let root = recordedRoot(rootModelProvider(resolved.trajectory));
-  // The walk names an empty provider as a field its drop removes, the resolution then filling it; where nothing
-  // drops it, the root lends no provider to validate under, so it is refused by the walk's words before any
-  // profile is read, at the field the walk names.
-  if (root !== undefined && root.provider === "") {
-    throw refusedProvider(HARNESS_NAME, root.source, EMPTY_PROVIDER);
-  }
+  // A provider is read off a model record the walk admits alone. Where the walk names the root's agent model or
+  // the record lending the root its provider, whole or by a field, the store's refusal stands whole before any
+  // profile is read, every field at once, as `to` gives it.
+  const recorded = rootModelProvider(resolved.trajectory);
+  const refusal = refusalOf(HARNESS_NAME, resolved.trajectory, (reduced) =>
+    unsupportedFields(reduced, document.blobs, configuration),
+  );
+  if (refusal !== undefined && namesRootModel(refusal, recorded)) throw refusal;
 
-  const entry = resolved.trajectory.trajectories[rootAt];
-  // A root with no agent model and no agent step lending a provider runs under the request's model: a step of
-  // another source naming a model lends none, so its name is settled and validated like the argument's. An agent
-  // model lacking its name is left to the walk's refusal.
-  if (
-    entry !== undefined &&
-    entry.trajectory.agent.model === undefined &&
-    root === undefined &&
-    model !== undefined
-  ) {
+  let root = recordedRoot(recorded);
+  // A root lending no provider runs under the request's model: a step of another source naming a model lends
+  // none, so its name is settled and validated like the argument's.
+  if (root === undefined && model !== undefined) {
     const provider = settledProvider(model, configuration);
     resolved = setIn(
       resolved,

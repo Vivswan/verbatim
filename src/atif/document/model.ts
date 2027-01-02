@@ -102,8 +102,8 @@ export function rootModelProvider(trajectory: AtifTrajectory): RootProvider | un
   return { provider, holder, path: `${holder}.provider` };
 }
 
-// A name the schema admits that names nothing.
-function modelNamed(name: string | undefined): string | undefined {
+/** The name a model record names, none for an absent name or the empty one the schema admits: the one reading of a name the request settles from, the provider resolves for, and a store's walk refuses a nameless record by. */
+export function modelNamed(name: string | undefined): string | undefined {
   return name === "" ? undefined : name;
 }
 
