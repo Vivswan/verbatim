@@ -1145,33 +1145,59 @@ test("a step with any of its times respelled to its own instant is written from 
   });
 });
 
-test("a tool's arguments are the tool's JSON: an extensions key and a plainly spelled time inside them are stored as the object's own compact JSON and read back", async () => {
-  const profile = profileFixture();
-  await withScratch(async (dir) => {
-    const document = await readTrajectory(fixtureDb(dir));
-    const opaque = {
+// agy's own store holds a call's arguments as Go marshals them (GAPS messages), so a written conversation's column
+// reads as agy's own: an object already in byte order with none of the five characters (an extensions key and a
+// plainly spelled time inside it stay the tool's own JSON) spells as JSON.stringify would, one with nested unsorted
+// keys and the five characters does not; either reads back as given.
+test.each([
+  [
+    "keys in byte order, an extensions key and a time inside",
+    {
       command: "ls",
       extensions: { "com.example": { kept: true } },
       start_time: "2026-01-01T00:00:00Z",
-    };
-    const edited = withSteps(document, (steps) => {
-      const planner = steps[1] as Step;
-      const [action, ...more] = planner.actions ?? [];
-      if (action === undefined) throw new Error("the fixture's second step has no action");
-      steps[1] = { ...planner, actions: [{ ...action, arguments: opaque }, ...more] };
+    },
+    '{"command":"ls","extensions":{"com.example":{"kept":true}},"start_time":"2026-01-01T00:00:00Z"}',
+  ],
+  [
+    "nested unsorted keys and the five characters",
+    {
+      path: "notes.txt & more",
+      old: { z: 1, a: "<beta>", rows: { "10": "a", "2": "b" } },
+      new: "beta\ngamma\u2028\u2029",
+      "\uff5e": "wide",
+      "\u{1f600}": "emoji",
+    },
+    '{"new":"beta\\ngamma\\u2028\\u2029","old":{"a":"\\u003cbeta\\u003e","rows":{"10":"a","2":"b"},"z":1},"path":"notes.txt \\u0026 more","\uff5e":"wide","\u{1f600}":"emoji"}',
+  ],
+])(
+  "a call's arguments are stored as agy's Go marshals them and read back as given: %s",
+  async (_case, arguments_, stored) => {
+    const profile = profileFixture();
+    await withScratch(async (dir) => {
+      const document = await readTrajectory(fixtureDb(dir));
+      const edited = withSteps(document, (steps) => {
+        const planner = steps[1] as Step;
+        const [action, ...more] = planner.actions ?? [];
+        if (action === undefined) throw new Error("the fixture's second step has no action");
+        steps[1] = { ...planner, actions: [{ ...action, arguments: arguments_ }, ...more] };
 
-      return steps;
+        return steps;
+      });
+
+      const written = await writeTrajectory(edited, profile, placedAt(dir, WORKSPACE));
+      const conversation = readConversation(written.paths[0] as string);
+      const back = await readTrajectory(written.paths[0] as string);
+
+      expect(conversation.steps[1]?.payload.planner_response?.tool_calls?.[0]?.arguments_json).toBe(
+        stored,
+      );
+      expect(back.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.arguments).toEqual(
+        arguments_,
+      );
     });
-
-    const written = await writeTrajectory(edited, profile, placedAt(dir, WORKSPACE));
-    const stored = readConversation(written.paths[0] as string).steps[1]?.payload.planner_response;
-    const back = await readTrajectory(written.paths[0] as string);
-
-    // The stored text is the object's compact JSON, nothing inside it respelled or dropped.
-    expect(stored?.tool_calls?.[0]?.arguments_json).toBe(JSON.stringify(opaque));
-    expect(back.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.arguments).toEqual(opaque);
-  });
-});
+  },
+);
 
 // The fixture's first call and its result, the result stored `copies` more times right after it: the reader folds
 // one into the call and gives each copy as a step of its own.

@@ -44,7 +44,7 @@ import {
 import type { AdmittedAction, AdmittedStep, RecordedStep } from "./admitted.ts";
 import { modelNameOf, stepNamesOf } from "./read.ts";
 import { capturedOf, type Kept, unchangedSinceRead } from "./retained.ts";
-import { blobToBase64, ran, reasoningOf, tokensOf } from "./util.ts";
+import { blobToBase64, goMarshaled, ran, reasoningOf, tokensOf } from "./util.ts";
 
 /** What a rendering read for its places alone (the walk's read-back, the derive) stamps: any identity, since the comparison sets it aside. */
 export const RENDERING_IDENTITY = {
@@ -101,10 +101,11 @@ interface Built {
   readonly error?: Fields;
 }
 
-// A call without arguments stays without the JSON text; `{}` is kept as `{}`.
+// A call without arguments stays without the JSON text; `{}` is kept as `{}`; the text is spelled as agy's own
+// store holds it.
 function toolCallOf(action: Action): ActionCall {
   const call: Mutable<ActionCall> = { id: action.action_id, name: action.name };
-  if (action.arguments !== undefined) call.arguments_json = JSON.stringify(action.arguments);
+  if (action.arguments !== undefined) call.arguments_json = goMarshaled(action.arguments);
 
   return call;
 }

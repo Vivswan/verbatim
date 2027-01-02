@@ -6,10 +6,7 @@
 // names the step it renders.
 
 import { format, fromUnixTime } from "date-fns";
-import { Record } from "effect";
 import { uniqBy } from "es-toolkit";
-import stableStringify from "json-stable-stringify";
-import { transform } from "neotraverse/safe";
 import { stepIdAt, UnwritableDocumentError } from "../../../atif/document/model.ts";
 import type { Action, Step } from "../../../atif/document/records.ts";
 import { verbatimExtension } from "../../../atif/document/records.ts";
@@ -26,13 +23,7 @@ import {
   withExtras,
 } from "../../../request/records.ts";
 import { joinedText, type StampedText, stampedPart, stampedText } from "../../../request/util.ts";
-import {
-  byUtf8Bytes,
-  type FieldKey,
-  fieldPath,
-  isJsonObject,
-  type JsonObject,
-} from "../../../shared/json.ts";
+import { type FieldKey, fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { RECORD_KEYS } from "../../contract/walk/walk.ts";
 import {
   HARNESS_NAME,
@@ -51,6 +42,7 @@ import {
   type WrittenResult,
   writtenResultsOf,
 } from "../session/retained.ts";
+import { goMarshaled, toWellFormedJson } from "../session/util.ts";
 
 const SYSTEM_MESSAGE_PREAMBLE =
   "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n";
@@ -142,9 +134,6 @@ const BYTE_COUNT = /^(?:0|[1-9]\d*)$/;
 const MENTIONS_HEADER =
   "\nThe user has mentioned some items in the form @[ITEM]. Here is extra information about the items that were mentioned by the user, in the order that they appear:\n\n";
 const SLASH_COMMAND_ITEM = "slash_command";
-
-// What Go's encoding/json escapes beyond JSON's own set: the HTML characters, and the two line separators.
-const GO_ESCAPED = /[<>&\u2028\u2029]/g;
 
 /**
  * A time the derive writes into a message: the session's own, replayed as agy replays a stored step's, or the
@@ -662,45 +651,6 @@ function refuseCanceled(written: WrittenStep): void {
 
   throw new Error(
     `background task ${task.id} was canceled, and agy delivers its queued cancel message on the next turn from the brain folder's queue, which the store does not carry; neither the derive nor a live run of the written conversation sends it`,
-  );
-}
-
-// Go's Unmarshal reads an escaped lone surrogate as U+FFFD, in a key as in a value, and Marshal writes that rune
-// raw, as the stringify writes the literal toWellFormed gives. Marshal's own spelling of an invalid UTF-8 byte,
-// the six characters `\ufffd`, has no input here: a call's arguments travel as escaped JSON text, and a result
-// text the wire's UTF-8 cannot carry is refused before the derive (walk/walk.ts).
-function toWellFormedJson(value: JsonObject): JsonObject {
-  return transform(value, (node, edit) => {
-    if (typeof node.value === "string") return edit.replace(node.value.toWellFormed());
-    if (!isJsonObject(node.value)) return undefined;
-
-    // A key is its parent's to rewrite, so the object is replaced whole, the later of two keys meeting on one
-    // spelling winning as it does in Go.
-    const renamed = Record.mapKeys(node.value, (key) => key.toWellFormed());
-
-    return edit.replace(renamed, { descend: true });
-  });
-}
-
-// A well-formed JSON object (`toWellFormedJson`) as agy's Go marshals it: keys in UTF-8 byte order at every level,
-// compact, `&`, `<`, `>`, U+2028 and U+2029 as `\u` escapes (measured on 1.6.5 on a call's arguments against a
-// store agy wrote and a hand-authored text, and on 1.6.5 and 1.6.6 on a tool message's body). The order and the
-// escapes are Go's alone, so the comparator and the escape ride on json-stable-stringify. A JSON.rawJSON literal
-// it would spell as the object `{"rawJSON":"..."}`; the values arrive through JSON.parse and the store alone, so
-// none reaches it.
-function goMarshaled(wellFormed: JsonObject): string {
-  const text = stableStringify(wellFormed, { cmp: (a, b) => byUtf8Bytes(a.key, b.key) }) ?? "{}";
-
-  // @tanstack/router-core's escapeHtml makes the same five replacements on serialized text, as a router's helper
-  // for embedding JSON in its own HTML, a contract that follows its rendering. This pass follows Go's encode.go.
-  // The guard is the fence's live-versus-derived comparison in the profile build, repeated by the nightly at
-  // `latest` before each pin bump:
-  //   escapes     the probe's `run_command` summary carries the five characters, so every build reads them all
-  //   key order   the writer's suite authors `edit_file` keys unsorted, so a dropped sort shows
-  //   comparator  past ASCII it is the derive test's (U+FF5E before U+1F600)
-  return text.replace(
-    GO_ESCAPED,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
   );
 }
 
