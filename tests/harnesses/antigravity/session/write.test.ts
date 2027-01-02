@@ -607,7 +607,18 @@ test("a document with more than one trajectory refuses every record past the roo
     );
 
     expect(error).toBeInstanceOf(UnsupportedFieldsError);
-    expect((error as UnsupportedFieldsError).paths).toContain("trajectories[1]");
+    // Every record past the root by its path, with the extension and session fields the store has no home for,
+    // in document order; an extensions container its one refused key empties is named whole, as the fold leaves it.
+    expect((error as UnsupportedFieldsError).paths).toEqual([
+      "extensions",
+      "steps[0].extensions",
+      "steps[1].extensions",
+      "steps[1].actions[0].canonical",
+      "steps[1].actions[0].extensions",
+      "trajectories[1]",
+      "sessions[0].session.end_time",
+      "sessions[0].session.final_metrics",
+    ]);
     expect(existsSync(home)).toBe(false);
   });
 });
@@ -1134,7 +1145,7 @@ test("a step with any of its times respelled to its own instant is written from 
   });
 });
 
-test("a tool's arguments are the tool's JSON: an extensions key and a plainly spelled time inside them survive byte for byte", async () => {
+test("a tool's arguments are the tool's JSON: an extensions key and a plainly spelled time inside them are stored as the object's own compact JSON and read back", async () => {
   const profile = profileFixture();
   await withScratch(async (dir) => {
     const document = await readTrajectory(fixtureDb(dir));
@@ -1153,8 +1164,11 @@ test("a tool's arguments are the tool's JSON: an extensions key and a plainly sp
     });
 
     const written = await writeTrajectory(edited, profile, placedAt(dir, WORKSPACE));
+    const stored = readConversation(written.paths[0] as string).steps[1]?.payload.planner_response;
     const back = await readTrajectory(written.paths[0] as string);
 
+    // The stored text is the object's compact JSON, nothing inside it respelled or dropped.
+    expect(stored?.tool_calls?.[0]?.arguments_json).toBe(JSON.stringify(opaque));
     expect(back.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.arguments).toEqual(opaque);
   });
 });
@@ -1616,9 +1630,12 @@ test("a tool step read as a step of its own writes back as that one step unchang
     const document = await readTrajectory(source);
 
     const same = await writeTrajectory(document, profile, placedAt(join(dir, "a"), WORKSPACE));
-    expect(
-      readConversation(same.paths[0] as string).steps.map((step) => step.payload.type),
-    ).toEqual(orphan.steps.map((step) => step.payload.type));
+    const retained = readConversation(same.paths[0] as string);
+    // Every payload whole, the renewed stamp aside, and every column: the orphan's record among them.
+    expect(unstamped(retained)).toEqual(unstamped(orphan));
+    expect(retained.steps.map((step) => step.columns)).toEqual(
+      orphan.steps.map((step) => step.columns),
+    );
 
     const [trajectory] = document.trajectory.trajectories;
     const steps = [...(trajectory?.steps ?? [])];
@@ -1699,14 +1716,18 @@ test("a step of a kind the reader never renders writes back unchanged, and refus
       metadata: { created_at: { seconds: "1767225800" }, source: "CORTEX_STEP_SOURCE_MODEL" },
     },
   };
+  const stored = { ...fixture, steps: [...fixture.steps, opaque] };
   await withScratch(async (dir) => {
     const source = join(dir, "opaque.db");
-    writeConversation(source, { ...fixture, steps: [...fixture.steps, opaque] });
+    writeConversation(source, stored);
     const document = await readTrajectory(source);
 
     const same = await writeTrajectory(document, profile, placedAt(join(dir, "a"), WORKSPACE));
-    expect(readConversation(same.paths[0] as string).steps.at(-1)?.payload.type).toBe(
-      "CORTEX_STEP_TYPE_GIT_COMMIT",
+    const retained = readConversation(same.paths[0] as string);
+    // Every payload whole, the renewed stamp aside, and every column: the opaque step's record among them.
+    expect(unstamped(retained)).toEqual(unstamped(stored));
+    expect(retained.steps.map((step) => step.columns)).toEqual(
+      stored.steps.map((step) => step.columns),
     );
 
     const [trajectory] = document.trajectory.trajectories;
