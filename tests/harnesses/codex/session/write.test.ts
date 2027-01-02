@@ -768,7 +768,8 @@ test("a part appended to a read message changes that message: its identity stays
   });
 });
 
-test("an edited reasoning text renders from the text; an unchanged one keeps the summary list as it was", async () => {
+// An unchanged reasoning item goes back as read, which the byte comparison over the reasoning fixtures above pins.
+test("an edited reasoning text renders from the text, the kept encrypted content beside it", async () => {
   const document = await readFixtureDocument("reasoning-and-custom-tool.jsonl");
   const edited = replacing(document, 3, (step) => ({
     ...step,
