@@ -9,8 +9,14 @@
 # A job acts on the repository's current state, idempotently, never on "what this commit changed" or "the newest
 # commit".
 #
-# A concurrency group on a job is keyed per commit (inputs.sha), since a shared lane replaces the pending run and
-# the release leg needs this hook.
+# The catalog measures main's newest tip. Its lane is keyed by the branch and cancels the run in progress, and the
+# pins job reads the branch first so a commit main has already passed takes no lane (the lane is ordered by arrival,
+# not by landing). A cancelled or skipped catalog saves no proof, so the pins content is built again on the next
+# green push.
+#
+# A release-please merge, told by the squash subject release-please writes ("chore(main): release ..."), keys a lane
+# of its own by the commit and skips the tip read: ci.yml's release job mints the tag only once this hook is green on
+# it. An exact pins hit skips its catalog as any other's.
 
 name: Post Green
 
@@ -38,6 +44,8 @@ jobs:
     outputs:
       proved: ${{ steps.proved.outputs.cache-hit }}
       key: ${{ steps.key.outputs.key }}
+      group: ${{ steps.lane.outputs.group }}
+      run: ${{ steps.lane.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,10 +60,34 @@ jobs:
           path: ${{ runner.temp }}/catalog-proved
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
+      # The catalog's lane (the header's rule) and whether this run takes it: a release merge its own, by the commit,
+      # whatever the branch's tip; every other commit the branch's, and only while the branch still stands at this
+      # commit.
+      - id: lane
+        env:
+          SHA: ${{ inputs.sha }}
+          REF: ${{ github.ref }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          case "$MESSAGE" in
+            "chore(main): release"*)
+              group=$SHA
+              run=true ;;
+            *)
+              tip=$(git ls-remote --exit-code origin "$REF")
+              group=$REF
+              run=$([ "${tip%%[[:space:]]*}" = "$SHA" ] && echo true || echo false) ;;
+          esac
+          printf 'group=%s\nrun=%s\n' "$group" "$run" >> "$GITHUB_OUTPUT"
 
+  # The prefix is a literal: github.workflow names the caller inside a called workflow, and on a release merge the
+  # commit-keyed group would then be the lane the calling run itself holds.
   catalog:
     needs: [pins]
-    if: needs.pins.outputs.proved != 'true'
+    if: needs.pins.outputs.proved != 'true' && needs.pins.outputs.run == 'true'
+    concurrency:
+      group: post-green-catalog-${{ needs.pins.outputs.group }}
+      cancel-in-progress: true
     uses: ./.github/workflows/release-gate.yml
     with:
       catalog: true
