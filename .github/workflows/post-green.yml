@@ -50,6 +50,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.sha }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile
       - id: key
         env:
           PINS: ${{ hashFiles('tests/e2e/release/pins.json') }}
@@ -60,25 +64,13 @@ jobs:
           path: ${{ runner.temp }}/catalog-proved
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
-      # The catalog's lane (the header's rule) and whether this run takes it: a release merge its own, by the commit,
-      # whatever the branch's tip; every other commit the branch's, and only while the branch still stands at this
-      # commit.
+      # The catalog's lane and whether this run takes it, the header's rule, decided by the script.
       - id: lane
         env:
           SHA: ${{ inputs.sha }}
           REF: ${{ github.ref }}
           MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          case "$MESSAGE" in
-            "chore(main): release"*)
-              group=$SHA
-              run=true ;;
-            *)
-              tip=$(git ls-remote --exit-code origin "$REF")
-              group=$REF
-              run=$([ "${tip%%[[:space:]]*}" = "$SHA" ] && echo true || echo false) ;;
-          esac
-          printf 'group=%s\nrun=%s\n' "$group" "$run" >> "$GITHUB_OUTPUT"
+        run: bun scripts/catalog_lane.ts "$SHA" "$REF" "$MESSAGE" >> "$GITHUB_OUTPUT"
 
   # The prefix is a literal: github.workflow names the caller inside a called workflow, and on a release merge the
   # commit-keyed group would then be the lane the calling run itself holds.
