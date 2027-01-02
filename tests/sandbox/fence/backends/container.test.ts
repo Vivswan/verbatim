@@ -4,7 +4,13 @@
 // command, a failed pull passed over, or a missing runtime reported vaguely would each fail a fenced run or reach
 // the registry for nothing.
 import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
-import { mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempDisposableSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetchForFence } from "../../../../src/profile/build/build.ts";
@@ -226,10 +232,20 @@ test("the container prepares the overlay's two directories under the plan's uppe
   using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-release-test-"));
   const upper = join(root.path, "overlay");
+  const tree = join(root.path, "bound");
   const plan: RootPlan = {
     ...OVERLAY,
     workspace: { kind: "overlay", lower: "/srv/checkouts/project", upper },
   };
+
+  // The bound plan's tree and scratch under the same root, so a directory made for it would show there.
+  const bound: RootPlan = {
+    ...PLAN,
+    workspace: { kind: "bind", tree },
+    scratch: join(root.path, "stage"),
+  };
+
+  mkdirSync(tree);
   stubRuntime(bin.path, "docker", { run: 0 });
 
   await onPath(bin.path, async () => {
@@ -241,9 +257,10 @@ test("the container prepares the overlay's two directories under the plan's uppe
     );
 
     const logged = readFileSync(join(bin.path, "docker.log"), "utf8");
-    docker.prepare(PLAN);
-    docker.release(PLAN);
-    expect(readdirSync(root.path)).toEqual(["overlay"]);
+    docker.prepare(bound);
+    docker.release(bound);
+    expect(readdirSync(root.path).sort()).toEqual(["bound", "overlay"]);
+    expect(readdirSync(tree)).toEqual([]);
     expect(readFileSync(join(bin.path, "docker.log"), "utf8")).toBe(logged);
 
     writeFileSync(
