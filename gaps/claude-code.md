@@ -86,7 +86,8 @@ A profile is built under the exact model string a request names (`request --mode
 - `shell-notice` the stopped-task notice for a background shell command (`resume-announcements`) is measured with one command and no unfinished agent per session, so these stay unmeasured, each composed by the assumption named
   - beside an unfinished agent: the agents' one reminder first, then the shells', which the derive's test pins; two or more commands: one reminder per result row in file order; a launch before a compaction boundary: the whole file is read, as for the agents
   - a TaskStop call left without its result row: counted as stopping; the output file's presence: the derive reads no file and says `stopped`
-- `turn-two-text` the cell `after-compaction user turn 2 as one process` under `claude-sonnet-5-6` read once, and not again, the open kind `messages` at the assistant's final text block of turn 1 (`body.messages[14].content[0]`, its `citations` and `text`), not at the user's second turn; what the harness sent there is unmeasured
+- `turn-two-text` the cell `after-compaction user turn 2 as one process` builds exact under `claude-fable-5-1` and `claude-haiku-5-5` at 2.1.358 in the fence (two builds each, the checks without drift); under `claude-sonnet-5-6` the open kind `messages` was read once at turn 1's final text block (`body.messages[14].content[0]`, its `citations` and `text`) and not again, so that reading stands unverified
+  - under fable and haiku that leaf is an assistant `tool_use` block of turn 1 (seven tool calls in six batches), whose final text sits at `body.messages[20].content[0]` with no open row; the budget turn those strings carry after each batch of results (`token-budget`), and `claude-sonnet-5-6` does not, moves the index past the sonnet reading's
 
 ### settled
 
