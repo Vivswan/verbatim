@@ -118,11 +118,12 @@ test("the homes' entries are read once the workspace stands, so a home path that
 // link is what a caller's tree has where a harness's own walk tells a link from a file. An empty directory is laid
 // as its own entry, under parents nothing else lays too, since one made only by what lay under it went missing and
 // a link to it dangled; a read-only file is laid writable by its owner. A copy carries the mode the walk gave it,
-// not its source's, since the walk makes a read-only file writable by its owner.
+// not its source's nor the write's own, since the walk makes a read-only file writable by its owner and keeps an
+// executable's bits.
 test("a laid file is written as its bytes with its mode, a laid copy as its source's bytes with the mode given, a laid link as the link, which a read follows, and a laid directory empty, nested under a home path or behind a link alike", async () => {
   using tmp = tmpdirScope("verbatim-home-test-");
   const blob = Buffer.from([0x89, 0x50, 0xff, 0xfe]);
-  const source = join(tmp.path, "sources", "notes.md");
+  const source = join(tmp.path, "sources", "hook");
   mkdirSync(dirname(source));
   writeFileSync(source, "copied\n");
   chmodSync(source, 0o444);
@@ -142,7 +143,7 @@ test("a laid file is written as its bytes with its mode, a laid copy as its sour
       bytes: Buffer.from("x\n"),
       mode: 0o644,
     },
-    { kind: "copy", root: "workspace", path: "docs/notes.md", from: source, mode: 0o644 },
+    { kind: "copy", root: "workspace", path: "bin/hook", from: source, mode: 0o755 },
     { kind: "link", root: "workspace", path: "CLAUDE.md", link: "AGENTS.md" },
     { kind: "link", root: "workspace", path: "alias", link: "empty" },
     { kind: "directory", root: "workspace", path: "empty" },
@@ -155,8 +156,8 @@ test("a laid file is written as its bytes with its mode, a laid copy as its sour
   expect(statSync(join(home.paths.workspace, "bin", "run")).mode & 0o777).toBe(0o755);
   expect(readFileSync(join(home.paths.workspace, "blob.bin"))).toEqual(blob);
   expect(statSync(join(home.paths.workspace, "blob.bin")).mode & 0o777).toBe(0o600);
-  expect(readFileSync(join(home.paths.workspace, "docs", "notes.md"), "utf8")).toBe("copied\n");
-  expect(statSync(join(home.paths.workspace, "docs", "notes.md")).mode & 0o777).toBe(0o644);
+  expect(readFileSync(join(home.paths.workspace, "bin", "hook"), "utf8")).toBe("copied\n");
+  expect(statSync(join(home.paths.workspace, "bin", "hook")).mode & 0o777).toBe(0o755);
   expect(readlinkSync(join(home.paths.workspace, "CLAUDE.md"))).toBe("AGENTS.md");
   expect(readFileSync(join(home.paths.workspace, "CLAUDE.md"), "utf8")).toBe("rules\n");
   expect(readdirSync(join(home.paths.workspace, "empty"))).toEqual([]);
