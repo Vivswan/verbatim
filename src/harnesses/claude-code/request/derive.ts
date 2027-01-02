@@ -2193,6 +2193,7 @@ function metadataOf(values: Values, sessionId: string, deviceId: string): JsonOb
 // The probe's head with the session's own id where the harness names the session (a head without the header, a
 // profile of a version that sends none, is sent as measured), the user-agent's entrypoint clause the rows' word as
 // the two body sites carry it (GAPS `launcher-owned`), and one beta fewer under a resume with tool search off.
+// The betas stay the profile's: auto mode's two ride with a classifier review the launcher's flag never asks for (GAPS `auto-mode-betas`).
 function headOf(live: LiveRequest, values: Values, sessionId: string, toolSearch: boolean): Head {
   const named =
     live.headers[SESSION_HEADER] === undefined
