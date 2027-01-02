@@ -14,10 +14,9 @@
 // profile keeps the leaves the grammar owned throughout, which the check holds to it instead.
 
 import { compact, isEqual, uniqWith } from "es-toolkit";
-import pMemoize from "p-memoize";
 import { rulesDigest } from "../../harnesses/contract/harness/rules.ts";
 import { type NamedSpan, systemText } from "../../request/records.ts";
-import { pullImage } from "../../sandbox/fence/backends/container.ts";
+import { fetchImage } from "../../sandbox/fence/backends/container.ts";
 import { pickFence } from "../../sandbox/fence/select/pick.ts";
 import type { FenceChoice } from "../../sandbox/fence/select/records.ts";
 import type { JsonObject, JsonValue } from "../../shared/json.ts";
@@ -99,12 +98,6 @@ import {
   spanRows,
 } from "./variation.ts";
 
-// The one key every image pull shares, whatever notice the caller gave.
-const IMAGE_PULL_KEY = "image";
-
-// One pull per process, shared while it runs, its result kept, a failure forgotten so the next build tries again.
-const pullImageOnce = pMemoize(pullImage, { cacheKey: () => IMAGE_PULL_KEY });
-
 /** A build's profile, and the wire leaves (patterns, an index as `*`) its two runs disagreed in, named by the grammar or not, a reorder left out. */
 export interface Measured {
   readonly profile: Profile;
@@ -139,8 +132,9 @@ function unique<T extends UnverifiedGap>(gaps: readonly T[]): T[] {
 
 /**
  * What a fenced run needs fetched before the fence besides the binary: the container image when the fence is the
- * container, which the fence never pulls itself, once per process, the builds starting at once sharing the one
- * pull; `auto` pulls nothing, a runtime without the image being one reason among others for it to move on.
+ * container, which the fence never pulls itself, pulled when the runtime's store lacks it and used as it stands
+ * otherwise, so a run's many processes read the store and not the registry; `auto` pulls nothing, a runtime
+ * without the image being one reason among others for it to move on.
  */
 export async function fetchForFence(
   fence: FenceChoice,
@@ -148,7 +142,7 @@ export async function fetchForFence(
 ): Promise<void> {
   if (fence !== "container") return;
 
-  await pullImageOnce(notice);
+  await fetchImage(notice);
 }
 
 // What a draft's fields are made of: the two runs, the compaction captured, the wrapping read, the paired turns'
@@ -358,7 +352,7 @@ async function draftFields(measured: Measurement): Promise<DraftFields> {
  */
 export async function measureProfile(asked: BuildInput): Promise<Measured> {
   await fetchForFence(asked.fence, asked.notice);
-  // The one pick of the build, after the pull a container's control needs: it names the pool every sandbox opens under.
+  // The one pick of the build, after the image fetch a container's control needs: it names the pool every sandbox opens under.
   const fenced = fenceFor(await pickFence(asked.fence, asked.notice), asked.concurrency);
   // The listing is read before the runs, which go under the model it resolves the asked string to.
   const { labels, model, catalog } = await listingsOf(asked, fenced);

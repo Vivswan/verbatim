@@ -177,7 +177,7 @@ export function cellRuns(pin: Pin): Cell[] {
 
 /**
  * The named fence the tier's runs open, settled once per process: the choice as given, or under auto the first
- * backend whose control passes here, its image pulled first where the choice is the container. None is refused
+ * backend whose control passes here, its image fetched first where the choice is the container. None is refused
  * before any real binary runs, since it would reach the network.
  *
  * @throws {Error} the fence named outright cannot be raised, or no fence can

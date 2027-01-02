@@ -13,10 +13,10 @@
 // rootful docker without user namespace remapping; a rootless or remapping docker maps a numbered user into its
 // subordinate range instead.
 //
-// The image is never pulled by a run: it is fetched before the fence, by the profile build or the release gate, and
-// a runtime without it is absent. The image is the container's root, so a plan is the workspace shown at the claim
-// and the program started there: the runtime makes the mount point in that root, and nothing of the host's tree
-// stands at the claim's ancestors.
+// The image is never pulled by a run: whatever fetches for a fenced run pulls it before the fence when the runtime's
+// store lacks it, and a runtime without it is absent. The image is the container's root, so a plan is the workspace
+// shown at the claim and the program started there: the runtime makes the mount point in that root, and nothing of
+// the host's tree stands at the claim's ancestors.
 //
 // A caller's directory is shown through an overlay the daemon mounts as a local volume, since the runtime's own
 // seccomp and capability set refuse every mount inside the container; its upper and work directory stand on this
@@ -95,7 +95,7 @@ const PODMAN: Runtime = {
   userFlags: () => ["--userns=keep-id"],
 };
 
-// The order `auto`, `--fence container`, and the pull try the runtimes in.
+// The order `auto`, `--fence container`, and the fetch try the runtimes in.
 const RUNTIMES: readonly Runtime[] = [DOCKER, PODMAN];
 
 // A --mount value is one CSV record to the runtimes' readers, and a claim is a path the trajectory spells, so a
@@ -219,9 +219,9 @@ function release(runtime: Runtime, plan: RootPlan): void {
   );
 }
 
-// A runtime is present when its `info` succeeds, the one reading the probe and the pull share. docker's client
-// stands on PATH without its daemon on many hosts and exits 1 there. Its stderr can carry a local path, so the
-// reason states the exit alone.
+// A runtime is present when its `info` succeeds, the one reading the probe and the fetch share; any non-zero exit
+// reads as absent, since the runtimes document no number for it (docker's client stands on PATH without its daemon
+// on many hosts and exits 1 there). Its stderr can carry a local path, so the reason states the exit alone.
 /** Why the pick refuses the runtime `tool`, or nothing when it does not: off PATH, or `<tool> info` non-zero. */
 export function runtimeAbsent(tool: string): string | undefined {
   const absent = toolAbsent(tool);
@@ -234,7 +234,8 @@ export function runtimeAbsent(tool: string): string | undefined {
 }
 
 // The image must be in the runtime's store already: the fence pulls nothing, so a runtime that cannot show it is
-// not tried. The reason states the fact alone with the exit code, as above.
+// not tried, and the fetch pulls. Any non-zero exit reads as lacking, since the runtimes document no number for
+// it; the reason states the fact alone with the exit code, as above.
 function imageAbsent(tool: string): string | undefined {
   const inspected = execaSync(tool, ["image", "inspect", CONTAINER_IMAGE], EXIT_CODE_ONLY);
   if (inspected.exitCode === 0) return undefined;
@@ -281,13 +282,13 @@ function backendOn(runtime: Runtime): FenceBackend {
 export const containers: readonly FenceBackend[] = RUNTIMES.map(backendOn);
 
 /**
- * Pull the image the container backends run, through the first runtime whose `info` succeeds, docker then podman,
- * the reading the probe settles a runtime by; what the fence never does, done before it by whatever fetches for a
- * fenced run.
+ * The image the container backends run, in the store of the first runtime whose `info` succeeds, docker then
+ * podman, the reading the probe settles a runtime by: used as it stands when `image inspect` shows it, pulled once
+ * when it does not; what the fence never does, done before it by whatever fetches for a fenced run.
  *
  * @throws {Error} no runtime is present, each named with its reason, or the pull exited non-zero
  */
-export async function pullImage(notice: (line: string) => void): Promise<void> {
+export async function fetchImage(notice: (line: string) => void): Promise<void> {
   const absences: string[] = [];
   for (const runtime of RUNTIMES) {
     const absent = runtimeAbsent(runtime.tool);
@@ -295,6 +296,8 @@ export async function pullImage(notice: (line: string) => void): Promise<void> {
       absences.push(absent);
       continue;
     }
+
+    if (imageAbsent(runtime.tool) === undefined) return;
 
     notice(`pulling ${CONTAINER_IMAGE} with ${runtime.tool}`);
     const pulled = await execa(runtime.tool, ["pull", CONTAINER_IMAGE], EXIT_CODE_ONLY);
@@ -307,5 +310,5 @@ export async function pullImage(notice: (line: string) => void): Promise<void> {
     return;
   }
 
-  throw new Error(`no container runtime to pull ${CONTAINER_IMAGE} with: ${absences.join("; ")}`);
+  throw new Error(`no container runtime to fetch ${CONTAINER_IMAGE} with: ${absences.join("; ")}`);
 }

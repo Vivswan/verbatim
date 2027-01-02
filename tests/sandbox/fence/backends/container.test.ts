@@ -1,14 +1,17 @@
-// The image pull is the one network step a container-fenced run needs and the fence itself never takes: a pull
-// through the wrong runtime, a pull that did not run the pull command, a failed pull passed over, or a missing
-// runtime reported vaguely would each leave the fenced run to fail later with the image absent.
+// The image fetch is the one network step a container-fenced run may take and the fence itself never does: a pull
+// of an image the runtime's store already holds (a run's many processes each reaching the registry, one refused
+// pull failing a process that needed nothing), a pull through the wrong runtime, a pull that did not run the pull
+// command, a failed pull passed over, or a missing runtime reported vaguely would each fail a fenced run or reach
+// the registry for nothing.
 import { expect, onTestFinished, setDefaultTimeout, test, vi } from "bun:test";
 import { mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fetchForFence } from "../../../../src/profile/build/build.ts";
 import {
   CONTAINER_IMAGE,
   containers,
-  pullImage,
+  fetchImage,
 } from "../../../../src/sandbox/fence/backends/container.ts";
 import {
   type PlannedWorkspace,
@@ -16,6 +19,7 @@ import {
   treesFor,
 } from "../../../../src/sandbox/fence/select/plan.ts";
 import type { FenceMounts, RootPlan } from "../../../../src/sandbox/fence/select/records.ts";
+import { type Collected, runCollected } from "../../../../src/sandbox/process/util.ts";
 import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath } from "../../../helpers/host/env.ts";
 import { stubRuntime } from "../select/fixtures.ts";
@@ -39,9 +43,17 @@ const USER =
   process.getuid === undefined || process.getgid === undefined
     ? []
     : ["--user", `${process.getuid()}:${process.getgid()}`];
-// The pull tests' PATH is the stub directory alone, so a real runtime on this machine is never the one found.
-const ANSWERS = { info: 0, pull: 0 };
-const PULLED = `info\npull ${CONTAINER_IMAGE}\n`;
+// The fetch tests' PATH is the stub directory alone, so a real runtime on this machine is never the one found: a
+// stub whose store holds the image answers `image inspect` 0, one whose store lacks it 1, one non-zero exit among
+// those a runtime gives (the code reads any as lacking), and is then pulled.
+const HOLDING = { info: 0, image: 0 };
+const LACKING = { info: 0, image: 1, pull: 0 };
+const INSPECTED = `info\nimage inspect ${CONTAINER_IMAGE}\n`;
+const PULLED = `${INSPECTED}pull ${CONTAINER_IMAGE}\n`;
+// A second process's fetch: the module loaded in a child of its own, which prints nothing when the fetch went through.
+const CONTAINER = join(import.meta.dir, "../../../../src/sandbox/fence/backends/container.ts");
+const FETCH = `const { fetchImage } = await import(${JSON.stringify(CONTAINER)}); await fetchImage(() => {});`;
+const QUIET: Collected = { code: 0, stdout: "", stderr: "" };
 
 // The plan a run over `mounts` makes for the claim, as the sandbox makes it: its rebinds are the whole table an
 // image binds, so the wrapper is handed what the run hands it, never a table of the test's own.
@@ -50,6 +62,15 @@ function planned(mounts: FenceMounts, workspace: PlannedWorkspace = TREE): RootP
   if ("refused" in plan) throw new Error(plan.refused);
 
   return plan;
+}
+
+// The fetch run by another process: the module loaded in a child whose PATH is the stub directory alone, as the
+// in-process calls' is, so what a second process reads of the store lands in the same stub log.
+function fetchedInChild(bin: string): Promise<Collected> {
+  return runCollected([process.execPath, "-e", FETCH], {
+    cwd: process.cwd(),
+    env: { ...process.env, PATH: bin },
+  });
 }
 
 const PLAN = planned(MOUNTS);
@@ -272,35 +293,52 @@ test("a mount field holding a comma or a quote is quoted as one CSV field, its q
   expect(broken).toContain('type=bind,"source=/tmp/s\nspace","target=/tmp/s\nspace"');
 });
 
-test("the first runtime whose info succeeds pulls the image, docker before podman, and says so", async () => {
+// A run is many processes (a build, each check of a catalog cell); one pull per process reached the registry once
+// each, and one refused pull failed a process whose store held the image all along. The in-process fetches go
+// through fetchForFence, the entry every fenced run takes, where a memo put back would skip the third fetch and
+// the pull its emptier store needs.
+test("an image the first present runtime's store holds is used as it stands, no pull across two fetches in one process nor across two processes; one its store lacks is pulled once, docker before podman, and said so", async () => {
   using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
-  stubRuntime(bin.path, "docker", ANSWERS);
-  stubRuntime(bin.path, "podman", ANSWERS);
+  stubRuntime(bin.path, "docker", HOLDING);
+  stubRuntime(bin.path, "podman", HOLDING);
   const notices: string[] = [];
 
-  await onPath(bin.path, () => pullImage((line) => notices.push(line)));
+  await onPath(bin.path, () => fetchForFence("container", (line) => notices.push(line)));
+  await onPath(bin.path, () => fetchForFence("container", (line) => notices.push(line)));
+  const children = [await fetchedInChild(bin.path), await fetchedInChild(bin.path)];
 
-  expect(readFileSync(join(bin.path, "docker.log"), "utf8")).toBe(PULLED);
+  expect(children).toEqual([QUIET, QUIET]);
+  expect(readFileSync(join(bin.path, "docker.log"), "utf8")).toBe(INSPECTED.repeat(4));
   expect(() => readFileSync(join(bin.path, "podman.log"))).toThrow();
+  expect(notices).toEqual([]);
+
+  using lacking = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
+  stubRuntime(lacking.path, "docker", LACKING);
+  stubRuntime(lacking.path, "podman", LACKING);
+
+  await onPath(lacking.path, () => fetchForFence("container", (line) => notices.push(line)));
+
+  expect(readFileSync(join(lacking.path, "docker.log"), "utf8")).toBe(PULLED);
+  expect(() => readFileSync(join(lacking.path, "podman.log"))).toThrow();
   expect(notices).toEqual([`pulling ${CONTAINER_IMAGE} with docker`]);
 });
 
-// A docker client stands on PATH without its daemon on many hosts, and its `info` exits 1 there: the pull passes it
+// A docker client stands on PATH without its daemon on many hosts, and its `info` exits 1 there: the fetch passes it
 // over for a podman whose `info` succeeds, as the probe does.
 test("podman pulls when docker is not on PATH, or when docker's info fails", async () => {
   using absent = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
-  stubRuntime(absent.path, "podman", ANSWERS);
+  stubRuntime(absent.path, "podman", LACKING);
 
-  await onPath(absent.path, () => pullImage(() => {}));
+  await onPath(absent.path, () => fetchImage(() => {}));
 
   expect(readFileSync(join(absent.path, "podman.log"), "utf8")).toBe(PULLED);
 
   using failing = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
   stubRuntime(failing.path, "docker", { info: 1, pull: 1 });
-  stubRuntime(failing.path, "podman", ANSWERS);
+  stubRuntime(failing.path, "podman", LACKING);
   const notices: string[] = [];
 
-  await onPath(failing.path, () => pullImage((line) => notices.push(line)));
+  await onPath(failing.path, () => fetchImage((line) => notices.push(line)));
 
   expect(readFileSync(join(failing.path, "docker.log"), "utf8")).toBe("info\n");
   expect(readFileSync(join(failing.path, "podman.log"), "utf8")).toBe(PULLED);
@@ -309,9 +347,9 @@ test("podman pulls when docker is not on PATH, or when docker's info fails", asy
 
 test("a pull that exits non-zero is refused with the tool and the exit code", async () => {
   using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
-  stubRuntime(bin.path, "docker", { info: 0, pull: 3 });
+  stubRuntime(bin.path, "docker", { info: 0, image: 1, pull: 3 });
 
-  await expect(onPath(bin.path, () => pullImage(() => {}))).rejects.toThrow(
+  await expect(onPath(bin.path, () => fetchImage(() => {}))).rejects.toThrow(
     `docker pull ${CONTAINER_IMAGE} exited 3`,
   );
 });
@@ -320,8 +358,8 @@ test("no runtime present is refused naming each runtime's reason", async () => {
   using bin = mkdtempDisposableSync(join(tmpdir(), "verbatim-stub-runtime-"));
   stubRuntime(bin.path, "podman", { info: 1 });
 
-  await expect(onPath(bin.path, () => pullImage(() => {}))).rejects.toThrow(
-    `no container runtime to pull ${CONTAINER_IMAGE} with: docker is not on PATH; podman info exited 1`,
+  await expect(onPath(bin.path, () => fetchImage(() => {}))).rejects.toThrow(
+    `no container runtime to fetch ${CONTAINER_IMAGE} with: docker is not on PATH; podman info exited 1`,
   );
 });
 

@@ -311,7 +311,7 @@ if (reader === undefined) {
 
 // The version, the binaries and the fence are settled when a reader asks, once each: a reader of the pins alone
 // asks no registry and raises no fence; the binary lookup's `--version` run is on the host (the exception CONTRIBUTING
-// documents), every catalog command inside the fence; a container fence has its image pulled before the pick, as every
+// documents), every catalog command inside the fence; a container fence has its image fetched before the pick, as every
 // fenced entry point does.
 const resolved = once(() =>
   resolvedBinary(pin.plugin, { name: wanted.name, version: wanted.version ?? pin.version }, notice),
