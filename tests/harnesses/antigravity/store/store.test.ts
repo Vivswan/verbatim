@@ -5,7 +5,7 @@
 // error. The column numbers are the SQLite side of the contract, pinned against the values two independent
 // recoveries of agy's store agree on.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { STORE_VERSION } from "../../../../src/harnesses/antigravity/harness/records.ts";
@@ -148,13 +148,15 @@ test("a metadata column that disagrees with the payload's metadata refuses, nami
   });
 });
 
-test("writing over an existing file refuses and leaves the file as it was", async () => {
+test("writing another conversation over an existing file refuses and leaves the file's bytes as they were", async () => {
   await withScratch((dir) => {
     const path = fixtureDb(dir);
+    const before = readFileSync(path);
     const fixture = readFixture(CONVERSATION);
+    const other = { ...fixture, steps: fixture.steps.slice(0, 1) };
 
-    expect(() => writeConversation(path, fixture)).toThrow(path);
-    expect(readConversation(path)).toEqual(fixture);
+    expect(() => writeConversation(path, other)).toThrow(path);
+    expect(readFileSync(path).equals(before)).toBe(true);
   });
 });
 
