@@ -1,8 +1,8 @@
 // The release gate's profile cache is keyed by one script the job runs, and the key must move with both digests the
-// build stores (`probeDigest` and `rulesDigest`, what `profile build` keeps a stored profile by): a key missing one
-// restores a profile the build refuses as stale, and the entry never re-saves. The cases run the script over scratch
-// copies of the sources, one edit each.
-import { expect, setDefaultTimeout, test } from "bun:test";
+// build stores (`probeDigest` and `rulesDigest`): a key missing one restores a profile the build refuses as stale,
+// and the entry never re-saves. One case per input or workflow route, each its own script child, so a child that
+// stalls on the runner names its step.
+import { aroundAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { cpSync, mkdtempDisposableSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,10 +17,11 @@ import {
   keyFileName,
   modelFileName,
   PROBE_MODEL,
+  type ProfileKey,
   profilePath,
 } from "../../../src/profile/store/records.ts";
 import { type Collected, runCollected } from "../../../src/sandbox/process/util.ts";
-import { CLI_CAP, scaled } from "../../helpers/host/constants.ts";
+import { CLI_CAP } from "../../helpers/host/constants.ts";
 import {
   allMembers,
   cellsOf,
@@ -54,12 +55,10 @@ const SOURCES = ["src", "scripts", "tests/helpers", "package.json"];
 // The example's probe source, which two copies edit.
 const PROBE_SOURCE = "src/harnesses/example/launch/probe.ts";
 
-// The probe source's first line is a comment: the edit that moves neither digest, a comment being no part of the
-// rules digest, so the key and the cached profile under it stand.
+// The probe source's first line, a comment: the edit that moves neither digest, so the key and the cached profile stand.
 const COMMENT_EDIT = ["// The example's probe:", "// The example harness's probe:"] as const;
 
-// "Say hello." is a user step's text: the edit that moves the probe digest, and the rules digest with it, the probe
-// source being in the plug-in's import closure.
+// A user step's text: the edit that moves the probe digest, and the rules digest with it, the source being in the closure.
 const STEP_EDIT = ["Say hello.", "Say hi."] as const;
 
 // The example's derive rule the fourth copy edits: the request it sends, a file of the rules closure.
@@ -83,15 +82,19 @@ const KEY_CAP = 512;
 // The fence the gate builds in.
 const FENCE = "container";
 
-// A module codex's derive imports from outside the rule folders, and the edit to it: the notice's text.
+// A module codex's derive imports from outside the rule folders.
 const RESUMED_SOURCE = "src/harnesses/codex/resumed/updates.ts";
+
+// The edit to it: the notice's text.
 const RESUMED_EDIT = [
   "No selected-environment skills are currently available.",
   "No selected-environment skills are available right now.",
 ] as const;
 
-// A module outside every derive's closure, the CLI's, and the edit to it: a word of its description.
+// A module outside every derive's closure, the CLI's.
 const CLI_SOURCE = "src/cli/app/program.ts";
+
+// The edit to it: a word of its description.
 const CLI_EDIT = ["show it as a person reads it", "show it as a reader reads it"] as const;
 
 // A string with a slash, a space and brackets, so the key's model part is the encoded file name, not the string.
@@ -108,8 +111,94 @@ const PLANTED = JSON.stringify({
   },
 });
 
-// How long the script's seven runs over the copies may take: a safety net far over the seconds they take, never a fact this test pins.
-const COPY_RUNS_CAP = scaled(60_000);
+// The example as the planted file pins it.
+const EXAMPLE_REF = { name: example.name, version: "1.0.0" };
+
+// The committed pins file by its path under the repository.
+const PINS_FILE = join(REPO_ROOT, PINS_PATH);
+
+// The committed pins, read once for the codex pin and the longest cells.
+const PINS = pinsOf(readFileSync(PINS_FILE, "utf8"));
+
+// The codex pin: the harness the closure cases and the step cases run under.
+const CODEX = pinnedHarness(PINS, "codex", PINS_PATH);
+
+// Codex as the committed file pins it.
+const CODEX_REF = { name: CODEX.plugin.name, version: CODEX.version };
+
+// The longest cell of each pinned harness: both digests are fixed-length sha256 hex, so the key file name orders the cells.
+const LONGEST_CELLS = PINS.map((pin) => {
+  const cell = maxBy(
+    cellsOf(pin, allMembers),
+    (entry) => keyFileName(keyOfCell(entry, pin.version)).length,
+  );
+  if (cell === undefined) throw new Error(`${pin.plugin.name} pins no cell`);
+
+  return { name: JSON.stringify(cell), cell };
+});
+
+// A refusal's input and the line the script prints for it, given the planted pins file's path.
+const REFUSALS = [
+  {
+    name: "an unset runner variable",
+    env: { RUNNER_ARCH: "" },
+    args: [example.name, PROBE_MODEL, FENCE],
+    message: () => "RUNNER_ARCH is not set; the key names the runner by it",
+  },
+  {
+    name: "an unpinned harness",
+    env: {},
+    args: ["codex", PROBE_MODEL, FENCE],
+    message: (pins: string) => `${pins} does not pin codex`,
+  },
+  {
+    name: "an unlisted string",
+    env: {},
+    args: [example.name, "claude-opus-5", FENCE],
+    message: (pins: string) => `${pins} lists no "claude-opus-5" for example`,
+  },
+  {
+    name: "an undeclared provider",
+    env: {},
+    args: [example.name, MODEL, FENCE, "nope"],
+    message: () =>
+      `example declares no provider nope to build a profile under; it declares ${PROVIDER}`,
+  },
+  {
+    name: "a provider beside the probe name",
+    env: {},
+    args: [example.name, PROBE_MODEL, FENCE, PROVIDER],
+    message: () => `the probe name's run is the launcher's own; no provider ${PROVIDER} beside it`,
+  },
+];
+
+// The first string codex's pin lists: the step's run under its declared provider.
+const LISTED = pinnedModels(CODEX)[0];
+if (LISTED === undefined) throw new Error(`${PINS_PATH} lists no string for codex`);
+
+// That run's key file name under the openai route, as a pattern.
+const ROUTED = RegExp.escape(`${modelFileName(LISTED)}@openai`);
+
+// The step's two routes: the probe name with the provider variable empty (the launcher's route), and the listed
+// string under codex's declared `openai` route, so the step forwarding the provider word is held by the second,
+// which an unforwarded word would fail.
+const ROUTES = [
+  {
+    name: "own",
+    model: PROBE_MODEL,
+    provider: "",
+    printed:
+      /^key=profile-Linux-X64-container-codex@[^\n]*\npath=.*\/codex@[^\n]*\/probe-model\.json\n$/,
+  },
+  {
+    name: "openai",
+    model: LISTED,
+    provider: CODEX.plugin.providers?.[0]?.id ?? "",
+    printed: new RegExp(
+      `^key=profile-Linux-X64-container-codex@[^\\n]*-${ROUTED}-[^\\n]+\\npath=.*\\/codex@[^\\n]*\\/${ROUTED}\\.json\\n$`,
+    ),
+  },
+];
 
 /** One step of the e2e job as the yaml spells it. */
 interface Step {
@@ -120,6 +209,16 @@ interface Step {
 /** What the gate's yaml holds of the cache: the e2e job's steps. */
 interface Workflow {
   readonly jobs: { readonly e2e?: { readonly steps?: Step[] } };
+}
+
+/** One printed key's inputs beyond the file's runner and fence: the pinned harness, the model string, its provider route where one, both digests, and the cache root. */
+interface Printed {
+  readonly harness: ProfileKey["harness"];
+  readonly model: string;
+  readonly provider?: string;
+  readonly probe: string;
+  readonly rules: string;
+  readonly cache: string;
 }
 
 function key(cwd: string, env: Record<string, string>, ...args: string[]): Promise<Collected> {
@@ -153,9 +252,31 @@ function copiedSources(
   return copy;
 }
 
-/** The derive digest of the example as the sources under `copy` stand. */
-function copiedRules(copy: string): Promise<string> {
-  return rulesDigest(example.name, join(copy, "src"));
+/** The derive digest of plug-in `name` as the sources under `copy` stand. */
+function copiedRules(copy: string, name: string): Promise<string> {
+  return rulesDigest(name, join(copy, "src"));
+}
+
+/** The two lines the script prints for `printed`: the key, its file name part spelled here apart from the store's keyFileName (the model's file name, then `@` and the provider's where the route is one), and the profile's path. */
+function printedKey(printed: Printed): string {
+  const route = printed.provider === undefined ? "" : `@${modelFileName(printed.provider)}`;
+  const named = [
+    "profile",
+    RUNNER.RUNNER_OS,
+    RUNNER.RUNNER_ARCH,
+    FENCE,
+    printHarnessRef(printed.harness),
+    `${modelFileName(printed.model)}${route}`,
+    printed.probe,
+    printed.rules,
+  ].join("-");
+  const path = profilePath(cacheRoot({ XDG_CACHE_HOME: printed.cache }), {
+    harness: printed.harness,
+    model: printed.model,
+    ...(printed.provider === undefined ? {} : { provider: printed.provider }),
+  });
+
+  return `key=${named}\npath=${path}\n`;
 }
 
 /** A refusal as the script prints its own, exit 1 and the line under its name. */
@@ -163,32 +284,55 @@ function refused(message: string): Collected {
   return { code: 1, stdout: "", stderr: `profile_cache_key: ${message}\n` };
 }
 
-test(
-  "the key is both digests with the runner, fence, harness, pin, model and route, the path the profile's file; a probe step moves the probe digest, a rule the rules digest, a probe comment neither; a provider keys by model@provider, an empty one as none",
-  async () => {
+// A block's cases read the state its hook set; bun runs them inside runSuite alone, so a hook that fails before it
+// runs none of them (bun-types' test.d.ts, aroundAll).
+describe("the example's key", () => {
+  let cache: string;
+  let pins: string;
+  let env: Record<string, string>;
+  let rules: string;
+  let copies: { asIs: string; commented: string; stepped: string; ruled: string };
+
+  aroundAll(async (runSuite) => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
-    const copies = {
+    cache = join(scratch.path, "cache");
+    pins = join(scratch.path, "pins.json");
+    writeFileSync(pins, PLANTED);
+    env = { ...RUNNER, XDG_CACHE_HOME: cache };
+    rules = await rulesDigest(example.name);
+    copies = {
       asIs: copiedSources(scratch.path, "as-is", []),
       commented: copiedSources(scratch.path, "commented", [[PROBE_SOURCE, ...COMMENT_EDIT]]),
       stepped: copiedSources(scratch.path, "stepped", [[PROBE_SOURCE, ...STEP_EDIT]]),
       ruled: copiedSources(scratch.path, "ruled", [[RULE_SOURCE, ...RULE_EDIT]]),
     };
-    const pins = join(scratch.path, "pins.json");
-    const cache = join(scratch.path, "cache");
-    writeFileSync(pins, PLANTED);
-    const env = { ...RUNNER, XDG_CACHE_HOME: cache };
-    const harness = { name: example.name, version: "1.0.0" };
-    const named = [
-      "profile",
-      RUNNER.RUNNER_OS,
-      RUNNER.RUNNER_ARCH,
-      FENCE,
-      printHarnessRef(harness),
-      modelFileName(MODEL),
-    ].join("-");
-    const path = profilePath(cacheRoot({ XDG_CACHE_HOME: cache }), { harness, model: MODEL });
+    await runSuite();
+  });
+
+  // What the unedited sources print under the launcher's route.
+  function committed(): Collected {
+    const probe = probeDigest(example, MODEL);
+    const stdout = printedKey({ harness: EXAMPLE_REF, model: MODEL, probe, rules, cache });
+
+    return { code: 0, stdout, stderr: "" };
+  }
+
+  test("the key is both digests with the runner, fence, harness, pin and model, the path the profile's file", async () => {
+    expect(await key(REPO_ROOT, env, pins, example.name, MODEL, FENCE)).toEqual(committed());
+  });
+
+  test("a copy of the sources prints the committed key", async () => {
+    expect(await key(copies.asIs, env, pins, example.name, MODEL, FENCE)).toEqual(committed());
+  });
+
+  test("a probe comment edit moves neither digest: the copy's rules digest and its key stand", async () => {
+    expect(await copiedRules(copies.commented, example.name)).toBe(rules);
+    expect(await key(copies.commented, env, pins, example.name, MODEL, FENCE)).toEqual(committed());
+  });
+
+  test("a probe step edit moves the probe digest, and the rules digest with it", async () => {
     // The step edit at the value level, so the changed copy's key is known whole.
-    const steppedDigest = probeDigest(
+    const probe = probeDigest(
       {
         ...example,
         probe: (model) =>
@@ -201,174 +345,184 @@ test(
       },
       MODEL,
     );
+    const steppedRules = await copiedRules(copies.stepped, example.name);
+    expect(probe).not.toBe(probeDigest(example, MODEL));
+    expect(steppedRules).not.toBe(rules);
 
-    const rules = await rulesDigest(example.name);
-    const ruledRules = await copiedRules(copies.ruled);
-
-    const [committed, copied, commented, stepped, ruled] = await Promise.all(
-      [REPO_ROOT, copies.asIs, copies.commented, copies.stepped, copies.ruled].map((cwd) =>
-        key(cwd, env, pins, example.name, MODEL, FENCE),
-      ),
-    );
-    const [routed, unrouted] = await Promise.all([
-      key(REPO_ROOT, env, pins, example.name, MODEL, FENCE, PROVIDER),
-      key(REPO_ROOT, env, pins, example.name, MODEL, FENCE, ""),
-    ]);
-
-    expect(committed).toEqual({
+    expect(await key(copies.stepped, env, pins, example.name, MODEL, FENCE)).toEqual({
       code: 0,
-      stdout: `key=${named}-${probeDigest(example, MODEL)}-${rules}
-path=${path}
-`,
+      stdout: printedKey({ harness: EXAMPLE_REF, model: MODEL, probe, rules: steppedRules, cache }),
       stderr: "",
     });
-    expect(copied).toEqual(committed);
-    expect(await copiedRules(copies.commented)).toBe(rules);
-    expect(commented).toEqual(committed);
-    expect(steppedDigest).not.toBe(probeDigest(example, MODEL));
-    expect(await copiedRules(copies.stepped)).not.toBe(rules);
-    expect(stepped).toEqual({
-      code: 0,
-      stdout: `key=${named}-${steppedDigest}-${await copiedRules(copies.stepped)}
-path=${path}
-`,
-      stderr: "",
-    });
+  });
+
+  test("a rule edit moves the rules digest and nothing else", async () => {
+    const ruledRules = await copiedRules(copies.ruled, example.name);
     expect(ruledRules).not.toBe(rules);
-    expect(ruled).toEqual({
+
+    expect(await key(copies.ruled, env, pins, example.name, MODEL, FENCE)).toEqual({
       code: 0,
-      stdout: `key=${named}-${probeDigest(example, MODEL)}-${ruledRules}
-path=${path}
-`,
+      stdout: printedKey({
+        harness: EXAMPLE_REF,
+        model: MODEL,
+        probe: probeDigest(example, MODEL),
+        rules: ruledRules,
+        cache,
+      }),
       stderr: "",
     });
-    expect(routed).toEqual({
+  });
+
+  test("a provider keys by model@provider under the provider's probe digest, the path under the provider", async () => {
+    expect(await key(REPO_ROOT, env, pins, example.name, MODEL, FENCE, PROVIDER)).toEqual({
       code: 0,
-      stdout: `key=${named}@${PROVIDER}-${probeDigest(example, MODEL, PROVIDER)}-${rules}
-path=${profilePath(cacheRoot({ XDG_CACHE_HOME: cache }), { harness, model: MODEL, provider: PROVIDER })}
-`,
+      stdout: printedKey({
+        harness: EXAMPLE_REF,
+        model: MODEL,
+        provider: PROVIDER,
+        probe: probeDigest(example, MODEL, PROVIDER),
+        rules,
+        cache,
+      }),
       stderr: "",
     });
-    expect(committed).toEqual(unrouted);
-  },
-  COPY_RUNS_CAP,
-);
+  });
+
+  test("an empty provider keys as none", async () => {
+    expect(await key(REPO_ROOT, env, pins, example.name, MODEL, FENCE, "")).toEqual(committed());
+  });
+});
 
 // The derive digest covers what a derive imports beyond the rule folders: codex's derive reaches resumed/updates.ts
 // for the notice it composes, so an edit there changed derive output under a standing key before the closure digest.
-test("a codex key moves with an edit to a module its derive imports from outside the rule folders, and stands under an edit outside every closure", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
-  const copies = {
-    resumed: copiedSources(scratch.path, "resumed", [[RESUMED_SOURCE, ...RESUMED_EDIT]]),
-    aside: copiedSources(scratch.path, "aside", [[CLI_SOURCE, ...CLI_EDIT]]),
-  };
-  const file = join(REPO_ROOT, PINS_PATH);
-  const env = { ...RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") };
+describe("a codex key over the committed pins", () => {
+  let cache: string;
+  let env: Record<string, string>;
+  let rules: string;
+  let copies: { resumed: string; aside: string };
 
-  const [committed, resumed, aside] = await Promise.all([
-    key(REPO_ROOT, env, file, "codex", PROBE_MODEL, FENCE),
-    key(copies.resumed, env, file, "codex", PROBE_MODEL, FENCE),
-    key(copies.aside, env, file, "codex", PROBE_MODEL, FENCE),
-  ]);
-
-  expect(committed.code).toBe(0);
-  expect(aside).toEqual(committed);
-  expect(resumed.code).toBe(0);
-  expect(resumed.stdout.split("\n")[1]).toBe(committed.stdout.split("\n")[1]);
-  expect(resumed.stdout).not.toBe(committed.stdout);
-});
-
-test("every pinned cell's key stays under actions/cache's cap: the longest cell of each harness, run under the longest runner spelling", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
-  const file = join(REPO_ROOT, PINS_PATH);
-  const env = { ...LONGEST_RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") };
-  const longest = pinsOf(readFileSync(file, "utf8")).map((pin) => {
-    const cells = cellsOf(pin, allMembers);
-    // Both digests are fixed-length sha256 hex, so the key file name alone orders a harness's cells by key length.
-    const cell = maxBy(cells, (entry) => keyFileName(keyOfCell(entry, pin.version)).length);
-    if (cell === undefined) throw new Error(`${pin.plugin.name} pins no cell`);
-
-    return cell;
+  aroundAll(async (runSuite) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
+    cache = join(scratch.path, "cache");
+    env = { ...RUNNER, XDG_CACHE_HOME: cache };
+    rules = await rulesDigest(CODEX.plugin.name);
+    copies = {
+      resumed: copiedSources(scratch.path, "resumed", [[RESUMED_SOURCE, ...RESUMED_EDIT]]),
+      aside: copiedSources(scratch.path, "aside", [[CLI_SOURCE, ...CLI_EDIT]]),
+    };
+    await runSuite();
   });
 
-  const printed = await Promise.all(
-    longest.map((cell) => {
-      const args = [cell.harness, cell.model, FENCE];
-      if (cell.provider !== undefined) args.push(cell.provider);
+  // What the unedited sources print for the probe name under the launcher's route.
+  function committed(): Collected {
+    const probe = probeDigest(CODEX.plugin, PROBE_MODEL);
+    const stdout = printedKey({ harness: CODEX_REF, model: PROBE_MODEL, probe, rules, cache });
 
-      return key(REPO_ROOT, env, file, ...args);
-    }),
-  );
-
-  for (const [index, run] of printed.entries()) {
-    const [line = ""] = run.stdout.split("\n");
-    const cell = JSON.stringify(longest[index]);
-    expect(run.code, cell).toBe(0);
-    expect(line.startsWith("key="), cell).toBe(true);
-    expect(line.length - "key=".length, cell).toBeLessThanOrEqual(KEY_CAP);
+    return { code: 0, stdout, stderr: "" };
   }
+
+  test("the committed key carries this checkout's codex derive digest", async () => {
+    expect(await key(REPO_ROOT, env, PINS_FILE, CODEX.plugin.name, PROBE_MODEL, FENCE)).toEqual(
+      committed(),
+    );
+  });
+
+  test("an edit outside every closure keeps the key", async () => {
+    expect(await key(copies.aside, env, PINS_FILE, CODEX.plugin.name, PROBE_MODEL, FENCE)).toEqual(
+      committed(),
+    );
+  });
+
+  test("an edit to a module the derive imports from outside the rule folders moves the rules digest alone", async () => {
+    const resumedRules = await copiedRules(copies.resumed, CODEX.plugin.name);
+    expect(resumedRules).not.toBe(rules);
+
+    expect(
+      await key(copies.resumed, env, PINS_FILE, CODEX.plugin.name, PROBE_MODEL, FENCE),
+    ).toEqual({
+      code: 0,
+      stdout: printedKey({
+        harness: CODEX_REF,
+        model: PROBE_MODEL,
+        probe: probeDigest(CODEX.plugin, PROBE_MODEL),
+        rules: resumedRules,
+        cache,
+      }),
+      stderr: "",
+    });
+  });
 });
 
-test("the refusals name their cause: an unset runner variable, an unpinned harness, an unlisted string, an undeclared provider, a provider beside the probe name; a fence outside the tier's, auto or none, refuses with nothing on stdout", async () => {
+test.each(LONGEST_CELLS)(
+  "the key of $name, the longest cell of its harness, stays under actions/cache's cap under the longest runner spelling",
+  async ({ cell }) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
+    const env = { ...LONGEST_RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") };
+    const args = [cell.harness, cell.model, FENCE];
+    if (cell.provider !== undefined) args.push(cell.provider);
+
+    const run = await key(REPO_ROOT, env, PINS_FILE, ...args);
+    const [line = ""] = run.stdout.split("\n");
+    expect(run.code).toBe(0);
+    expect(line.startsWith("key=")).toBe(true);
+    expect(line.length - "key=".length).toBeLessThanOrEqual(KEY_CAP);
+  },
+);
+
+test.each(REFUSALS)("the refusal names its cause: $name", async ({ env, args, message }) => {
   using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
   const pins = join(scratch.path, "pins.json");
   writeFileSync(pins, PLANTED);
-  const env = { ...RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") };
-
-  const [unset, unpinned, unlisted, undeclared, probeRouted, auto, none] = await Promise.all([
-    key(REPO_ROOT, { ...env, RUNNER_ARCH: "" }, pins, example.name, PROBE_MODEL, FENCE),
-    key(REPO_ROOT, env, pins, "codex", PROBE_MODEL, FENCE),
-    key(REPO_ROOT, env, pins, example.name, "claude-opus-5", FENCE),
-    key(REPO_ROOT, env, pins, example.name, MODEL, FENCE, "nope"),
-    key(REPO_ROOT, env, pins, example.name, PROBE_MODEL, FENCE, PROVIDER),
-    key(REPO_ROOT, env, pins, example.name, PROBE_MODEL, "auto"),
-    key(REPO_ROOT, env, pins, example.name, PROBE_MODEL, "none"),
-  ]);
-
-  expect(unset).toEqual(refused("RUNNER_ARCH is not set; the key names the runner by it"));
-  expect(unpinned).toEqual(refused(`${pins} does not pin codex`));
-  expect(unlisted).toEqual(refused(`${pins} lists no "claude-opus-5" for example`));
-  expect(undeclared).toEqual(
-    refused(`example declares no provider nope to build a profile under; it declares ${PROVIDER}`),
+  const run = await key(
+    REPO_ROOT,
+    { ...RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache"), ...env },
+    pins,
+    ...args,
   );
-  expect(probeRouted).toEqual(
-    refused(`the probe name's run is the launcher's own; no provider ${PROVIDER} beside it`),
-  );
-  for (const unfenced of [auto, none]) {
-    expect(unfenced).toMatchObject({ code: 1, stdout: "" });
-    expect(unfenced.stderr).not.toBe("");
-  }
+
+  expect(run).toEqual(refused(message(pins)));
 });
 
-// The step runs twice, as the e2e job runs it: under the probe name with the provider variable empty (the launcher's
-// route), and under a codex string with its declared `openai` route, so the step forwarding the provider word is held
-// here and not by the empty case alone, which an unforwarded word would pass.
-test("release-gate.yml's profile step, run as a step runs, writes to the step's output file what the script prints for the committed pins file, under the launcher's route and under a declared provider", async () => {
-  using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
-  const steps = (parse(readFileSync(WORKFLOW, "utf8")) as Workflow).jobs.e2e?.steps ?? [];
-  const step = steps.find((entry) => entry.id === PROFILE_STEP);
-  const cache = join(scratch.path, "cache");
-  const pins = join(REPO_ROOT, PINS_PATH);
-  const codex = pinnedHarness(pinsOf(readFileSync(pins, "utf8")), "codex", PINS_PATH);
-  const listed = pinnedModels(codex)[0] ?? "";
-  const routes = [
-    { name: "own", model: PROBE_MODEL, provider: "" },
-    { name: "openai", model: listed, provider: codex.plugin.providers?.[0]?.id ?? "" },
-  ];
-  for (const route of routes) {
-    const output = join(scratch.path, `${route.name}-output`);
+test.each(["auto", "none"])(
+  "the fence %s, outside the tier's, refuses with nothing on stdout",
+  async (fence) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
+    const pins = join(scratch.path, "pins.json");
+    writeFileSync(pins, PLANTED);
+    const run = await key(
+      REPO_ROOT,
+      { ...RUNNER, XDG_CACHE_HOME: join(scratch.path, "cache") },
+      pins,
+      example.name,
+      PROBE_MODEL,
+      fence,
+    );
+
+    expect(run).toMatchObject({ code: 1, stdout: "" });
+    expect(run.stderr).not.toBe("");
+  },
+);
+
+test.each(ROUTES)(
+  "release-gate.yml's profile step, run as a step runs under the $name route, writes to the step's output file what the script prints for the committed pins file",
+  async ({ model, provider, printed }) => {
+    using scratch = mkdtempDisposableSync(join(tmpdir(), "verbatim-profile-cache-key-"));
+    const steps = (parse(readFileSync(WORKFLOW, "utf8")) as Workflow).jobs.e2e?.steps ?? [];
+    const step = steps.find((entry) => entry.id === PROFILE_STEP);
+    const cache = join(scratch.path, "cache");
+    const output = join(scratch.path, "output");
     writeFileSync(output, "");
 
-    const [run, printed] = await Promise.all([
+    const [run, expected] = await Promise.all([
       runCollected(["sh", "-e", "-c", step?.run ?? "exit 99"], {
         cwd: REPO_ROOT,
         env: {
           ...process.env,
           ...RUNNER,
           HARNESS: "codex",
-          VERBATIM_E2E_MODEL: route.model,
+          VERBATIM_E2E_MODEL: model,
           VERBATIM_E2E_FENCE: FENCE,
-          VERBATIM_E2E_PROVIDER: route.provider,
+          VERBATIM_E2E_PROVIDER: provider,
           VERBATIM_E2E_CACHE: cache,
           GITHUB_OUTPUT: output,
         },
@@ -376,40 +530,17 @@ test("release-gate.yml's profile step, run as a step runs, writes to the step's 
       key(
         REPO_ROOT,
         { ...RUNNER, XDG_CACHE_HOME: cache },
-        pins,
+        PINS_FILE,
         "codex",
-        route.model,
+        model,
         FENCE,
-        route.provider,
+        provider,
       ),
     ]);
 
-    expect(run, route.name).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(printed.code, route.name).toBe(0);
-    expect(readFileSync(output, "utf8"), route.name).toBe(printed.stdout);
-  }
-
-  expect(listed).not.toBe("");
-  const [own, openai] = await Promise.all(
-    routes.map((route) =>
-      key(
-        REPO_ROOT,
-        { ...RUNNER, XDG_CACHE_HOME: cache },
-        pins,
-        "codex",
-        route.model,
-        FENCE,
-        route.provider,
-      ),
-    ),
-  );
-  expect(own?.stdout).toMatch(
-    /^key=profile-Linux-X64-container-codex@[^\n]*\npath=.*\/codex@[^\n]*\/probe-model\.json\n$/,
-  );
-  const routed = `${modelFileName(listed)}@openai`;
-  expect(openai?.stdout).toMatch(
-    new RegExp(
-      `^key=profile-Linux-X64-container-codex@[^\\n]*-${RegExp.escape(routed)}-[^\\n]+\\npath=.*\\/codex@[^\\n]*\\/${RegExp.escape(routed)}\\.json\\n$`,
-    ),
-  );
-});
+    expect(run).toEqual({ code: 0, stdout: "", stderr: "" });
+    expect(expected.code).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe(expected.stdout);
+    expect(expected.stdout).toMatch(printed);
+  },
+);
