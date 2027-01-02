@@ -3,6 +3,7 @@
 // name slot's value spelled outside the declared sites.
 
 import { mapcat } from "@thi.ng/transducers-async";
+import { Order } from "effect";
 import { authored, rootTrajectory, UnwritableDocumentError } from "../../atif/document/model.ts";
 import type { AtifTrajectory } from "../../atif/document/records.ts";
 import {
@@ -85,6 +86,9 @@ const NO_COMPACT_STEP = "the suite has no compact step";
 
 // The grammar's word for the trajectory records, the first key of every record path `documentKeys` spells.
 const TRAJECTORIES_KEY = "trajectories";
+
+// Where a walk of the document meets a field, the earlier first, a prefix before what extends it.
+const BY_POSITION = Order.Array(Order.Number);
 
 /** A plug-in member's live request, marked under its own call's values, and the session it continued: an entry of the profile's `members` maps. */
 interface MemberRequest {
@@ -292,17 +296,6 @@ function positionsOf(document: AtifTrajectory, root: number, path: string): numb
   return positions;
 }
 
-// The earlier first, a prefix before what extends it.
-function comparePositions(a: readonly number[], b: readonly number[]): number {
-  for (const [depth, value] of a.entries()) {
-    const other = b[depth];
-    if (other === undefined) return 1;
-    if (value !== other) return value - other;
-  }
-
-  return a.length === b.length ? 0 : -1;
-}
-
 /**
  * The paths in document order, each field once, spelled bare where it is the root's: as a walk of `document` meets
  * them, the root trajectory record first and an ancestor before what it holds.
@@ -320,7 +313,7 @@ export function inDocumentOrder(document: AtifTrajectory, paths: readonly string
   }
 
   return [...once.values()]
-    .sort((a, b) => comparePositions(a.positions, b.positions))
+    .sort((a, b) => BY_POSITION(a.positions, b.positions))
     .map((entry) => entry.path);
 }
 
