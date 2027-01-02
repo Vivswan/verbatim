@@ -88,6 +88,27 @@ test("pairLeaves walks two lists to the longer's end and two records by both sid
     order: (names) => names.toSorted(),
   });
   expect(ruled.map((pair) => pair.keys)).toEqual([["a"], ["z", 1]]);
+  // The order hook is asked for a record the walk enters alone, never for one passed by or named a leaf.
+  const asked: string[][] = [];
+  const entered = pairLeaves(
+    [{ b: 0 }, { b: 0 }, { a: 0, b: 0 }],
+    [{ b: 1 }, { b: 1 }, { a: 1, b: 1 }],
+    [],
+    {
+      at: ({ keys }) => {
+        if (keys[0] === 0) return "skip";
+
+        return keys[0] === 1 ? "leaf" : undefined;
+      },
+      order: (names) => {
+        asked.push([...names]);
+
+        return names;
+      },
+    },
+  );
+  expect(entered.map((pair) => pair.keys)).toEqual([[1], [2, "a"], [2, "b"]]);
+  expect(asked).toEqual([["a", "b"]]);
   expect(pairLeaves("same", "same", [], { at: () => undefined })).toEqual([]);
   const kept = (text: string) => ({ n: JSON.rawJSON(text) });
   const any = { at: () => undefined };

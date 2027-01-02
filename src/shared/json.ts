@@ -14,7 +14,7 @@
 import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { attempt, union, zip } from "es-toolkit";
+import { attempt, union, zipWith } from "es-toolkit";
 import pointer from "json-pointer";
 import { isInteger, isNumber, isSafeNumber } from "lossless-json";
 import { transform, visit as visitNodes } from "neotraverse/safe";
@@ -292,33 +292,28 @@ export function stringLeaves(value: JsonValue): string[] {
   return leaves;
 }
 
-// Each record's keys are read as its own, so a parsed `__proto__` entry is one key the other side has not.
-function stepPair(pair: JsonPair, walk: PairWalk, leaves: JsonPair[]): void {
-  const word = walk.at(pair);
-  if (word === "skip") return;
-  if (word === "leaf") {
-    leaves.push(pair);
-    return;
+// The paired children two containers hold: two lists index by index to the longer's end (zipWith pads the shorter
+// with undefined), two records by both sides' own keys in the walk's order, each record's keys read as its own, so
+// a parsed `__proto__` entry is one key the other side has not; nothing for any other pair.
+function pairedChildren({ keys, before, after }: JsonPair, walk: PairWalk): JsonPair[] | undefined {
+  if (Array.isArray(before) && Array.isArray(after)) {
+    return zipWith(before, after, (item, other, index) => ({
+      keys: [...keys, index],
+      before: item,
+      after: other,
+    }));
+  }
+  if (isJsonObject(before) && isJsonObject(after)) {
+    const names = union(Object.keys(before), Object.keys(after));
+
+    return (walk.order?.(names) ?? names).map((name) => ({
+      keys: [...keys, name],
+      before: ownValue(before, name),
+      after: ownValue(after, name),
+    }));
   }
 
-  const { keys, before, after } = pair;
-  if (Array.isArray(before) && Array.isArray(after)) {
-    for (const [index, [item, other]] of zip(before, after).entries()) {
-      stepPair({ keys: [...keys, index], before: item, after: other }, walk, leaves);
-    }
-  } else if (isJsonObject(before) && isJsonObject(after)) {
-    const names = union(Object.keys(before), Object.keys(after));
-    for (const name of walk.order?.(names) ?? names) {
-      const below = {
-        keys: [...keys, name],
-        before: ownValue(before, name),
-        after: ownValue(after, name),
-      };
-      stepPair(below, walk, leaves);
-    }
-  } else if (!isDeepStrictEqual(before, after)) {
-    leaves.push(pair);
-  }
+  return undefined;
 }
 
 /**
@@ -328,11 +323,11 @@ function stepPair(pair: JsonPair, walk: PairWalk, leaves: JsonPair[]): void {
  * `walk.order` puts them; any other pair a leaf, unless `isDeepStrictEqual` holds (a kept number literal by its
  * text).
  */
-// Hand-written over neotraverse's safe diff and visit, just-diff and microdiff: visit walks one value, and the
-// three diffs report two index by index (neotraverse as RFC 6902 ops, the other two as entries with key-list paths)
-// with no rule by pair, so `{t:[1]}` against `{t:[1,2]}` is an add at `t[1]` where the profile reads `t` as one leaf
-// with both lists, and two spellings of one instant at an ATIF time field, or a record of another type named
-// whole, are beyond them.
+// Driven by tree-visit's visit, from its own stack, over pairs; not neotraverse's safe diff and visit, just-diff or
+// microdiff: visit walks one value, and the three diffs report two index by index (neotraverse as RFC 6902 ops,
+// the other two as entries with key-list paths) with no rule by pair, so `{t:[1]}` against `{t:[1,2]}` is an add
+// at `t[1]` where the profile reads `t` as one leaf with both lists, and two spellings of one instant at an ATIF
+// time field, or a record of another type named whole, are beyond them.
 export function pairLeaves(
   before: unknown,
   after: unknown,
@@ -340,7 +335,23 @@ export function pairLeaves(
   walk: PairWalk,
 ): JsonPair[] {
   const leaves: JsonPair[] = [];
-  stepPair({ keys: root, before, after }, walk, leaves);
+  // visit asks getChildren of every pair it enters, one its onEnter skipped included, so the walk's word is applied
+  // here, once per pair in walk order, and a pair passed by or named a leaf expands to nothing.
+  visit<JsonPair>(
+    { keys: root, before, after },
+    {
+      getChildren: (pair) => {
+        const word = walk.at(pair);
+        if (word === "skip") return [];
+        const children = word === undefined ? pairedChildren(pair, walk) : undefined;
+        if (children !== undefined) return children;
+        if (word === "leaf" || !isDeepStrictEqual(pair.before, pair.after)) leaves.push(pair);
+
+        return [];
+      },
+      reuseIndexPath: true,
+    },
+  );
 
   return leaves;
 }
