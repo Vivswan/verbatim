@@ -5,7 +5,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { attempt } from "es-toolkit";
+import { attempt, escapeRegExp } from "es-toolkit";
 import { deriveRequest } from "../../../../src/harnesses/codex/request/derive.ts";
 import { messageOf } from "../../../../src/shared/error.ts";
 import { ownProfile } from "../../../helpers/contract/profile-reads.ts";
@@ -32,25 +32,35 @@ setDefaultTimeout(STORE_CAP);
 // place; a plain file is the control.
 test("a home config.toml that is a directory or not UTF-8 refuses by name as a layer's does, and a plain one derives", async () => {
   const lite = await readFixtureDocument("lite.jsonl");
-  const outcome = (lay: (file: string) => void): Promise<string> =>
+  const outcome = (lay: (file: string) => void) =>
     withPlacement({}, (laid) => {
       const file = join(laid.home, "config.toml");
       lay(file);
       const [error, request] = attempt(() =>
         deriveRequest(claiming(lite, laid), ownProfile(PROFILE_LITE), GO_ON, laid, RECORDED),
       );
+      if (request !== null) return JSON.stringify(settingsOf(request).text);
 
-      return request === null
-        ? (error as Error).message.replace(file, "<home>")
-        : JSON.stringify(settingsOf(request).text);
+      // The refusal opens with the file's path and the reason; the explanation after them is the source's own
+      // wording, so the pins are the path, the reason and the cause the read failed with.
+      const { message, cause } = error as Error;
+      if (!message.startsWith(`${file} `)) return message;
+
+      const rest = message.slice(file.length + 1);
+
+      return { reason: /^(cannot be read \(\w+\)|is not UTF-8)/.exec(rest)?.[1] ?? rest, cause };
     });
 
-  expect(await outcome((file) => mkdirSync(file))).toBe(
-    "<home> cannot be read (EISDIR), which stops Codex before any turn, so no request is sent",
-  );
-  expect(await outcome((file) => writeFileSync(file, Buffer.from([0x23, 0x20, 0xff, 0x0a])))).toBe(
-    "<home> is not UTF-8, which stops Codex before any turn, so no request is sent",
-  );
+  expect(await outcome((file) => mkdirSync(file))).toEqual({
+    reason: "cannot be read (EISDIR)",
+    cause: expect.objectContaining({ code: "EISDIR" }),
+  });
+  expect(
+    await outcome((file) => writeFileSync(file, Buffer.from([0x23, 0x20, 0xff, 0x0a]))),
+  ).toEqual({
+    reason: "is not UTF-8",
+    cause: undefined,
+  });
   expect(await outcome((file) => writeFileSync(file, 'model_verbosity = "high"\n'))).toBe(
     '{"verbosity":"high"}',
   );
@@ -72,7 +82,10 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
     ],
     [
       'model_auto_compact_token_limit = "many"\n',
-      async (home) => await expect(compact(home)).rejects.toThrow("Codex reads an integer there"),
+      async (home) => {
+        const named = `${join(home, "config.toml")} sets model_auto_compact_token_limit to "many"; Codex reads an integer there`;
+        await expect(compact(home)).rejects.toThrow(new RegExp(`^${escapeRegExp(named)}$`));
+      },
     ],
     [
       // Zero is the limit, not the key absent: the fixture's 128 is past it, so the turn compacts. The comparison at
@@ -89,8 +102,9 @@ test("config.toml is read as TOML: an indented, underscored count with an inline
         } catch (error) {
           thrown = messageOf(error);
         }
-        expect(thrown).toMatch(/config\.toml:\d+:\d+ is not TOML$/);
-        expect(thrown).not.toContain("sk-private-value");
+        expect(thrown).toMatch(
+          new RegExp(`^${escapeRegExp(join(home, "config.toml"))}:\\d+:\\d+ is not TOML$`),
+        );
       },
     ],
   ];
