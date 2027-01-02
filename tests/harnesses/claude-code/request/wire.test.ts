@@ -1728,9 +1728,17 @@ test("a text after a result the boundary preserves derives after the compaction,
       placedAt(join(home, "written"), WORKSPACE),
     );
     const back = await readSession(written.paths[0] ?? "");
+    const fromRows = derive(given);
+    const fromWritten = derive(back);
+    const answered = (request: Request) =>
+      (request.messages ?? []).find((message) =>
+        message.parts.some((part) => part.type === "tool_result" && part.call_id === "toolu_004"),
+      );
 
-    expect(resultMessages(derive(given))).toContainEqual(["toolu_004", "text"]);
-    expect(derive(back)).toEqual(derive(given));
+    expect(resultMessages(fromRows)).toContainEqual(["toolu_004", "text"]);
+    expect(texts(answered(fromRows))).toEqual(["Keep this instruction."]);
+    expect(texts(answered(fromWritten))).toEqual(["Keep this instruction."]);
+    expect(fromWritten).toEqual(fromRows);
   });
 });
 
