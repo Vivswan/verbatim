@@ -47,6 +47,11 @@ export const EXPECTED_ATIF = join(FIXTURES, "expected.atif.json");
 /** The turn most request tests take. */
 export const SAY_HELLO = { type: "user", text: "Say hello." } as const;
 
+/** The preamble agy opens its user_rules block with; the derive's copy is held to this one. */
+export const RULES_PREAMBLE =
+  "The following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\n" +
+  "Review them carefully and always take them into account when you generate responses and code:\n";
+
 /** The rule file the placement lays, when it lays one. */
 const RULES = "# AGENTS.md\n\nAnswer in one short line.\n";
 
@@ -58,6 +63,11 @@ const SKILLS: readonly (readonly [string, string])[] = [
 
 /** Both line endings a SKILL.md may come with. */
 const LINE_ENDS = ["\n", "\r\n"];
+
+/** One rule file framed as agy frames it in the block: under `tag`, the file's path or a home tag. */
+export function ruleBlock(tag: string, text: string): string {
+  return `<RULE[${tag}]>\n${text}\n</RULE[${tag}]>\n`;
+}
 
 /** Run `body` with a scratch directory, removed afterwards whatever happens. */
 export async function withScratch<T>(body: (dir: string) => Promise<T> | T): Promise<T> {

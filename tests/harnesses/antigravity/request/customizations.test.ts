@@ -17,13 +17,10 @@ import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
 import { withVariable } from "../../../helpers/host/env.ts";
 import { layUnder } from "../../../helpers/host/fs.ts";
-import { withScratch } from "../harness/shared.ts";
+import { RULES_PREAMBLE, ruleBlock, withScratch } from "../harness/shared.ts";
 
 setDefaultTimeout(STORE_CAP);
 
-const PREAMBLE =
-  "The following are user-defined rules that you MUST ALWAYS FOLLOW WITHOUT ANY EXCEPTION. These rules take precedence over any other instructions.\n" +
-  "Review them carefully and always take them into account when you generate responses and code:\n";
 const CONDITIONAL =
   "The following are conditional rules, formatted as: - [absolute path]: [description].\n" +
   "The description provides conditions under which the rule applies. If you believe a rule should apply, view the file for further instructions.\n";
@@ -32,10 +29,6 @@ function skill(name: string, description?: string): string {
   const line = description === undefined ? "" : `description: ${description}\n`;
 
   return `---\nname: ${name}\n${line}---\n\n# ${name}\n`;
-}
-
-function block(tag: string, text: string): string {
-  return `<RULE[${tag}]>\n${text}\n</RULE[${tag}]>\n`;
 }
 
 const ALWAYS = (text: string): string => `---\ntrigger: always_on\n---\n${text}\n`;
@@ -115,20 +108,20 @@ test("the rules block lists the home's files under one tag, each directory's fil
     const workspace = placement.workspace;
 
     expect(rulesBlock(placement)).toBe(
-      `<user_rules>\n${PREAMBLE}${[
-        block("user_global", "rule: global gemini AGENTS\n"),
-        block("user_global", "rule: global gemini GEMINI\n"),
-        block("user_global", "rule: global config AGENTS\n"),
-        block("user_global", "rule: global config GEMINI\n"),
-        block(join(repo, "AGENTS.md"), "rule: parent AGENTS\n"),
-        block(join(repo, "GEMINI.md"), "rule: parent GEMINI\n"),
-        block(join(workspace, "AGENTS.md"), "rule: workspace AGENTS\n"),
-        block(join(workspace, "GEMINI.md"), "rule: workspace GEMINI\n"),
-        block(join(workspace, ".agents/AGENTS.md"), "rule: workspace dot-agents AGENTS\n"),
-        block(join(workspace, ".agents/GEMINI.md"), "rule: workspace dot-agents GEMINI\n"),
-        block(join(workspace, ".agent/rules/legacy.md"), "rule: legacy always_on\n"),
-        block(join(workspace, ".agents/rules/always.md"), "rule: workspace always_on\n"),
-        block(
+      `<user_rules>\n${RULES_PREAMBLE}${[
+        ruleBlock("user_global", "rule: global gemini AGENTS\n"),
+        ruleBlock("user_global", "rule: global gemini GEMINI\n"),
+        ruleBlock("user_global", "rule: global config AGENTS\n"),
+        ruleBlock("user_global", "rule: global config GEMINI\n"),
+        ruleBlock(join(repo, "AGENTS.md"), "rule: parent AGENTS\n"),
+        ruleBlock(join(repo, "GEMINI.md"), "rule: parent GEMINI\n"),
+        ruleBlock(join(workspace, "AGENTS.md"), "rule: workspace AGENTS\n"),
+        ruleBlock(join(workspace, "GEMINI.md"), "rule: workspace GEMINI\n"),
+        ruleBlock(join(workspace, ".agents/AGENTS.md"), "rule: workspace dot-agents AGENTS\n"),
+        ruleBlock(join(workspace, ".agents/GEMINI.md"), "rule: workspace dot-agents GEMINI\n"),
+        ruleBlock(join(workspace, ".agent/rules/legacy.md"), "rule: legacy always_on\n"),
+        ruleBlock(join(workspace, ".agents/rules/always.md"), "rule: workspace always_on\n"),
+        ruleBlock(
           join(placement.home, ".gemini/config/rules/global.md"),
           "rule: global config always_on\n",
         ),
@@ -166,17 +159,17 @@ test("a .jj directory and a .git file mark the repository root, a .jj file and a
     const at = (workspace: string) => rulesBlock(placedAt(home, workspace));
 
     expect(at(join(dir, "jj", "workspace"))).toBe(
-      `<user_rules>\n${PREAMBLE}${block(join(dir, "jj", "AGENTS.md"), "rule: jj root\n")}${block(join(dir, "jj", "workspace", "AGENTS.md"), "rule: jj workspace\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${ruleBlock(join(dir, "jj", "AGENTS.md"), "rule: jj root\n")}${ruleBlock(join(dir, "jj", "workspace", "AGENTS.md"), "rule: jj workspace\n")}</user_rules>\n`,
     );
-    const outer = block(join(dir, "AGENTS.md"), "rule: outer root\n");
+    const outer = ruleBlock(join(dir, "AGENTS.md"), "rule: outer root\n");
     expect(at(join(dir, "hg", "workspace"))).toBe(
-      `<user_rules>\n${PREAMBLE}${outer}${block(join(dir, "hg", "AGENTS.md"), "rule: hg above\n")}${block(join(dir, "hg", "workspace", "AGENTS.md"), "rule: hg workspace\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${outer}${ruleBlock(join(dir, "hg", "AGENTS.md"), "rule: hg above\n")}${ruleBlock(join(dir, "hg", "workspace", "AGENTS.md"), "rule: hg workspace\n")}</user_rules>\n`,
     );
     expect(at(join(dir, "gitfile", "workspace"))).toBe(
-      `<user_rules>\n${PREAMBLE}${block(join(dir, "gitfile", "AGENTS.md"), "rule: gitfile root\n")}${block(join(dir, "gitfile", "workspace", "AGENTS.md"), "rule: gitfile workspace\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${ruleBlock(join(dir, "gitfile", "AGENTS.md"), "rule: gitfile root\n")}${ruleBlock(join(dir, "gitfile", "workspace", "AGENTS.md"), "rule: gitfile workspace\n")}</user_rules>\n`,
     );
     expect(at(join(dir, "jjfile", "workspace"))).toBe(
-      `<user_rules>\n${PREAMBLE}${outer}${block(join(dir, "jjfile", "AGENTS.md"), "rule: jjfile above\n")}${block(join(dir, "jjfile", "workspace", "AGENTS.md"), "rule: jjfile workspace\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${outer}${ruleBlock(join(dir, "jjfile", "AGENTS.md"), "rule: jjfile above\n")}${ruleBlock(join(dir, "jjfile", "workspace", "AGENTS.md"), "rule: jjfile workspace\n")}</user_rules>\n`,
     );
   });
 });
@@ -198,10 +191,10 @@ test("the directories end at the repository root: a workspace holding .git lists
       join(dir, "b", "workspace"),
     ]);
     expect(rulesBlock(placedAt(home, join(dir, "a", "repo")))).toBe(
-      `<user_rules>\n${PREAMBLE}${block(join(dir, "a", "repo", "AGENTS.md"), "rule: root\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${ruleBlock(join(dir, "a", "repo", "AGENTS.md"), "rule: root\n")}</user_rules>\n`,
     );
     expect(rulesBlock(placedAt(home, join(dir, "b", "workspace")))).toBe(
-      `<user_rules>\n${PREAMBLE}${block(join(dir, "b", "workspace", "AGENTS.md"), "rule: workspace no git\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${ruleBlock(join(dir, "b", "workspace", "AGENTS.md"), "rule: workspace no git\n")}</user_rules>\n`,
     );
     expect(rulesBlock(placedAt(home, join(dir, "home")))).toBeUndefined();
   });
@@ -236,18 +229,18 @@ test("with directories above the workspace, each directory's top files precede t
     const workspace = join(mid, "workspace");
 
     expect(rulesBlock(placedAt(home, workspace))).toBe(
-      `<user_rules>\n${PREAMBLE}${[
-        block(join(repo, "AGENTS.md"), "rule: root AGENTS\n"),
-        block(join(repo, ".agents/AGENTS.md"), "rule: root dot-agents AGENTS\n"),
-        block(join(mid, "GEMINI.md"), "rule: mid GEMINI\n"),
-        block(join(repo, ".agent/rules/q.md"), "rule: root legacy q\n"),
-        block(join(repo, ".agents/rules/p.md"), "rule: root p\n"),
-        block(join(mid, ".agents/GEMINI.md"), "rule: mid dot-agents GEMINI\n"),
-        block(join(workspace, "AGENTS.md"), "rule: workspace AGENTS\n"),
-        block(join(mid, ".agents/rules/m.md"), "rule: mid m\n"),
-        block(join(workspace, ".agents/GEMINI.md"), "rule: workspace dot-agents GEMINI\n"),
-        block(join(workspace, ".agents/rules/w.md"), "rule: workspace w\n"),
-        block(join(home, ".gemini/config/rules/global.md"), "rule: global\n"),
+      `<user_rules>\n${RULES_PREAMBLE}${[
+        ruleBlock(join(repo, "AGENTS.md"), "rule: root AGENTS\n"),
+        ruleBlock(join(repo, ".agents/AGENTS.md"), "rule: root dot-agents AGENTS\n"),
+        ruleBlock(join(mid, "GEMINI.md"), "rule: mid GEMINI\n"),
+        ruleBlock(join(repo, ".agent/rules/q.md"), "rule: root legacy q\n"),
+        ruleBlock(join(repo, ".agents/rules/p.md"), "rule: root p\n"),
+        ruleBlock(join(mid, ".agents/GEMINI.md"), "rule: mid dot-agents GEMINI\n"),
+        ruleBlock(join(workspace, "AGENTS.md"), "rule: workspace AGENTS\n"),
+        ruleBlock(join(mid, ".agents/rules/m.md"), "rule: mid m\n"),
+        ruleBlock(join(workspace, ".agents/GEMINI.md"), "rule: workspace dot-agents GEMINI\n"),
+        ruleBlock(join(workspace, ".agents/rules/w.md"), "rule: workspace w\n"),
+        ruleBlock(join(home, ".gemini/config/rules/global.md"), "rule: global\n"),
       ].join(
         "",
       )}${CONDITIONAL}- file://${join(repo, ".agents/rules/r.md")}: Root decision.\n- file://${join(workspace, ".agents/rules/x.md")}: Workspace decision.\n\n</user_rules>\n`,
@@ -276,17 +269,17 @@ test("a rule file past 24,000 bytes is cut to the whole lines that fit with a ma
 
     expect(Buffer.byteLength(big)).toBe(29_215);
     expect(rulesBlock(placedAt(home, workspace))).toBe(
-      `<user_rules>\n${PREAMBLE}${[
-        block(
+      `<user_rules>\n${RULES_PREAMBLE}${[
+        ruleBlock(
           join(workspace, "AGENTS.md"),
           `rule: big file\n${lines.slice(0, 328).join("")}`.slice(0, -1) +
             "\n<truncated 5257 bytes>",
         ),
-        block(
+        ruleBlock(
           join(workspace, "GEMINI.md"),
           "---\ndescription: A described rule.\n---\nrule: with frontmatter\n",
         ),
-        block(join(workspace, ".agents/rules/always.md"), "rule: body alone\n"),
+        ruleBlock(join(workspace, ".agents/rules/always.md"), "rule: body alone\n"),
       ].join("")}</user_rules>\n`,
     );
   });
@@ -405,7 +398,7 @@ test("the rules block reads the workspace's files under the tree and names them 
     };
 
     expect(rulesBlock(placement)).toBe(
-      `<user_rules>\n${PREAMBLE}${block("/home/example/project/AGENTS.md", "rule: claimed\n")}</user_rules>\n`,
+      `<user_rules>\n${RULES_PREAMBLE}${ruleBlock("/home/example/project/AGENTS.md", "rule: claimed\n")}</user_rules>\n`,
     );
   });
 });
