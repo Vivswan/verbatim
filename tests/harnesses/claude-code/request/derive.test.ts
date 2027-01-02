@@ -1070,9 +1070,12 @@ test("a read session edited before its last request is derived from the edit, no
     expect(grown.map(texts)).toContainEqual(["Inserted.\n", "Show me chart.png, then run ls."]);
     const last = main.steps.length - 1;
     const retitled = derive(edit(last, "An edited last reply."), turn, placement).messages ?? [];
-    // The edited last reply stands where the read one stood: the last response message.
-    const final = whole.findLastIndex((message) => message.role === "assistant");
+    // The edited last reply stands where the read one stood: the last response message of either request.
+    const lastResponse = (messages: readonly Message[]) =>
+      messages.findLastIndex((message) => message.role === "assistant");
+    const final = lastResponse(whole);
     expect(retitled.length).toBe(whole.length);
+    expect(lastResponse(retitled)).toBe(final);
     expect(texts(retitled[final])).toEqual(["An edited last reply."]);
   });
 });
