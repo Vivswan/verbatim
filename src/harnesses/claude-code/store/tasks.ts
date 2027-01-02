@@ -129,7 +129,9 @@ function created(args: JsonObject, id: number): Task | undefined {
 }
 
 // Metadata as the tool merges it: the keys given over the task's, a null value taking its key off (the tool's own
-// description; the merge measured).
+// description; the merge measured key by key, GAPS `task-list`). Not json-merge-patch's apply, which recurses
+// (RFC 7396): `{a: {b: 1}}` patched with `{a: {c: 2}}` keeps `b` under apply, where this puts the given value in
+// the key's place.
 function merged(current: JsonObject | undefined, given: JsonObject): JsonObject {
   const entries = new Map(Object.entries(current ?? {}));
   for (const [key, value] of Object.entries(given)) {

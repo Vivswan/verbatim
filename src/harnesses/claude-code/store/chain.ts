@@ -172,6 +172,8 @@ function ancestorsOf(node: Node, forest: Forest): Node[] {
 // the first node already placed.
 // tree-visit's flat descends from a root it is given, and separate flat calls (as ancestorsOf above makes them)
 // revisit a shared ancestor.
+// effect's Graph.weaklyConnectedComponents gives node sets and names no root: a component whose parent pointers
+// close a cycle has no parentless node, where this takes the node the walk met twice.
 function treesOf(forest: Forest): Tree[] {
   const rootOf = new Map<Node, Node>();
   for (const node of forest.nodes) {

@@ -164,6 +164,8 @@ function blankedByPath(row: Record<string, unknown>): Record<string, unknown> {
   return setInUnsafe(out, SHAPE_SYSTEM, blocks);
 }
 
+// Not neotraverse's transform over the whole row: a `description` or `id` under the shape row's tool definitions,
+// the version's own, would be blanked with the identity keys; the key rule reads one level deep, the paths the rest.
 function blanked(row: Record<string, unknown>): Record<string, unknown> {
   return blankedByPath(mapValues(row, (value, key) => blankedField(key, value)));
 }
