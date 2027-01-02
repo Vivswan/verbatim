@@ -120,6 +120,7 @@ test("an edited step wins over the identity record it still carries: its times, 
     status: "completed",
     input: { path: "/home/example/project/missing.txt" },
     content: [{ type: "text", text: "found after all" }],
+    metadata: { truncated: false },
   });
 });
 
@@ -157,14 +158,37 @@ test("edited action times set the part row's times, the embedded ones included",
   });
 });
 
+// The fixture rows with the first read's metadata carrying the read tool's own preview beside the cut rule's word.
+function withPreview(rows: RowsFixture): RowsFixture {
+  return withRows(
+    (row) => row,
+    (row) =>
+      row.call_id === "call_read_1"
+        ? {
+            ...row,
+            data: {
+              ...dataOf(row),
+              state: {
+                ...(dataOf(row).state as JsonObject),
+                metadata: { preview: "teh note", truncated: false }, // typos: ignore
+              },
+            },
+          }
+        : row,
+    rows,
+  );
+}
+
 // The record's own keys describe the call as read, its input included: an edited call is rendered from the ATIF
-// alone, so a stale patch never rides along, while an unchanged call keeps them.
-test("an edited call's input drops the record's metadata, and an unchanged call keeps it", async () => {
+// alone with the cut rule's word in its metadata's place (gaps `tool-output`), so a stale patch never rides along,
+// while an unchanged call keeps them.
+test("an edited call's input drops the record's metadata for the cut rule's own, and an unchanged call keeps the tool's", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-metadata-"));
   const source = join(root.path, "source");
   const target = join(root.path, "target");
 
-  buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+  // The changed call carries metadata of the tool's own beside the cut rule's word, so the drop is seen.
+  buildStore(source, fixture<SchemaFixture>("schema.json"), withPreview(fixture("session.json")));
   const document = await readStore(source);
   const [entry] = document.trajectory.trajectories;
   if (entry === undefined) throw new Error("the fixture has no trajectory");
@@ -175,8 +199,8 @@ test("an edited call's input drops the record's metadata, and an unchanged call 
       : {
           ...step,
           actions: step.actions.map((action) =>
-            action.action_id === "call_edit_1"
-              ? { ...action, arguments: { ...action.arguments, newString: "the edited note" } }
+            action.action_id === "call_read_1"
+              ? { ...action, arguments: { path: "/home/example/project/other.txt" } }
               : action,
           ),
         },
@@ -193,19 +217,24 @@ test("an edited call's input drops the record's metadata, and an unchanged call 
         state: Record<string, unknown>;
       }
     ).state;
-  expect(Object.keys(stateOf("call_edit_1"))).toEqual(["status", "input", "content"]);
-  expect(stateOf("call_edit_1")).toMatchObject({ input: { newString: "the edited note" } });
-  expect(stateOf("call_read_1")).toMatchObject({ metadata: { truncated: false } });
+  expect(Object.keys(stateOf("call_read_1"))).toEqual(["status", "input", "content", "metadata"]);
+  expect(stateOf("call_read_1").input).toEqual({ path: "/home/example/project/other.txt" });
+  expect(stateOf("call_read_1").metadata).toEqual({ truncated: false });
+  expect(stateOf("call_edit_1").metadata).toMatchObject({
+    files: [{ file: "notes.txt", status: "modified" }],
+    truncated: false,
+  });
 });
 
 // The record's metadata is the tool's own (an edit's patch): a call renamed to another tool is another call, so
-// it is rendered from the ATIF alone, while the call with its tool unchanged keeps the metadata.
-test("a call renamed to another tool drops the record's metadata, its state keys in the store's order, and a call under its own tool keeps it", async () => {
+// it is rendered from the ATIF alone with the cut rule's word in the metadata's place (gaps `tool-output`), while
+// the call with its tool unchanged keeps the metadata.
+test("a call renamed to another tool drops the record's metadata for the cut rule's own, its state keys in the store's order, and a call under its own tool keeps it", async () => {
   using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-renamed-"));
   const source = join(root.path, "source");
   const target = join(root.path, "target");
 
-  buildStore(source, fixture<SchemaFixture>("schema.json"), fixture<RowsFixture>("session.json"));
+  buildStore(source, fixture<SchemaFixture>("schema.json"), withPreview(fixture("session.json")));
   const document = await readStore(source);
   const [entry] = document.trajectory.trajectories;
   if (entry === undefined) throw new Error("the fixture has no trajectory");
@@ -216,7 +245,7 @@ test("a call renamed to another tool drops the record's metadata, its state keys
       : {
           ...step,
           actions: step.actions.map((action) =>
-            action.action_id === "call_edit_1" ? { ...action, name: "read" } : action,
+            action.action_id === "call_read_1" ? { ...action, name: "glob" } : action,
           ),
         },
   );
@@ -231,9 +260,18 @@ test("a call renamed to another tool drops the record's metadata, its state keys
       name: string;
       state: Record<string, unknown>;
     };
-  expect(dataOf("call_edit_1").name).toBe("read");
-  expect(Object.keys(dataOf("call_edit_1").state)).toEqual(["status", "input", "content"]);
-  expect(dataOf("call_read_1").state).toMatchObject({ metadata: { truncated: false } });
+  expect(dataOf("call_read_1").name).toBe("glob");
+  expect(Object.keys(dataOf("call_read_1").state)).toEqual([
+    "status",
+    "input",
+    "content",
+    "metadata",
+  ]);
+  expect(dataOf("call_read_1").state.metadata).toEqual({ truncated: false });
+  expect(dataOf("call_edit_1").state.metadata).toMatchObject({
+    files: [{ file: "notes.txt", status: "modified" }],
+    truncated: false,
+  });
 });
 
 test("a call recorded running that now carries an output is stored completed", async () => {
@@ -462,6 +500,8 @@ interface OwnKey {
   readonly pick: (row: Record<string, unknown>) => boolean;
   readonly keys: readonly (readonly string[])[];
   readonly bound: boolean;
+  /** What a bound key reads on the rendered row in the seeded value's place, by the key's dotted path, where the writer's own rule fills it: the cut rule's word on a rendered call's metadata (gaps `tool-output`); a key absent here reads nothing. */
+  readonly rendered?: Readonly<Record<string, unknown>>;
 }
 
 function seedPart(
@@ -654,16 +694,24 @@ const OWN_KEYS: readonly OwnKey[] = [
   },
   {
     name: "a tool state's metadata goes with a renamed call",
-    seed: (rows) => rows,
+    seed: seedPart(callRow("call_read_1"), (data) => ({
+      ...data,
+      state: { ...(data.state as JsonObject), metadata: { preview: "teh note", truncated: false } }, // typos: ignore
+    })),
     change: (document) => editStep(document, stepWithId(A1), renameCall("call_read_1")),
     table: "session_part",
     pick: callRow("call_read_1"),
     keys: [["state", "metadata"]],
     bound: true,
+    rendered: { "state.metadata": { truncated: false } },
   },
   {
     name: "a tool part's native data and state metadata go with a changed call id",
-    seed: seedPart(callRow("call_read_1"), (data) => ({ ...data, native: { id: "toolu_1" } })),
+    seed: seedPart(callRow("call_read_1"), (data) => ({
+      ...data,
+      native: { id: "toolu_1" },
+      state: { ...(data.state as JsonObject), metadata: { preview: "teh note", truncated: false } }, // typos: ignore
+    })),
     change: (document) =>
       editStep(document, stepWithId(A1), (step) => ({
         ...step,
@@ -680,6 +728,7 @@ const OWN_KEYS: readonly OwnKey[] = [
     pick: partRow(A1, 1),
     keys: [["native"], ["state", "metadata"]],
     bound: true,
+    rendered: { "state.metadata": { truncated: false } },
   },
 ];
 
@@ -698,7 +747,7 @@ test.each(OWN_KEYS.map((own) => [own.name, own] as const))("%s", async (_name, o
     expect(seeded, `the seed must put ${key.join(".")} on the row`).toBeDefined();
     const written = getInUnsafe(writtenData(changed.target, own.table, own.pick), key);
     if (own.bound) {
-      expect(written, key.join(".")).toBeUndefined();
+      expect(written, key.join(".")).toEqual(own.rendered?.[key.join(".")]);
     } else {
       expect(written, key.join(".")).toEqual(seeded);
     }

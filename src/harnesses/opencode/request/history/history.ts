@@ -23,6 +23,7 @@ import type {
   AdmittedSession,
   AdmittedStep,
 } from "../../session/admitted.ts";
+import type { StoreSite } from "../../session/output.ts";
 import {
   assistantRow,
   compactionRetained,
@@ -181,6 +182,8 @@ export interface StepRows {
   readonly steps: readonly AdmittedStep[];
   readonly profile: Profile;
   readonly settledFrom: number;
+  /** Where the written store keeps a cut result's whole output, which the row's note names (session/output.ts). */
+  readonly site: StoreSite;
 }
 
 /**
@@ -223,7 +226,7 @@ function recentText(rows: StepRows, index: number): string {
   const step = rows.steps[index];
   if (step === undefined) return "";
 
-  const row = readRow(rows, index, recentRow(step, rows.profile));
+  const row = readRow(rows, index, recentRow(step, rows.profile, rows.site));
 
   return messageToText(row as RecentMessage);
 }
@@ -290,7 +293,7 @@ function compactionEntries(
 function rowsOf(input: HistoryInput): StepRows {
   const { steps } = input.root;
 
-  return { steps, profile: input.profile, settledFrom: settledFromOf(steps) };
+  return { steps, profile: input.profile, settledFrom: settledFromOf(steps), site: input.site };
 }
 
 /** What the history is built from: the root session as the walk admitted it, the request's model and its protocol's native key, the row defaults, the profile whose exemplars the rows take. */
@@ -305,6 +308,8 @@ interface HistoryInput {
   readonly moved: JsonObject | undefined;
   /** The sequence the session's instruction epoch started at, before which no instruction notice replays (replaysNotice); none without an epoch. */
   readonly epochStart: number | undefined;
+  /** Where the written store keeps a cut result's whole output, which the row's note names (session/output.ts). */
+  readonly site: StoreSite;
 }
 
 /** The history as the harness builds it: the messages, each with its step, and the boundary they start from. */
@@ -391,7 +396,7 @@ export function renderHistory(input: HistoryInput): History {
         return;
       }
       case "agent": {
-        const row = readRow(rows, index, assistantRow(step, profile));
+        const row = readRow(rows, index, assistantRow(step, profile, rows.site));
         const { assistant, results } = agentBuilt(row, stepId, replay);
         loaded.push(row, ...idle);
         if (assistant !== undefined) {

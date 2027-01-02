@@ -578,9 +578,11 @@ export const RECORD_SCHEMA = {
       oneOf: PART_IDENTITY.oneOf,
       additionalProperties: false,
     },
+    // `restored` is the reader's digest of a whole output it gave back from a cut row's file (session/output.ts
+    // wholeOutput), which the writer compares an output against.
     tool: {
       type: "object",
-      properties: { ...PART_IDENTITY.properties, ...TOOL_ITEM.properties },
+      properties: { ...PART_IDENTITY.properties, restored: SHA256_URN, ...TOOL_ITEM.properties },
       required: TOOL_ITEM.required,
       oneOf: PART_IDENTITY.oneOf,
       additionalProperties: false,

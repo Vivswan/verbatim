@@ -98,6 +98,7 @@ import {
   storedErrorOf,
   storedToolState,
   summaryOutcome,
+  type TextPartData,
   type ToolError,
   UNFINISHED_STATES,
   uncarriedValue,
@@ -117,6 +118,7 @@ import type {
   CallOutcome,
   CompactionState,
 } from "../session/admitted.ts";
+import { collapsesTexts } from "../session/output.ts";
 import { isReasoningTime, type RecordKind, recordFault } from "../store/record-schema.ts";
 
 type Out = UnsupportedField[];
@@ -221,6 +223,8 @@ const UNANSWERED =
   "a call with neither a result nor an error, and no record of an unfinished state (streaming with its input text, or running), is none of these, so it goes with its marker";
 const FAILED_EMPTY_RESULT =
   "a failed call's result is its texts or none; a list with no text in it would read back as none";
+const SEVERAL_TEXTS_CUT =
+  "a result of several texts past the store's output limit (2000 lines or 50 KiB joined) is stored as one cut text in their place, so the texts would not read back; the shell tool's exit notice alone stays its own item";
 const ALL_ZERO = "every count is zero, which the store's columns cannot tell from no usage at all";
 const BOTH_COUNTS =
   "the row writes input and output tokens, and this record lacks one; its zero would read back as a count";
@@ -488,6 +492,7 @@ function knownOutput(out: Out, action: Action, at: FieldKey[], failed: boolean):
     return;
   }
 
+  const texts: TextPart[] = [];
   for (const [index, part] of output.entries()) {
     const stale = part.type === "text" ? uncarriedValue(part.text) : undefined;
     if (part.type !== "text") {
@@ -498,9 +503,16 @@ function knownOutput(out: Out, action: Action, at: FieldKey[], failed: boolean):
       );
     } else if (stale === undefined) {
       knownRecord(out, part, [...at, "output", index], known(KNOWN.outputText));
+      texts.push(part);
     } else {
       refuseField(out, [...at, "output", index], stale);
     }
+  }
+
+  // A completed result the store would keep as one cut text goes by its path; a failed call's result is written
+  // whole, and a result with an item already refused goes by that item's path alone.
+  if (!failed && texts.length === output.length && collapsesTexts(action.name, texts)) {
+    refuseField(out, [...at, "output"], SEVERAL_TEXTS_CUT);
   }
 }
 
@@ -1378,8 +1390,8 @@ function heldError(error: ErrorInfo | undefined, at: readonly FieldKey[]): ToolE
 }
 
 // A call's result as the store holds it: its texts, which are all the rules leave of it.
-function heldOutput(action: Action, at: readonly FieldKey[]): readonly TextPart[] | undefined {
-  return action.output?.map((part, index): TextPart => {
+function heldOutput(action: Action, at: readonly FieldKey[]): readonly TextPartData[] | undefined {
+  return action.output?.map((part, index): TextPartData => {
     if (part.type !== "text") unreachable("a result part", [...at, "output", index], TEXT_RESULTS);
 
     return { type: "text", text: part.text };

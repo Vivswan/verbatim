@@ -345,6 +345,7 @@ test("the reader's arguments and data payloads are its own copies: an edit in pl
       status: "completed",
       input: { path: "/home/example/project/other.txt" },
       content: [{ type: "text", text: `Read file ${NOTES}, lines 1-1\n1: teh note` }], // typos: ignore
+      metadata: { truncated: false },
     });
   });
 });

@@ -57,11 +57,13 @@ import {
   type UserMessageData,
 } from "../harness/records.ts";
 import { inlineItemFault } from "../store/record-schema.ts";
+import { wholeOutput } from "./output.ts";
 import { databasePath, openStoreCopy } from "./util.ts";
 
-// The rows of one open store, by the key each is looked up by; blobFile is the file the store keeps a blob's
-// bytes in, by the hex hash a media reference names.
+// The rows of one open store, by the key each is looked up by; dataDir is the directory the database sits in,
+// and blobFile the file the store keeps a blob's bytes in, by the hex hash a media reference names.
 interface StoreReader {
+  readonly dataDir: string;
   readonly tree: (id: string) => SessionRow[];
   readonly project: (id: string) => ProjectRow | undefined;
   readonly sequence: (id: string) => EventSequenceRow | undefined;
@@ -103,6 +105,7 @@ function reader(db: DatabaseSync, dataDir: string): StoreReader {
     statement.all(key) as unknown as T[];
 
   return {
+    dataDir,
     tree: (id) => rows<SessionRow>(tree, id),
     project: (id) => rows<ProjectRow>(project, id)[0],
     sequence: (id) => rows<EventSequenceRow>(sequence, id)[0],
@@ -225,12 +228,19 @@ function outputParts(
 // The row's data goes under the record whole, in its key order (the state parsed, the tool's name beside it), so
 // the writer can tell a call written back as read from one edited; a call whose input still streamed holds it as
 // text there alone, since ATIF's arguments are an object. The arguments are the record's input copied, so an edit
-// of one in place leaves the baseline the writer judges the call by as read.
-function action(identity: JsonObject, data: ToolPartData): Action {
+// of one in place leaves the baseline the writer judges the call by as read. A cut result's whole output comes
+// from the file the state names, the row keeping the cut text (gaps/opencode.md `tool-output`).
+function action(identity: JsonObject, data: ToolPartData, dataDir: string): Action {
   const { state, time, id, name } = data;
   const { input } = state;
-  const output = outputParts(id, "content" in state ? state.content : undefined);
+  const stored = "content" in state ? state.content : undefined;
+  const metadata = "metadata" in state ? state.metadata : undefined;
+  const whole =
+    stored === undefined ? undefined : wholeOutput({ content: stored, metadata }, name, dataDir);
+  const output = outputParts(id, whole?.content);
   const error = "error" in state ? state.error : undefined;
+  // The whole output's digest rides beside the identity, so the writer tells it from an edited result.
+  const restored: JsonObject = whole?.restored === undefined ? {} : { restored: whole.restored };
 
   // An empty input is what the store writes for a call with no arguments, so none are given back.
   return {
@@ -243,7 +253,7 @@ function action(identity: JsonObject, data: ToolPartData): Action {
     ...(error === undefined ? {} : { errored: true, error: stepError(error) }),
     ...(time.ran === undefined ? {} : { start_time: isoTime(time.ran) }),
     ...(time.completed === undefined ? {} : { end_time: isoTime(time.completed) }),
-    extensions: ext({ ...identity, ...(data as unknown as JsonObject) }),
+    extensions: ext({ ...identity, ...restored, ...(data as unknown as JsonObject) }),
   };
 }
 
@@ -264,13 +274,13 @@ interface PartItem {
 // item's data rides under the record whole, in its key order, as the baseline the writer tells an unchanged part
 // by (a text by its text, a row of another kind by its whole data) and the walk a replay datum's text. A data
 // part's payload is that data copied, so an edit of it in place leaves the baseline as read.
-function partsOf(items: readonly PartItem[]): AssistantParts {
+function partsOf(items: readonly PartItem[], dataDir: string): AssistantParts {
   const content: ContentPart[] = [];
   const actions: Action[] = [];
   for (const { identity, data } of items) {
     const record = ext({ ...identity, ...data });
     if (data.type === "tool") {
-      const made = action(identity, data as unknown as ToolPartData);
+      const made = action(identity, data as unknown as ToolPartData, dataDir);
       actions.push(made);
       content.push({ type: "action", action_id: made.action_id });
     } else if (data.type === "text") {
@@ -287,13 +297,18 @@ function partsOf(items: readonly PartItem[]): AssistantParts {
 // A message's parts: its part rows, or, where it has none, the items its own `content` holds (2.7.0 writes a
 // message so with part rows off, and keeps one an older store wrote), each marked by its index there in place of
 // a row's ordinal, so the writer puts an unchanged row back with them in place and gives an edited one part rows.
-function assistantParts(rows: readonly PartRow[], inline: readonly JsonObject[]): AssistantParts {
+function assistantParts(
+  rows: readonly PartRow[],
+  inline: readonly JsonObject[],
+  dataDir: string,
+): AssistantParts {
   if (rows.length > 0 || inline.length === 0) {
     return partsOf(
       rows.map((row) => ({
         identity: partIdentity(row),
         data: JSON.parse(row.data) as JsonObject,
       })),
+      dataDir,
     );
   }
 
@@ -304,6 +319,7 @@ function assistantParts(rows: readonly PartRow[], inline: readonly JsonObject[])
       identity: { [INLINE_PART]: index },
       data: structuredClone(data),
     })),
+    dataDir,
   );
 }
 
@@ -340,11 +356,11 @@ function inlineItems(row: MessageRow, content: unknown, rows: number): readonly 
   return content as JsonObject[];
 }
 
-function assistantStep(row: MessageRow, parts: readonly PartRow[]): Step {
+function assistantStep(row: MessageRow, parts: readonly PartRow[], dataDir: string): Step {
   const data = JSON.parse(row.data) as AssistantMessageData;
   const { time, agent, model, tokens, cost, finish, error } = data;
   const inline = inlineItems(row, data.content, parts.length);
-  const { content, actions } = assistantParts(parts, inline);
+  const { content, actions } = assistantParts(parts, inline, dataDir);
   const usage = metricsOf(tokens, cost);
   // A message with no parts has no content and no calls, not empty lists of them, so none is given back.
   const step: Step = {
@@ -448,7 +464,7 @@ function stepsOf(
     if (row.type === "user") {
       steps.push(userStep(row, blobs, store));
     } else if (row.type === "assistant") {
-      steps.push(assistantStep(row, store.parts(row.id)));
+      steps.push(assistantStep(row, store.parts(row.id), store.dataDir));
     } else if (row.type === "compaction") {
       steps.push(compactionStep(row));
     } else if (row.type === "idle" || isKindedTurnRowType(row.type)) {

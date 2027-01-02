@@ -18,6 +18,7 @@ import {
   startEnvironment,
 } from "../launch/launch.ts";
 import { probe } from "../launch/probe.ts";
+import { SUITE } from "../launch/suite.ts";
 import { deriveRequest, placementPaths } from "../request/derive/derive.ts";
 import { instructionEpochOf, withoutDateNotice } from "../request/derive/epoch.ts";
 import { slotSite } from "../request/derive/slots.ts";
@@ -99,6 +100,7 @@ export const harness: Harness = {
       ),
     ),
   probe,
+  suite: SUITE,
   repositoryMarkers: REPOSITORY_MARKERS,
   // The entries the release tier's pins route strings under beside the launcher's own (tests/e2e/release/pins.json,
   // each family's `provider`): a profile is built under each on first use, as `--provider` names it.

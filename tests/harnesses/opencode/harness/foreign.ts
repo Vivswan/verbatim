@@ -1,9 +1,11 @@
 // The documents with no store behind them that the opencode tests share: the foreign one the differentials and
 // the field census edit (one a user could hand to `to` with no extension of ours on it and every optional field
 // the store carries present, so an edit of each is driven through to(from()) and the census sees each carried
-// field on a document), and the fresh one the writer tests hand to `to`.
+// field on a document), the fresh one the writer tests hand to `to`, and the one whose results run past the
+// store's output limits, with the cut each result takes spelled by hand from the fenced measurement (gaps
+// `tool-output`), never from the writer's own rule.
 import { sha256Urn } from "../../../../src/atif/document/blobs.ts";
-import type { AtifTrajectory } from "../../../../src/atif/document/records.ts";
+import type { AtifTrajectory, Step } from "../../../../src/atif/document/records.ts";
 import type { SessionDocument } from "../../../../src/harnesses/contract/records/records.ts";
 import { harness } from "../../../../src/harnesses/opencode/harness/harness.ts";
 import { fixtureProfile } from "../../../helpers/profile/fixtures.ts";
@@ -247,3 +249,156 @@ export const FRESH_TRAJECTORY: AtifTrajectory = {
 };
 
 export const FRESH: SessionDocument = { trajectory: FRESH_TRAJECTORY, blobs: new Map() };
+
+/** The lines of a log past the store's line limit (2000 at 2.7.0): one number per line. */
+const LOG_LINES: readonly string[] = Array.from({ length: 2100 }, (_, index) => String(index + 1));
+
+/** The log whole, as `seq 1 2100` prints it. */
+export const WHOLE_LOG = `${LOG_LINES.join("\n")}\n`;
+
+/** One line past the store's byte limit (50 KiB at 2.7.0), as a read of a minified file gives it. */
+export const WIDE_LINE = `wide ${"x".repeat(60_000)}\n`;
+
+/** The stored text of a log cut to `note`: the first thousand lines, the note, the last thousand, a blank line between each and no trailing newline. */
+function storedLog(note: string): string {
+  return [LOG_LINES.slice(0, 1000).join("\n"), note, LOG_LINES.slice(1100).join("\n")].join("\n\n");
+}
+
+/** The note the harness stores for the log, measured on a 2100-line shell result: the lines and bytes cut, and `file`. */
+function logNote(file: string): string {
+  return `[lines 1001-1100 of 2100 cut (500 bytes); full output saved to ${file}]`;
+}
+
+/** The text the harness stores for the log, measured on a 2100-line shell result. */
+export function cutLog(file: string): string {
+  return storedLog(logNote(file));
+}
+
+/** The text the harness stores when the cut log over `recorded` is itself the result, by the rule measured on the log: 2003 lines, the thousand either side kept, the cut the note line and the newline before and the two after it. */
+export function cutExcerpt(recorded: string, file: string): string {
+  return storedLog(
+    `[lines 1001-1003 of 2003 cut (${logNote(recorded).length + 3} bytes); full output saved to ${file}]`,
+  );
+}
+
+/** The text the harness stores for the wide line, measured on a 60000-byte single-line result: 25600 bytes either side of the note, the trailing newline gone, the cut rounded to kilobytes. */
+export function cutWide(file: string): string {
+  return [
+    WIDE_LINE.slice(0, 25_600),
+    `[part of line 1 of 1 cut (9 KB); full output saved to ${file}]`,
+    WIDE_LINE.slice(WIDE_LINE.length - 25_600, WIDE_LINE.length - 1),
+  ].join("\n\n");
+}
+
+/** The call ids of the long-results document, each call after the one before it. */
+export const LONG_CALLS = {
+  shell: "call_log_1",
+  wide: "call_wide_1",
+  short: "call_short_1",
+} as const;
+
+function resultStep(
+  at: number,
+  text: string,
+  call: {
+    readonly id: string;
+    readonly name: string;
+    readonly args: Record<string, string>;
+    readonly output: string;
+  },
+): Step {
+  const start = `2026-02-01T08:00:${String(at).padStart(2, "0")}.000Z`;
+
+  return {
+    source: "agent",
+    agent_name: "build",
+    start_time: start,
+    model: { name: "example-model", provider: "anthropic" },
+    content: [
+      { type: "text", text },
+      { type: "action", action_id: call.id },
+    ],
+    actions: [
+      {
+        action_id: call.id,
+        name: call.name,
+        arguments: call.args,
+        output: [{ type: "text", text: call.output }],
+        start_time: `2026-02-01T08:00:${String(at).padStart(2, "0")}.200Z`,
+        end_time: `2026-02-01T08:00:${String(at).padStart(2, "0")}.400Z`,
+      },
+    ],
+    metrics: { input_tokens: 500, output_tokens: 8 },
+    end_time: `2026-02-01T08:00:${String(at + 1).padStart(2, "0")}.000Z`,
+    stop_reason: "tools",
+  };
+}
+
+/** A document from elsewhere whose results run past the limits: a shell command's log past the line limit, a read past the byte limit, and a short read beside them. */
+export const LONG_RESULTS_TRAJECTORY: AtifTrajectory = {
+  meta: { schema_version: "ATIF-v2.0", document_type: "trajectories" },
+  sessions: [
+    {
+      type: "session",
+      session_id: "ses_long000000000000000000000001",
+      session: { start_time: "2026-02-01T08:00:00.000Z" },
+    },
+  ],
+  trajectories: [
+    {
+      type: "trajectory",
+      session_id: "ses_long000000000000000000000001",
+      trajectory_id: "ses_long000000000000000000000001",
+      trajectory: {
+        start_time: "2026-02-01T08:00:00.000Z",
+        agent: {
+          name: "opencode",
+          version: WRITTEN_VERSION,
+          model: { name: "example-model", provider: "anthropic" },
+        },
+        environments: [{ cwd: WORKSPACE }],
+      },
+      steps: [
+        {
+          source: "user",
+          start_time: "2026-02-01T08:00:00.000Z",
+          content: [{ type: "text", text: "Show me the log, the bundle and the note." }],
+        },
+        resultStep(1, "Printing the log.", {
+          id: LONG_CALLS.shell,
+          name: "shell",
+          args: { command: "seq 1 2100" },
+          output: WHOLE_LOG,
+        }),
+        resultStep(3, "Reading the bundle.", {
+          id: LONG_CALLS.wide,
+          name: "read",
+          args: { path: `${WORKSPACE}/bundle.min.js` },
+          output: WIDE_LINE,
+        }),
+        resultStep(5, "Reading the note.", {
+          id: LONG_CALLS.short,
+          name: "read",
+          args: { path: `${WORKSPACE}/notes.txt` },
+          output: "1: a short note\n",
+        }),
+        {
+          source: "agent",
+          agent_name: "build",
+          start_time: "2026-02-01T08:00:07.000Z",
+          model: { name: "example-model", provider: "anthropic" },
+          content: [{ type: "text", text: "The log has 2100 lines." }],
+          metrics: { input_tokens: 520, output_tokens: 6 },
+          end_time: "2026-02-01T08:00:08.000Z",
+          stop_reason: "completed",
+        },
+      ],
+    },
+  ],
+  extensions: [],
+};
+
+export const LONG_RESULTS: SessionDocument = {
+  trajectory: LONG_RESULTS_TRAJECTORY,
+  blobs: new Map(),
+};

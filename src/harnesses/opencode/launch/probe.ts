@@ -9,6 +9,10 @@ import { ancestorSkillRoots } from "../discovery/discovery.ts";
 import { type EditTool, editToolOf } from "../harness/records.ts";
 
 const NOTE = "probe note\n";
+// A skill whose body runs past the store's tool output line limit (2000 at 2.7.0) under its byte limit, so its
+// result is cut by the rule every tool's result passes (tool-output.ts), where the shell step's is cut by the shell
+// tool's own (gaps/opencode.md `tool-output`).
+const LONG_SKILL = `---\nname: long-skill\ndescription: A skill whose body runs past the line limit\n---\n\nlong-skill\n${Array.from({ length: 2100 }, (_, index) => `l${String(index + 1).padStart(5, "0")}`).join("\n")}\n`;
 // What git needs to see a repository at the workspace (setup.c, is_git_directory): a HEAD naming a ref, and the
 // objects and refs directories, each held by one file since the laying makes no empty directory. The session
 // member's workspace is one, so its git line reads `yes` live and derived alike, and a fence whose image lacks
@@ -52,6 +56,51 @@ const SUMMARY = [
   "## Important Context",
   "- (none)",
 ].join("\n");
+
+// Three results past the store's output limit, each expected in the harness's own cut note (gaps `tool-output`): a
+// shell command's output, the same command ending on a nonzero exit (the exit notice its own item after the cut),
+// and a skill whose body runs past the line limit, cut by the rule every tool's result passes.
+const LONG_RESULT_STEPS: readonly ModelStep[] = [
+  {
+    type: "model",
+    text: "",
+    tool_calls: [
+      {
+        name: "shell",
+        arguments: { command: "seq 1 2100" },
+        expect: {
+          result_contains: "[lines 1001-1100 of 2100 cut (500 bytes); full output saved to ",
+        },
+      },
+    ],
+  },
+  {
+    type: "model",
+    text: "",
+    tool_calls: [
+      {
+        name: "shell",
+        arguments: { command: "seq 1 2100; exit 1" },
+        expect: {
+          result_contains: "[lines 1001-1100 of 2100 cut (500 bytes); full output saved to ",
+        },
+      },
+    ],
+  },
+  {
+    type: "model",
+    text: "",
+    tool_calls: [
+      {
+        name: "skill",
+        arguments: { id: "long-skill" },
+        expect: {
+          result_contains: "[lines 1001-1112 of 2112 cut (784 bytes); full output saved to ",
+        },
+      },
+    ],
+  },
+];
 
 // The one edit of the note, through the tool the harness offers under the model: `edit` with its old and new
 // strings, or `patch` with the same change in the grammar the tool's description gives.
@@ -117,6 +166,11 @@ function sessionSuite(editStep: ModelStep): ProbeSuite {
         path: ".opencode/skill/probe-skill/SKILL.md",
         text: "---\nname: probe-skill\ndescription: A probe skill that marks the session\n---\n\nSay probe-skill when asked.\n",
       },
+      {
+        root: "workspace",
+        path: ".opencode/skill/long-skill/SKILL.md",
+        text: LONG_SKILL,
+      },
       { root: "workspace", path: "notes.txt", text: NOTE },
       ...GIT_PLACEHOLDER,
     ],
@@ -156,6 +210,7 @@ function sessionSuite(editStep: ModelStep): ProbeSuite {
           },
         ],
       },
+      ...LONG_RESULT_STEPS,
       {
         type: "model",
         text: "",

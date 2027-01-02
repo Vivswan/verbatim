@@ -20,6 +20,7 @@ import type {
   CompactionOutcome,
   KeptFile,
   MessageModel,
+  TextPartData,
   ToolError,
   UNFINISHED_STATES,
 } from "../harness/records.ts";
@@ -34,12 +35,12 @@ export type CallOutcome =
       readonly kind: "failed";
       readonly status: "error";
       readonly error: ToolError;
-      readonly output?: readonly TextPart[];
+      readonly output?: readonly TextPartData[];
     }
   | {
       readonly kind: "completed";
       readonly status: "completed";
-      readonly output: readonly TextPart[];
+      readonly output: readonly TextPartData[];
     }
   | { readonly kind: "unanswered"; readonly status: (typeof UNFINISHED_STATES)[number] };
 

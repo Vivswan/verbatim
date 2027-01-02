@@ -30,6 +30,7 @@ import { sha256Urn } from "../../../../../src/atif/document/blobs.ts";
 import { modelOf } from "../../../../../src/atif/document/model.ts";
 
 import {
+  type Action,
   type ContentPart,
   type Sha256Urn,
   type Step,
@@ -90,9 +91,9 @@ import {
   rewrittenRepository,
   SPELLED_ORIGIN,
 } from "../../../../helpers/host/git.ts";
-import { keysTo, planted } from "../../../census/record-contract.ts";
+import { edited, keysTo, planted } from "../../../census/record-contract.ts";
 import { laySandbox } from "../../discovery/laid.ts";
-import { FRESH, PIXEL } from "../../harness/foreign.ts";
+import { FRESH, LONG_CALLS, LONG_RESULTS, PIXEL } from "../../harness/foreign.ts";
 import {
   ACTION_REFUSALS,
   expectRefused,
@@ -4292,3 +4293,128 @@ test.each(LIFT_CASES)(
     ).toBe(sameDay);
   },
 );
+
+// The harness cuts a result past its limits as the tool returns it, never at replay (2.7.0 tool-output.ts,
+// measured in the fence: the row and the next request byte-equal), so a result from elsewhere renders as the row
+// the writer stores for it, the note naming the file the writer lays under the placement's home: the shell tool's
+// own file under the project's shell folder, any other tool's under tool-output (gaps `tool-output`).
+test("a result past the limits from elsewhere renders as the harness's cut of it, byte for byte the row the writer stores under the placement's home, and a short one whole", async () => {
+  using place = await scratch();
+  const body = wire(LONG_RESULTS, { type: "user", text: "How many lines?" }, place);
+  const rendered = new Map(
+    (body.messages as JsonObject[]).flatMap((message) =>
+      (message.content as JsonObject[])
+        .filter((block) => block.type === "tool_result")
+        .map((block) => {
+          const content = block.content;
+          const text = Array.isArray(content)
+            ? String((content[0] as JsonObject)?.text)
+            : String(content);
+
+          return [String(block.tool_use_id), text] as const;
+        }),
+    ),
+  );
+  expect([...rendered.keys()]).toEqual([LONG_CALLS.shell, LONG_CALLS.wide, LONG_CALLS.short]);
+
+  const files = await write(LONG_RESULTS, PROFILE, placedAt(place.home, place.workspace));
+  const [project] = tableRows(files.paths[0] ?? "", "project", "id");
+  const stored = new Map(
+    tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal")
+      .filter((row) => row.call_id !== null)
+      .map((row) => {
+        const { state } = JSON.parse(String(row.data)) as { state: { content: JsonObject[] } };
+
+        return [String(row.call_id), String(state.content[0]?.text)] as const;
+      }),
+  );
+  expect(Object.fromEntries(rendered)).toEqual(Object.fromEntries(stored));
+  expect(rendered.get(LONG_CALLS.shell)).toContain(
+    `full output saved to ${join(place.home, ".local", "share", "opencode", "shell", String(project?.id))}/sh_`,
+  );
+  expect(rendered.get(LONG_CALLS.wide)).toContain(
+    `full output saved to ${join(place.home, ".local", "share", "opencode", "tool-output")}/tool_`,
+  );
+  expect(rendered.get(LONG_CALLS.short)).toBe("1: a short note\n");
+});
+
+// The derive and the writer spell a saved output's file from the call's own instants, else from no clock and no part
+// row's creation (the derive has no row): with every agent step's and call's times gone, both sides still name one
+// file, which this holds to the written row and the shell file's name pattern.
+test("a result past the limits on an untimed step renders the note the writer stores: one file name on both sides with no instant to spell it from", async () => {
+  using place = await scratch();
+  const [root] = LONG_RESULTS.trajectory.trajectories;
+  if (root === undefined) throw new Error("the document has no trajectory");
+  const untimed: SessionDocument = {
+    ...LONG_RESULTS,
+    trajectory: {
+      ...LONG_RESULTS.trajectory,
+      trajectories: [
+        {
+          ...root,
+          steps: root.steps.map((step) =>
+            step.source === "agent"
+              ? omit(
+                  {
+                    ...step,
+                    actions: step.actions?.map((action) =>
+                      omit(action, ["start_time", "end_time"]),
+                    ),
+                  },
+                  ["start_time", "end_time"],
+                )
+              : step,
+          ),
+        },
+      ],
+    },
+  };
+  const body = wire(untimed, { type: "user", text: "How many lines?" }, place);
+  const rendered = (body.messages as JsonObject[]).flatMap((message) =>
+    (message.content as JsonObject[])
+      .filter((block) => block.type === "tool_result")
+      .map((block) => resultText(block)),
+  );
+  const files = await write(untimed, PROFILE, placedAt(place.home, place.workspace));
+  const stored = tableRows(files.paths[0] ?? "", "session_part", "message_id, ordinal")
+    .filter((row) => row.call_id !== null)
+    .map((row) => {
+      const { state } = JSON.parse(String(row.data)) as { state: { content: JsonObject[] } };
+
+      return String(state.content[0]?.text);
+    });
+  expect(rendered).toEqual(stored);
+  expect(rendered[0]).toMatch(/shell\/[0-9a-f]+\/sh_[0-9a-f]{12}[0-9A-Za-z]{14}\.out\]/);
+});
+
+// The text of a rendered tool result: the first block's where the dialect lists blocks, the string where it sends one text bare.
+function resultText(block: JsonObject): string {
+  const { content } = block;
+
+  return Array.isArray(content) ? String((content[0] as JsonObject)?.text) : String(content);
+}
+
+// The shell tool keeps the exit notice of a failing command as its own item after the cut output (measured on a
+// nonzero exit at 2.7.0), so a result of two texts renders as the cut of the first and the second whole.
+test("a failing shell command's result past the limit renders as the cut output and the exit notice in its own block", async () => {
+  using place = await scratch();
+  const failing = edited<Action>(
+    LONG_RESULTS,
+    ["trajectories", 0, "steps", 1, "actions", 0],
+    (action) => ({
+      ...action,
+      arguments: { command: "seq 1 2100; exit 1" },
+      output: [...(action.output ?? []), { type: "text", text: "Exit code: 1" }],
+    }),
+  );
+  const body = wire(failing, { type: "user", text: "And?" }, place);
+  const shellResult = (body.messages as JsonObject[])
+    .flatMap((message) => message.content as JsonObject[])
+    .find((block) => block.type === "tool_result" && block.tool_use_id === LONG_CALLS.shell);
+  const blocksOf = shellResult?.content as JsonObject[];
+  expect(blocksOf.map((block) => block.type)).toEqual(["text", "text"]);
+  expect(String(blocksOf[0]?.text)).toContain(
+    "[lines 1001-1100 of 2100 cut (500 bytes); full output saved to ",
+  );
+  expect(blocksOf[1]?.text).toBe("Exit code: 1");
+});

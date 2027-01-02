@@ -7,6 +7,8 @@
 // response, the ceiling, the fit beside the summary prompt, and the kept tail. The body wire.ts compiles is parsed
 // back by the model's dialect into the neutral form, and each message is named by the built message it renders.
 
+import { dirname } from "node:path";
+import type { TrajectoryWithSteps } from "../../../../atif/document/records.ts";
 import { type FilledProfile, fillProfile } from "../../../../profile/measure/slots.ts";
 import type { SlotValues } from "../../../../profile/store/records.ts";
 import { DIALECTS } from "../../../../request/dialects.ts";
@@ -23,11 +25,13 @@ import type {
   SessionDocument,
   Turn,
 } from "../../../contract/records/records.ts";
-import { discoveryOf, HOME_PATHS } from "../../discovery/discovery.ts";
+import { discoveryOf, HOME_PATHS, type ProjectRoot } from "../../discovery/discovery.ts";
 import { CONFIG_PATH, configurationReferences } from "../../harness/provider.ts";
 import { HARNESS_NAME } from "../../harness/records.ts";
 import { runEnvironmentOf } from "../../launch/launch.ts";
+import type { StoreSite } from "../../session/output.ts";
 import { GIT_CONFIGURATION_PATHS } from "../../session/project.ts";
+import { databasePath } from "../../session/util.ts";
 import { admitted, sessionIdOf, writtenProjectId } from "../../session/write.ts";
 import { refuseContinuousCompaction, turnHistory } from "../history/compaction.ts";
 import { anchorMatches, renderHistory, settledFromOf, sizingOf } from "../history/history.ts";
@@ -53,6 +57,20 @@ import {
   sessionRules,
 } from "./prompt.ts";
 import { slotSite, valuesOf } from "./slots.ts";
+
+// The store a live run writes the session into: the placement's home, the session under the id the writer gives it
+// and the project under the id it resolves, where a cut result's whole output sits and its row's note names it.
+function storeSiteOf(
+  placement: Placement,
+  root: TrajectoryWithSteps,
+  project: ProjectRoot,
+): StoreSite {
+  return {
+    dataDir: dirname(databasePath(placement.home)),
+    sessionId: sessionIdOf(root),
+    projectId: writtenProjectId(root, project, placement.workspace),
+  };
+}
 
 /**
  * The request OpenCode would send for the next turn of a session document.
@@ -103,6 +121,7 @@ export function deriveRequest(
   const defaults: RowDefaults = { agent: agentOf(filled), pinned: provider };
   refuseOtherAgent(root.entry.trajectory, defaults.agent);
   const sizing = sizingOf(entry, languageModel, selection.id, provider);
+  const store = storeSiteOf(placement, root.entry, project);
   const rendered = renderHistory({
     root,
     model: selection.id,
@@ -111,13 +130,19 @@ export function deriveRequest(
     profile: filled,
     moved: movedFor(root, turn, selection, configuration),
     epochStart: epoch.start,
+    site: store,
   });
   const site: Regenerated = { discovered, model, dialect, policy, slots: values, asked };
   const live = namedForEntry(cloneLive(profiles, turn.type, site, harness), printed, running);
   refuseUnbuiltDenies(policy, rules, live.marked.join("\n"));
   const { chosen, history, maxTokens } = turnHistory({
     history: rendered,
-    rows: { steps: root.steps, profile: filled, settledFrom: settledFromOf(root.steps) },
+    rows: {
+      steps: root.steps,
+      profile: filled,
+      settledFrom: settledFromOf(root.steps),
+      site: store,
+    },
     sizing,
     turn,
     live,
@@ -136,12 +161,8 @@ export function deriveRequest(
     cacheAffinityOf(ids.affinity),
     maxTokens,
   );
-  const head = headOf(
-    chosen.head,
-    ids,
-    writtenProjectId(root.entry, project, placement.workspace),
-    compiledUnder(entry, languageModel, compiled, chosen.kind),
-  );
+  const sent = compiledUnder(entry, languageModel, compiled, chosen.kind);
+  const head = headOf(chosen.head, ids, store.projectId, sent);
   const parsed = DIALECTS[dialect].parse(compiled.body, harness, head);
 
   return withOrigins(

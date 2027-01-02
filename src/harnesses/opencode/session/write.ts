@@ -20,7 +20,6 @@
 // with its summary; a session's model variant with its model. A row's annotations the store binds to nothing (its
 // metadata, agents, skills) ride on any edit. Identity (ids, times, ordinals) always comes from the record.
 
-import { createHash } from "node:crypto";
 import { existsSync, readdirSync, rmdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -32,6 +31,7 @@ import { Session } from "@opencode/schema/session";
 import { setIn } from "@thi.ng/paths";
 import { Effect } from "effect";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import { type RootProvider, rootModelProvider } from "../../../atif/document/model.ts";
 import type {
   Action,
@@ -46,7 +46,7 @@ import type {
 import { verbatimExtension } from "../../../atif/document/records.ts";
 import { instantOf } from "../../../atif/document/util.ts";
 import type { Profile } from "../../../profile/store/records.ts";
-import { madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
+import { isPresent, madeDirectory, SQLITE_SIDECARS } from "../../../shared/fs.ts";
 import { fieldPath, isJsonObject, type JsonObject } from "../../../shared/json.ts";
 import { osTempDir } from "../../../shared/temp.ts";
 import {
@@ -132,12 +132,18 @@ import type {
   AdmittedUserStep,
   CallOutcome,
 } from "./admitted.ts";
+import {
+  carriedOutput,
+  cutStateOf,
+  outputFile,
+  type SavedOutput,
+  type StoreSite,
+  storedOutput,
+  wholeDigest,
+} from "./output.ts";
 import { projectIdOf } from "./project.ts";
-import { checkSchema, databasePath } from "./util.ts";
+import { checkSchema, databasePath, derivedParts, spelledId } from "./util.ts";
 
-const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-const ID_TAIL_LENGTH = 14;
-const ID_TIME_BYTES = 6;
 const SESSION_ID_PREFIX = "ses_";
 // The root's agent model record as the walk and rootModelProvider spell it, bare for the root.
 const ROOT_AGENT_MODEL = fieldPath("agent", "model");
@@ -150,7 +156,8 @@ const RAW_FINISH: ReadonlyMap<string, string> = new Map([
 // The keys a record carries beside a row's data: a message row's identity, its part count, and its trailing idle
 // rows; a part row's identity, or the index of an item the message row held inline.
 const MESSAGE_KEYS = ["id", "seq", "time_created", "time_updated", "parts", "idle"] as const;
-const PART_KEYS = ["ordinal", "time_created", "time_updated", INLINE_PART] as const;
+// `restored` is the reader's digest of a whole output it took back from a cut row's file (output.ts wholeOutput).
+const PART_KEYS = ["ordinal", "time_created", "time_updated", INLINE_PART, "restored"] as const;
 // The keys the writer owns on each row kind, the rest being the row's own that ride along as read.
 const TOOL_KEYS = ["type", "id", "name", "executed", "state", "time"];
 const TEXT_KEYS = ["type", "text"];
@@ -232,11 +239,13 @@ interface RowTimes {
   readonly updated: number;
 }
 
-// The rows one step adds to its session: its message row, the idle rows after it, and its part rows.
+// The rows one step adds to its session: its message row, the idle rows after it, and its part rows, with the
+// whole outputs its cut results keep beside the store.
 interface Rows {
   readonly session: SessionRow;
   readonly messages: MessageRow[];
   readonly parts: PartRow[];
+  readonly saved: SavedOutput[];
 }
 
 /** Hands out sequence numbers for one session, in order. */
@@ -255,20 +264,6 @@ class Sequence {
   }
 }
 
-// A session id's two parts from `seed`'s digest, so the writer and the derive spell one session id for one
-// trajectory. The harness's Identifier.create draws random bytes and a process counter and cannot. A byte's
-// remainder into the alphabet is as even as an id needs.
-function derivedParts(seed: string): { readonly time: number; readonly tail: string } {
-  const digest = createHash("sha256").update(seed).digest();
-  const time = digest.subarray(0, ID_TIME_BYTES).readUIntBE(0, ID_TIME_BYTES);
-  let tail = "";
-  for (let index = 0; index < ID_TAIL_LENGTH; index++) {
-    tail += ID_ALPHABET[(digest[ID_TIME_BYTES + index] ?? 0) % ID_ALPHABET.length];
-  }
-
-  return { time, tail };
-}
-
 /**
  * The session id the store holds a trajectory under: the trajectory's own id when it is in the store's grammar and
  * well formed (the id column gives a lone surrogate back replaced); else one spelled from the trajectory alone, its
@@ -281,9 +276,8 @@ export function sessionIdOf(entry: TrajectoryWithSteps): string {
 
   const parts = derivedParts(id);
   const start = entry.trajectory.start_time ?? entry.steps[0]?.start_time;
-  const created = ms(start, parts.time);
 
-  return `${SESSION_ID_PREFIX}${created.toString(16).padStart(12, "0")}${parts.tail}`;
+  return spelledId(SESSION_ID_PREFIX, ms(start, parts.time), parts.tail);
 }
 
 // The instant the columns count, by the text's digits through the ATIF parser: Date.parse reads a fraction past three
@@ -413,14 +407,38 @@ function attachmentFields(part: MediaPart, kept: JsonObject | undefined): Record
   };
 }
 
+/** A row's data and the whole output the writer lays beside the store for it, where the row holds a cut result. */
+interface Built {
+  readonly data: Record<string, unknown>;
+  readonly saved?: SavedOutput;
+}
+
+/** A call's state with the whole output to lay beside it, where the state holds a cut result. */
+interface BuiltState {
+  readonly state: Record<string, unknown>;
+  readonly saved?: SavedOutput;
+}
+
 // The call's state: as its record read it, for the call the record read; else rendered from the ATIF alone,
 // its status, input, text result, and error. A streaming state keeps the input text the record read (the walk
-// refused an object beside it); a running state carries metadata (2.7.0), the record's or an empty one.
-function toolState(call: Call): Record<string, unknown> {
-  const { outcome, input, state, unchanged } = call;
-  if (unchanged) return state;
+// refused an object beside it); a running state carries metadata (2.7.0), the record's or an empty one; a
+// completed result is stored as the harness stores one (storedOutput), cut past its limits with the whole text
+// saved at `file`, the one the note names.
+function toolState(call: Call, file: string): BuiltState {
+  const { action, outcome, input, state, unchanged } = call;
+  if (unchanged) return { state };
 
-  const output = outcome.kind === "unanswered" ? undefined : outcome.output;
+  if (outcome.kind === "completed") {
+    const stored = storedOutput(outcome.output, file, action.name);
+    const { status } = outcome;
+
+    return {
+      state: { status, input, content: stored.content, metadata: stored.metadata },
+      saved: stored.saved,
+    };
+  }
+
+  const output = outcome.kind === "failed" ? outcome.output : undefined;
   const fresh = {
     status: outcome.status,
     input,
@@ -428,46 +446,60 @@ function toolState(call: Call): Record<string, unknown> {
     ...(outcome.kind === "failed" ? { error: outcome.error } : {}),
   };
 
-  return outcome.status === "running" ? { ...fresh, metadata: {} } : fresh;
+  return { state: outcome.status === "running" ? { ...fresh, metadata: {} } : fresh };
 }
 
 // The call's times: the recorded creation while it precedes the action's start, the start and end from the
 // action; a call with neither a start nor a recorded creation is created with its part row.
-function toolTime(action: Action, recorded: unknown, fallback: number): Record<string, unknown> {
+function toolTime(
+  action: Action,
+  recorded: unknown,
+  fallback: number,
+): { readonly created: number; readonly ran?: number; readonly completed?: number } {
   const kept = (recorded ?? {}) as { created?: unknown };
   const ran = action.start_time === undefined ? undefined : ms(action.start_time, fallback);
   const recordedCreated = typeof kept.created === "number" ? kept.created : undefined;
   const created = Math.min(recordedCreated ?? ran ?? fallback, ran ?? Number.POSITIVE_INFINITY);
-  const time: Record<string, unknown> = { created };
-  if (ran !== undefined) time.ran = ran;
-  if (action.end_time !== undefined) time.completed = ms(action.end_time, created);
 
-  return time;
+  return {
+    created,
+    ...(ran === undefined ? {} : { ran }),
+    ...(action.end_time === undefined ? {} : { completed: ms(action.end_time, created) }),
+  };
 }
 
 // A call's row data written over the record's while the call is the one the record read (its native replay
 // data, its executed flag as the row had it, its state and times as read where they stand); an edited call is
 // rendered from the ATIF alone, its executed flag the exemplar's as for a call from elsewhere (2.7.0 has the flag
-// optional).
+// optional). The whole output of a cut result goes beside the store: a fresh one at the file the note names
+// (outputFile), a restored one under the store's own tool-output folder by the recorded file's name.
 function toolData(
   marker: AdmittedMarker,
   exemplar: JsonObject,
   fallback: number,
-): Record<string, unknown> {
+  site: StoreSite,
+): Built {
   const { action } = marker.call;
   const call = callOf(marker);
   const { stored, unchanged } = call;
   const executed = executedFlag(unchanged ? stored : undefined, exemplar);
+  const time = toolTime(action, stored.time, fallback);
+  const file = outputFile(site, { id: action.action_id, name: action.name }, time);
+  const built = toolState(call, file);
   const fresh = {
     type: "tool",
     id: action.action_id,
     name: action.name,
     ...(executed === undefined ? {} : { executed }),
-    state: toolState(call),
-    time: toolTime(action, stored.time, fallback),
+    state: built.state,
+    time,
   };
+  const saved = built.saved ?? restoredOutput(call, site);
 
-  return overStored(unchanged ? stored : {}, fresh, TOOL_KEYS);
+  return {
+    data: overStored(unchanged ? stored : {}, fresh, TOOL_KEYS),
+    ...(saved === undefined ? {} : { saved }),
+  };
 }
 
 /**
@@ -530,19 +562,21 @@ function partsAsRead(record: JsonObject, parts: readonly AdmittedPart[]): boolea
 }
 
 // `fallback` is the part row's creation time.
-function partData(part: AdmittedPart, profile: Profile, fallback: number): Record<string, unknown> {
+function partData(part: AdmittedPart, profile: Profile, fallback: number, site: StoreSite): Built {
   switch (part.kind) {
     case "text":
       // The walk named the record's native data beside an edited text, so the record is written over as read.
-      return overStored(
-        partFields(part.identity),
-        { type: "text", text: part.part.text },
-        TEXT_KEYS,
-      );
+      return {
+        data: overStored(
+          partFields(part.identity),
+          { type: "text", text: part.part.text },
+          TEXT_KEYS,
+        ),
+      };
     case "call":
-      return toolData(part, exemplarOf(profile, "part.tool"), fallback);
+      return toolData(part, exemplarOf(profile, "part.tool"), fallback, site);
     case "reasoning":
-      return { ...part.part.data };
+      return { data: { ...part.part.data } };
     default:
       return part satisfies never;
   }
@@ -571,6 +605,12 @@ function partTimes(
   return { created, updated: Math.max(updated, created) };
 }
 
+/** The part rows of one response, and the whole outputs to lay beside the store for the cut results among them. */
+interface PartsBuilt {
+  readonly rows: PartRow[];
+  readonly saved: SavedOutput[];
+}
+
 // One row per part in the rows' order (the walk's placements, a call no part names after the content). A part
 // the message row held inline stays there while the message is as read (`inline`), and takes a row of its own
 // once the message changed, as the harness writes a new message.
@@ -579,27 +619,31 @@ function partRows(
   message: MessageRow,
   profile: Profile,
   inline: boolean,
-): PartRow[] {
+  site: StoreSite,
+): PartsBuilt {
   const rows: PartRow[] = [];
+  const saved: SavedOutput[] = [];
   for (const part of step.parts) {
-    if (inline && typeof part.identity[INLINE_PART] === "number") continue;
-
     const action = part.kind === "call" ? part.call.action : undefined;
     const times = partTimes(part.identity, action, message.time_created);
-    const data = partData(part, profile, times.created);
+    const built = partData(part, profile, times.created, site);
+    // An inline part's whole output is laid all the same: the row stays inline, the file goes beside the store.
+    if (built.saved !== undefined) saved.push(built.saved);
+    if (inline && typeof part.identity[INLINE_PART] === "number") continue;
+
     rows.push({
       message_id: message.id,
       session_id: message.session_id,
       ordinal: rows.length,
-      type: String(data.type),
+      type: String(built.data.type),
       call_id: action === undefined ? null : action.action_id,
       time_created: times.created,
       time_updated: times.updated,
-      data: JSON.stringify(data),
+      data: JSON.stringify(built.data),
     });
   }
 
-  return rows;
+  return { rows, saved };
 }
 
 // A step's row's time columns as read while the step names a start that is the instant its data read (2.7.0
@@ -651,6 +695,47 @@ function timesAsRead(recorded: JsonObject, action: Action): boolean {
 
   return same(action.start_time, time.ran) && same(action.end_time, time.completed);
 }
+/** How a call's result stands to the one its record read: as read, the whole output the reader restored from the record's file (its digest under the record), or another. */
+type ResultStanding = "asRead" | "restored" | "changed";
+
+// The result as the record read it, each item by its type and text, none where the state holds none.
+function storedContent(stored: JsonObject): Record<string, unknown>[] | undefined {
+  if (!Array.isArray(stored.content)) return undefined;
+
+  return stored.content.map((item) => {
+    const { type, text } = (item ?? {}) as JsonObject;
+
+    return { type, text };
+  });
+}
+
+// Where the call's result stands to the record's. Where the reader restored the whole output from the record's
+// file, its digest under the record is the one measure: the output equal to it is restored, anything else is
+// another result, the row's own excerpt included, which the reader never gave back. Else the items as read are
+// unchanged and anything else changed.
+function resultStanding(
+  stored: JsonObject,
+  identity: JsonObject,
+  outcome: CallOutcome,
+): ResultStanding {
+  const output = outcome.kind === "unanswered" ? undefined : outcome.output;
+  if (typeof identity.restored === "string" && outcome.kind === "completed") {
+    return identity.restored === wholeDigest(outcome.output) ? "restored" : "changed";
+  }
+
+  return isDeepStrictEqual(storedContent(stored), output) ? "asRead" : "changed";
+}
+
+// The whole output the reader restored from an unchanged cut row's file, to lay under the store's own tool-output
+// folder; none for a row written fresh, or one whose text is the output itself.
+function restoredOutput(call: Call, site: StoreSite): SavedOutput | undefined {
+  const { state, identity, outcome, unchanged } = call;
+  if (!unchanged || outcome.kind !== "completed") return undefined;
+  if (resultStanding(state, identity, outcome) !== "restored") return undefined;
+
+  return carriedOutput(outcome.output, cutStateOf(state), call.action.name, site.dataDir);
+}
+
 // Whether the call is the one the record read: the same id, tool, status, input, result, error, and times, so the
 // record's own keys (its metadata, its native data, its executed flag) still describe it; the retained input is
 // the baseline the action's arguments are judged against, and a call whose input differs is rendered from the
@@ -658,52 +743,48 @@ function timesAsRead(recorded: JsonObject, action: Action): boolean {
 function unchangedCall(
   stored: JsonObject,
   recorded: JsonObject,
+  identity: JsonObject,
   action: Action,
   input: unknown,
   outcome: CallOutcome,
 ): boolean {
-  const content = Array.isArray(stored.content)
-    ? stored.content.map((item) => {
-        const { type, text } = (item ?? {}) as JsonObject;
-
-        return { type, text };
-      })
-    : undefined;
   const error = isJsonObject(stored.error)
     ? { type: stored.error.type, message: stored.error.message }
     : undefined;
-  const output = outcome.kind === "unanswered" ? undefined : outcome.output;
 
   return (
     recorded.id === action.action_id &&
     recorded.name === action.name &&
     stored.status === outcome.status &&
     isDeepStrictEqual(stored.input, input) &&
-    isDeepStrictEqual(content, output) &&
+    resultStanding(stored, identity, outcome) !== "changed" &&
     isDeepStrictEqual(error, outcome.kind === "failed" ? outcome.error : undefined) &&
     timesAsRead(recorded, action)
   );
 }
 // A call as its row sees it, see callOf.
 interface Call {
+  readonly action: Action;
+  readonly identity: JsonObject;
   readonly stored: JsonObject;
   readonly state: JsonObject;
   readonly outcome: CallOutcome;
   readonly input: unknown;
   readonly unchanged: boolean;
 }
-// A call as its row sees it: the record's data, the state it read, the outcome and status the walk admitted, the
-// input the row writes (the text a streaming state received so far, else the action's arguments), and whether it
-// is still the call the record read.
+// A call as its row sees it: the record's identity and data, the state it read, the outcome and status the walk
+// admitted, the input the row writes (the text a streaming state received so far, else the action's arguments),
+// and whether it is still the call the record read.
 function callOf(marker: AdmittedMarker): Call {
   const { action, outcome } = marker.call;
-  const stored = partFields(marker.identity);
+  const { identity } = marker;
+  const stored = partFields(identity);
   const state = isJsonObject(stored.state) ? stored.state : {};
   const input = outcome.status === "streaming" ? state.input : (action.arguments ?? {});
   const unchanged =
-    isJsonObject(stored.state) && unchangedCall(state, stored, action, input, outcome);
+    isJsonObject(stored.state) && unchangedCall(state, stored, identity, action, input, outcome);
 
-  return { stored, state, outcome, input, unchanged };
+  return { action, identity, stored, state, outcome, input, unchanged };
 }
 // The call's executed flag as the row carries it: the record's while the call is the one the record read, else
 // the exemplar's as for a call from elsewhere (2.7.0 has the flag optional).
@@ -863,15 +944,23 @@ export function userRow(step: AdmittedUserStep): Record<string, unknown> {
   return { type: "user", ...userData(step, ms(step.step.start_time, 0)) };
 }
 
-/** A response's step as its row's data with its parts as their rows hold them, in their order (history.ts withParts), what the package's builders read (to-llm-message.ts assistant). */
-export function assistantRow(step: AdmittedAgentStep, profile: Profile): Record<string, unknown> {
+/**
+ * A response's step as its row's data with its parts as their rows hold them, in their order (history.ts withParts),
+ * what the package's builders read (to-llm-message.ts assistant); `site` is where the store keeps a cut result's
+ * whole output, which a row's note names.
+ */
+export function assistantRow(
+  step: AdmittedAgentStep,
+  profile: Profile,
+  site: StoreSite,
+): Record<string, unknown> {
   const created = ms(step.step.start_time, 0);
   const { data } = assistantData(step, exemplarOf(profile, "message.assistant"), created);
 
   return {
     type: "assistant",
     ...data,
-    content: step.parts.map((part) => partData(part, profile, created)),
+    content: step.parts.map((part) => partData(part, profile, created, site).data),
   };
 }
 
@@ -953,12 +1042,16 @@ export function settledRow(row: Record<string, unknown>): Record<string, unknown
 }
 
 /** A step as the row the recent part of a checkpoint reads (recent-text.ts messageToText): a person's and a response's row as the builders read them, a compaction its kind alone. */
-export function recentRow(step: AdmittedStep, profile: Profile): Record<string, unknown> {
+export function recentRow(
+  step: AdmittedStep,
+  profile: Profile,
+  site: StoreSite,
+): Record<string, unknown> {
   switch (step.kind) {
     case "user":
       return userRow(step);
     case "agent":
-      return assistantRow(step, profile);
+      return assistantRow(step, profile, site);
     case "compaction":
       return { type: "compaction" };
     default:
@@ -1034,12 +1127,14 @@ function stepRows(
   session: SessionRow,
   profile: Profile,
   sequence: Sequence,
+  site: StoreSite,
 ): Rows {
   const { record } = step;
   const { start_time: start } = step.step;
   const created = ms(start, session.time_created);
   const messages: MessageRow[] = [];
   const parts: PartRow[] = [];
+  const saved: SavedOutput[] = [];
   const times = stepTimes(record, start, created);
   switch (step.kind) {
     case "user":
@@ -1052,7 +1147,9 @@ function stepRows(
       const built = assistantData(step, exemplar, created);
       const message = messageRow(record, session.id, "assistant", built.data, times, sequence);
       messages.push(message);
-      parts.push(...partRows(step, message, profile, built.asRead));
+      const made = partRows(step, message, profile, built.asRead, site);
+      parts.push(...made.rows);
+      saved.push(...made.saved);
       break;
     }
     case "compaction":
@@ -1073,7 +1170,7 @@ function stepRows(
 
   messages.push(...idleRows(Array.isArray(record.idle) ? record.idle : [], session.id, sequence));
 
-  return { session, messages, parts };
+  return { session, messages, parts, saved };
 }
 
 type SessionUsage = Pick<SessionRow, (typeof SESSION_USAGE_COLUMNS)[number]>;
@@ -1380,12 +1477,15 @@ function sessionIds(document: AtifTrajectory): Map<string, string> {
   return new Map(document.trajectories.map((entry) => [entry.trajectory_id, sessionIdOf(entry)]));
 }
 
+// The session's rows inserted; the whole outputs its cut results keep beside the store come back for the caller to
+// lay, since the rows' transaction and the files' laying are undone apart.
 function writeSession(
   db: DatabaseSync,
   session: AdmittedSession,
   row: SessionRow,
   profile: Profile,
-): void {
+  site: StoreSite,
+): SavedOutput[] {
   const sequence = new Sequence();
   const record = (verbatimExtension("trajectory", session.entry.trajectory)?.record ??
     {}) as JsonObject;
@@ -1394,7 +1494,7 @@ function writeSession(
     row.id,
     sequence,
   );
-  const rows = session.steps.map((step) => stepRows(step, row, profile, sequence));
+  const rows = session.steps.map((step) => stepRows(step, row, profile, sequence, site));
   insert(db, "session_v2", row as unknown as Record<string, unknown>);
   for (const made of [...leading, ...rows.flatMap((built) => built.messages)]) {
     insert(db, "session_message", made as unknown as Record<string, unknown>);
@@ -1411,6 +1511,31 @@ function writeSession(
     seq: Math.max(recordedSeq, sequence.last),
     owner_id: recorded.owner_id ?? null,
   });
+
+  return rows.flatMap((built) => built.saved);
+}
+
+// A whole output laid at the path its row's note names, the folders on the way made; one already there (the
+// harness's own, or an earlier write's) stands. The paths laid come back for `unlay`.
+function lay(outputs: readonly SavedOutput[], laid: string[]): void {
+  for (const { path, text } of outputs) {
+    if (isPresent(path)) continue;
+
+    outputFileSync(path, text);
+    laid.push(path);
+  }
+}
+
+// The files a failed write laid taken back, with each folder they left empty up to the data directory.
+function unlay(laid: readonly string[], dataDir: string): void {
+  for (const path of laid) {
+    rmSync(path, { force: true });
+    for (let dir = dirname(path); dir !== dataDir; dir = dirname(dir)) {
+      if (!existsSync(dir) || readdirSync(dir).length > 0) break;
+
+      rmdirSync(dir);
+    }
+  }
 }
 
 /**
@@ -1609,6 +1734,8 @@ export async function write(
 
   const ids = sessionIds(trajectory);
   const exists = db.prepare("SELECT id FROM session_v2 WHERE id = ?");
+  const dataDir = dirname(database);
+  const laid: string[] = [];
   db.exec("BEGIN");
   try {
     const rootRecord = (verbatimExtension("trajectory", root.entry.trajectory)?.record ??
@@ -1627,12 +1754,14 @@ export async function write(
         );
       }
 
-      writeSession(db, session, titledRow, profile);
+      const site: StoreSite = { dataDir, sessionId: titledRow.id, projectId: project.id };
+      lay(writeSession(db, session, titledRow, profile, site), laid);
     }
 
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
+    unlay(laid, dataDir);
     throw error;
   }
 

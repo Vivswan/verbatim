@@ -6,11 +6,19 @@
 // edited-rows.test.ts; what the writer refuses, refusals.test.ts.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempDisposableSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempDisposableSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { Hash } from "@opencode/util/hash";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import {
   type Action,
   type ContentPart,
@@ -25,14 +33,17 @@ import {
   resolvedProject,
 } from "../../../../src/harnesses/opencode/discovery/discovery.ts";
 import {
+  DATA_DIR,
   HARNESS_NAME,
   OPENCODE_VERSION,
   SESSION_TITLE,
 } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { hostProjectId } from "../../../../src/harnesses/opencode/launch/project.ts";
+import { files } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { projectIdOf } from "../../../../src/harnesses/opencode/session/project.ts";
 import { sessionIdOf, write } from "../../../../src/harnesses/opencode/session/write.ts";
 import type { Profile } from "../../../../src/profile/store/records.ts";
+import { copySession } from "../../../../src/sandbox/process/home.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
@@ -40,7 +51,19 @@ import { CHILD_CAP } from "../../../helpers/host/constants.ts";
 import { onPath, pathWith } from "../../../helpers/host/env.ts";
 import { git, initRepository } from "../../../helpers/host/git.ts";
 import { edited, withoutNamespace } from "../../census/record-contract.ts";
-import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
+import {
+  cutExcerpt,
+  cutLog,
+  cutWide,
+  FRESH,
+  FRESH_TRAJECTORY,
+  LONG_CALLS,
+  LONG_RESULTS,
+  LONG_RESULTS_TRAJECTORY,
+  WHOLE_LOG,
+  WIDE_LINE,
+  WORKSPACE,
+} from "../harness/foreign.ts";
 import { refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
   A1,
@@ -1226,4 +1249,370 @@ test("an agent-switched row off an empty column rewrites as read, on the step be
     document.trajectory.trajectories[0]?.trajectory ?? { agent: { name: "x" } },
   )?.record as JsonObject | undefined;
   expect(header?.leading_idle).toEqual([turnRow(leading)]);
+});
+
+// The harness cuts a result past its limits as the tool returns it and saves the whole text to a file the row's
+// metadata names (2.7.0 tool-output.ts truncate, measured in the fence): the reader gives the whole text back
+// and the writer puts the cut row back as read, the whole text laid under the target store's own tool-output
+// folder by the file's name, where the reader finds it once the recorded path is gone.
+test("to(from(s)) of a store holding a cut result writes the row back byte for byte and lays the whole output beside the target store, by the recorded file's name", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-cut-"));
+  const source = join(root.path, "source");
+  const target = join(root.path, "target");
+  const again = join(root.path, "again");
+  const recorded = join(source, ...DATA_DIR, "tool-output", "tool_000000000000aaaaaaaaaaaaaa");
+  const cut = cutLog(recorded);
+  const rows = withRows(
+    (row) => row,
+    (row) =>
+      row.call_id === "call_read_1"
+        ? {
+            ...row,
+            data: {
+              ...dataOf(row),
+              state: {
+                status: "completed",
+                input: { path: "/home/example/project/notes.txt" },
+                content: [{ type: "text", text: cut }],
+                metadata: { truncated: true, outputPath: recorded },
+              },
+            },
+          }
+        : row,
+  );
+  const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
+  outputFileSync(recorded, WHOLE_LOG);
+  const outputOf = (document: SessionDocument): string | undefined => {
+    const part = document.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output?.[0];
+
+    return part?.type === "text" ? part.text : undefined;
+  };
+
+  const document = await readStore(source);
+  expect(outputOf(document)).toBe(WHOLE_LOG);
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
+  expectSameRows(sourceDb, files.paths[0] ?? "");
+  const laid = join(target, ...DATA_DIR, "tool-output", basename(recorded));
+  expect(readFileSync(laid, "utf8")).toBe(WHOLE_LOG);
+
+  // The written store read where the recorded path is gone: the namesake beside it gives the whole text, and a
+  // write of that reading lays it once more; with neither file the cut text is the output, and nothing is laid.
+  rmSync(recorded);
+  const back = await readStore(target);
+  expect(outputOf(back)).toBe(WHOLE_LOG);
+  const onward = await write(back, PROFILE, placedAt(again, WORKSPACE));
+  expectSameRows(sourceDb, onward.paths[0] ?? "");
+  expect(readFileSync(join(again, ...DATA_DIR, "tool-output", basename(recorded)), "utf8")).toBe(
+    WHOLE_LOG,
+  );
+  rmSync(laid);
+  rmSync(join(again, ...DATA_DIR, "tool-output", basename(recorded)));
+  const gone = await readStore(target);
+  expect(outputOf(gone)).toBe(cut);
+  const last = join(root.path, "last");
+  const lastFiles = await write(gone, PROFILE, placedAt(last, WORKSPACE));
+  expectSameRows(sourceDb, lastFiles.paths[0] ?? "");
+  expect(existsSync(join(last, ...DATA_DIR, "tool-output"))).toBe(false);
+});
+
+// A document from elsewhere carries its results whole; the store holds each as the harness would have stored it
+// (measured at 2.7.0): a shell result cut by the shell tool's own rule, its file under the project's shell
+// folder and no path in its metadata; any other tool's result cut by the rule every result passes, its file under
+// tool-output and named in its metadata; a short one whole with `truncated` false. The file names are the writer's
+// own spelling (the call's instant, then a digest tail), identity fields like a minted message id.
+test("from(to(x)) of results past the limits is x, the rows holding the harness's cut of each and the whole text laid at the file its note names", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-long-"));
+  const home = root.path;
+  const files = await write(LONG_RESULTS, PROFILE, placedAt(home, WORKSPACE));
+  const database = files.paths[0] ?? "";
+  const [project] = tableRows(database, "project", "id");
+  const stateOf = (callId: string) =>
+    (
+      writtenData(database, "session_part", callRow(callId)) as {
+        state: JsonObject;
+      }
+    ).state;
+  const noteFile = (state: JsonObject): string => {
+    const text = String((state.content as JsonObject[])[0]?.text);
+    const named = /full output saved to ([^\]]+)\]/.exec(text)?.[1];
+    if (named === undefined) throw new Error("the row's note names no file");
+
+    return named;
+  };
+
+  const shell = stateOf(LONG_CALLS.shell);
+  const shellFile = noteFile(shell);
+  expect(shell).toEqual({
+    status: "completed",
+    input: { command: "seq 1 2100" },
+    content: [{ type: "text", text: cutLog(shellFile) }],
+    metadata: { status: "completed", truncated: true },
+  });
+  expect(dirname(shellFile)).toBe(join(home, ...DATA_DIR, "shell", String(project?.id)));
+  expect(basename(shellFile)).toMatch(/^sh_[0-9a-f]{12}[0-9A-Za-z]{14}\.out$/);
+  expect(readFileSync(shellFile, "utf8")).toBe(WHOLE_LOG);
+
+  const wide = stateOf(LONG_CALLS.wide);
+  const wideFile = noteFile(wide);
+  expect(wide).toEqual({
+    status: "completed",
+    input: { path: `${WORKSPACE}/bundle.min.js` },
+    content: [{ type: "text", text: cutWide(wideFile) }],
+    metadata: { truncated: true, outputPath: wideFile },
+  });
+  expect(dirname(wideFile)).toBe(join(home, ...DATA_DIR, "tool-output"));
+  expect(basename(wideFile)).toMatch(/^tool_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+  // The writer's own spelling of the name, as it spells a minted session id: the call's completion instant in hex
+  // (the harness packs its instant with a counter and draws the tail at random).
+  expect(Number.parseInt(basename(wideFile).slice(5, 17), 16)).toBe(
+    Date.parse("2026-02-01T08:00:03.400Z"),
+  );
+  expect(readFileSync(wideFile, "utf8")).toBe(WIDE_LINE);
+
+  expect(stateOf(LONG_CALLS.short)).toEqual({
+    status: "completed",
+    input: { path: `${WORKSPACE}/notes.txt` },
+    content: [{ type: "text", text: "1: a short note\n" }],
+    metadata: { truncated: false },
+  });
+
+  expectLongResultsBack(await readStore(home, files.sessionId));
+});
+
+// The long-results document as a read of its written store gives it back: the titles the writer gave, the rest as it was.
+function expectLongResultsBack(back: SessionDocument): void {
+  const [session] = LONG_RESULTS_TRAJECTORY.sessions;
+  const [entry] = LONG_RESULTS_TRAJECTORY.trajectories;
+  if (session === undefined || entry === undefined) throw new Error("the document is short");
+  expect(withoutNamespace(back.trajectory)).toEqual({
+    ...LONG_RESULTS_TRAJECTORY,
+    sessions: [
+      { ...session, session: { ...omit(session.session, ["start_time"]), title: SESSION_TITLE } },
+    ],
+    trajectories: [{ ...entry, trajectory: { ...entry.trajectory, title: SESSION_TITLE } }],
+  });
+}
+
+// A session's files are its database and the whole outputs of its cut results as this store holds them (locate.ts
+// files), so a copy of them under another home is the session whole: the build copies one process's session by them
+// between turns and reads the copy back, and each output's own place under the copy's store is where the reader
+// finds it once the recorded path is gone. The copy's own files are under its home while the first home stands,
+// the notes still naming the first home's files (copySession refuses a file outside the home).
+test("the session's files name the whole outputs beside the database, and the session copied by them to another home reads back whole with the first home gone", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-files-"));
+  const home = join(root.path, "home");
+  const written = await write(LONG_RESULTS, PROFILE, placedAt(home, WORKSPACE));
+  const database = written.paths[0] ?? "";
+  const [project] = tableRows(database, "project", "id");
+  const listed = files(home, written.sessionId);
+  expect(listed[0]).toBe(database);
+  const outputs = listed.filter((file) => !file.startsWith(database));
+  expect(outputs.map((file) => relative(join(home, ...DATA_DIR), dirname(file)))).toEqual([
+    join("shell", String(project?.id)),
+    "tool-output",
+  ]);
+  expect(outputs.every((file) => existsSync(file))).toBe(true);
+
+  const moved = join(root.path, "moved");
+  await copySession(listed, home, moved);
+  const copied = files(moved, written.sessionId);
+  expect(copied.map((file) => relative(moved, file))).toEqual(
+    listed.map((file) => relative(home, file)),
+  );
+  rmSync(home, { recursive: true });
+  expectLongResultsBack(await readStore(moved, written.sessionId));
+});
+
+// A store whose call_read_1 result is the cut of WHOLE_LOG under a recorded file, read, the result replaced by
+// `replacement`, and written to a target: the replacement is a new result, saved whole under the target's own
+// tool-output directory and cut again over that file, never the old row with its file reference, and a read of the
+// target gives the replacement back.
+async function replacedCutResult(
+  root: string,
+  replacement: (recorded: string) => string,
+): Promise<{ recorded: string; file: string; content: JsonObject[] }> {
+  const source = join(root, "source");
+  const target = join(root, "target");
+  const recorded = join(source, ...DATA_DIR, "tool-output", "tool_000000000000aaaaaaaaaaaaaa");
+  const rows = withRows(
+    (row) => row,
+    (row) =>
+      row.call_id === "call_read_1"
+        ? {
+            ...row,
+            data: {
+              ...dataOf(row),
+              state: {
+                status: "completed",
+                input: { path: "/home/example/project/notes.txt" },
+                content: [{ type: "text", text: cutLog(recorded) }],
+                metadata: { truncated: true, outputPath: recorded },
+              },
+            },
+          }
+        : row,
+  );
+  buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
+  outputFileSync(recorded, WHOLE_LOG);
+  const document = await readStore(source);
+  const text = replacement(recorded);
+  const replaced = edited<Action>(
+    document,
+    ["trajectories", 0, "steps", 1, "actions", 0],
+    (action) => ({ ...action, output: [{ type: "text", text }] }),
+  );
+
+  const files = await write(replaced, PROFILE, placedAt(target, WORKSPACE));
+  const state = writtenData(files.paths[0] ?? "", "session_part", callRow("call_read_1")).state as {
+    content: JsonObject[];
+    metadata: JsonObject;
+  };
+  const file = String(state.metadata.outputPath);
+  expect(state.metadata.truncated).toBe(true);
+  expect(dirname(file)).toBe(join(target, ...DATA_DIR, "tool-output"));
+  expect(readFileSync(file, "utf8")).toBe(text);
+  const back = await readStore(target);
+  const part = back.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output?.[0];
+  expect(part?.type === "text" ? part.text : undefined).toBe(text);
+  return { recorded, file, content: state.content };
+}
+
+// An edit inside the lines the cut omits leaves the head, the tail and the note as they were, so the row's text
+// cut again would read unchanged: the reader's digest of the whole output it restored is what tells the edit.
+test("an edit inside the omitted middle of a restored cut result is a new result: cut again under its own file, never written back as the old row", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-middle-"));
+  const editedLog = WHOLE_LOG.replace("\n1050\n", "\n9999\n");
+  expect(editedLog).not.toBe(WHOLE_LOG);
+  const { file, content } = await replacedCutResult(root.path, () => editedLog);
+  expect(content).toEqual([{ type: "text", text: cutLog(file) }]);
+});
+
+// A whole output the reader restored is the call's result from then on: an edit that puts the row's own excerpt in
+// its place is a new result (the reader never gave the excerpt back), cut again under its own file with the old note
+// among the lines cut, never the old row written back with its text and file reference, which a later read would
+// restore the whole text from.
+test("a restored result replaced by the row's own excerpt is a new result, never the old row with its file", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-excerpt-"));
+  const { recorded, file, content } = await replacedCutResult(root.path, (recorded) =>
+    cutLog(recorded),
+  );
+  expect(file).not.toBe(recorded);
+  expect(content).toEqual([{ type: "text", text: cutExcerpt(recorded, file) }]);
+});
+
+// 2.7.0 writes some responses with their parts inline in the message row; a cut result there keeps its file all the
+// same, so the carried whole output is laid beside the target store as for a part row.
+test("to(from(s)) of a cut result held inline in its message row lays the whole output beside the target store", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-inline-cut-"));
+  const source = join(root.path, "source");
+  const target = join(root.path, "target");
+  const recorded = join(source, ...DATA_DIR, "tool-output", "tool_000000000000aaaaaaaaaaaaaa");
+  const rows = fixture<RowsFixture>("session.json");
+  const inline = (rows.session_part ?? [])
+    .filter((row) => row.message_id === A1)
+    .map((row) => {
+      const data = row.data as JsonObject;
+      if (row.call_id !== "call_read_1") return data;
+
+      return {
+        ...data,
+        state: {
+          status: "completed",
+          input: { path: "/home/example/project/notes.txt" },
+          content: [{ type: "text", text: cutLog(recorded) }],
+          metadata: { truncated: true, outputPath: recorded },
+        },
+      };
+    });
+  const sourceDb = buildStore(source, fixture<SchemaFixture>("schema.json"), {
+    ...rows,
+    session_message: (rows.session_message ?? []).map((row) =>
+      row.id === A1 ? { ...row, data: { ...dataOf(row), content: inline } } : row,
+    ),
+    session_part: (rows.session_part ?? []).filter((row) => row.message_id !== A1),
+  });
+  outputFileSync(recorded, WHOLE_LOG);
+
+  const document = await readStore(source);
+  const files = await write(document, PROFILE, placedAt(target, WORKSPACE));
+  expectSameRows(sourceDb, files.paths[0] ?? "");
+  expect(readFileSync(join(target, ...DATA_DIR, "tool-output", basename(recorded)), "utf8")).toBe(
+    WHOLE_LOG,
+  );
+});
+
+// The digest the reader leaves on a restored result covers the text items as a list: joining the shell tool's cut
+// output and its exit notice into one item, moving the output's last line to the front of the notice, or dropping
+// the output's final newline before the notice, leaves the joined text as it was and is an edit all the same.
+test("an edit that moves an item boundary or drops the final newline of a restored shell result is a new result, cut again under its own file", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-rt-boundary-"));
+  const source = join(root.path, "source");
+  const recorded = join(
+    source,
+    ...DATA_DIR,
+    "shell",
+    "project",
+    "sh_000000000000aaaaaaaaaaaaaa.out",
+  );
+  const rows = withRows(
+    (row) => row,
+    (row) =>
+      row.call_id === "call_read_1"
+        ? {
+            ...row,
+            data: {
+              ...dataOf(row),
+              name: "shell",
+              state: {
+                status: "completed",
+                input: { command: "seq 1 2100; exit 1" },
+                content: [
+                  { type: "text", text: cutLog(recorded) },
+                  { type: "text", text: "Exit code: 1" },
+                ],
+                metadata: { status: "completed", truncated: true, exit: 1 },
+              },
+            },
+          }
+        : row,
+  );
+  buildStore(source, fixture<SchemaFixture>("schema.json"), rows);
+  outputFileSync(recorded, WHOLE_LOG);
+  const document = await readStore(source);
+  const outputOf = (given: SessionDocument) =>
+    given.trajectory.trajectories[0]?.steps[1]?.actions?.[0]?.output ?? [];
+  expect(outputOf(document)).toEqual([
+    { type: "text", text: WHOLE_LOG },
+    { type: "text", text: "Exit code: 1" },
+  ]);
+
+  const edits: Record<string, readonly { readonly type: "text"; readonly text: string }[]> = {
+    joined: [{ type: "text", text: `${WHOLE_LOG}Exit code: 1` }],
+    shifted: [
+      { type: "text", text: WHOLE_LOG.slice(0, -"2100\n".length) },
+      { type: "text", text: "2100\nExit code: 1" },
+    ],
+    unterminated: [
+      { type: "text", text: WHOLE_LOG.slice(0, -1) },
+      { type: "text", text: "Exit code: 1" },
+    ],
+  };
+  for (const [name, output] of Object.entries(edits)) {
+    const target = join(root.path, name);
+    const changed = edited<Action>(
+      document,
+      ["trajectories", 0, "steps", 1, "actions", 0],
+      (action) => ({ ...action, output: [...output] }),
+    );
+    const files = await write(changed, PROFILE, placedAt(target, WORKSPACE));
+    const state = writtenData(files.paths[0] ?? "", "session_part", callRow("call_read_1"))
+      .state as {
+      content: JsonObject[];
+    };
+    const note = /full output saved to ([^\]]+)\]/.exec(String(state.content[0]?.text))?.[1];
+    expect(note, name).toBeDefined();
+    expect(dirname(String(note)).startsWith(join(target, ...DATA_DIR, "shell")), name).toBe(true);
+    expect(readFileSync(String(note), "utf8"), name).toBe(String(output[0]?.text));
+    expect(outputOf(await readStore(target)), name).toEqual(output);
+  }
 });

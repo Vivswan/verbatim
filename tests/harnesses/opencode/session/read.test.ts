@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { hash } from "@opencode/core/instructions/index";
 import { omit } from "es-toolkit";
+import { outputFileSync } from "fs-extra/esm";
 import type { Blobs } from "../../../../src/atif/document/blobs.ts";
 import {
   type AtifTrajectory,
@@ -14,12 +15,14 @@ import {
   verbatimExtension,
 } from "../../../../src/atif/document/records.ts";
 import { parseAtifV2 } from "../../../../src/atif/v2/read.ts";
+import { DATA_DIR } from "../../../../src/harnesses/opencode/harness/records.ts";
 import { lay, pick } from "../../../../src/harnesses/opencode/session/locate.ts";
 import { instructionEpoch, readSession } from "../../../../src/harnesses/opencode/session/read.ts";
 import { databasePath } from "../../../../src/harnesses/opencode/session/util.ts";
 import type { JsonObject } from "../../../../src/shared/json.ts";
 import { atifText } from "../../../helpers/atif/text.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { cutLog, WHOLE_LOG } from "../harness/foreign.ts";
 import {
   A1,
   buildStore,
@@ -32,6 +35,7 @@ import {
   type RowsFixture,
   readStore,
   type SchemaFixture,
+  withRows,
 } from "../harness/store.ts";
 
 // Every test builds the fixture store and reads it, the first five through readFixture, so the file runs under the store cap.
@@ -727,4 +731,60 @@ test("an assistant row whose finish says stop beside its tool parts reads as too
 
   expect(first?.content?.map((part) => part.type)).toEqual(["text", "action"]);
   expect(first?.stop_reason).toBe("tools");
+});
+
+// The harness cuts a result past its limits as the tool returns it and saves the whole text to a file the row's
+// metadata names (2.7.0 tool-output.ts truncate, measured in the fence); its cleanup takes that file after seven days.
+test("a cut result reads back whole from the file its metadata names, from its namesake under the store's own tool-output folder once that path is gone, and as the cut text once both are", async () => {
+  using root = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-read-cut-"));
+  const home = join(root.path, "home");
+  const elsewhere = join(root.path, "elsewhere", "tool_000000000000aaaaaaaaaaaaaa");
+  const beside = join(home, ...DATA_DIR, "tool-output", "tool_000000000000aaaaaaaaaaaaaa");
+  const cut = cutLog(elsewhere);
+  const rows = withRows(
+    (row) => row,
+    (row) =>
+      row.call_id === "call_read_1"
+        ? {
+            ...row,
+            data: {
+              ...(row.data as JsonObject),
+              state: {
+                status: "completed",
+                input: { path: "/home/example/project/notes.txt" },
+                content: [{ type: "text", text: cut }],
+                metadata: { truncated: true, outputPath: elsewhere },
+              },
+            },
+          }
+        : row,
+  );
+  buildStore(home, fixture<SchemaFixture>("schema.json"), rows);
+  // The two files differ, so the order they are read in is pinned: the recorded path first, then its namesake.
+  const carried = `${WHOLE_LOG}carried\n`;
+  for (const [file, text] of [
+    [elsewhere, WHOLE_LOG],
+    [beside, carried],
+  ] as const) {
+    outputFileSync(file, text);
+  }
+
+  const outputOf = async (): Promise<string | undefined> => {
+    const { trajectory } = await readStore(home);
+    const call = steps(trajectory, ROOT)[1]?.actions?.[0];
+    expect(call?.output?.map((part) => part.type)).toEqual(["text"]);
+    // The row's own text and metadata ride under the record whole, so the writer can put them back as read.
+    expect(verbatimExtension("action", call ?? {})?.record.state).toMatchObject({
+      content: [{ type: "text", text: cut }],
+      metadata: { truncated: true, outputPath: elsewhere },
+    });
+
+    return call?.output?.[0]?.type === "text" ? call.output[0].text : undefined;
+  };
+
+  expect(await outputOf()).toBe(WHOLE_LOG);
+  rmSync(elsewhere);
+  expect(await outputOf()).toBe(carried);
+  rmSync(beside);
+  expect(await outputOf()).toBe(cut);
 });

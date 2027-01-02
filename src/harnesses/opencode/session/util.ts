@@ -1,6 +1,8 @@
 // What the session modules share: the store opened on a copy of the database file and its WAL sidecars, the
-// schema check that refuses tables other than the verified ones by name, and the model a row's JSON names.
+// schema check that refuses tables other than the verified ones by name, the model a row's JSON names, and the
+// two parts of an id the writer spells from a digest.
 
+import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
@@ -16,6 +18,37 @@ import {
   type Table,
 } from "../harness/records.ts";
 import { isMessageModel } from "../store/record-schema.ts";
+
+const ID_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const ID_TAIL_LENGTH = 14;
+const ID_TIME_BYTES = 6;
+
+/** An id the writer spells: its time part as the 12 hex digits the harness's ids open with, and the 14-character tail. */
+export interface SpelledId {
+  readonly time: number;
+  readonly tail: string;
+}
+
+/**
+ * An id's two parts from `seed`'s digest, so the writer and the derive spell one id for one thing (a session for a
+ * trajectory, a saved output's file for a call). The harness's Identifier.create draws random bytes and a process
+ * counter and cannot. A byte's remainder into the alphabet is as even as an id needs.
+ */
+export function derivedParts(seed: string): SpelledId {
+  const digest = createHash("sha256").update(seed).digest();
+  const time = digest.subarray(0, ID_TIME_BYTES).readUIntBE(0, ID_TIME_BYTES);
+  let tail = "";
+  for (let index = 0; index < ID_TAIL_LENGTH; index++) {
+    tail += ID_ALPHABET[(digest[ID_TIME_BYTES + index] ?? 0) % ID_ALPHABET.length];
+  }
+
+  return { time, tail };
+}
+
+/** `prefix` then the id spelled from `time` (an instant in milliseconds) and `tail`, in the 12-hex-then-tail form of the harness's ids. */
+export function spelledId(prefix: string, time: number, tail: string): string {
+  return `${prefix}${time.toString(16).padStart(12, "0")}${tail}`;
+}
 
 /** The model a row's JSON column names, as the record schema spells one; none for a null column or a value off that shape. */
 export function sessionModelOf(column: string | null): MessageModel | undefined {

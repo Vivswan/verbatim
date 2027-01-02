@@ -114,7 +114,7 @@ const OVERLOADED = {
   retryAfterMs: 500,
 };
 // The identity a part's record carries, which the writer re-mints when a part takes a row: not part of the value.
-const PART_IDENTITY = ["ordinal", "time_created", "time_updated", "inline"];
+const PART_IDENTITY = ["ordinal", "time_created", "time_updated", "inline", "restored"];
 const KINDS: readonly RecordKind[] = [
   "session",
   "user",

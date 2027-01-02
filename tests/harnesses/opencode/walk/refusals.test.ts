@@ -12,6 +12,7 @@ import { setInUnsafe, updateInUnsafe } from "@thi.ng/paths";
 import { omit } from "es-toolkit";
 import { UnwritableDocumentError } from "../../../../src/atif/document/model.ts";
 import {
+  type Action,
   type AtifTrajectory,
   type ContentPart,
   type ModelMetadata,
@@ -33,6 +34,7 @@ import { fieldPath, type JsonObject } from "../../../../src/shared/json.ts";
 import { expectOnePass } from "../../../helpers/contract/one-pass.ts";
 import { placedAt } from "../../../helpers/contract/placement.ts";
 import { STORE_CAP } from "../../../helpers/host/constants.ts";
+import { edited } from "../../census/record-contract.ts";
 import { FRESH, FRESH_TRAJECTORY, WORKSPACE } from "../harness/foreign.ts";
 import { ACTION_REFUSALS, PARENTED_ROOT, refusalOf, refusedPaths } from "../harness/refusals.ts";
 import {
@@ -994,4 +996,38 @@ test("an agent-switched entry without its agent takes the record whole, and the 
   const files = await write(reduced, PROFILE, placedAt(less, WORKSPACE));
   const kinds = tableRows(files.paths[0] ?? "", "session_message", "seq").map((row) => row.type);
   expect(kinds.filter((kind) => kind === "agent-switched")).toEqual([]);
+});
+
+// The store keeps a completed result of several texts past the output limit as one cut text (tool-output.ts joins
+// them), so the walk refuses it by its path; the shell tool cuts its first item alone and keeps the exit notice as
+// its own item (measured), a failed call's result is written whole, and a short result stays several texts.
+test("a completed result of several texts past the output limit is refused by its path; the shell tool's, a failed call's and a short one pass", () => {
+  const long = { type: "text", text: `${"x".repeat(30_000)}\n` } as const;
+  const past = { type: "text", text: `${"x".repeat(60_000)}\n` } as const;
+  const short = { type: "text", text: "short\n" } as const;
+  const withResult = (
+    name: string,
+    output: readonly { readonly type: "text"; readonly text: string }[],
+    error?: { readonly code: string; readonly message: string },
+  ): SessionDocument =>
+    edited<Action>(FRESH, ["trajectories", 0, "steps", 1, "actions", 0], (action) => ({
+      ...action,
+      name,
+      output: [...output],
+      ...(error === undefined ? {} : { errored: true, error }),
+    }));
+  const pathsOf = (document: SessionDocument): string[] =>
+    unsupportedFields(document.trajectory, new Map()).map((field) => field.path);
+
+  expect(pathsOf(withResult("read", [long, long]))).toEqual(["steps[1].actions[0].output"]);
+  expect(pathsOf(withResult("read", [long]))).toEqual([]);
+  expect(pathsOf(withResult("read", [short, short]))).toEqual([]);
+  expect(pathsOf(withResult("shell", [past, { type: "text", text: "Exit code: 1" }]))).toEqual([]);
+  expect(
+    pathsOf(withResult("read", [long, long], { code: "tool.execution", message: "boom" })),
+  ).toEqual([]);
+  // An item refused on its own (a lone surrogate) names its path once; the collapse is not refused beside it.
+  expect(
+    pathsOf(withResult("read", [long, { type: "text", text: `${"x".repeat(30_000)}\uD800` }])),
+  ).toEqual(["steps[1].actions[0].output[1]"]);
 });

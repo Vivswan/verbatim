@@ -4,7 +4,7 @@
 import { expect } from "bun:test";
 import { mkdirSync, mkdtempDisposableSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { estimatePart } from "@opencode/core/session/compaction";
 import { update as applyEvent } from "@opencode/core/session/message-updater";
 import {
@@ -38,6 +38,7 @@ import { deriveRequest } from "../../../../../src/harnesses/opencode/request/der
 import { renderHistory } from "../../../../../src/harnesses/opencode/request/history/history.ts";
 import { prepared } from "../../../../../src/harnesses/opencode/request/history/render.ts";
 import { languageModelOf } from "../../../../../src/harnesses/opencode/request/wire/wire.ts";
+import type { StoreSite } from "../../../../../src/harnesses/opencode/session/output.ts";
 import { admitted, write } from "../../../../../src/harnesses/opencode/session/write.ts";
 import { unsupportedFields } from "../../../../../src/harnesses/opencode/walk/walk.ts";
 import { localDate, slotValues } from "../../../../../src/profile/measure/slots.ts";
@@ -555,13 +556,24 @@ async function settled(
 async function oracleRows(
   document: SessionDocument,
   workspace: string,
-): Promise<{ readonly rows: JsonObject[]; readonly back: SessionDocument }> {
+): Promise<{
+  readonly rows: JsonObject[];
+  readonly back: SessionDocument;
+  readonly site: StoreSite;
+}> {
   using home = mkdtempDisposableSync(join(tmpdir(), "verbatim-opencode-oracle-"));
 
   const files = await write(document, PROFILE, placedAt(home.path, workspace));
   const database = files.paths[0] ?? "";
   const messages = tableRows(database, "session_message", "seq");
   const parts = tableRows(database, "session_part", "message_id, ordinal");
+  // The store the rows were written into, where a cut result's note names its file.
+  const [project] = tableRows(database, "project", "id");
+  const site: StoreSite = {
+    dataDir: dirname(database),
+    sessionId: files.sessionId,
+    projectId: String(project?.id),
+  };
   // The history the harness hands its builders drops an instructions notice whose sequence precedes the session's
   // instruction epoch, every one where the store holds no epoch (session/history.ts messageEntries); a written
   // store holds none, so the rows go in as the harness would read them on its resume.
@@ -614,7 +626,7 @@ async function oracleRows(
   }
   const back = await readStore(home.path, files.sessionId);
 
-  return { rows, back };
+  return { rows, back, site };
 }
 
 /** A document of `count` user steps, each with a 5 MiB png (four take the base64 past the image bound), the fixture's first step as the template. */
@@ -666,7 +678,7 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
     api: languageModel.api.name,
   };
   const key = ORACLE_KEYS[dialect] ?? dialect;
-  const { rows, back } = await oracleRows(stored(entry.document), workspace);
+  const { rows, back, site } = await oracleRows(stored(entry.document), workspace);
   // Ours is the production history over the document as the walk admitted it (renderHistory), prepared as every
   // request's is; theirs the package's own over the written rows, so an ordering fault in the derive cannot stay green.
   const built = (document: SessionDocument) => {
@@ -678,6 +690,7 @@ export async function expectOracle(entry: OracleCase, workspace: string): Promis
       profile: PROFILE,
       moved: undefined,
       epochStart: undefined,
+      site,
     });
 
     return prepared(
