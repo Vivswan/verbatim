@@ -50,6 +50,7 @@ import {
   relative,
   resolve,
 } from "node:path";
+import type { Subprocess } from "bun";
 import { lockSync } from "proper-lockfile";
 import { join as shellJoin } from "shlex";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
@@ -128,7 +129,7 @@ const PAUSE_MARK = "_PODMAN_PAUSE";
 // A process that sleeps under whatever name it is run by: the running bun, through a link of that name, since the
 // kernel names a process by the file it was started as.
 const SLEEPER_ARGS = ["-e", "await Bun.sleep(300_000)"] as const;
-// A wait on a process's end; a loaded box reaps late, so the deadline scales with the run's caps.
+// A wait on a process's start or end; a loaded box schedules and reaps late, so the deadline scales with the caps.
 const POLL = { interval: 20, timeout: scaled(2000) };
 // A test that runs the host's podman on fresh stores: each run opens a store and spawns or joins a pause process,
 // and load stretches both.
@@ -570,16 +571,57 @@ function sleeperEnvironment(
   return { ...process.env, [PAUSE_MARK]: "1", XDG_RUNTIME_DIR: directory };
 }
 
-// A sleeper started under `name` through a link in root, its environment as `kind` says; killed on dispose.
-function spawnNamed(root: string, home: string, name: string, kind: SleeperEnvironment) {
+// A process's environment as the kernel publishes it, by key: empty until the exec that started the process has
+// laid the new image's strings, and Bun.spawn can return before then.
+function environmentOf(pid: number): Map<string, string> {
+  const entries = readFileSync(`/proc/${pid}/environ`, "utf8")
+    .split("\0")
+    .filter((entry) => entry !== "");
+
+  return new Map(
+    entries.map((entry): [string, string] => {
+      const at = entry.indexOf("=");
+
+      return [entry.slice(0, at), entry.slice(at + 1)];
+    }),
+  );
+}
+
+// A sleeper started under `name` through a link in root, its environment as `kind` says, handed over once the
+// kernel publishes the two entries the sweep identifies a pause process by: a sweep that read them inside the
+// exec's window identified nothing and left the process.
+async function spawnNamed(
+  root: string,
+  home: string,
+  name: string,
+  kind: SleeperEnvironment,
+): Promise<Subprocess> {
   const link = join(root, name);
   symlinkSync(process.execPath, link);
-
-  return Bun.spawn([link, ...SLEEPER_ARGS], {
-    env: sleeperEnvironment(root, home, kind),
+  const env = sleeperEnvironment(root, home, kind);
+  const sleeper = Bun.spawn([link, ...SLEEPER_ARGS], {
+    env,
     stdio: ["ignore", "ignore", "ignore"],
     killSignal: "SIGKILL",
   });
+  const published = (): boolean => {
+    const environment = environmentOf(sleeper.pid);
+
+    return (
+      environment.get(PAUSE_MARK) === env[PAUSE_MARK] &&
+      environment.get("XDG_RUNTIME_DIR") === env.XDG_RUNTIME_DIR
+    );
+  };
+
+  try {
+    await expect.poll(published, POLL).toBe(true);
+  } catch (error) {
+    sleeper.kill("SIGKILL");
+    await sleeper.exited;
+    throw error;
+  }
+
+  return sleeper;
 }
 
 // What a pause process of each kind is known by: the stub's sleeper by its command line, podman's own by the
@@ -1094,7 +1136,7 @@ test.skipIf(!PROCFS).each(SWEPT_PIDS)(
     const home = homeStands
       ? staleHome(scratch.path, 0)
       : join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
-    await using sleeper = spawnNamed(scratch.path, home, name, kind);
+    await using sleeper = await spawnNamed(scratch.path, home, name, kind);
     plantPidFile(scratch.path, home, sleeper.pid);
     expect(isRunning(sleeper.pid)).toBe(true);
 
@@ -1294,7 +1336,7 @@ test.skipIf(!PROCFS)(
     using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
     using other = mkdtempDisposableSync(join(tmpdir(), "verbatim-launcher-test-"));
     const home = join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
-    await using sleeper = spawnNamed(scratch.path, home, "podman pause", "marked");
+    await using sleeper = await spawnNamed(scratch.path, home, "podman pause", "marked");
     plantPidFile(scratch.path, home, sleeper.pid);
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, RUNTIME_DIRECTORY_FILE), `${runDirOf(scratch.path, home)}\n`);
@@ -1372,7 +1414,7 @@ test.skipIf(!PROCFS)(
   async () => {
     using scratch = mkdtempDisposableSync(join(tmpdir(), SWEEP_SCRATCH));
     const home = join(scratch.path, `verbatim-test-home-${deadPid()}-abcdef`);
-    await using sleeper = spawnNamed(scratch.path, home, "podman pause", "marked");
+    await using sleeper = await spawnNamed(scratch.path, home, "podman pause", "marked");
     plantPidFile(scratch.path, home, sleeper.pid);
     mkdirSync(home, { recursive: true });
     writeFileSync(join(runDirOf(scratch.path, home), PID_NAMESPACE_FILE), "pid:[1]\n");
@@ -1421,7 +1463,7 @@ test.skipIf(!PROCFS)(
     expect(() => process.kill(zombie, 0)).not.toThrow();
     const home = join(scratch.path, `verbatim-test-home-${zombie}-abcdef`);
     mkdirSync(home);
-    await using sleeper = spawnNamed(scratch.path, home, "podman pause", "marked");
+    await using sleeper = await spawnNamed(scratch.path, home, "podman pause", "marked");
     plantPidFile(scratch.path, home, sleeper.pid);
 
     sweepStaleHomes(scratch.path, scratch.path);
